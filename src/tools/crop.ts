@@ -14,7 +14,7 @@ import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { resizeDocument } from '../ui/docdialogs';
 import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from '../ui/aidialogs';
-import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod } from '../ai/cloud';
+import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
 import { extendWithContent, confirmModelDownload } from '../ui/contentfill';
@@ -267,8 +267,8 @@ export class CropTool extends Tool<CropOpts> {
 
   /** the AI fill's price has been accepted for this frame: the crop goes ahead */
   private aiConfirmed = false;
-  /** the content-aware fill's model is downloaded, or its download accepted: the crop goes ahead */
-  private modelConfirmed = false;
+  /** the content-aware fill's model that is downloaded, or whose download was accepted: the crop goes ahead with it */
+  private modelConfirmed: FillMethod | null = null;
 
   apply() {
     if (!this.ensure()) return;
@@ -299,11 +299,12 @@ export class CropTool extends Tool<CropOpts> {
     }
     // content-aware by a local model not downloaded yet: the download is accepted before the crop is made
     const method = defaultFillMethod();
-    if (extends_ && this.o.fill === 'content' && method !== 'patch' && !this.modelConfirmed) {
+    if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method) {
       void confirmModelDownload(method).then(ok => {
+        // (the method changed meanwhile: asked again, for the new one)
         if (!ok || this.rect !== r || app.doc !== d) return;
-        this.modelConfirmed = true;
-        try { this.apply(); } finally { this.modelConfirmed = false; }
+        this.modelConfirmed = method;
+        try { this.apply(); } finally { this.modelConfirmed = null; }
       });
       return;
     }

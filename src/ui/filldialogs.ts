@@ -61,6 +61,8 @@ export function fillDialog() {
       app.settings.fillSrc = src; app.settings.fillColor = custom;
       if (src === 'content') aiSettings().fillMethod = method;
       app.saveSettings();
+      // (the crop's extension list shows the same method)
+      if (src === 'content') app.update('options');
       // the window closes at once; the fill runs behind its own progress window
       if (src === 'content') { void contentAwareFillSelection(opacity / 100, method); return; }
       const color: RGB = src === 'fg' ? app.fg : src === 'bg' ? app.bg : src === 'color' ? custom

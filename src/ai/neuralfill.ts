@@ -43,8 +43,8 @@ export async function neuralFill(
   for (let i = 0; i < w * h; i++) if (hole[i] === 1) total++;
   if (!total) return;
   let filled = 0;
-  const run = async (win: Rect) => {
-    const n = await fillWindow(img, w, h, hole, win, model, signal);
+  const run = async (win: Rect, only?: Rect) => {
+    const n = await fillWindow(img, w, h, hole, win, model, signal, only);
     filled += n;
     onProgress(Math.min(1, filled / total));
     return n;
@@ -56,7 +56,9 @@ export async function neuralFill(
       const ww = Math.min(T, w), wh = Math.min(T, h);
       const x = Math.max(0, Math.min(w - ww, Math.round(b.x + b.w / 2 - ww / 2)));
       const y = Math.max(0, Math.min(h - wh, Math.round(b.y + b.h / 2 - wh / 2)));
-      await run({ x, y, w: ww, h: wh });
+      // (only this part is written: a window reaching into the next part would fill half of it, the other half
+      // then filled by another run, with a seam between)
+      await run({ x, y, w: ww, h: wh }, b);
     }
     return;
   }
@@ -117,13 +119,17 @@ function reflect(i: number, n: number) {
 }
 
 /**
- * One window: its pixels to fill (hole 1) are filled by the model and marked done (0). Returns how many; 0 when
- * the window has too little picture in it.
+ * One window: its pixels to fill (hole 1; within `only`, if given) are filled by the model and marked done (0).
+ * Returns how many; 0 when the window has too little picture in it.
  */
 async function fillWindow(
   img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, win: Rect, model: NeuralModel, signal?: AbortSignal,
+  only?: Rect,
 ): Promise<number> {
   const { x: wx, y: wy, w: ww, h: wh } = win;
+  const ox0 = only ? only.x - wx : 0, oy0 = only ? only.y - wy : 0;
+  const ox1 = only ? ox0 + only.w : ww, oy1 = only ? oy0 + only.h : wh;
+  const mine = (x: number, y: number) => x >= ox0 && x < ox1 && y >= oy0 && y < oy1;
   // the picture in the window, opaque; what is not picture (to fill, or excluded) in its mean colour, so that
   // nothing of the removed object or of the transparency is scaled into the pixels next to it
   let sr = 0, sg = 0, sb = 0, n = 0, todo = 0;
@@ -131,7 +137,7 @@ async function fillWindow(
     const row = (wy + y) * w + wx;
     for (let x = 0; x < ww; x++) {
       const v = hole[row + x];
-      if (v) { if (v === 1) todo++; continue; }
+      if (v) { if (v === 1 && mine(x, y)) todo++; continue; }
       const o = (row + x) * 4;
       sr += img[o]; sg += img[o + 1]; sb += img[o + 2]; n++;
     }
@@ -175,6 +181,10 @@ async function fillWindow(
     }
   }
   m = grow(m, rw, rh, 2);
+  // (a window much longer than high, scaled down, can be all mask once grown: nothing left to go on)
+  let keep = 0;
+  for (let i = 0; i < rw * rh; i++) if (!m[i]) keep++;
+  if (keep < MIN_KNOWN * rw * rh) return 0;
 
   const P = S * S;
   const r8 = new Uint8Array(3 * P), m8 = new Uint8Array(P);
@@ -229,7 +239,7 @@ async function fillWindow(
       let next = false;
       for (let d = 0; d < 4 && !next; d++) {
         const nx = x + dxs[d], ny = y + dys[d];
-        next = nx >= 0 && ny >= 0 && nx < ww && ny < wh && hole[q + dys[d] * w + dxs[d]] === 1;
+        next = nx >= 0 && ny >= 0 && nx < ww && ny < wh && hole[q + dys[d] * w + dxs[d]] === 1 && mine(nx, ny);
       }
       if (!next) continue;
       const o = q * 4, so = (y * ww + x) * 4;
@@ -264,7 +274,7 @@ async function fillWindow(
     const row = (wy + y) * w + wx;
     for (let x = 0; x < ww; x++) {
       const i = row + x;
-      if (hole[i] !== 1) continue;
+      if (hole[i] !== 1 || !mine(x, y)) continue;
       const o = i * 4, so = (y * ww + x) * 4;
       if (seeded) { img[o] = bd[so] + at(x, y, 0); img[o + 1] = bd[so + 1] + at(x, y, 1); img[o + 2] = bd[so + 2] + at(x, y, 2); }
       else { img[o] = bd[so]; img[o + 1] = bd[so + 1]; img[o + 2] = bd[so + 2]; }

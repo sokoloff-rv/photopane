@@ -1,0 +1,296 @@
+/**
+ * Content-aware fill by a local neural network: the methods «Local MI-GAN» and «Local LaMa» of Edit → Fill and of
+ * the crop's new area (the other method, matching pieces of the picture, is core/inpaint.ts). Both models see a
+ * square of 512 × 512 pixels: the area is filled through windows around it, each scaled to that square, so a large
+ * area comes out softer than the picture around it.
+ * - MI-GAN (Picsart AI Research, MIT): fast. Bytes in and out, any size (it works at 512 inside); 255 in the mask
+ *   is a pixel to keep.
+ * - LaMa (big-lama, Apache-2.0): slower, better at long lines and large areas. 512 × 512 exactly, values 0..1 in
+ *   and 0..255 out; 1 in the mask is a pixel to fill.
+ * The model runs in the ONNX worker (ortclient.ts); the windows are cut and scaled here, on canvases.
+ */
+import { runModel } from './ortclient';
+import { holeClusters, pullPush3 } from '../core/inpaint';
+import type { Rect } from '../core/util';
+
+export type NeuralModel = 'migan' | 'lama';
+
+/**
+ * How the area is covered: `areas`, a window around each part of it, twice its size (Edit → Fill); `border`, a band
+ * `band` px wide around the picture (the crop's new area), in tiles that go outward from the picture, each one
+ * taking what the ones before it filled as picture.
+ */
+export type NeuralLayout = { kind: 'areas' } | { kind: 'border'; band: number };
+
+/** the side of the models' square */
+const S = 512;
+/** least share of a window that must be picture for the model to have something to go on */
+const MIN_KNOWN = 0.15;
+/** the seam's tone correction: at most this many levels, and none across a step larger than SEAM_EDGE (an edge) */
+const SEAM_MAX = 20;
+const SEAM_EDGE = 48;
+
+/**
+ * Fill the pixels where `hole` is 1, in place, and clear them to 0 as they are filled; where it is 2 the pixels are
+ * left as they are and not shown to the model (fully transparent ones). What no window could reach (too little
+ * picture around it) stays 1.
+ */
+export async function neuralFill(
+  img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, model: NeuralModel, layout: NeuralLayout,
+  onProgress: (p: number) => void, signal?: AbortSignal,
+): Promise<void> {
+  let total = 0;
+  for (let i = 0; i < w * h; i++) if (hole[i] === 1) total++;
+  if (!total) return;
+  let filled = 0;
+  const run = async (win: Rect) => {
+    const n = await fillWindow(img, w, h, hole, win, model, signal);
+    filled += n;
+    onProgress(Math.min(1, filled / total));
+    return n;
+  };
+
+  if (layout.kind === 'areas') {
+    for (const b of holeClusters(hole, w, h)) {
+      const T = Math.max(S, Math.ceil(Math.max(b.w, b.h) * 2));
+      const ww = Math.min(T, w), wh = Math.min(T, h);
+      const x = Math.max(0, Math.min(w - ww, Math.round(b.x + b.w / 2 - ww / 2)));
+      const y = Math.max(0, Math.min(h - wh, Math.round(b.y + b.h / 2 - wh / 2)));
+      await run({ x, y, w: ww, h: wh });
+    }
+    return;
+  }
+
+  // tiles of a side about 2.5 × the band (the band under half of a tile), at least the model's square, and few
+  // enough along a side; square, within the picture
+  const T = Math.max(1, Math.min(w, h, Math.max(S, Math.round(2.5 * layout.band), Math.round(Math.max(w, h) / 4))));
+  const at = (len: number) => {
+    const step = Math.max(1, Math.round(T / 2)), out: number[] = [];
+    for (let p = 0; p + T < len; p += step) out.push(p);
+    out.push(len - T);
+    return out;
+  };
+  const tiles: { x: number; y: number; todo: number; known: number }[] = [];
+  for (const y of at(h)) for (const x of at(w)) tiles.push({ x, y, todo: 0, known: 0 });
+  const count = (tl: typeof tiles[number]) => {
+    let todo = 0, known = 0;
+    for (let y = tl.y; y < tl.y + T; y++) {
+      const row = y * w;
+      for (let x = tl.x; x < tl.x + T; x++) {
+        const v = hole[row + x];
+        if (v === 1) todo++; else if (v === 0) known++;
+      }
+    }
+    tl.todo = todo; tl.known = known;
+  };
+  tiles.forEach(count);
+  const least = MIN_KNOWN * T * T;
+  for (;;) {
+    // the tile with the most to fill next to the most picture (half and half is best); each one fills all it has
+    let best: typeof tiles[number] | null = null, score = 0;
+    for (const tl of tiles) {
+      if (!tl.todo || tl.known < least) continue;
+      const s = Math.min(tl.todo, tl.known);
+      if (s > score) { score = s; best = tl; }
+    }
+    if (!best) return;
+    const b = best;
+    // (a tile that filled nothing is not tried again)
+    if (!(await run({ x: b.x, y: b.y, w: T, h: T }))) { tiles.splice(tiles.indexOf(b), 1); continue; }
+    for (const tl of tiles) if (Math.abs(tl.x - b.x) < T && Math.abs(tl.y - b.y) < T) count(tl);
+  }
+}
+
+/** A canvas with a 2D context that is read back often. */
+function canvas(w: number, h: number) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return { c, g: c.getContext('2d', { willReadFrequently: true })! };
+}
+
+/** Index i reflected into 0..n-1 (… 2 1 0 1 2 … n-2 n-1 n-2 …), for the padding of a window that is not square. */
+function reflect(i: number, n: number) {
+  if (n === 1) return 0;
+  const p = 2 * n - 2;
+  i %= p;
+  return i < n ? i : p - i;
+}
+
+/**
+ * One window: its pixels to fill (hole 1) are filled by the model and marked done (0). Returns how many; 0 when
+ * the window has too little picture in it.
+ */
+async function fillWindow(
+  img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, win: Rect, model: NeuralModel, signal?: AbortSignal,
+): Promise<number> {
+  const { x: wx, y: wy, w: ww, h: wh } = win;
+  // the picture in the window, opaque; what is not picture (to fill, or excluded) in its mean colour, so that
+  // nothing of the removed object or of the transparency is scaled into the pixels next to it
+  let sr = 0, sg = 0, sb = 0, n = 0, todo = 0;
+  for (let y = 0; y < wh; y++) {
+    const row = (wy + y) * w + wx;
+    for (let x = 0; x < ww; x++) {
+      const v = hole[row + x];
+      if (v) { if (v === 1) todo++; continue; }
+      const o = (row + x) * 4;
+      sr += img[o]; sg += img[o + 1]; sb += img[o + 2]; n++;
+    }
+  }
+  if (!todo || n < MIN_KNOWN * ww * wh) return 0;
+  const mr = sr / n, mg = sg / n, mb = sb / n;
+  const big = canvas(ww, wh);
+  const full = big.g.createImageData(ww, wh), fd = full.data;
+  for (let y = 0; y < wh; y++) {
+    const row = (wy + y) * w + wx;
+    for (let x = 0; x < ww; x++) {
+      const o = (y * ww + x) * 4;
+      if (hole[row + x]) { fd[o] = mr; fd[o + 1] = mg; fd[o + 2] = mb; }
+      else { const so = (row + x) * 4; fd[o] = img[so]; fd[o + 1] = img[so + 1]; fd[o + 2] = img[so + 2]; }
+      fd[o + 3] = 255;
+    }
+  }
+  big.g.putImageData(full, 0, 0);
+
+  // scaled into the square: the window's longer side fills it, the rest is the window reflected
+  const k = S / Math.max(ww, wh);
+  const rw = Math.min(S, Math.max(1, Math.round(ww * k))), rh = Math.min(S, Math.max(1, Math.round(wh * k)));
+  const small = canvas(rw, rh);
+  small.g.imageSmoothingQuality = 'high';
+  small.g.drawImage(big.c, 0, 0, rw, rh);
+  const sd = small.g.getImageData(0, 0, rw, rh).data;
+  // the mask at that scale: a cell is to fill where any pixel under it is not picture, grown by 2 cells (the
+  // scaling blurs the colour of the area into its edge, and an object's own edge is often just outside a selection)
+  let m: Uint8Array = new Uint8Array(rw * rh);
+  const x0 = new Int32Array(ww), x1 = new Int32Array(ww);
+  for (let x = 0; x < ww; x++) {
+    x0[x] = Math.min(rw - 1, Math.floor(x * k));
+    x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * k) - 1));
+  }
+  for (let y = 0; y < wh; y++) {
+    const my0 = Math.min(rh - 1, Math.floor(y * k)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * k) - 1));
+    const row = (wy + y) * w + wx;
+    for (let x = 0; x < ww; x++) {
+      if (!hole[row + x]) continue;
+      for (let my = my0; my <= my1; my++) for (let mx = x0[x]; mx <= x1[x]; mx++) m[my * rw + mx] = 1;
+    }
+  }
+  m = grow(m, rw, rh, 2);
+
+  const P = S * S;
+  const r8 = new Uint8Array(3 * P), m8 = new Uint8Array(P);
+  for (let y = 0; y < S; y++) {
+    const ry = reflect(y, rh);
+    for (let x = 0; x < S; x++) {
+      const q = ry * rw + reflect(x, rw), o = q * 4, i = y * S + x;
+      r8[i] = sd[o]; r8[P + i] = sd[o + 1]; r8[2 * P + i] = sd[o + 2];
+      m8[i] = m[q];
+    }
+  }
+  let rgb: (i: number, c: number) => number;
+  if (model === 'migan') {
+    for (let i = 0; i < P; i++) m8[i] = m8[i] ? 0 : 255;
+    const out = (await runModel('migan', [
+      { name: 'image', dims: [1, 3, S, S], data: r8 },
+      { name: 'mask', dims: [1, 1, S, S], data: m8 },
+    ], { signal }))[0].data;
+    rgb = (i, c) => out[c * P + i];
+  } else {
+    const fi = new Float32Array(3 * P), fm = new Float32Array(P);
+    for (let i = 0; i < 3 * P; i++) fi[i] = r8[i] / 255;
+    for (let i = 0; i < P; i++) fm[i] = m8[i];
+    const out = (await runModel('lama', [
+      { name: 'image', dims: [1, 3, S, S], data: fi },
+      { name: 'mask', dims: [1, 1, S, S], data: fm },
+    ], { signal }))[0].data;
+    rgb = (i, c) => out[c * P + i];
+  }
+
+  // back to the window's size, into the pixels to fill
+  const res = small.g.createImageData(rw, rh), rd = res.data;
+  for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) {
+    const i = y * S + x, o = (y * rw + x) * 4;
+    rd[o] = rgb(i, 0); rd[o + 1] = rgb(i, 1); rd[o + 2] = rgb(i, 2); rd[o + 3] = 255;
+  }
+  small.g.putImageData(res, 0, 0);
+  big.g.imageSmoothingQuality = 'high';
+  big.g.drawImage(small.c, 0, 0, ww, wh);
+  const bd = big.g.getImageData(0, 0, ww, wh).data;
+
+  // the seam: the model's picture just outside the area (it redrew a ring around it, and softer when scaled) is a
+  // few levels off the real one there; that step, measured all along the border, is spread smoothly over the
+  // area (at the model's scale: it is smooth), so the area meets the picture without a visible outline on a sky
+  const fix = new Float32Array(rw * rh * 3), fw = new Float32Array(rw * rh);
+  const dxs = [-1, 1, 0, 0], dys = [0, 0, -1, 1];
+  for (let y = 0; y < wh; y++) {
+    const row = (wy + y) * w + wx;
+    for (let x = 0; x < ww; x++) {
+      const q = row + x;
+      if (hole[q] !== 0) continue;
+      let next = false;
+      for (let d = 0; d < 4 && !next; d++) {
+        const nx = x + dxs[d], ny = y + dys[d];
+        next = nx >= 0 && ny >= 0 && nx < ww && ny < wh && hole[q + dys[d] * w + dxs[d]] === 1;
+      }
+      if (!next) continue;
+      const o = q * 4, so = (y * ww + x) * 4;
+      const d0 = img[o] - bd[so], d1 = img[o + 1] - bd[so + 1], d2 = img[o + 2] - bd[so + 2];
+      const c = Math.min(rh - 1, Math.floor(y * k)) * rw + Math.min(rw - 1, Math.floor(x * k));
+      // (an edge the model put a little elsewhere: no correction there, rather than a smear of its colour)
+      if (Math.max(Math.abs(d0), Math.abs(d1), Math.abs(d2)) <= SEAM_EDGE) {
+        const cl = (v: number) => Math.max(-SEAM_MAX, Math.min(SEAM_MAX, v));
+        fix[c * 3] += cl(d0); fix[c * 3 + 1] += cl(d1); fix[c * 3 + 2] += cl(d2);
+      }
+      fw[c]++;
+    }
+  }
+  let seeded = false;
+  for (let c = 0; c < rw * rh; c++) {
+    if (!fw[c]) continue;
+    fix[c * 3] /= fw[c]; fix[c * 3 + 1] /= fw[c]; fix[c * 3 + 2] /= fw[c];
+    fw[c] = 1; seeded = true;
+  }
+  if (seeded) pullPush3(fix, fw, rw, rh);
+  const at = (x: number, y: number, ch: number) => {
+    const u = Math.min(rw - 1, Math.max(0, (x + 0.5) * k - 0.5)), v = Math.min(rh - 1, Math.max(0, (y + 0.5) * k - 0.5));
+    const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(rw - 1, x0 + 1), y1 = Math.min(rh - 1, y0 + 1);
+    const fx = u - x0, fy = v - y0;
+    const a = fix[(y0 * rw + x0) * 3 + ch], b = fix[(y0 * rw + x1) * 3 + ch];
+    const c = fix[(y1 * rw + x0) * 3 + ch], e = fix[(y1 * rw + x1) * 3 + ch];
+    return (a + (b - a) * fx) * (1 - fy) + (c + (e - c) * fx) * fy;
+  };
+
+  let done = 0;
+  for (let y = 0; y < wh; y++) {
+    const row = (wy + y) * w + wx;
+    for (let x = 0; x < ww; x++) {
+      const i = row + x;
+      if (hole[i] !== 1) continue;
+      const o = i * 4, so = (y * ww + x) * 4;
+      if (seeded) { img[o] = bd[so] + at(x, y, 0); img[o + 1] = bd[so + 1] + at(x, y, 1); img[o + 2] = bd[so + 2] + at(x, y, 2); }
+      else { img[o] = bd[so]; img[o + 1] = bd[so + 1]; img[o + 2] = bd[so + 2]; }
+      img[o + 3] = 255;
+      hole[i] = 0;
+      done++;
+    }
+  }
+  return done;
+}
+
+/** A 0/1 mask grown by r cells each way (a box, separable). */
+function grow(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      if (!src[row + x]) continue;
+      tmp.fill(1, row + Math.max(0, x - r), row + Math.min(w, x + r + 1));
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      if (!tmp[y * w + x]) continue;
+      for (let yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++) out[yy * w + x] = 1;
+    }
+  }
+  return out;
+}

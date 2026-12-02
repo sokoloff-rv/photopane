@@ -116,8 +116,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Кадрирование', 'Crop'], k: 'C',
         d: [
-          'Обрезает или расширяет изображение с помощью рамки и сетки третей. В списке пропорций можно выбрать свободное кадрирование, исходное соотношение сторон, популярные форматы, точный размер в пикселях (итог автоматически подгонится под него) или сохранить собственные наборы.\n\nРамку можно вытянуть за пределы холста — новое пространство станет прозрачным, зальётся фоновым цветом, заполнится с учётом содержимого прямо на вашем компьютере или дорисуется с помощью ИИ. Если снять галочку «Удалить отсечённые пиксели», обрезанные края слоёв сохранятся за пределами кадра. Enter применяет кадрирование, Esc убирает рамку, а стрелки сдвигают её.',
-          'Trims or expands the canvas using a crop frame with a rule-of-thirds grid. From the ratio menu, choose freeform cropping, the original aspect ratio, standard presets, exact pixel dimensions (which scale the result to match), or save custom presets of your own.\n\nYou can also drag the frame past the canvas edges and fill the new space with transparency, the background color, local content-aware fill, or AI generative fill. Uncheck Delete Cropped Pixels if you want to keep cut-off layer areas intact outside the frame. Press Enter to apply, Esc to clear the frame, and use the arrow keys to nudge it.',
+          'Обрезает или расширяет изображение с помощью рамки и сетки третей. В списке пропорций можно выбрать свободное кадрирование, исходное соотношение сторон, популярные форматы, точный размер в пикселях (итог автоматически подгонится под него) или сохранить собственные наборы.\n\nРамку можно вытянуть за пределы холста — новое пространство станет прозрачным, зальётся фоновым цветом, заполнится с учётом содержимого прямо на вашем компьютере (классическим алгоритмом или локальной нейросетью) или дорисуется облачным ИИ. Если снять галочку «Удалить отсечённые пиксели», обрезанные края слоёв сохранятся за пределами кадра. Enter применяет кадрирование, Esc убирает рамку, а стрелки сдвигают её.',
+          'Trims or expands the canvas using a crop frame with a rule-of-thirds grid. From the ratio menu, choose freeform cropping, the original aspect ratio, standard presets, exact pixel dimensions (which scale the result to match), or save custom presets of your own.\n\nYou can also drag the frame past the canvas edges and fill the new space with transparency, the background color, local content-aware fill (the classic algorithm or a local neural network), or cloud AI generative fill. Uncheck Delete Cropped Pixels if you want to keep cut-off layer areas intact outside the frame. Press Enter to apply, Esc to clear the frame, and use the arrow keys to nudge it.',
         ],
       },
       {
@@ -265,15 +265,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Выполнить заливку и обводку', 'Fill and stroke'], k: 'Shift+F5',
         d: [
-          'Команда «Выполнить заливку» заполняет выделение выбранным цветом, белым, чёрным, 50 % серого или в режиме «С учётом содержимого» — в этом случае редактор сам достраивает область из окружающей текстуры, что позволяет легко убрать лишний объект. Для быстрой заливки без окна есть Alt+Backspace (основным цветом) и Ctrl+Backspace (фоновым).\n\n«Выполнить обводку» обводит контур выделения линией нужной толщины и цвета — внутри, по центру или снаружи границы.',
-          'Fill lets you fill a selection with a color, white, black, 50% gray, or Content-Aware fill — which rebuilds the area from surrounding textures to cleanly remove unwanted objects. For instant fills without opening the dialog, press Alt+Backspace (foreground color) or Ctrl+Backspace (background color).\n\nStroke draws a border along the selection outline at your chosen width and color — inside, centered on, or outside the edge.',
+          'Команда «Выполнить заливку» заполняет выделение выбранным цветом, белым, чёрным, 50 % серого или в режиме «С учётом содержимого» — в этом случае редактор сам достраивает область из окружающей текстуры (классическим алгоритмом или локальной нейросетью), что позволяет легко убрать лишний объект. Для быстрой заливки без окна есть Alt+Backspace (основным цветом) и Ctrl+Backspace (фоновым).\n\n«Выполнить обводку» обводит контур выделения линией нужной толщины и цвета — внутри, по центру или снаружи границы.',
+          'Fill lets you fill a selection with a color, white, black, 50% gray, or Content-Aware fill — which rebuilds the area from surrounding textures (with the classic algorithm or a local neural network) to cleanly remove unwanted objects. For instant fills without opening the dialog, press Alt+Backspace (foreground color) or Ctrl+Backspace (background color).\n\nStroke draws a border along the selection outline at your chosen width and color — inside, centered on, or outside the edge.',
         ],
       },
       {
         t: ['Выделить объект (ИИ)', 'Select Subject (AI)'],
         d: [
-          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Для работы нужен API-ключ Stability AI.',
-          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Requires a Stability AI API key.',
+          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Работает локально или через облачный Stability AI.',
+          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Runs locally or with cloud Stability AI.',
         ],
       },
     ],
@@ -621,8 +621,8 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'ai', t: ['ИИ-функции', 'AI features'],
     intro: [
-      'Увеличение разрешения, удаление фона и выделение объекта работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ, Ctrl+K).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
-      'Upscaling, background removal, and subject selection run locally on your computer without keys or internet access — each model is downloaded once on first use and cached (view or clear cached models in Edit → AI Settings, Ctrl+K).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
+      'Увеличение разрешения, удаление фона, выделение объекта и заливка с учётом содержимого работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ, Ctrl+K).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
+      'Upscaling, background removal, subject selection, and content-aware fill run locally on your computer without keys or internet access — each model is downloaded once on first use and cached (view or clear cached models in Edit → AI Settings, Ctrl+K).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
     ],
     items: [
       {
@@ -644,6 +644,13 @@ export const GUIDE: GuideSection[] = [
         d: [
           'Находит главный объект на снимке и сразу создаёт вокруг него выделение. Использует те же локальные модели (BiRefNet Lite или IS-Net) либо облачный Stability AI.',
           'Finds the main subject in the image and turns it into an active selection. Uses the same local models (BiRefNet Lite or IS-Net) or cloud Stability AI.',
+        ],
+      },
+      {
+        t: ['Заливка с учётом содержимого', 'Content-Aware Fill'], k: 'Shift+F5',
+        d: [
+          'В окне «Выполнить заливку» и при расширении холста кадрированием режим «С учётом содержимого» работает одним из трёх способов. Классический алгоритм достраивает область кусочками окружающего изображения и сохраняет его резкость. Локальная MI-GAN (28 МБ) — быстрая нейросеть, хорошо убирает небольшие предметы. Локальная LaMa (198 МБ) точнее продолжает линии и крупные формы, но работает медленнее.\n\nНейросети видят область в квадрате 512 × 512 пикселей, поэтому большая область у них получается мягче окружающего снимка. Выбранный способ запоминается и общий для заливки и кадрирования.',
+          'In the Fill dialog and when extending the canvas with the Crop tool, Content-Aware works in one of three ways. The classic algorithm rebuilds the area from pieces of the surrounding image and keeps it sharp. Local MI-GAN (28 MB) is a fast neural network, good at removing small objects. Local LaMa (198 MB) carries on lines and large shapes more faithfully, but runs slower.\n\nThe neural networks see the area in a 512 × 512 pixel square, so a large area comes out softer than the photo around it. Your choice is remembered and shared between Fill and Crop.',
         ],
       },
       {

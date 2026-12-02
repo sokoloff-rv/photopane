@@ -5,8 +5,9 @@
 import { ModelId, fetchModelBytes, deleteCachedModel, clearModelCache } from './models';
 import type { WireTensor, WorkerReq, WorkerRes } from './ortworker';
 
-export interface TensorInput { name?: string; dims: number[]; data: Float32Array }
-export interface TensorOutput { name: string; dims: number[]; data: Float32Array }
+/** A model's input: float32 values, or bytes (Uint8Array, for a model that takes uint8). */
+export interface TensorInput { name?: string; dims: number[]; data: Float32Array | Uint8Array }
+export interface TensorOutput { name: string; dims: number[]; data: Float32Array | Uint8Array }
 
 let worker: Worker | null = null;
 let loadedModel: ModelId | null = null;
@@ -77,12 +78,12 @@ export async function runModel(
     const buf = inp.data.byteOffset === 0 && inp.data.byteLength === inp.data.buffer.byteLength
       ? inp.data.buffer as ArrayBuffer
       : inp.data.slice().buffer as ArrayBuffer;
-    wire.push({ name: inp.name ?? '', dims: inp.dims, data: buf });
+    wire.push({ name: inp.name ?? '', type: inp.data instanceof Uint8Array ? 'uint8' : 'float32', dims: inp.dims, data: buf });
     transfer.push(buf);
   }
   const res = await callWorker({ kind: 'run', modelId, inputs: wire } as any, transfer, opts?.signal);
   if (!res.ok || !res.outputs) throw new Error('No output from model');
-  return res.outputs.map(o => ({ name: o.name, dims: o.dims, data: new Float32Array(o.data) }));
+  return res.outputs.map(o => ({ name: o.name, dims: o.dims, data: o.type === 'uint8' ? new Uint8Array(o.data) : new Float32Array(o.data) }));
 }
 
 export async function removeLocalModel(id: ModelId): Promise<void> {

@@ -4,9 +4,9 @@
  */
 import { t } from '../i18n';
 
-export type ModelId = 'esrgan' | 'realplksr2' | 'realplksr4' | 'birefnet' | 'isnet';
+export type ModelId = 'esrgan' | 'realplksr2' | 'realplksr4' | 'birefnet' | 'isnet' | 'migan' | 'lama';
 
-export type ModelGroup = 'upscale' | 'subject';
+export type ModelGroup = 'upscale' | 'subject' | 'fill';
 
 export interface LocalModelInfo {
   id: ModelId;
@@ -22,6 +22,7 @@ export interface LocalModelInfo {
 export const MODEL_GROUPS: { id: ModelGroup; labelKey: string }[] = [
   { id: 'upscale', labelKey: 'ai.role.upscale' },
   { id: 'subject', labelKey: 'ai.role.subject' },
+  { id: 'fill', labelKey: 'ai.role.fill' },
 ];
 
 export const MODEL_CACHE = 'photopane-models-v1';
@@ -66,6 +67,25 @@ export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
     title: 'IS-Net',
     group: 'subject',
     nameKey: 'ai.model.isnet',
+  },
+  // the content-aware fill's neural methods (pinned to a revision: the files are not taken on trust as they change)
+  migan: {
+    id: 'migan',
+    // (published by MI-GAN's first author, Picsart AI Research, MIT)
+    url: 'https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan.onnx',
+    bytes: 29_546_882,
+    title: 'MI-GAN',
+    group: 'fill',
+    nameKey: 'ai.model.migan',
+  },
+  lama: {
+    id: 'lama',
+    // (big-lama exported to ONNX by Carve, Apache-2.0)
+    url: 'https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx',
+    bytes: 208_044_816,
+    title: 'LaMa',
+    group: 'fill',
+    nameKey: 'ai.model.lama',
   },
 };
 

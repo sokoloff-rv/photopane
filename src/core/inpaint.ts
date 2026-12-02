@@ -43,7 +43,7 @@ const SEAM_BOX_MAX = 16_000_000;
 
 export type Progress = (p: number) => void;
 
-interface Box { x: number; y: number; w: number; h: number; n: number }
+export interface Box { x: number; y: number; w: number; h: number; n: number }
 
 /**
  * Fill the pixels where hole is 1, in place (cleared to 0 as areas are done); pixels where it is 2 are left as
@@ -106,7 +106,7 @@ export function contentAwareFill(img: Uint8ClampedArray, w: number, h: number, h
  * The areas to fill: bounding boxes of the connected parts of the hole (8-connected, scanline flood fill), with
  * parts close to each other merged (they share surrounding context).
  */
-function holeClusters(hole: Uint8Array, w: number, h: number): Box[] {
+export function holeClusters(hole: Uint8Array, w: number, h: number): Box[] {
   const seen = new Uint8Array(w * h);
   const boxes: Box[] = [];
   const stack: number[] = [];
@@ -1387,7 +1387,7 @@ function harmonizeSeam(
 }
 
 /** Pull-push pyramid interpolation of a 3-channel field where wt = 0 from boundary seeds where wt = 1. */
-function pullPush3(v: Float32Array, wt: Float32Array, w: number, h: number) {
+export function pullPush3(v: Float32Array, wt: Float32Array, w: number, h: number) {
   const lv: { v: Float32Array; wt: Float32Array; w: number; h: number }[] = [{ v, wt, w, h }];
   while (lv[lv.length - 1].w > 1 || lv[lv.length - 1].h > 1) {
     const f = lv[lv.length - 1];

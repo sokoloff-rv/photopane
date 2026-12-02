@@ -14,10 +14,10 @@ import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { resizeDocument } from '../ui/docdialogs';
 import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from '../ui/aidialogs';
-import { hasKey, STABILITY_PRICE } from '../ai/cloud';
+import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
-import { extendWithContent } from '../ui/contentfill';
+import { extendWithContent, confirmModelDownload } from '../ui/contentfill';
 import { cloneCanvas } from '../core/util';
 
 /** A crop preset: an aspect ratio, or an exact size in pixels (the result is resampled to it). */
@@ -259,8 +259,16 @@ export class CropTool extends Tool<CropOpts> {
     return false;
   }
 
+  loadOptions(saved: any) {
+    super.loadOptions(saved);
+    // (an extension no longer offered, saved by an earlier build: the default)
+    if (!['transparent', 'bg', 'content', 'ai'].includes(this.o.fill)) this.o.fill = 'transparent';
+  }
+
   /** the AI fill's price has been accepted for this frame: the crop goes ahead */
   private aiConfirmed = false;
+  /** the content-aware fill's model is downloaded, or its download accepted: the crop goes ahead */
+  private modelConfirmed = false;
 
   apply() {
     if (!this.ensure()) return;
@@ -289,6 +297,16 @@ export class CropTool extends Tool<CropOpts> {
         return;
       }
     }
+    // content-aware by a local model not downloaded yet: the download is accepted before the crop is made
+    const method = defaultFillMethod();
+    if (extends_ && this.o.fill === 'content' && method !== 'patch' && !this.modelConfirmed) {
+      void confirmModelDownload(method).then(ok => {
+        if (!ok || this.rect !== r || app.doc !== d) return;
+        this.modelConfirmed = true;
+        try { this.apply(); } finally { this.modelConfirmed = false; }
+      });
+      return;
+    }
     const before = extends_ && this.o.fill === 'ai' ? cloneCanvas(d.composite()) : null;
     const rr = { ...r };
     // the view keeps its zoom, and what is left of the picture stays where it was on the screen
@@ -316,7 +334,7 @@ export class CropTool extends Tool<CropOpts> {
     };
     // the new area is filled from the picture before the crop goes into History, in the same step (the
     // progress window holds the editor meanwhile; cancelled, the area stays transparent)
-    if (extends_ && this.o.fill === 'content') { this.rect = null; void extendWithContent(d, inner).then(finish); return; }
+    if (extends_ && this.o.fill === 'content') { this.rect = null; void extendWithContent(d, inner, method).then(finish); return; }
     finish();
   }
 
@@ -371,14 +389,33 @@ export class CropTool extends Tool<CropOpts> {
       r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
-      select([
-        { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
-        { value: 'content', label: t('opt.extendContent') }, { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
-      ], this.o.fill, v => this.set('fill', v as any)),
+      this.extendSelect(),
       spacer(),
       textButton(t('dlg.cancel'), () => this.clear()),
       textButton(t('opt.apply'), () => this.apply(), true),
     ];
+  }
+
+  /**
+   * What the area the crop adds is filled with. Content-aware is offered by each of its methods (the classic one,
+   * then the local models), in this one list rather than a second one next to it; the method is the same setting
+   * as Edit → Fill's.
+   */
+  private extendSelect() {
+    const m = defaultFillMethod();
+    const value = this.o.fill === 'content' && m !== 'patch' ? `content:${m}` : this.o.fill;
+    return select<string>([
+      { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
+      { value: 'content', label: t('opt.extendContent') },
+      { value: 'content:migan', label: t('opt.extendContentBy', 'MI-GAN') },
+      { value: 'content:lama', label: t('opt.extendContentBy', 'LaMa') },
+      { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
+    ], value, v => {
+      if (v.startsWith('content')) {
+        aiSettings().fillMethod = v === 'content:migan' ? 'migan' : v === 'content:lama' ? 'lama' : 'patch';
+        this.set('fill', 'content');
+      } else this.set('fill', v as CropOpts['fill']);
+    });
   }
 
   /** Ratios, sizes in pixels, the user's own presets and "New preset…". */

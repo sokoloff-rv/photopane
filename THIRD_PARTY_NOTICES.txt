@@ -358,6 +358,12 @@ Hugging Face only when requested by the user:
 - IS-Net (ISNet-ONNX) — GNU AGPL v3.0 (upstream DIS: Apache-2.0)
   https://huggingface.co/onnx-community/ISNet-ONNX
   https://github.com/xuebinqin/DIS
+- MI-GAN (Picsart AI Research) — MIT License
+  https://huggingface.co/andraniksargsyan/migan
+  https://github.com/Picsart-AI-Research/MI-GAN
+- LaMa (big-lama, ONNX export by Carve) — Apache License 2.0
+  https://huggingface.co/Carve/LaMa-ONNX
+  https://github.com/advimman/lama
 
 ================================================================================
 Apache License, Version 2.0 (full text for Apache-2.0 components above)

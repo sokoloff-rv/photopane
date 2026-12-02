@@ -188,6 +188,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (tgt && tgt !== document.body && !card.contains(tgt) && tgt.matches?.('input, select, textarea, [contenteditable]')) return;
     // stopImmediatePropagation: the window below, now on top, must not take the same key and close too
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); void doCancel(); }
+    // (an Enter held down from before the window opened, repeating, is not an OK: a crop applied with Enter
+    // would accept the download or the cloud charge it asks about)
+    else if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); }
     // (Enter in a search field searches, on a link opens it: it is not the window's OK)
     else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement) && !(e.target as HTMLElement)?.matches?.('input[type=search]')) {
       e.preventDefault(); e.stopImmediatePropagation();

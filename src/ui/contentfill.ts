@@ -59,6 +59,12 @@ function fillInWorker(img: Uint8ClampedArray, w: number, h: number, hole: Uint8A
 
 /** The fill by a local model, behind its own progress window (the model downloaded first, once); null when cancelled or failed. */
 async function fillNeural(img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, model: NeuralModel, layout: NeuralLayout): Promise<FillResult | null> {
+  // (no picture at all to go on, everything selected: said at once, without downloading a model for it)
+  if (!hole.includes(0)) {
+    let left = 0;
+    for (const v of hole) if (v === 1) left++;
+    return { img, ok: false, hole, left };
+  }
   const ac = new AbortController();
   const text = t('fill.contentBusy');
   const ui = busy(t('ai.preparing'), () => ac.abort());

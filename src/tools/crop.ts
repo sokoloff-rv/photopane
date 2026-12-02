@@ -302,9 +302,10 @@ export class CropTool extends Tool<CropOpts> {
     // content-aware by a local model not downloaded yet: the download is accepted before the crop is made
     const method = defaultFillMethod();
     if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method) {
-      // (still the latest Apply, with the same frame, document and method; otherwise nothing is asked, or done)
+      // (still the latest Apply, the crop still the tool, with the same frame, document and method; otherwise
+      // nothing is asked, or done)
       const ask = ++this.modelAsk;
-      const same = () => ask === this.modelAsk && this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
+      const same = () => ask === this.modelAsk && app.tool === this && this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
       // (should the check fail all the same: nothing is done, and the next Apply asks again)
       void confirmModelDownload(method, same).catch(() => false).then(ok => {
         if (!ok || !same()) return;

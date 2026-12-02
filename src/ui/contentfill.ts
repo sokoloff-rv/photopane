@@ -106,10 +106,14 @@ export function showFillMethodNote(method: FillMethod, out: HTMLElement) {
 
 /**
  * Before a fill by a local model that is not downloaded yet, where no window has said so: what it downloads, once
- * (Edit → Fill says it under its choice). True to go on.
+ * (Edit → Fill says it under its choice). True to go on; false, without asking, when `wanted` says the fill is no
+ * longer wanted by the time the cache has been looked in.
  */
-export async function confirmModelDownload(method: FillMethod): Promise<boolean> {
-  if (method === 'patch' || await isModelCached(method)) return true;
+export async function confirmModelDownload(method: FillMethod, wanted: () => boolean = () => true): Promise<boolean> {
+  if (method === 'patch') return true;
+  const cached = await isModelCached(method);
+  if (!wanted()) return false;
+  if (cached) return true;
   return new Promise(res => openDialog({
     title: t('ai.modelDownloadTitle'),
     body: el('p', { class: 'dlg-text' }, t('ai.modelDownloadText', LOCAL_MODELS[method].title, modelSizeMb(method))),

@@ -51,14 +51,21 @@ export async function neuralFill(
   };
 
   if (layout.kind === 'areas') {
-    for (const b of holeClusters(hole, w, h)) {
-      const T = Math.max(S, Math.ceil(Math.max(b.w, b.h) * 2));
-      const ww = Math.min(T, w), wh = Math.min(T, h);
-      const x = Math.max(0, Math.min(w - ww, Math.round(b.x + b.w / 2 - ww / 2)));
-      const y = Math.max(0, Math.min(h - wh, Math.round(b.y + b.h / 2 - wh / 2)));
-      // (only this part is written: a window reaching into the next part would fill half of it, the other half
-      // then filled by another run, with a seam between)
-      await run({ x, y, w: ww, h: wh }, b);
+    // (a part with too little picture around it is tried again once others are filled, as long as that helps)
+    let parts = holeClusters(hole, w, h);
+    while (parts.length) {
+      const left: typeof parts = [];
+      for (const b of parts) {
+        const T = Math.max(S, Math.ceil(Math.max(b.w, b.h) * 2));
+        const ww = Math.min(T, w), wh = Math.min(T, h);
+        const x = Math.max(0, Math.min(w - ww, Math.round(b.x + b.w / 2 - ww / 2)));
+        const y = Math.max(0, Math.min(h - wh, Math.round(b.y + b.h / 2 - wh / 2)));
+        // (only this part is written: a window reaching into the next part would fill half of it, the other half
+        // then filled by another run, with a seam between)
+        if (!(await run({ x, y, w: ww, h: wh }, b))) left.push(b);
+      }
+      if (left.length === parts.length) return;
+      parts = left;
     }
     return;
   }
@@ -72,8 +79,10 @@ export async function neuralFill(
     out.push(len - T);
     return out;
   };
-  const tiles: { x: number; y: number; todo: number; known: number }[] = [];
-  for (const y of at(h)) for (const x of at(w)) tiles.push({ x, y, todo: 0, known: 0 });
+  // (`stuck`: the tile filled nothing, too little picture in it once its mask was grown; tried again when the
+  // tiles next to it give it more)
+  const tiles: { x: number; y: number; todo: number; known: number; stuck: boolean }[] = [];
+  for (const y of at(h)) for (const x of at(w)) tiles.push({ x, y, todo: 0, known: 0, stuck: false });
   const count = (tl: typeof tiles[number]) => {
     let todo = 0, known = 0;
     for (let y = tl.y; y < tl.y + T; y++) {
@@ -91,15 +100,19 @@ export async function neuralFill(
     // the tile with the most to fill next to the most picture (half and half is best); each one fills all it has
     let best: typeof tiles[number] | null = null, score = 0;
     for (const tl of tiles) {
-      if (!tl.todo || tl.known < least) continue;
+      if (!tl.todo || tl.known < least || tl.stuck) continue;
       const s = Math.min(tl.todo, tl.known);
       if (s > score) { score = s; best = tl; }
     }
     if (!best) return;
     const b = best;
-    // (a tile that filled nothing is not tried again)
-    if (!(await run({ x: b.x, y: b.y, w: T, h: T }))) { tiles.splice(tiles.indexOf(b), 1); continue; }
-    for (const tl of tiles) if (Math.abs(tl.x - b.x) < T && Math.abs(tl.y - b.y) < T) count(tl);
+    if (!(await run({ x: b.x, y: b.y, w: T, h: T }))) { b.stuck = true; continue; }
+    for (const tl of tiles) {
+      if (Math.abs(tl.x - b.x) >= T || Math.abs(tl.y - b.y) >= T) continue;
+      const before = tl.known;
+      count(tl);
+      if (tl.known !== before) tl.stuck = false;
+    }
   }
 }
 
@@ -160,6 +173,8 @@ async function fillWindow(
   // scaled into the square: the window's longer side fills it, the rest is the window reflected
   const k = S / Math.max(ww, wh);
   const rw = Math.min(S, Math.max(1, Math.round(ww * k))), rh = Math.min(S, Math.max(1, Math.round(wh * k)));
+  // (the scale of each side as the canvas does it, rounded to whole cells)
+  const kx = rw / ww, ky = rh / wh;
   const small = canvas(rw, rh);
   small.g.imageSmoothingQuality = 'high';
   small.g.drawImage(big.c, 0, 0, rw, rh);
@@ -169,11 +184,11 @@ async function fillWindow(
   let m: Uint8Array = new Uint8Array(rw * rh);
   const x0 = new Int32Array(ww), x1 = new Int32Array(ww);
   for (let x = 0; x < ww; x++) {
-    x0[x] = Math.min(rw - 1, Math.floor(x * k));
-    x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * k) - 1));
+    x0[x] = Math.min(rw - 1, Math.floor(x * kx));
+    x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * kx) - 1));
   }
   for (let y = 0; y < wh; y++) {
-    const my0 = Math.min(rh - 1, Math.floor(y * k)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * k) - 1));
+    const my0 = Math.min(rh - 1, Math.floor(y * ky)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * ky) - 1));
     const row = (wy + y) * w + wx;
     for (let x = 0; x < ww; x++) {
       if (!hole[row + x]) continue;
@@ -244,7 +259,7 @@ async function fillWindow(
       if (!next) continue;
       const o = q * 4, so = (y * ww + x) * 4;
       const d0 = img[o] - bd[so], d1 = img[o + 1] - bd[so + 1], d2 = img[o + 2] - bd[so + 2];
-      const c = Math.min(rh - 1, Math.floor(y * k)) * rw + Math.min(rw - 1, Math.floor(x * k));
+      const c = Math.min(rh - 1, Math.floor(y * ky)) * rw + Math.min(rw - 1, Math.floor(x * kx));
       // (an edge the model put a little elsewhere: no correction there, rather than a smear of its colour)
       if (Math.max(Math.abs(d0), Math.abs(d1), Math.abs(d2)) <= SEAM_EDGE) {
         const cl = (v: number) => Math.max(-SEAM_MAX, Math.min(SEAM_MAX, v));
@@ -261,7 +276,7 @@ async function fillWindow(
   }
   if (seeded) pullPush3(fix, fw, rw, rh);
   const at = (x: number, y: number, ch: number) => {
-    const u = Math.min(rw - 1, Math.max(0, (x + 0.5) * k - 0.5)), v = Math.min(rh - 1, Math.max(0, (y + 0.5) * k - 0.5));
+    const u = Math.min(rw - 1, Math.max(0, (x + 0.5) * kx - 0.5)), v = Math.min(rh - 1, Math.max(0, (y + 0.5) * ky - 0.5));
     const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(rw - 1, x0 + 1), y1 = Math.min(rh - 1, y0 + 1);
     const fx = u - x0, fy = v - y0;
     const a = fix[(y0 * rw + x0) * 3 + ch], b = fix[(y0 * rw + x1) * 3 + ch];

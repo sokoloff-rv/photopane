@@ -188,9 +188,9 @@ function fillRegion(
   const cells = (s: number) => Math.ceil(w / s) * Math.ceil(h / s);
   let S = 1;
   while (cells(S) > WORK_BUDGET) S *= 2;
-  // a hole with no known pixel next to it (excluded ones all around) has nowhere to start from at full size; a
-  // coarser scale would merge a thin ring of them away and fill across it: refused there too
-  if (S > 1 && !hasFront(mask, w, h)) return false;
+  // a part of the hole with no known pixel next to it (excluded ones all around) has nowhere to start from at full
+  // size; a coarser scale would merge a thin ring of them away and fill across it: left there too
+  if (S > 1 && !markUnreachable(mask, w, h)) return true;
   // (a retry carries on from where the progress got to, rather than starting it again)
   let base = 0, hi = 0;
   const progress: Progress = p => { hi = Math.max(hi, base + p * (1 - base)); onProgress(hi); };
@@ -207,15 +207,49 @@ function fillRegion(
   return true;
 }
 
-/** Whether some pixel to fill has a known one among its 8 neighbours (where the fill starts from). */
-function hasFront(mask: Uint8Array, w: number, h: number): boolean {
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (mask[y * w + x] !== 1) continue;
+/**
+ * The parts of the hole (8-connected) none of whose pixels has a known one among its 8 neighbours are marked LEFT:
+ * the fill has nowhere to start them from. False when nothing is left to fill.
+ */
+function markUnreachable(mask: Uint8Array, w: number, h: number): boolean {
+  const REACHED = 5;
+  const front = (x: number, y: number) => {
     for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
       for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) if (mask[yy * w + xx] === 0) return true;
     }
+    return false;
+  };
+  // (a scanline flood fill from each pixel of the front through the hole)
+  const stack: number[] = [];
+  for (let i = 0; i < w * h; i++) {
+    if (mask[i] !== 1 || !front(i % w, (i / w) | 0)) continue;
+    stack.push(i);
+    while (stack.length) {
+      const s = stack.pop()!;
+      if (mask[s] !== 1) continue;
+      const y = (s / w) | 0, row = y * w;
+      let lx = s - row, rx = lx;
+      while (lx > 0 && mask[row + lx - 1] === 1) lx--;
+      while (rx < w - 1 && mask[row + rx + 1] === 1) rx++;
+      mask.fill(REACHED, row + lx, row + rx + 1);
+      for (const ny of [y - 1, y + 1]) {
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        let inRun = false;
+        for (let x = Math.max(0, lx - 1); x <= Math.min(w - 1, rx + 1); x++) {
+          const o = mask[nrow + x] === 1;
+          if (o && !inRun) stack.push(nrow + x);
+          inRun = o;
+        }
+      }
+    }
   }
-  return false;
+  let any = false;
+  for (let i = 0; i < w * h; i++) {
+    if (mask[i] === REACHED) { mask[i] = 1; any = true; }
+    else if (mask[i] === 1) mask[i] = LEFT;
+  }
+  return any;
 }
 
 /** The seams of the fill: blended, or (a huge area) a membrane over its border; nothing past a size it would not fit. */
@@ -312,7 +346,8 @@ function downsample2(img: Uint8ClampedArray, mask: Uint8Array, w: number, h: num
         const xx = 2 * x + i;
         if (xx >= w) continue;
         const k = yy * w + xx, mk = mask[k];
-        if (mk === 1) m = 1; else if (mk === 2 && m === 0) m = 2;
+        // (excluded, or left: never taken from)
+        if (mk === 1) m = 1; else if (mk > 1 && m === 0) m = 2;
         const pi = k * 4;
         r += img[pi]; g += img[pi + 1]; b += img[pi + 2]; a += img[pi + 3]; n++;
       }
@@ -541,6 +576,8 @@ function solveCriminisi(
 
   // Pixel state: 0 = original known, 1 = unfilled hole, 2 = excluded (never sample/fill), 3 = filled by synthesis
   const state = new Uint8Array(origMask);
+  // (a pixel already left, nothing reaching it, is excluded: its value is LEFT, the same as «filled»)
+  for (let i = 0; i < N; i++) if (state[i] === LEFT) state[i] = 2;
   const conf = new Float32Array(N);
   const luma = new Float32Array(N);
   for (let i = 0; i < N; i++) {

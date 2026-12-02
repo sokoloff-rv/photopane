@@ -184,18 +184,38 @@ function fillRegion(
   // picture a few pixels high) can shrink away at that scale, leaving no whole patch to copy or a pixel nothing
   // reaches: the next finer scale is tried then, as long as it stays within RETRY_BUDGET (memory, and the
   // 32-bit sums of the integral images), rather than refusing a fill the picture allows.
+  // (the size each halving gives, rounded up as the downsampling rounds it)
+  const cells = (s: number) => Math.ceil(w / s) * Math.ceil(h / s);
   let S = 1;
-  while ((w / S) * (h / S) > WORK_BUDGET) S *= 2;
+  while (cells(S) > WORK_BUDGET) S *= 2;
+  // a hole with no known pixel next to it (excluded ones all around) has nowhere to start from at full size; a
+  // coarser scale would merge a thin ring of them away and fill across it: refused there too
+  if (S > 1 && !hasFront(mask, w, h)) return false;
+  // (a retry carries on from where the progress got to, rather than starting it again)
+  let base = 0, hi = 0;
+  const progress: Progress = p => { hi = Math.max(hi, base + p * (1 - base)); onProgress(hi); };
   for (; S > 1; S /= 2) {
-    const last = (w / (S / 2)) * (h / (S / 2)) > RETRY_BUDGET;
-    if (fillDownsampled(img, w, h, mask, holeW, holeH, atEdge, S, onProgress, last)) return true;
+    const last = cells(S / 2) > RETRY_BUDGET;
+    if (fillDownsampled(img, w, h, mask, holeW, holeH, atEdge, S, progress, last)) return true;
     if (last) return false;
+    base = hi;
   }
   // (the blend takes the last part of the progress)
-  const res = solveCriminisi(img, w, h, mask, holeW, holeH, atEdge, p => onProgress(p * 0.8));
+  const res = solveCriminisi(img, w, h, mask, holeW, holeH, atEdge, p => progress(p * 0.8));
   if (!res) return false;
-  smoothSeams(img, w, h, mask, res.srcOf, res.orig, atEdge, onProgress);
+  smoothSeams(img, w, h, mask, res.srcOf, res.orig, atEdge, progress);
   return true;
+}
+
+/** Whether some pixel to fill has a known one among its 8 neighbours (where the fill starts from). */
+function hasFront(mask: Uint8Array, w: number, h: number): boolean {
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (mask[y * w + x] !== 1) continue;
+    for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+      for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) if (mask[yy * w + xx] === 0) return true;
+    }
+  }
+  return false;
 }
 
 /** The seams of the fill: blended, or (a huge area) a membrane over its border; nothing past a size it would not fit. */
@@ -1076,7 +1096,8 @@ function blendPieces(
     return true;
   };
   const a = new Float32Array(3), b = new Float32Array(3), c = new Float32Array(3), e = new Float32Array(3);
-  const field = new Float32Array(bw * bh * 3), fieldN = new Float32Array(bw * bh);
+  // the steps the border wants, summed per unknown (spread over the area below, if it is one part)
+  const step = new Float32Array(n * 3), stepN = new Uint8Array(n);
   // unknowns with a border they are held to (the others, excluded pixels or misplaced edges all around, only
   // keep their own tone)
   const held = new Uint8Array(n);
@@ -1123,24 +1144,16 @@ function blendPieces(
       rhs[r + 1] += a[1] - b[1] + orig[o + 1];
       rhs[r + 2] += a[2] - b[2] + orig[o + 2];
       // (the step the border wants here, for the start below)
-      const f = loc(p);
-      field[f * 3] += orig[o] - b[0]; field[f * 3 + 1] += orig[o + 1] - b[1]; field[f * 3 + 2] += orig[o + 2] - b[2];
-      fieldN[f]++;
+      step[r] += orig[o] - b[0]; step[r + 1] += orig[o + 1] - b[1]; step[r + 2] += orig[o + 2] - b[2];
+      stepN[k]++;
     }
     diag[k] = d;
   }
 
   // the start: the copied picture with the border's steps spread smoothly over the area (a pyramid fill). That is
-  // most of the slow, smooth part of the answer, left to the solver below it took hundreds of steps to settle
-  for (let i = 0; i < bw * bh; i++) {
-    const cnt = fieldN[i];
-    if (!cnt) continue;
-    field[i * 3] /= cnt; field[i * 3 + 1] /= cnt; field[i * 3 + 2] /= cnt;
-    fieldN[i] = 1;
-  }
-  pullPush3(field, fieldN, bw, bh);
-  // (only for a single connected part held to its border: the spread steps of one part reach a separate one
-  // too, and the solver, stopped after its limit of steps, left that one tinted by them)
+  // most of the slow, smooth part of the answer, left to the solver below it took hundreds of steps to settle.
+  // Only for a single connected part held to its border: the spread steps of one part reach a separate one too,
+  // and the solver, stopped after its limit of steps, left that one tinted by them
   let parts = 0, anyHeld = 0;
   const seen = new Uint8Array(n), queue = new Int32Array(n);
   for (let k0 = 0; k0 < n && parts < 2; k0++) {
@@ -1157,14 +1170,28 @@ function blendPieces(
       }
     }
   }
-  const on = parts === 1 && anyHeld ? 1 : 0;
-
-  // conjugate gradients (Jacobi preconditioned), the three channels together
   const x = new Float32Array(n * 3);
   for (let k = 0; k < n; k++) {
-    const o = pix[k] * 4, f = loc(pix[k]) * 3;
-    x[k * 3] = img[o] + on * field[f]; x[k * 3 + 1] = img[o + 1] + on * field[f + 1]; x[k * 3 + 2] = img[o + 2] + on * field[f + 2];
+    const o = pix[k] * 4;
+    x[k * 3] = img[o]; x[k * 3 + 1] = img[o + 1]; x[k * 3 + 2] = img[o + 2];
   }
+  if (parts === 1 && anyHeld) {
+    const field = new Float32Array(bw * bh * 3), fieldN = new Float32Array(bw * bh);
+    for (let k = 0; k < n; k++) {
+      const cnt = stepN[k];
+      if (!cnt) continue;
+      const f = loc(pix[k]);
+      field[f * 3] = step[k * 3] / cnt; field[f * 3 + 1] = step[k * 3 + 1] / cnt; field[f * 3 + 2] = step[k * 3 + 2] / cnt;
+      fieldN[f] = 1;
+    }
+    pullPush3(field, fieldN, bw, bh);
+    for (let k = 0; k < n; k++) {
+      const f = loc(pix[k]) * 3;
+      x[k * 3] += field[f]; x[k * 3 + 1] += field[f + 1]; x[k * 3 + 2] += field[f + 2];
+    }
+  }
+
+  // conjugate gradients (Jacobi preconditioned), the three channels together
   const mul = (v: Float32Array, out: Float32Array) => {
     for (let k = 0; k < n; k++) {
       const d = diag[k], o = k * 3;

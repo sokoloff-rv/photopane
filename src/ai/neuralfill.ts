@@ -184,11 +184,12 @@ async function fillWindow(
   let m: Uint8Array = new Uint8Array(rw * rh);
   const x0 = new Int32Array(ww), x1 = new Int32Array(ww);
   for (let x = 0; x < ww; x++) {
-    x0[x] = Math.min(rw - 1, Math.floor(x * kx));
-    x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * kx) - 1));
+    // (a hair of slack: 84 × 323 / 532 is 50.99999999999999 in floating point)
+    x0[x] = Math.min(rw - 1, Math.floor(x * kx + 1e-9));
+    x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * kx - 1e-9) - 1));
   }
   for (let y = 0; y < wh; y++) {
-    const my0 = Math.min(rh - 1, Math.floor(y * ky)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * ky) - 1));
+    const my0 = Math.min(rh - 1, Math.floor(y * ky + 1e-9)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * ky - 1e-9) - 1));
     const row = (wy + y) * w + wx;
     for (let x = 0; x < ww; x++) {
       if (!hole[row + x]) continue;

@@ -269,8 +269,8 @@ export class CropTool extends Tool<CropOpts> {
   private aiConfirmed = false;
   /** the content-aware fill's model that is downloaded, or whose download was accepted: the crop goes ahead with it */
   private modelConfirmed: FillMethod | null = null;
-  /** that is being checked (a second Apply meanwhile does not ask twice) */
-  private modelAsking = false;
+  /** the latest Apply that checks for the model: an earlier one still checking gives way to it */
+  private modelAsk = 0;
 
   apply() {
     if (!this.ensure()) return;
@@ -302,12 +302,11 @@ export class CropTool extends Tool<CropOpts> {
     // content-aware by a local model not downloaded yet: the download is accepted before the crop is made
     const method = defaultFillMethod();
     if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method) {
-      if (this.modelAsking) return;
-      this.modelAsking = true;
-      // (the frame, the document and the method still the same; otherwise nothing is asked, or done)
-      const same = () => this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
-      void confirmModelDownload(method, same).then(ok => {
-        this.modelAsking = false;
+      // (still the latest Apply, with the same frame, document and method; otherwise nothing is asked, or done)
+      const ask = ++this.modelAsk;
+      const same = () => ask === this.modelAsk && this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
+      // (should the check fail all the same: nothing is done, and the next Apply asks again)
+      void confirmModelDownload(method, same).catch(() => false).then(ok => {
         if (!ok || !same()) return;
         this.modelConfirmed = method;
         try { this.apply(); } finally { this.modelConfirmed = null; }

@@ -96,7 +96,8 @@ export const modelSizeMb = (id: ModelId) => Math.max(1, Math.round(LOCAL_MODELS[
 
 async function openCache(): Promise<Cache | null> {
   if (typeof caches === 'undefined') return null;
-  return caches.open(MODEL_CACHE).catch(() => null);
+  // (the storage can refuse even to be reached, a SecurityError thrown at once: then there is no cache)
+  try { return await caches.open(MODEL_CACHE); } catch { return null; }
 }
 
 export async function isModelCached(id: ModelId): Promise<boolean> {

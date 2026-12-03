@@ -35,6 +35,8 @@ export class TransformTool extends Tool {
   private textLayer: Layer | null = null;
   /** the document being transformed (a question asked on applying may be answered after another one is shown) */
   private doc: Doc | null = null;
+  /** the rasterize question is open: applying again (leaving Compare and then the tab) does not ask twice */
+  private asking = false;
   private drag: { kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean } | null = null;
 
   constructor() { super({}); }
@@ -157,17 +159,20 @@ export class TransformTool extends Tool {
   }
 
   apply(pop = true) {
-    if (!this.active) return;
+    if (!this.active || this.asking) return;
     const d = this.doc ?? app.doc!;
     const tl = this.textLayer;
     if (tl && tl.kind === 'text') {
       const M = this.affineMatrix();
       if (!M) {
         // distort / perspective cannot be expressed by type: ask, like a pixel operation would
+        this.asking = true;
         confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
+          this.asking = false;
           if (!this.active) return;
-          // declined after another picture was shown (the transform was being applied on leaving): as Escape
-          if (!ok) { if (app.doc !== d) this.cancel(); return; }
+          // declined after another picture or tool was chosen (the transform was being applied on leaving it):
+          // as Escape, rather than left half done with nothing to finish it
+          if (!ok) { if (app.doc !== d || app.tool !== this) this.cancel(); return; }
           tl.kind = 'raster'; tl.text = null;
           this.textLayer = null;
           this.apply(pop);
@@ -255,7 +260,10 @@ export class TransformTool extends Tool {
   cancel() {
     if (!this.active) return;
     this.active = false;
+    this.asking = false;
     this.removePreview();
+    // (a picture not shown any more, the Compare partner: drawn anew when it is)
+    if (this.doc && this.doc !== app.doc) this.doc.invalidate();
     if (this.floatInfo) {
       const fi = this.floatInfo;
       fi.layer.content.replace(fi.backup, fi.bx, fi.by);

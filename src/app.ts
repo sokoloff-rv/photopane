@@ -375,6 +375,8 @@ export class App {
     if (!d) return;
     d.history.push(label);
     d.dirty = true;
+    // (a picture other than the current one, such as the other side of Compare, is composited anew when drawn)
+    if (d !== this.doc) d.invalidate();
     this.update('canvas', 'layers', 'history', 'tabs');
   }
 

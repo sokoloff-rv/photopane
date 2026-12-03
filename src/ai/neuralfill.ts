@@ -16,11 +16,11 @@ import type { Rect } from '../core/util';
 export type NeuralModel = 'migan' | 'lama';
 
 /**
- * How the area is covered: `areas`, a window around each part of it, twice its size (Edit → Fill); `border`, a band
- * `band` px wide around the picture (the crop's new area), in tiles that go outward from the picture, each one
- * taking what the ones before it filled as picture.
+ * How the area is covered: `areas`, a window around each part of it, twice its size (Edit → Fill); `border`, the band
+ * around the picture that a crop added (`inner`: where the picture is, in the cropped canvas), in tiles that go
+ * outward from the picture, each one taking what the ones before it filled as picture.
  */
-export type NeuralLayout = { kind: 'areas' } | { kind: 'border'; band: number };
+export type NeuralLayout = { kind: 'areas' } | { kind: 'border'; inner: Rect };
 
 /** the side of the models' square */
 const S = 512;
@@ -29,6 +29,8 @@ const MIN_KNOWN = 0.15;
 /** the seam's tone correction: at most this many levels, and none across a step larger than SEAM_EDGE (an edge) */
 const SEAM_MAX = 20;
 const SEAM_EDGE = 48;
+/** a tile of the crop's band with less than this share of it to fill is left until the others are done */
+const SLIVER = 0.04;
 
 /**
  * Fill the pixels where `hole` is 1, in place, and clear them to 0 as they are filled; where it is 2 the pixels are
@@ -43,8 +45,8 @@ export async function neuralFill(
   for (let i = 0; i < w * h; i++) if (hole[i] === 1) total++;
   if (!total) return;
   let filled = 0;
-  const run = async (win: Rect, only?: Rect) => {
-    const n = await fillWindow(img, w, h, hole, win, model, signal, only);
+  const run = async (win: Rect, only?: Rect, pad?: Pad, bands?: Pad) => {
+    const n = await fillWindow(img, w, h, hole, win, model, signal, only, pad, bands);
     filled += n;
     onProgress(Math.min(1, filled / total));
     return n;
@@ -70,43 +72,87 @@ export async function neuralFill(
     return;
   }
 
+  // how wide the new band is along each edge
+  const { inner } = layout;
+  const bands: Pad = {
+    l: Math.max(0, inner.x), t: Math.max(0, inner.y),
+    r: Math.max(0, w - inner.x - inner.w), b: Math.max(0, h - inner.y - inner.h),
+  };
+  const band = Math.max(bands.l, bands.t, bands.r, bands.b);
   // tiles of a side about 2.5 × the band (the band under half of a tile), at least the model's square, and few
   // enough along a side; square, within the picture
-  const T = Math.max(1, Math.min(w, h, Math.max(S, Math.round(2.5 * layout.band), Math.round(Math.max(w, h) / 4))));
+  const T = Math.max(1, Math.min(w, h, Math.max(S, Math.round(2.5 * band), Math.round(Math.max(w, h) / 4))));
   const at = (len: number) => {
     const step = Math.max(1, Math.round(T / 2)), out: number[] = [];
     for (let p = 0; p + T < len; p += step) out.push(p);
     out.push(len - T);
     return out;
   };
-  // (`stuck`: the tile filled nothing, too little picture in it once its mask was grown; tried again when the
-  // tiles next to it give it more)
-  const tiles: { x: number; y: number; todo: number; known: number; stuck: boolean }[] = [];
-  for (const y of at(h)) for (const x of at(w)) tiles.push({ x, y, todo: 0, known: 0, stuck: false });
-  const count = (tl: typeof tiles[number]) => {
-    let todo = 0, known = 0;
+  // (`only`: the part of the tile it fills: a band along an edge only by a tile flush with that edge, which the
+  // window then reaches past; one cut by the side of a tile within the picture was the band along the border of
+  // the model's square again. Unless the band is too wide for a tile flush with the edge to reach the picture (a
+  // narrow picture made much longer): tiles then go across it step by step. `stuck`: the tile filled nothing, too
+  // little picture in it once its mask was grown; tried again when the tiles next to it give it more. `done`: how
+  // much of it the tiles before it filled)
+  type Tile = { x: number; y: number; only: Rect; todo: number; known: number; done: number; stuck: boolean };
+  const tiles: Tile[] = [];
+  const own = (v: number) => (v <= T / 2 ? v : 0);
+  for (const y of at(h)) for (const x of at(w)) {
+    const x0 = x === 0 ? 0 : Math.max(x, own(bands.l)), x1 = x + T === w ? w : Math.min(x + T, w - own(bands.r));
+    const y0 = y === 0 ? 0 : Math.max(y, own(bands.t)), y1 = y + T === h ? h : Math.min(y + T, h - own(bands.b));
+    if (x1 > x0 && y1 > y0) tiles.push({ x, y, only: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, todo: 0, known: 0, done: 0, stuck: false });
+  }
+  const wanted = hole.slice();
+  const count = (tl: Tile) => {
+    let todo = 0, known = 0, done = 0;
+    const o = tl.only;
     for (let y = tl.y; y < tl.y + T; y++) {
-      const row = y * w;
+      const row = y * w, inY = y >= o.y && y < o.y + o.h;
       for (let x = tl.x; x < tl.x + T; x++) {
         const v = hole[row + x];
-        if (v === 1) todo++; else if (v === 0) known++;
+        if (v === 1) { if (inY && x >= o.x && x < o.x + o.w) todo++; }
+        else if (v === 0) { known++; if (wanted[row + x] === 1) done++; }
       }
     }
-    tl.todo = todo; tl.known = known;
+    tl.todo = todo; tl.known = known; tl.done = done;
   };
   tiles.forEach(count);
   const least = MIN_KNOWN * T * T;
+  /** whether the band along an edge reaches into the tile there (a tile at the edge with only picture along it is not padded) */
+  const edgeHole = (tl: Tile, side: keyof Pad) => {
+    if (!bands[side]) return false;
+    const x = side === 'l' ? tl.x : side === 'r' ? tl.x + T - 1 : -1, y = side === 't' ? tl.y : side === 'b' ? tl.y + T - 1 : -1;
+    if (side === 'l' && tl.x !== 0 || side === 'r' && tl.x + T !== w || side === 't' && tl.y !== 0 || side === 'b' && tl.y + T !== h) return false;
+    for (let k = 0; k < T; k++) {
+      const i = x >= 0 ? (tl.y + k) * w + x : y * w + tl.x + k;
+      if (wanted[i] === 1) return true;
+    }
+    return false;
+  };
   for (;;) {
-    // the tile with the most to fill next to the most picture (half and half is best); each one fills all it has
-    let best: typeof tiles[number] | null = null, score = 0;
+    // the next tile: one that reaches into what is filled already, so that its window sees that fill and carries
+    // it on (one a whole tile away from it, filled on its own, met it with a hard step), the one with the most
+    // picture in it among them, so that the band grows along its length and a corner, an L of new area that MI-GAN
+    // filled with things of its own, comes last with little left in it (a sliver to fill waits for the others). The
+    // first one too goes by the most picture: the middle of an edge before a corner. Each one fills all it has
+    let best: Tile | null = null, rank = -1;
     for (const tl of tiles) {
       if (!tl.todo || tl.known < least || tl.stuck) continue;
-      const s = Math.min(tl.todo, tl.known);
-      if (s > score) { score = s; best = tl; }
+      const share = tl.known / (tl.known + tl.todo);
+      const r = (tl.done > 0 ? 2 : 0) + (tl.todo >= SLIVER * T * T ? 1 : 0) + share;
+      if (r > rank) { rank = r; best = tl; }
     }
     if (!best) return;
     const b = best;
-    if (!(await run({ x: b.x, y: b.y, w: T, h: T }))) { b.stuck = true; continue; }
+    // past the edges of the picture, the window goes on as far as the band is wide, the picture mirrored there
+    // about the middle of the band: what is filled lies between picture on both sides, as in any hole. With the
+    // band along the border of the model's square, MI-GAN drew long streaks and things that are not there
+    // (repeated in every tile) instead of carrying the picture on
+    const pad: Pad = {
+      l: edgeHole(b, 'l') ? Math.min(T, bands.l) : 0, t: edgeHole(b, 't') ? Math.min(T, bands.t) : 0,
+      r: edgeHole(b, 'r') ? Math.min(T, bands.r) : 0, b: edgeHole(b, 'b') ? Math.min(T, bands.b) : 0,
+    };
+    if (!(await run({ x: b.x, y: b.y, w: T, h: T }, b.only, pad, bands))) { b.stuck = true; continue; }
     for (const tl of tiles) {
       if (Math.abs(tl.x - b.x) >= T || Math.abs(tl.y - b.y) >= T) continue;
       const before = tl.known;
@@ -131,13 +177,35 @@ function reflect(i: number, n: number) {
   return i < n ? i : p - i;
 }
 
+/** Index i mirrored into 0..n-1 with the edge pixel repeated (… 1 0 0 1 2 … n-2 n-1 n-1 n-2 …): the picture beyond its edge. */
+function mirror(i: number, n: number) {
+  const p = 2 * n;
+  i = ((i % p) + p) % p;
+  return i < n ? i : p - 1 - i;
+}
+
+/** Widths at the four edges of the picture (left, top, right, bottom). */
+interface Pad { l: number; t: number; r: number; b: number }
+
+/**
+ * Coordinate i past the edges of 0..n-1 mirrored back about the middle of the band along that edge (`lo` wide at 0,
+ * `hi` at n; with none, about the edge itself): the band stays where it is, and beyond it lies the picture within it.
+ */
+function mirrorPast(i: number, n: number, lo: number, hi: number) {
+  if (i < 0) i = lo - 1 - i;
+  else if (i >= n) i = 2 * n - hi - 1 - i;
+  return mirror(i, n);
+}
+
 /**
  * One window: its pixels to fill (hole 1; within `only`, if given) are filled by the model and marked done (0).
- * Returns how many; 0 when the window has too little picture in it.
+ * Returns how many; 0 when the window has too little picture in it. With `pad`, the model sees the window grown past
+ * the picture's edges by those amounts, mirrored there about the middle of the new `bands` along them: the crop's new
+ * area then lies inside what the model fills, with picture beyond it too, instead of along the border of its square.
  */
 async function fillWindow(
   img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, win: Rect, model: NeuralModel, signal?: AbortSignal,
-  only?: Rect,
+  only?: Rect, pad: Pad = { l: 0, t: 0, r: 0, b: 0 }, bands: Pad = { l: 0, t: 0, r: 0, b: 0 },
 ): Promise<number> {
   const { x: wx, y: wy, w: ww, h: wh } = win;
   const ox0 = only ? only.x - wx : 0, oy0 = only ? only.y - wy : 0;
@@ -157,24 +225,29 @@ async function fillWindow(
   }
   if (!todo || n < MIN_KNOWN * ww * wh) return 0;
   const mr = sr / n, mg = sg / n, mb = sb / n;
-  const big = canvas(ww, wh);
-  const full = big.g.createImageData(ww, wh), fd = full.data;
-  for (let y = 0; y < wh; y++) {
-    const row = (wy + y) * w + wx;
-    for (let x = 0; x < ww; x++) {
-      const o = (y * ww + x) * 4;
-      if (hole[row + x]) { fd[o] = mr; fd[o + 1] = mg; fd[o + 2] = mb; }
-      else { const so = (row + x) * 4; fd[o] = img[so]; fd[o + 1] = img[so + 1]; fd[o + 2] = img[so + 2]; }
-      fd[o + 3] = 255;
-    }
+  // the window with its padding (EW × EH), each of its pixels the picture's pixel it shows (mirrored past the edges)
+  const EW = ww + pad.l + pad.r, EH = wh + pad.t + pad.b;
+  const ex0 = wx - pad.l, ey0 = wy - pad.t;
+  const at = new Int32Array(EW * EH);
+  for (let y = 0; y < EH; y++) {
+    const row = mirrorPast(ey0 + y, h, bands.t, bands.b) * w;
+    for (let x = 0; x < EW; x++) at[y * EW + x] = row + mirrorPast(ex0 + x, w, bands.l, bands.r);
+  }
+  const big = canvas(EW, EH);
+  const full = big.g.createImageData(EW, EH), fd = full.data;
+  for (let i = 0; i < EW * EH; i++) {
+    const o = i * 4, q = at[i];
+    if (hole[q]) { fd[o] = mr; fd[o + 1] = mg; fd[o + 2] = mb; }
+    else { const so = q * 4; fd[o] = img[so]; fd[o + 1] = img[so + 1]; fd[o + 2] = img[so + 2]; }
+    fd[o + 3] = 255;
   }
   big.g.putImageData(full, 0, 0);
 
   // scaled into the square: the window's longer side fills it, the rest is the window reflected
-  const k = S / Math.max(ww, wh);
-  const rw = Math.min(S, Math.max(1, Math.round(ww * k))), rh = Math.min(S, Math.max(1, Math.round(wh * k)));
+  const k = S / Math.max(EW, EH);
+  const rw = Math.min(S, Math.max(1, Math.round(EW * k))), rh = Math.min(S, Math.max(1, Math.round(EH * k)));
   // (the scale of each side as the canvas does it, rounded to whole cells)
-  const kx = rw / ww, ky = rh / wh;
+  const kx = rw / EW, ky = rh / EH;
   const small = canvas(rw, rh);
   small.g.imageSmoothingQuality = 'high';
   small.g.drawImage(big.c, 0, 0, rw, rh);
@@ -182,17 +255,16 @@ async function fillWindow(
   // the mask at that scale: a cell is to fill where any pixel under it is not picture, grown by 2 cells (the
   // scaling blurs the colour of the area into its edge, and an object's own edge is often just outside a selection)
   let m: Uint8Array = new Uint8Array(rw * rh);
-  const x0 = new Int32Array(ww), x1 = new Int32Array(ww);
-  for (let x = 0; x < ww; x++) {
+  const x0 = new Int32Array(EW), x1 = new Int32Array(EW);
+  for (let x = 0; x < EW; x++) {
     // (a hair of slack: 84 × 323 / 532 is 50.99999999999999 in floating point)
     x0[x] = Math.min(rw - 1, Math.floor(x * kx + 1e-9));
     x1[x] = Math.min(rw - 1, Math.max(x0[x], Math.ceil((x + 1) * kx - 1e-9) - 1));
   }
-  for (let y = 0; y < wh; y++) {
+  for (let y = 0; y < EH; y++) {
     const my0 = Math.min(rh - 1, Math.floor(y * ky + 1e-9)), my1 = Math.min(rh - 1, Math.max(my0, Math.ceil((y + 1) * ky - 1e-9) - 1));
-    const row = (wy + y) * w + wx;
-    for (let x = 0; x < ww; x++) {
-      if (!hole[row + x]) continue;
+    for (let x = 0; x < EW; x++) {
+      if (!hole[at[y * EW + x]]) continue;
       for (let my = my0; my <= my1; my++) for (let mx = x0[x]; mx <= x1[x]; mx++) m[my * rw + mx] = 1;
     }
   }
@@ -239,12 +311,13 @@ async function fillWindow(
   }
   small.g.putImageData(res, 0, 0);
   big.g.imageSmoothingQuality = 'high';
-  big.g.drawImage(small.c, 0, 0, ww, wh);
-  const bd = big.g.getImageData(0, 0, ww, wh).data;
+  big.g.drawImage(small.c, 0, 0, EW, EH);
+  const bd = big.g.getImageData(0, 0, EW, EH).data;
 
   // the seam: the model's picture just outside the area (it redrew a ring around it, and softer when scaled) is a
-  // few levels off the real one there; that step, measured all along the border, is spread smoothly over the
-  // area (at the model's scale: it is smooth), so the area meets the picture without a visible outline on a sky
+  // few levels off the real one there; that step, measured all along the border (the area other windows filled
+  // before counting as picture), is spread smoothly over the area (at the model's scale: it is smooth), so the area
+  // meets the picture and the fill next to it without a visible outline on a sky
   const fix = new Float32Array(rw * rh * 3), fw = new Float32Array(rw * rh);
   const dxs = [-1, 1, 0, 0], dys = [0, 0, -1, 1];
   for (let y = 0; y < wh; y++) {
@@ -258,9 +331,10 @@ async function fillWindow(
         next = nx >= 0 && ny >= 0 && nx < ww && ny < wh && hole[q + dys[d] * w + dxs[d]] === 1 && mine(nx, ny);
       }
       if (!next) continue;
-      const o = q * 4, so = (y * ww + x) * 4;
+      const ex = x + pad.l, ey = y + pad.t;
+      const o = q * 4, so = (ey * EW + ex) * 4;
       const d0 = img[o] - bd[so], d1 = img[o + 1] - bd[so + 1], d2 = img[o + 2] - bd[so + 2];
-      const c = Math.min(rh - 1, Math.floor(y * ky)) * rw + Math.min(rw - 1, Math.floor(x * kx));
+      const c = Math.min(rh - 1, Math.floor(ey * ky)) * rw + Math.min(rw - 1, Math.floor(ex * kx));
       // (an edge the model put a little elsewhere: no correction there, rather than a smear of its colour)
       if (Math.max(Math.abs(d0), Math.abs(d1), Math.abs(d2)) <= SEAM_EDGE) {
         const cl = (v: number) => Math.max(-SEAM_MAX, Math.min(SEAM_MAX, v));
@@ -276,7 +350,7 @@ async function fillWindow(
     fw[c] = 1; seeded = true;
   }
   if (seeded) pullPush3(fix, fw, rw, rh);
-  const at = (x: number, y: number, ch: number) => {
+  const fixAt = (x: number, y: number, ch: number) => {
     const u = Math.min(rw - 1, Math.max(0, (x + 0.5) * kx - 0.5)), v = Math.min(rh - 1, Math.max(0, (y + 0.5) * ky - 0.5));
     const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(rw - 1, x0 + 1), y1 = Math.min(rh - 1, y0 + 1);
     const fx = u - x0, fy = v - y0;
@@ -291,8 +365,9 @@ async function fillWindow(
     for (let x = 0; x < ww; x++) {
       const i = row + x;
       if (hole[i] !== 1 || !mine(x, y)) continue;
-      const o = i * 4, so = (y * ww + x) * 4;
-      if (seeded) { img[o] = bd[so] + at(x, y, 0); img[o + 1] = bd[so + 1] + at(x, y, 1); img[o + 2] = bd[so + 2] + at(x, y, 2); }
+      const ex = x + pad.l, ey = y + pad.t;
+      const o = i * 4, so = (ey * EW + ex) * 4;
+      if (seeded) { img[o] = bd[so] + fixAt(ex, ey, 0); img[o + 1] = bd[so + 1] + fixAt(ex, ey, 1); img[o + 2] = bd[so + 2] + fixAt(ex, ey, 2); }
       else { img[o] = bd[so]; img[o + 1] = bd[so + 1]; img[o + 2] = bd[so + 2]; }
       img[o + 3] = 255;
       hole[i] = 0;

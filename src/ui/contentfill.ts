@@ -222,9 +222,9 @@ export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod)
   }
   if (!n) return;
   const wanted = hole.slice();
-  // (how far the area reaches out from the picture: the size of a model's tiles)
-  const band = Math.max(0, inner.x, inner.y, W - inner.x - inner.w, H - inner.y - inner.h);
-  const res = await runFill(img, W, H, hole, method, { kind: 'border', band });
+  // (how far the area reaches out from the picture along each edge: the size of a model's tiles, and how its
+  // windows reach past the edges)
+  const res = await runFill(img, W, H, hole, method, { kind: 'border', inner });
   if (!res) return;
   // a side with nothing to take from (only transparency next to it) stays transparent; the others are kept
   if (!res.ok) toast(t('fill.nothingToTake'), 'error');

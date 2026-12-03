@@ -198,14 +198,20 @@ export class Viewport {
     // moved in both directions: along a side that does not fit up to a little past its edges, along a side
     // that fits within the free space
     const overflow = iw > a.w || ih > a.h;
-    // Settings → Overscroll: any picture, even a small one, moves until an edge reaches the middle
-    // of the view (a corner can be brought to the centre to work near it); it never leaves the view
+    // Settings → Overscroll: any picture, even a small one, can be pushed far past every edge of the view, until
+    // only a strip of `keep` screen pixels of it is left in sight (all of it when it is smaller), so it is never
+    // lost. 64 px: plainly seen at any zoom, while the rest of the view is free to work at the picture's far edge
+    // or corner. (Never tighter than the usual limits of a picture larger than the view, which a very narrow
+    // view could make them.)
     const over = app.settings.overscroll === true;
-    const axis = (pan: number, start: number, size: number, len: number) =>
-      over ? clamp(pan, Math.min(start + size / 2 - len, start + size - len - m), Math.max(start + size / 2, start + m))
+    const keep = 64;
+    const axis = (pan: number, start: number, size: number, len: number) => {
+      const k = Math.min(keep, len, size);
+      return over ? clamp(pan, Math.min(start + k - len, start + size - len - m), Math.max(start + size - k, start + m))
         : len > size ? clamp(pan, start + size - len - m, start + m)
         : !overflow ? start + (size - len) / 2
         : clamp(pan, start - m, start + size - len + m);
+    };
     d.panX = axis(d.panX, a.x, a.w, iw);
     d.panY = axis(d.panY, a.y, a.h, ih);
   }

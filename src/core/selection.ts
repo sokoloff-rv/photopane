@@ -13,6 +13,12 @@ export class Selection {
   private _contours: Int32Array[] | null = null;
   private _alpha: Uint8Array | null = null;
   private _rle: Uint32Array | null = null;
+  /**
+   * The selection as it reaches past the document's edges, when it has been moved there (with its pixels or by
+   * itself): its mask over its own bounds and where that lies. The mask above holds only the part inside;
+   * moving the selection again starts from this, so a part moved out and back comes back whole.
+   */
+  private outside: { mask: HTMLCanvasElement; x: number; y: number } | null = null;
 
   private constructor(mask: HTMLCanvasElement, bounds: Rect) {
     this.mask = mask;
@@ -78,15 +84,31 @@ export class Selection {
     return s;
   }
 
-  /** The same selection moved by dx, dy pixels (arrow keys with a selection tool); what leaves the document is cut. */
+  /**
+   * The same selection moved by dx, dy pixels (its pixels with the Move tool, or the outline by arrow keys with a
+   * selection tool). What leaves the document is out of the selection but kept, to come back when moved back;
+   * null when nothing of it is left inside.
+   */
   translate(dx: number, dy: number): Selection | null {
-    const w = this.width, h = this.height, b = this.bounds;
-    const x0 = Math.max(0, b.x + dx), y0 = Math.max(0, b.y + dy);
-    const x1 = Math.min(w, b.x + b.w + dx), y1 = Math.min(h, b.y + b.h + dy);
+    const w = this.width, h = this.height, p = this.piece();
+    const x = p.x + dx, y = p.y + dy, pw = p.mask.width, ph = p.mask.height;
+    const x0 = Math.max(0, x), y0 = Math.max(0, y);
+    const x1 = Math.min(w, x + pw), y1 = Math.min(h, y + ph);
     if (x1 <= x0 || y1 <= y0) return null;
     const c = createCanvas(w, h);
-    ctx2d(c).drawImage(this.mask, dx, dy);
-    return new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    ctx2d(c).drawImage(p.mask, x, y);
+    const s = new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    if (x < 0 || y < 0 || x + pw > w || y + ph > h) s.outside = { mask: p.mask, x, y };
+    return s;
+  }
+
+  /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */
+  piece(): { mask: HTMLCanvasElement; x: number; y: number } {
+    if (this.outside) return this.outside;
+    const b = this.bounds;
+    const c = createCanvas(b.w, b.h);
+    ctx2d(c).drawImage(this.mask, -b.x, -b.y);
+    return { mask: c, x: b.x, y: b.y };
   }
 
   /** Combine current selection with a new shape mask according to the mode. */

@@ -57,6 +57,8 @@ export class MoveTool extends Tool<MoveOpts> {
   private items: ReturnType<typeof movable> = [];
   private float: { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; sel: Selection } | null = null;
   private moved = false;
+  /** the layers being moved: all those selected in the Layers panel (the active one among them) */
+  private layers: Layer[] = [];
   private startBounds: Rect | null = null;
   private targets: Targets | null = null;
 
@@ -73,32 +75,46 @@ export class MoveTool extends Tool<MoveOpts> {
     this.start = { x: e.x, y: e.y };
     this.moved = false;
     if (d.selection && !l.isGroup && !(d.editMask && l.mask)) {
-      // move selected pixels: lift them into a floating piece
+      // move selected pixels: lift them into a floating piece (with what an earlier move took past the document's
+      // edge: the selection keeps that part, so it comes back whole)
       const sel = d.selection;
-      const b = sel.bounds;
+      const p = sel.piece();
+      const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
       const fc = createCanvas(b.w, b.h);
       const g = ctx2d(fc);
       g.drawImage(l.canvas, l.x - b.x, l.y - b.y);
       g.globalCompositeOperation = 'destination-in';
-      g.drawImage(sel.mask, -b.x, -b.y);
+      g.drawImage(p.mask, 0, 0);
       if (e.alt) {
         // Alt+drag duplicates selection contents (layer stays intact)
       } else {
         const lg = l.content.ctx;
         lg.globalCompositeOperation = 'destination-out';
-        lg.drawImage(sel.mask, -l.x, -l.y);
+        lg.drawImage(p.mask, b.x - l.x, b.y - l.y);
         lg.globalCompositeOperation = 'source-over';
       }
       this.float = { canvas: fc, x: b.x, y: b.y, layer: l, sel };
       l.content.markDirtyDoc(b);
       this.items = [];
+      this.layers = [l];
       const ab = alphaBounds(fc);
       this.startBounds = ab ? { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h } : null;
     } else {
-      this.items = movable(l);
-      this.startBounds = e.button >= 0 && snapEnabled() ? layerBounds(l) : null;
+      // every layer selected in the panel moves together (Ctrl/Shift+click there), as in Photoshop
+      const sel = app.layersPanel.selected();
+      this.layers = sel.includes(l) ? sel : [l];
+      this.items = this.layers.flatMap(movable);
+      let b: Rect | null = null;
+      if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
+        const r = layerBounds(x);
+        if (!r) continue;
+        if (!b) { b = r; continue; }
+        const x0 = Math.min(b.x, r.x), y0 = Math.min(b.y, r.y);
+        b = { x: x0, y: y0, w: Math.max(b.x + b.w, r.x + r.w) - x0, h: Math.max(b.y + b.h, r.y + r.h) - y0 };
+      }
+      this.startBounds = b;
     }
-    this.targets = this.startBounds ? collectTargets(new Set([l]), true) : null;
+    this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
   }
 
   move(e: PEvent) {
@@ -127,7 +143,7 @@ export class MoveTool extends Tool<MoveOpts> {
       (this as any)._d = { dx, dy };
     } else {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
-      app.doc!.active?.touch();
+      for (const l of this.layers) l.touch();
     }
     app.update('canvas');
   }
@@ -149,11 +165,7 @@ export class MoveTool extends Tool<MoveOpts> {
       f.layer.content.markDirtyDoc({ x: nx, y: ny, w: f.canvas.width, h: f.canvas.height });
       f.layer.content.markDirtyDoc({ x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height });
       f.layer.touch();
-      if (dx || dy) {
-        const m = createCanvas(d.width, d.height);
-        ctx2d(m).drawImage(f.sel.mask, dx, dy);
-        d.selection = Selection.fromMask(m);
-      }
+      if (dx || dy) d.selection = f.sel.translate(dx, dy);
       this.float = null;
       (this as any)._d = null;
       app.commit('h.move');

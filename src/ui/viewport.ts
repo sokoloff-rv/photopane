@@ -28,6 +28,8 @@ window.addEventListener('pointerdown', () => { held = true; }, true);
 window.addEventListener('pointerup', letGo, true);
 window.addEventListener('pointercancel', letGo, true);
 window.addEventListener('blur', letGo);
+// (a native list chosen in one press-drag-release, the blend mode: its release never reaches the page, its change does)
+window.addEventListener('change', letGo, true);
 // (let go outside the window, where no pointerup comes)
 window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
 export const pointerHeld = () => held;
@@ -367,7 +369,12 @@ export class Viewport {
     const pg = part.getContext('2d')!;
     pg.globalCompositeOperation = 'copy';
     pg.drawImage(comp, rx, ry, rw, rh, 0, 0, rw, rh);
-    g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
+    // above 100 % the whole part at the full draw's own mapping (the clip keeps it to the changed area): a cut-out
+    // drawn at its own place picked the neighbouring picture pixel where a screen pixel's centre fell on the edge
+    // between two, so the swath was a screen pixel off from the rest until the stroke ended (and Safari showed
+    // seams at 110–175 %). From 200 % on both draws are nudged by 1/64 px, off those edges, alike.
+    if (up) { const e = dz >= 2 ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
+    else g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
     g.restore();
     // the sharp resampling of the whole picture follows once painting pauses
     this.lastChange = performance.now();
@@ -467,7 +474,9 @@ export class Viewport {
     } else {
       g.imageSmoothingEnabled = dz < 2;
       g.imageSmoothingQuality = 'high';
-      g.drawImage(comp, dx, dy, d.width * dz, d.height * dz);
+      // (from 200 % on nudged by 1/64 px, as renderPaint draws a changed part)
+      const e = dz >= 2 ? 1 / 64 : 0;
+      g.drawImage(comp, dx + e, dy + e, d.width * dz, d.height * dz);
     }
     g.restore();
   }

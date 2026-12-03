@@ -1,5 +1,5 @@
 import { app } from '../app';
-import { windowsDesktop, windowControls } from '../io/desktop';
+import { windowsDesktop, windowControls, inTauri } from '../io/desktop';
 import { el } from '../core/util';
 import { t, getLang } from '../i18n';
 import { icon } from './icons';
@@ -10,6 +10,8 @@ type Item = string | { sub: string; items: Item[] };
 // Layers panel (buttons and right-click menu), language in the corner switch. Shortcuts keep working.
 /** Items only the Windows desktop app shows. */
 const DESKTOP_ONLY = new Set(['psdAssoc']);
+/** Items of the desktop app on every system (updates come only to it). */
+const APP_ONLY = new Set(['checkUpdates', 'autoUpdate']);
 
 const MENUS: { key: string; items: Item[] }[] = [
   { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'psdAssoc', '-', 'close'] },
@@ -28,7 +30,7 @@ const MENUS: { key: string; items: Item[] }[] = [
     'desaturate', 'sepia', 'invert', 'posterize', 'threshold', 'gradientMap', 'lut',
   ] },
   { key: 'menu.view', items: ['zoomIn', 'zoomOut', 'fit', 'actual', '-', 'compare', '-', 'rulers', 'showGuides', 'snap', 'clearGuides', '-', 'resetLayout'] },
-  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'about'] },
+  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'checkUpdates', 'autoUpdate', '-', 'about'] },
 ];
 
 export function prettyKey(k: string) {
@@ -98,6 +100,7 @@ export class MenuBar {
     const shown: Item[] = [];
     for (const it of items) {
       if (typeof it === 'string' && DESKTOP_ONLY.has(it) && !windowsDesktop()) continue;
+      if (typeof it === 'string' && APP_ONLY.has(it) && !inTauri()) continue;
       if (it === '-' && (!shown.length || shown[shown.length - 1] === '-')) continue;
       shown.push(it);
     }

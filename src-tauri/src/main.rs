@@ -42,17 +42,30 @@ fn associate_psd() -> Result<(), String> {
     }
 }
 
+/// An address of the project's page in the system's browser.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Help → About: the source code page in the system's browser (this one address only; the page asks no other).
 #[tauri::command]
 fn open_source_page() -> Result<(), String> {
-    const URL: &str = "https://github.com/sokoloff-rv/photopane";
-    #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(URL).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(URL).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(URL).spawn();
-    r.map(|_| ()).map_err(|e| e.to_string())
+    open_in_browser("https://github.com/sokoloff-rv/photopane")
+}
+
+/// The update window's «What's new»: the release page of a version (digits and dots only) in the system's browser.
+#[tauri::command]
+fn open_release_page(version: String) -> Result<(), String> {
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err("bad version".into());
+    }
+    open_in_browser(&format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))
 }
 
 fn main() {
@@ -72,6 +85,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
+        // updates from the GitHub releases (latest.json of the newest published one), signed: see tauri.conf.json
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // (to start again after an update, macOS and Linux)
+        .plugin(tauri_plugin_process::init())
         // the window opens where and as large as it was closed (also maximized). It starts hidden (tauri.conf.json)
         // and is put in place while hidden; the page shows it once its first frame is drawn. Shown at once, it
         // came up white at the default size, then moved, then maximized.
@@ -93,7 +110,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, open_source_page])
+        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, open_source_page, open_release_page])
         .build(tauri::generate_context!())
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

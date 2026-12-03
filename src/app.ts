@@ -648,7 +648,7 @@ export class App {
       this.update('options', 'overlay');
     } else if (/^[0-9]$/.test(key)) {
       const o = this.tool.o as any;
-      if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options'); }
+      if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options', 'overlay'); }
     }
   }
 

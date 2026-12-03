@@ -165,8 +165,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Штамп', 'Clone Stamp'], k: 'S',
         d: [
-          'Копирует фрагмент изображения из одного места в другое. Сначала кликните с зажатым Alt, чтобы указать источник, а затем закрашивайте нужную область. Флажок «Выравн.» заставляет источник смещаться вместе с кистью от мазка к мазку, «Образец со всех слоёв» берёт текстуру со всей видимой картинки, а «Показывать источник» выводит прямо под курсором предпросмотр копируемого участка.',
-          'Copies pixels from one part of the image to another. Start by Alt+clicking to set your source point, then paint where you want to duplicate it. Aligned keeps the source moving relative to your cursor across strokes, Sample All Layers pulls from the entire visible image, and Show Source previews the copied pixels right inside your brush.',
+          'Копирует фрагмент изображения из одного места в другое. Сначала кликните с зажатым Alt, чтобы указать источник, а затем закрашивайте нужную область. Флажок «Выравн.» заставляет источник смещаться вместе с кистью от мазка к мазку, а «Образец со всех слоёв» берёт текстуру со всей видимой картинки. Ещё до клика кисть показывает, что ляжет на картинку: с флажком «Показывать источник» — весь копируемый участок, а там, откуда он берётся, крестик и пунктирный круг; без него — ровно то, что нарисует клик (с жёсткостью и непрозрачностью кисти), и маленький крестик у источника.',
+          'Copies pixels from one part of the image to another. Start by Alt+clicking to set your source point, then paint where you want to duplicate it. Aligned keeps the source moving relative to your cursor across strokes, and Sample All Layers pulls from the entire visible image. Before you click, the brush shows what it will lay down: with Show Source on, the whole copied patch, plus a cross and a dashed circle where it comes from; with it off, exactly what a click paints (with the hardness and opacity of the brush) and a small cross at the source.',
         ],
       },
       {

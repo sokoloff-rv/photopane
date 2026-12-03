@@ -3,7 +3,7 @@ import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { DabPath, StrokeSession, brushTip } from './paint';
 import { cloneCanvas, createCanvas, ctx2d, Rect, rectUnion } from '../core/util';
-import { rgbToHsl, hslToRgb } from '../core/color';
+import { rgbToHsl, hslToRgb, WHITE } from '../core/color';
 import { numberField, checkbox, select, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { toast } from '../ui/dialog';
@@ -690,30 +690,45 @@ export class StampTool extends Tool<StampOpts> {
   busy() { return !!this.session; }
 
   private dab(x: number, y: number) {
-    const s = this.session!, sn = this.snap!, off = this.offset!;
-    const D = this.o.size;
-    const tip = brushTip(Math.min(D, 1000), this.o.hardness / 100, { r: 255, g: 255, b: 255 });
-    const size = tip.width * (D / Math.max(1, tip.width - 2));
-    const n = Math.ceil(size);
-    if (this.dabCanvas.width !== n || this.dabCanvas.height !== n) { this.dabCanvas.width = n; this.dabCanvas.height = n; }
-    const g = ctx2d(this.dabCanvas);
-    g.globalCompositeOperation = 'copy';
-    g.drawImage(sn.c, -(x + off.x - size / 2 - sn.x), -(y + off.y - size / 2 - sn.y));
-    g.globalCompositeOperation = 'destination-in';
-    g.drawImage(tip, 0, 0, size, size);
-    g.globalCompositeOperation = 'source-over';
+    const s = this.session!;
+    const size = this.cutDab(this.dabCanvas, this.snap!, x, y, this.offset!, 1);
     const surf = s.target.surface;
     s.sg.globalAlpha = this.o.flow / 100;
     s.sg.drawImage(this.dabCanvas, x - surf.x - size / 2, y - surf.y - size / 2);
     s.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
   }
 
+  /**
+   * One dab at (x, y), drawn into `c`: the pixels of `src` (whose corner is at `src.x`, `src.y` in the
+   * document) `off` away, cut to the brush tip. Only the brush's own area is drawn. `k` < 1 makes the dab that
+   * much smaller (the preview of a big brush, or at a small zoom). Returns its size in document pixels.
+   */
+  private cutDab(c: HTMLCanvasElement, src: { c: CanvasImageSource; x: number; y: number }, x: number, y: number, off: { x: number; y: number }, k: number) {
+    const D = this.o.size;
+    const tip = brushTip(Math.min(D, 1000), this.o.hardness / 100, WHITE);
+    const size = tip.width * (D / Math.max(1, tip.width - 2));
+    const n = Math.ceil(size * k);
+    if (c.width !== n || c.height !== n) { c.width = n; c.height = n; }
+    const g = ctx2d(c);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(src.c, -(x + off.x - size / 2 - src.x), -(y + off.y - size / 2 - src.y));
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(tip, 0, 0, size, size);
+    g.globalCompositeOperation = 'source-over';
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    return size;
+  }
+
   private flashUntil = 0;
+  private resultCanvas = createCanvas(1, 1);
 
   overlay(g: CanvasRenderingContext2D) {
-    // the source marker can be hidden to see the picture under it better; just after Alt+click a cross
-    // still flashes at the sampled point
+    // the source marker can be hidden to see the picture under it better: the brush then shows only what a
+    // click would put down, with a small cross where it comes from; just after Alt+click a bigger cross
+    // flashes at the sampled point
     if (this.o.showSource === false) {
+      this.drawResult(g);
       if (this.source && performance.now() < this.flashUntil) {
         const v = app.viewport, p = v.toScreen(this.source.x, this.source.y);
         g.save();
@@ -755,8 +770,7 @@ export class StampTool extends Tool<StampOpts> {
     const l = d.active;
     if (!l || l.isGroup) return;
     const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-    // aligned: the same offset as the last stroke; otherwise the next stroke starts at the source point
-    const src = this.offset && this.o.aligned ? { x: cur.x + this.offset.x, y: cur.y + this.offset.y } : this.source;
+    const src = this.nextSource(cur, this.source);
     const all = this.o.allLayers || d.editMask;
     const img: CanvasImageSource = all ? d.composite() : l.canvas;
     const ox = all ? 0 : l.x, oy = all ? 0 : l.y;
@@ -767,6 +781,58 @@ export class StampTool extends Tool<StampOpts> {
     g.globalAlpha = 0.7;
     g.imageSmoothingEnabled = z < 1;
     g.drawImage(img, src.x - r - ox, src.y - r - oy, 2 * r, 2 * r, p.x - r * z, p.y - r * z, 2 * r * z, 2 * r * z);
+    g.restore();
+  }
+
+  /** Where a click with the pointer at `cur` takes its pixels from. */
+  private nextSource(cur: { x: number; y: number }, source: { x: number; y: number }) {
+    // aligned: the same offset as the last stroke; otherwise the next stroke starts at the source point
+    return this.offset && this.o.aligned ? { x: cur.x + this.offset.x, y: cur.y + this.offset.y } : source;
+  }
+
+  /**
+   * With the source marker hidden (before painting, source chosen, pointer over the image): exactly what a
+   * click would put down under the brush, with its hardness, opacity and flow, cut to the selection and the
+   * picture, and a small cross where it comes from. Quieter than the marker's preview, which shows the whole
+   * patch at 70 % with a hard edge to line it up. Only the brush's own area is sampled, as for one dab.
+   */
+  private drawResult(g: CanvasRenderingContext2D) {
+    const v = app.viewport, d = app.doc;
+    if (this.session || !this.source || !d || !v.pointer.inside) return;
+    const cur = v.toDoc(v.pointer.sx, v.pointer.sy), at = this.nextSource(cur, this.source);
+    const l = d.active;
+    // (a layer mask is painted with the main colour, not with the source's pixels: no result to show)
+    if (l && !l.isGroup && l.kind !== 'text' && !(d.editMask && l.mask)) {
+      const z = d.zoom, c = this.resultCanvas;
+      // at the picture's resolution, so it is what a click paints pixel for pixel; at twice the screen's when
+      // zoomed far out, and never over 512 px across (a very big brush is shown a little soft, not slowly)
+      const k = Math.min(1, 2 * v.deviceZoom(), 512 / this.o.size);
+      const src = this.o.allLayers ? { c: d.composite(), x: 0, y: 0 } : { c: l.canvas, x: l.x, y: l.y };
+      const size = this.cutDab(c, src, cur.x, cur.y, { x: at.x - cur.x, y: at.y - cur.y }, k);
+      const x0 = cur.x - size / 2, y0 = cur.y - size / 2;
+      if (d.selection) {
+        const cg = ctx2d(c);
+        cg.setTransform(k, 0, 0, k, 0, 0);
+        cg.globalCompositeOperation = 'destination-in';
+        cg.drawImage(d.selection.mask, -x0, -y0);
+        cg.globalCompositeOperation = 'source-over';
+        cg.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      const p = v.toScreen(x0, y0), o = v.toScreen(0, 0), w = (c.width / k) * z;
+      g.save();
+      g.beginPath(); g.rect(o.x, o.y, d.width * z, d.height * z); g.clip();
+      g.globalAlpha = (this.o.opacity / 100) * (this.o.flow / 100);
+      g.imageSmoothingEnabled = v.deviceZoom() < 2 || k < 1;
+      // (a good filter only to shrink it: enlarging with it is slow for a big brush)
+      g.imageSmoothingQuality = w < c.width ? 'high' : 'low';
+      g.drawImage(c, p.x, p.y, w, w);
+      g.restore();
+    }
+    const s = v.toScreen(at.x, at.y);
+    g.save();
+    g.beginPath(); g.moveTo(s.x - 4, s.y); g.lineTo(s.x + 4, s.y); g.moveTo(s.x, s.y - 4); g.lineTo(s.x, s.y + 4);
+    g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 2.5; g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1; g.stroke();
     g.restore();
   }
 

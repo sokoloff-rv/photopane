@@ -77,7 +77,8 @@ export async function localSubjectAlpha(
         : Math.max(0, Math.min(1, v));
       // Snap near-zero / near-one tails so the background is cleanly transparent (0) and the interior opaque (255)
       let byte = Math.round(a * 255);
-      if (byte < 2) byte = 0;
+      // (below 4: a stray value or two in a corner stretched the selection's bounds, and Crop to Selection with it)
+      if (byte < 4) byte = 0;
       else if (byte > 253) byte = 255;
       const p = i * 4;
       md[p] = 255; md[p + 1] = 255; md[p + 2] = 255; md[p + 3] = byte;

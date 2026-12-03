@@ -103,10 +103,11 @@ fn open_source_page() -> Result<(), String> {
     open_in_browser("https://github.com/sokoloff-rv/photopane")
 }
 
-/// The update window's «What's new»: the release page of a version (digits and dots only) in the system's browser.
+/// The update window's «What's new»: the release page of a version (letters, digits, dots and hyphens only, as in
+/// 0.9.0-beta.1) in the system's browser.
 #[tauri::command]
 fn open_release_page(version: String) -> Result<(), String> {
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
         return Err("bad version".into());
     }
     open_in_browser(&format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))

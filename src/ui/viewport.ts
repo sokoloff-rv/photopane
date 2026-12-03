@@ -496,7 +496,7 @@ export class Viewport {
         if (!raster) {
           // the outline path is built once per selection and view, not on every mouse move and animation step
           const path = new Path2D();
-          for (const loop of sel.contours) {
+          for (const loop of sel.outline) {
             for (let i = 0; i < loop.length; i += 2) {
               const x = Math.round(loop[i] * z + ox) + 0.5, y = Math.round(loop[i + 1] * z + oy) + 0.5;
               if (i) path.lineTo(x, y); else path.moveTo(x, y);
@@ -657,6 +657,9 @@ export class Viewport {
   private onDown(e: PointerEvent) {
     if (!this.doc) return;
     if (!this.active) { if (this.bound && !nudgeIfLocked()) app.activatePane(this); return; }
+    // another button while a drag is under way (the wheel pressed to pan) waits: the drag was left unfinished,
+    // and the next press began a new one over it (the Move tool's lifted pixels were lost)
+    if (this.dragging) return;
     (document.activeElement as HTMLElement)?.blur?.();
     this.overlay.setPointerCapture(e.pointerId);
     if (this.isPanTool() || e.button === 1) {
@@ -696,10 +699,12 @@ export class Viewport {
     app.statusbar.setCursor({ x: pe.x, y: pe.y });
     if (this.dragging === 'pan') {
       const d = this.doc;
-      d.autoFit = false;
+      const px = d.panX, py = d.panY;
       d.panX = this.panStart.px + (e.clientX - this.panStart.x);
       d.panY = this.panStart.py + (e.clientY - this.panStart.y);
       this.snapPan();
+      // (no longer fitted only if the picture moved: one that fits in the window does not)
+      if (d.panX !== px || d.panY !== py) d.autoFit = false;
       app.update('view');
       return;
     }
@@ -714,6 +719,8 @@ export class Viewport {
       const gh = this.guideAt(pe);
       this.overlay.style.cursor = gh ? (gh.axis === 'h' ? 'ns-resize' : 'ew-resize') : app.tool.cursor;
     }
+    // the button was let go where no pointerup came (outside the window): the drag ends here
+    if (this.dragging && e.pointerType === 'mouse' && !e.buttons) { this.onUp(e); return; }
     if (this.dragging === 'tool') {
       const evs = (e.getCoalescedEvents?.() || []) as PointerEvent[];
       if (evs.length > 1) for (const ce of evs) app.tool.move(this.ev(ce));
@@ -753,10 +760,11 @@ export class Viewport {
       this.setZoom(d.zoom * f, sx, sy);
     } else {
       const k = e.deltaMode === 1 ? 20 : 1;
-      d.autoFit = false;
+      const px = d.panX, py = d.panY;
       if (e.shiftKey) d.panX -= (e.deltaY || e.deltaX) * k;
       else { d.panX -= e.deltaX * k; d.panY -= e.deltaY * k; }
       this.snapPan();
+      if (d.panX !== px || d.panY !== py) d.autoFit = false;
       app.update('view');
     }
   }

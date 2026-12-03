@@ -8,7 +8,7 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { el } from '../core/util';
-import { openDialog, toast, busy, confirmDialog, sideDialogOpen } from '../ui/dialog';
+import { openDialog, toast, busy, confirmDialog, sideDialogOpen, dialogOpen } from '../ui/dialog';
 import { checkbox } from '../ui/controls';
 import { inTauri } from './desktop';
 import type { Update } from '@tauri-apps/plugin-updater';
@@ -26,23 +26,30 @@ export function updateCheckAtStart() {
 }
 
 let checking = false;
+/** Help → Check for Updates while the check at start is running: its answer is said */
+let askedMeanwhile = false;
 /** an update is being offered or installed: another check (the one at start, a manual one) offers nothing more */
 let offering = false;
 /** `manual`: Help → Check for Updates says when there is none or the check failed; the automatic one stays quiet. */
 export async function checkForUpdates(manual: boolean) {
-  if (!inTauri() || checking || offering) return;
+  if (!inTauri() || offering) return;
+  if (checking) { if (manual) askedMeanwhile = true; return; }
   checking = true;
-  let update: Update | null = null;
+  let update: Update | null = null, failed = false;
   try {
     const { check } = await import('@tauri-apps/plugin-updater');
     update = await check();
   } catch (e) {
     console.warn('PhotoPane: update check', e);
-    if (manual) toast(t('upd.checkFailed'), 'error', 6000);
-    return;
+    failed = true;
   } finally { checking = false; }
-  if (!update) { if (manual) toast(t('upd.latest', __APP_VERSION__), 'info', 4000); return; }
-  if (offering) { void update.close(); return; }
+  const said = manual || askedMeanwhile;
+  askedMeanwhile = false;
+  if (failed) { if (said) toast(t('upd.checkFailed'), 'error', 6000); return; }
+  if (!update) { if (said) toast(t('upd.latest', __APP_VERSION__), 'info', 4000); return; }
+  // the offer at start waits while a window or a busy screen is up: under it, unseen, a key could accept it
+  if (!said) await new Promise<void>(res => { const tick = () => (dialogOpen() || sideDialogOpen() ? setTimeout(tick, 1000) : res()); tick(); });
+  if (offering) { void update.close().catch(() => {}); return; }
   offer(update);
 }
 

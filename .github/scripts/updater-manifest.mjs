@@ -28,6 +28,13 @@ for (const sig of files.filter(f => f.endsWith('.sig'))) {
   for (const k of keys) platforms[k] = entry;
 }
 
+// a release must reach every desktop app: one platform left unsigned (its build failed to sign) is an error
+const missing = ['windows-x86_64', 'darwin-aarch64', 'darwin-x86_64', 'linux-x86_64'].filter(k => !platforms[k]);
+if (process.env.REQUIRE_UPDATER && missing.length) {
+  console.log(`::error::A release needs the updater files of every platform; not signed: ${missing.join(', ')} (is TAURI_SIGNING_PRIVATE_KEY in the secrets?)`);
+  process.exit(1);
+}
+
 const attach = ['exe', 'msi', 'dmg', 'deb', 'rpm', 'AppImage'].map(e => `${dir}/**/*.${e}`);
 if (Object.keys(platforms).length) {
   fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({
@@ -40,7 +47,6 @@ if (Object.keys(platforms).length) {
   console.log(`latest.json: ${Object.keys(platforms).join(', ')}`);
 } else {
   console.log('no signed bundles: no latest.json (TAURI_SIGNING_PRIVATE_KEY not set?)');
-  if (process.env.REQUIRE_UPDATER) { console.log('::error::A release needs the updater files: add TAURI_SIGNING_PRIVATE_KEY to the secrets'); process.exit(1); }
 }
 
 if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `files<<EOF\n${attach.join('\n')}\nEOF\n`);

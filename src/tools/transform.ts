@@ -254,6 +254,8 @@ export class TransformTool extends Tool {
     this.items = [];
     app.hideSelection = false;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
+    // (a closed picture is not kept in memory by the tool)
+    this.doc = null; this.floatInfo = null;
     if (pop) app.popTool();
   }
 
@@ -270,6 +272,7 @@ export class TransformTool extends Tool {
       fi.layer.content.dirty = 'all';
       fi.layer.touch();
     }
+    this.doc = null; this.floatInfo = null;
     this.items = [];
     app.hideSelection = false;
     app.update('canvas', 'overlay');
@@ -510,6 +513,8 @@ function unionRect(a: Rect, b: Rect): Rect {
 
 export function span(text: string) { const s = document.createElement('span'); s.className = 'muted sm'; s.textContent = text; return s; }
 export function spacer() { const s = document.createElement('div'); s.style.flex = '1'; return s; }
+/** Buttons at the right end of the options bar, kept together: should the bar wrap, they go to the next row as one. */
+export function endGroup(...els: HTMLElement[]) { const s = document.createElement('div'); s.className = 'opt-end'; s.append(...els); return s; }
 export function textButton(text: string, onClick: () => void, primary = false) {
   const b = document.createElement('button');
   b.className = 'btn sm' + (primary ? ' primary' : '');

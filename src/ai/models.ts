@@ -14,7 +14,7 @@ export interface LocalModelInfo {
   url: string;
   /** File size on Hugging Face (bytes), used for UI labels and fallback progress. */
   bytes: number;
-  /** Short model display name («BiRefNet Lite», «RealPLKSR 2×»). */
+  /** Short model display name («BiRefNet Lite», «RealPLKSR 2x»). */
   title: string;
   group: ModelGroup;
   nameKey: string;
@@ -115,6 +115,13 @@ export async function isModelCached(id: ModelId): Promise<boolean> {
 }
 
 export interface CachedModelEntry { id: ModelId; bytes: number }
+
+/** Files of models that nothing uses any more (IS-Net's 8-bit one), removed from the cache: a while after start. */
+export async function dropUnusedModelFiles() {
+  const cache = await openCache();
+  if (!cache) return;
+  for (const id of ALL_MODEL_IDS) for (const url of LOCAL_MODELS[id].others ?? []) await cache.delete(url).catch(() => {});
+}
 
 export async function listCachedModels(): Promise<CachedModelEntry[]> {
   const cache = await openCache();

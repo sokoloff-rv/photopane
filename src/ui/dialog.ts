@@ -138,6 +138,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     sides.push({ card, key: o.sideKey, chain: !!o.chain });
     card.addEventListener('pointerdown', () => raise(card), true);
   }
+  // the button that opened it (OK of the window below) keeps no focus behind it: Enter pressed it again there
+  // instead of answering this window (Chrome and the Windows app focus a clicked button)
+  if (!o.floating) { const a = document.activeElement as HTMLElement | null; if (a && a !== document.body && !card.contains(a)) a.blur?.(); }
   document.body.append(overlay);
   // the place the user last dragged this window to
   const posKey = o.posKey ?? o.sideKey ?? o.title;

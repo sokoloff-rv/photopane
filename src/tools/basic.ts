@@ -27,6 +27,8 @@ function movable(l: Layer): { s: { x: number; y: number }; x: number; y: number 
     if (n.text) {
       const tx = n.text;
       out.push({ s: { get x() { return tx.ax; }, set x(v: number) { tx.ax = v; }, get y() { return tx.ay; }, set y(v: number) { tx.ay = v; } }, x: tx.ax, y: tx.ay });
+      // (an imported PSD text's frame, which clicking with the Type tool finds it by)
+      if (tx.psdFrame) out.push({ s: tx.psdFrame, x: tx.psdFrame.x, y: tx.psdFrame.y });
     }
     if (n.mask) out.push({ s: n.mask, x: n.mask.x, y: n.mask.y });
     n.children.forEach(add);
@@ -70,16 +72,22 @@ export class MoveTool extends Tool<MoveOpts> {
 
   down(e: PEvent) {
     const d = app.doc!;
-    if (this.o.autoSelect || e.ctrl) {
+    // a move left unfinished (its release never came) is finished first: a new one took its lifted pixels' place
+    if (this.start) this.up();
+    // (not for an arrow key, which has no place: it picked the layer in the corner)
+    if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
       const hit = pickLayerAt(e.x, e.y);
-      if (hit && hit.id !== d.activeId) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
+      // grabbing one of the layers selected in the panel moves them all, as in Photoshop
+      const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
+      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
     }
     const l = d.active;
     if (!l) return;
     this.start = { x: e.x, y: e.y };
     this.moved = false;
     (this as any)._d = null;
-    if (d.selection && !l.isGroup && !(d.editMask && l.mask)) {
+    // (a type layer moves whole, as in Photoshop: its pixels are drawn from the text, a moved piece would be lost)
+    if (d.selection && !l.isGroup && l.kind !== 'text' && !(d.editMask && l.mask)) {
       // move selected pixels: lift them into a floating piece (with what an earlier move took past the document's
       // edge: the selection keeps that part, so it comes back whole)
       const sel = d.selection;
@@ -196,6 +204,7 @@ export class MoveTool extends Tool<MoveOpts> {
 
   cancel() {
     if (!this.start) return;
+    clearSmart();
     if (this.float) {
       const f = this.float;
       previews.delete(f.layer.id);
@@ -227,7 +236,14 @@ export class MoveTool extends Tool<MoveOpts> {
 
   keydown(e: KeyboardEvent) {
     const k = e.key;
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k) || e.ctrlKey) return false;
+    const arrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k);
+    // during a drag: Esc puts everything back; an arrow waits for the release (it lifted the dragged pixels
+    // again, into an empty piece, and they were lost)
+    if (this.start) {
+      if (k === 'Escape') { this.cancel(); return true; }
+      return arrow;
+    }
+    if (!arrow || e.ctrlKey) return false;
     const d = app.doc;
     if (!d?.active) return false;
     const n = e.shiftKey ? 10 : 1;
@@ -300,7 +316,8 @@ export function alignLayers(kind: AlignKind) {
     dx = Math.round(dx); dy = Math.round(dy);
     if (!dx && !dy) return;
     for (const it of movable(l)) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
-    l.touch();
+    // (a group's layers too: their effects and thumbnails are cached by their own version)
+    touchAll(l);
     changed = true;
   });
   if (changed) app.commit('h.align');
@@ -465,18 +482,20 @@ export class GradientTool extends Tool<GradOpts> {
       ? g.createLinearGradient(a.x, a.y, b.x, b.y)
       : g.createRadialGradient(a.x, a.y, 0, a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y));
     let c0 = css(app.fg), c1 = this.o.colors === 'fgbg' ? css(app.bg) : css(app.fg, 0);
-    if (tg.isMask) {
+    // on a mask, foreground to background replaces the mask's values; foreground to transparent paints the
+    // foreground's grey fading out, like a brush, so that the mask stays as it was where it is transparent
+    const replace = tg.isMask && this.o.colors === 'fgbg';
+    if (replace) {
       // masks: encode gray as alpha of white
       const g0 = (app.fg.r * 0.299 + app.fg.g * 0.587 + app.fg.b * 0.114) / 255;
-      const g1 = this.o.colors === 'fgbg' ? (app.bg.r * 0.299 + app.bg.g * 0.587 + app.bg.b * 0.114) / 255 : 0;
+      const g1 = (app.bg.r * 0.299 + app.bg.g * 0.587 + app.bg.b * 0.114) / 255;
       c0 = `rgba(255,255,255,${g0})`; c1 = `rgba(255,255,255,${g1})`;
-      if (this.o.colors === 'fgtr') c1 = 'rgba(255,255,255,0)';
     }
     if (this.o.reverse) [c0, c1] = [c1, c0];
     gr.addColorStop(0, c0); gr.addColorStop(1, c1);
     g.fillStyle = gr;
     g.fillRect(0, 0, d.width, d.height);
-    if (tg.isMask) {
+    if (replace) {
       // replace mask values within selection
       const s = tg.surface, sg = s.ctx;
       sg.globalCompositeOperation = 'copy'; sg.drawImage(this.backup!, 0, 0); sg.globalCompositeOperation = 'source-over';

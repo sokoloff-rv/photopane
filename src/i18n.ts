@@ -338,7 +338,7 @@ const D: Record<string, [string, string]> = {
   'fonts.unavailable': ['Браузер не разрешил доступ к локальным шрифтам: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'The browser didn\'t grant access to local fonts: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
 
   'layers.effects': ['Эффекты', 'Effects'],
-  'layers.fxHint': ['Скрыть или показать эффекты; двойной клик открывает стиль слоя', 'Toggle effects visibility; double-click to edit Layer Style'],
+  'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],
 
   // menus
   'menu.file': ['Файл', 'File'],
@@ -584,7 +584,7 @@ const D: Record<string, [string, string]> = {
   'ai.intro': ['Локальные модели работают на вашем компьютере без ключей и интернета. Облачные сервисы подключаются по желанию через ваши API-ключи.', 'Local models run on your computer without keys or internet access. Cloud services are optional and use your own API keys.'],
   'ai.localModels': ['Локальные модели', 'Local models'],
   'ai.cloudServices': ['Облачные сервисы', 'Cloud services'],
-  'ai.localIntro': ['Работают на компьютере без ключей и интернета — скачиваются один раз при первом запуске или заранее здесь.', 'Run offline on your computer without keys — downloaded once on first use or ahead of time here.'],
+  'ai.localIntro': ['Работают на компьютере без ключей и интернета — скачиваются один раз, с вашего согласия, при первом запуске или заранее здесь.', 'Run offline on your computer without keys — downloaded once, after you agree, on first use or ahead of time here.'],
   'ai.cloudIntro': ['Подключаются по желанию через ваши API-ключи. Ключи хранятся только на этом компьютере.', 'Optional cloud services using your own API keys. Keys never leave this computer.'],
   'ai.role.upscale': ['Увеличение разрешения', 'Upscaling'],
   'ai.role.subject': ['Удаление фона и выделение объектов', 'Background removal & subject selection'],

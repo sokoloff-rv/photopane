@@ -313,6 +313,19 @@ export class Selection {
   }
   private _complexity = -1;
 
+  /**
+   * The outline the marching ants show: the whole selection's, the part moved beyond the document's edges
+   * included (drawn over the area around the picture, as in Photoshop), not only what is left inside.
+   */
+  get outline(): Int32Array[] {
+    if (!this.outside) return this.contours;
+    if (this._outline) return this._outline;
+    const p = this.outside;
+    const s = Selection.fromMask(p.mask);
+    return (this._outline = s ? s.contours.map(l => { const o = Int32Array.from(l); for (let i = 0; i < o.length; i += 2) { o[i] += p.x; o[i + 1] += p.y; } return o; }) : []);
+  }
+  private _outline: Int32Array[] | null = null;
+
   /** Number of corner points of all contours (a measure of how costly the marching ants are to draw). */
   get contourPoints(): number { void this.contours; return this._contourPoints; }
   private _contourPoints = 0;

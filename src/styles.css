@@ -254,6 +254,8 @@ button { cursor: default; }
 /* a label in front of options-bar controls, in a number field's look */
 .opt-labelled { display: inline-flex; align-items: center; gap: 7px; }
 .opt-labelled > span { color: var(--text2); white-space: nowrap; }
+/* Cancel and Apply at the bar's right end, wrapping together */
+.opt-end { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .seg { display: inline-flex; background: var(--fill); border-radius: 6px; padding: 2px; gap: 1px; }
 .seg-btn { border: 0; background: none; color: var(--text2); height: 22px; min-width: 26px; padding: 0 6px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
 .seg-btn:hover { color: var(--text); }
@@ -365,6 +367,9 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 /* a list, check box, switch, hint or row of colours among the sliders: room above and below, so that it does
    not stick to the slider's knob or the next label */
 .adj > .form-row, .adj > .check, .adj > .seg, .adj > .gm-custom, .adj > .muted { margin: 4px 0; }
+/* (not doubled: under the Before/After row, which has its own margin, and above the buttons, under the body's padding) */
+.adj > .adj-top + * { margin-top: 0; }
+.adj > :last-child { margin-bottom: 0; }
 .slider-val { text-align: right; background: transparent; border: 0; color: var(--text2); font-variant-numeric: tabular-nums; outline: none; width: 52px; padding: 0; }
 .slider-val:focus { color: var(--text); }
 .range.bipolar { background: linear-gradient(to right, rgba(255,255,255,.16) 0, rgba(255,255,255,.16) 100%); }

@@ -89,6 +89,9 @@ export async function handlePaste(e: ClipboardEvent) {
   if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA')) return;
   // a window is open (a correction previews on the current layer): nothing is pasted behind it
   if (dialogOpen()) { if (sideDialogOpen()) nudgeSideDialog(); return; }
+  // a transform under way is applied first, as by Edit → Paste (the pasted layer went under it, and its step
+  // was saved with the transformed layer's mask switched off)
+  if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) { e.preventDefault(); return; } }
   const items = [...(e.clipboardData?.items || [])];
   const imgItem = items.find(i => i.type.startsWith('image/'));
   e.preventDefault();

@@ -108,7 +108,8 @@ export function numberField(opts: {
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - sx;
         // on a log scale the drag moves along the same curve as the slider (2 positions per pixel)
-        if (lg) { apply(fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)), false); return; }
+        // (back where it started: the exact value, not the nearest slider position, which a large one is not on)
+        if (lg) { apply(dx ? fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)) : sv, false); return; }
         const per = range > 200 ? 1 : range / 200;
         apply(sv + dx * Math.max(step, per) * (ev.shiftKey ? 10 : 1), false);
       };

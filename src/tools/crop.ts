@@ -1,13 +1,13 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Rect, normRect } from '../core/util';
+import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
 import { snapPoint, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol } from '../core/snap';
 import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
-import { span, spacer, textButton } from './transform';
+import { span, spacer, endGroup, textButton } from './transform';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
@@ -344,7 +344,13 @@ export class CropTool extends Tool<CropOpts> {
     // With Delete Cropped Pixels a whole frame still cuts away what layers have beyond the canvas (kept by
     // Canvas Size or a move), before a pixel preset resizes the picture
     const beyond = (s: { x: number; y: number; w: number; h: number } | null) => !!s && (s.x < 0 || s.y < 0 || s.x + s.w > d.width || s.y + s.h > d.height);
-    const trim = whole && this.o.deletePixels && d.layers.some(l => (!l.isGroup && beyond(l.content)) || beyond(l.mask));
+    // (only when something shows there: a layer merely reaching past the edge, transparent there, adds no step)
+    const shows = (l: { isGroup: boolean; content: { x: number; y: number; w: number; h: number; canvas: HTMLCanvasElement } }) => {
+      if (l.isGroup || !beyond(l.content)) return false;
+      const ab = alphaBounds(l.content.canvas);
+      return !!ab && beyond({ x: l.content.x + ab.x, y: l.content.y + ab.y, w: ab.w, h: ab.h });
+    };
+    const trim = whole && this.o.deletePixels && d.layers.some(shows);
     // the same picture comes out: the frame goes as after any crop (as in Photoshop and Affinity), instead of
     // staying as if Apply had not been pressed
     if (whole && d.width === W && d.height === H) {
@@ -459,6 +465,7 @@ export class CropTool extends Tool<CropOpts> {
   options() {
     const r = this.rect;
     const kind = this.fieldValues().kind;
+    const method = this.methodSelect();
     return [
       this.presetSelect(),
       this.sizeFields(),
@@ -472,21 +479,24 @@ export class CropTool extends Tool<CropOpts> {
       r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
-      labelled(t('opt.extend'), this.extendSelect(), this.o.fill === 'content' ? this.methodSelect() : null),
-      spacer(),
-      textButton(t('dlg.cancel'), () => this.clear()),
-      textButton(t('opt.apply'), () => this.apply(), true),
+      labelled(t('opt.extend'), this.extendSelect(method), method),
+      endGroup(textButton(t('dlg.cancel'), () => this.clear()), textButton(t('opt.apply'), () => this.apply(), true)),
     ];
   }
 
-  /** What the area the crop adds is filled with. */
-  private extendSelect() {
+  /**
+   * What the area the crop adds is filled with. The method list next to it is there only for the content-aware
+   * extension: shown and hidden in place, so that a list changed from the keyboard keeps the focus (a redrawn bar
+   * would drop it, and the next arrow key would move the frame).
+   */
+  private extendSelect(method: HTMLElement) {
+    const showMethod = (v: CropOpts['fill']) => { method.style.display = v === 'content' ? '' : 'none'; };
+    showMethod(this.o.fill);
     return select<CropOpts['fill']>([
       { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
       { value: 'content', label: t('opt.extendContent') },
       { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
-    // the method list next to it is there only for the content-aware extension
-    ], this.o.fill, v => { this.set('fill', v); app.update('options'); }, 'fit');
+    ], this.o.fill, v => { this.set('fill', v); showMethod(v); }, 'fit');
   }
 
   /**
@@ -494,10 +504,9 @@ export class CropTool extends Tool<CropOpts> {
    * its choice, so that the bar keeps to one row on a common screen.
    */
   private methodSelect() {
-    const m = defaultFillMethod();
-    const s = select<FillMethod>(fillMethodOptions(), m, v => { aiSettings().fillMethod = v; app.saveSettings(); app.update('options'); }, 'fit');
-    const cpu = m === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '';
-    s.title = t('fill.method.' + m + 'Desc') + cpu;
+    const tip = (m: FillMethod) => t('fill.method.' + m + 'Desc') + (m === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '');
+    const s = select<FillMethod>(fillMethodOptions(), defaultFillMethod(), v => { aiSettings().fillMethod = v; app.saveSettings(); s.title = tip(v); }, 'fit');
+    s.title = tip(defaultFillMethod());
     return s;
   }
 

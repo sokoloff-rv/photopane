@@ -127,8 +127,11 @@ export class App {
     // the browser's own menu (Reload, Save page as, Print the window, Share a link) makes no sense in the editor;
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
-    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty)) { e.preventDefault(); e.returnValue = ''; } });
+    // (a transform still under way is unsaved work too)
+    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
+    // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
+    setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
     window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
     // drag & drop files
     // only files from outside show the drop frame (a layer dragged in the Layers panel is not a file)
@@ -139,6 +142,8 @@ export class App {
       this.root.classList.remove('dropping');
       // a correction window previews on the current layer: finish it first
       if (sideDialogOpen()) { nudgeSideDialog(); return; }
+      // a transform under way is applied first, as for a command (Alt+drop places a layer over it)
+      if (this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
       const files = [...(e.dataTransfer?.files || [])];
       if (files.length) openFiles(files, !!this.doc && e.altKey ? 'place' : 'open');
     });
@@ -154,7 +159,7 @@ export class App {
       const win = getCurrentWindow();
       let asking = false;
       await win.onCloseRequested(async e => {
-        if (!this.docs.some(d => d.dirty)) return;   // nothing to lose: it just closes
+        if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
         e.preventDefault();
         if (asking) return;
         asking = true;
@@ -356,6 +361,9 @@ export class App {
   historyGo(fn: (d: Doc) => void) {
     const d = this.doc;
     if (!d) return;
+    // a tool's work under way (a transform, a stroke) is only cancelled, as by Esc: the step before it stays
+    // (it was undone too, and a layer just pasted to be scaled went with the transform)
+    if (this.tool.busy()) { this.tool.cancel(); return; }
     this.tool.cancel();
     const w = d.width, h = d.height, sx = d.scaleX, sy = d.scaleY;
     fn(d);
@@ -364,7 +372,8 @@ export class App {
       const kx = d.scaleX / sx, ky = d.scaleY / sy;
       const resample = Number.isFinite(kx) && Number.isFinite(ky) && kx > 0 && ky > 0 && (kx !== 1 || ky !== 1)
         && Math.abs(d.width - w * kx) <= 1 && Math.abs(d.height - h * ky) <= 1;
-      if (resample) this.viewport.keepView(kx, ky, d);
+      // (a picture fitted to the window is fitted again, a resample too)
+      if (resample && !d.autoFit) this.viewport.keepView(kx, ky, d);
       else if (d.autoFit) this.viewport.fit(true);
       else this.viewport.centerPicture();
     }
@@ -463,7 +472,7 @@ export class App {
   register(c: Command) { this.commands.set(c.id, c); }
 
   /** Commands that only change the view: available while correction/filter windows are open. */
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'language', 'metadata']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'language', 'metadata', 'checkUpdates', 'autoUpdate']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',
@@ -486,8 +495,9 @@ export class App {
     if (c.enabled && !c.enabled()) return;
     // a command finishes what the tool has under way (a transform is applied as by Enter); a question asked on
     // the way (rasterize the type?) holds the command back until it is answered
-    // (what only shows something, Help's windows and the update check, leaves the tool's work as it is)
-    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual', 'checkUpdates', 'autoUpdate', 'about', 'shortcuts', 'guide'].includes(id)) {
+    // (what only changes the view or shows something, Help's windows and the update check, leaves the tool's
+    // work as it is; undo cancels it)
+    if (this.tool.busy() && !App.VIEW_COMMANDS.has(id) && !['undo', 'redo', 'guide'].includes(id)) {
       this.tool.finish();
       if (this.tool.busy()) return;
       // (what was finished may have taken away what the command needs: a transform that moved the selection off)

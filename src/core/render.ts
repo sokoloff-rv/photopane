@@ -36,7 +36,17 @@ function blit(g: CanvasRenderingContext2D, src: CanvasImageSource, x: number, y:
 export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: number) {
   const m = l.mask;
   if (!m || !m.enabled) return;
-  if (m.fill === 255) m.ensureCovers({ x: 0, y: 0, w: W, h: H });
+  if (m.fill === 255) {
+    // beyond the mask's own area a reveal-all mask shows the layer: only its area is masked. (It is not enlarged
+    // to cover the canvas here: drawing must not change a surface, which the Move tool may be moving meanwhile,
+    // and it kept growing as the canvas moved around)
+    g.save();
+    g.beginPath(); g.rect(m.x, m.y, m.canvas.width, m.canvas.height); g.clip();
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(m.canvas, m.x, m.y);
+    g.restore();
+    return;
+  }
   g.globalCompositeOperation = 'destination-in';
   g.drawImage(m.canvas, m.x, m.y);
   g.globalCompositeOperation = 'source-over';

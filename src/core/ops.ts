@@ -36,7 +36,8 @@ export function transformSurface(s: Surface, m: DOMMatrix, smooth = true) {
   if (s.fill === 255) {
     g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
     g.globalCompositeOperation = 'destination-out';
-    g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p.x - x0, p.y - y0) : g.moveTo(p.x - x0, p.y - y0))); g.closePath(); g.fill();
+    // (corners in order around: top left, top right, bottom right, bottom left)
+    g.beginPath(); [pts[0], pts[1], pts[3], pts[2]].forEach((p, i) => (i ? g.lineTo(p.x - x0, p.y - y0) : g.moveTo(p.x - x0, p.y - y0))); g.closePath(); g.fill();
     g.globalCompositeOperation = 'source-over';
   }
   g.setTransform(new DOMMatrix().translate(-x0, -y0).multiply(m).translate(s.x, s.y));
@@ -110,7 +111,10 @@ export function cropDocument(d: Doc, r: Rect, deletePixels = true) {
     } else s.dirty = s.dirty; // offsets only
   };
   const walk = (l: Layer) => {
-    if (l.text) { l.text.ax -= nx; l.text.ay -= ny; }
+    if (l.text) {
+      l.text.ax -= nx; l.text.ay -= ny;
+      if (l.text.psdFrame) { l.text.psdFrame.x -= nx; l.text.psdFrame.y -= ny; }
+    }
     if (!l.isGroup) shift(l.content);
     if (l.mask) shift(l.mask);
     l.children.forEach(walk);

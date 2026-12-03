@@ -31,6 +31,9 @@ export function forceCanvasBlur(v: boolean | undefined) { filterWorks = v; }
 
 /** How far a blur of sigma spreads past what is blurred, in pixels. */
 export function blurReach(sigma: number): number {
+  // (below 0.8 the canvas filter of Chrome and the Windows app blurs nothing: the same here, or a 1 px soften
+  // or feather looked different on a Mac)
+  if (sigma < 0.8) return 0;
   return sigma < SMALL ? Math.ceil(sigma * 3) : boxesForGauss(sigma, 3).reduce((s, b) => s + (b - 1) / 2, 0);
 }
 
@@ -140,12 +143,15 @@ function boxCols(src: Float32Array, dst: Float32Array, W: number, H: number, r: 
 export function blurCanvas(src: HTMLCanvasElement, sigma: number): { canvas: HTMLCanvasElement; pad: number } {
   const w = src.width, h = src.height, n = w * h;
   const d = ctx2d(src).getImageData(0, 0, w, h).data;
-  let solid = true, cr = -1, cgr = 0, cb = 0;
-  for (let i = 0; i < n && solid; i++) {
-    const j = i * 4;
-    if (!d[j + 3]) continue;
-    if (cr < 0) { cr = d[j]; cgr = d[j + 1]; cb = d[j + 2]; }
-    else if (d[j] !== cr || d[j + 1] !== cgr || d[j + 2] !== cb) solid = false;
+  // one colour? Read from the most opaque pixel; the canvas keeps half-transparent pixels premultiplied, so
+  // theirs come back a little off (the more transparent, the more), and an exact comparison almost never held
+  let solid = true, cr = -1, cgr = 0, cb = 0, best = 0;
+  for (let i = 0; i < n; i++) { const a = d[i * 4 + 3]; if (a > best) { best = a; cr = d[i * 4]; cgr = d[i * 4 + 1]; cb = d[i * 4 + 2]; if (a === 255) break; } }
+  for (let i = 0; i < n && solid && cr >= 0; i++) {
+    const j = i * 4, a = d[j + 3];
+    if (!a) continue;
+    const tol = 2 + 255 / a;
+    if (Math.abs(d[j] - cr) > tol || Math.abs(d[j + 1] - cgr) > tol || Math.abs(d[j + 2] - cb) > tol) solid = false;
   }
   const ch = new Float32Array(n);
   for (let i = 0; i < n; i++) ch[i] = d[i * 4 + 3];

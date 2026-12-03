@@ -126,8 +126,10 @@ export class LayersPanel extends Panel {
 
   private row(d: Doc, l: Layer, depth: number, ids: Set<number>): HTMLElement {
     const active = l.id === d.activeId;
+    // (a layer left at the bottom of its stack has nothing to clip to: drawn unclipped, so shown so)
+    const clipped = l.clipped && !!l.parent && l.parent.children.indexOf(l) > 0;
     const r = el('div', {
-      class: 'lrow' + (active ? ' on' : '') + (ids.has(l.id) ? ' sel' : '') + (l.clipped ? ' clipped' : '') + (l.isGroup ? ' group' : '') + (!l.effectiveVisible ? ' hidden' : ''),
+      class: 'lrow' + (active ? ' on' : '') + (ids.has(l.id) ? ' sel' : '') + (clipped ? ' clipped' : '') + (l.isGroup ? ' group' : '') + (!l.effectiveVisible ? ' hidden' : ''),
       draggable: true,
     });
     r.dataset.id = String(l.id);
@@ -138,12 +140,13 @@ export class LayersPanel extends Panel {
       app.commit('h.visibility');
     });
     r.append(eye, el('span', { class: 'lrow-indent', style: { width: depth * 14 + 'px' } }));
+    // the clipping arrow, a clipped group's too
+    if (clipped) r.append(el('span', { class: 'lrow-clip', title: t('layers.clipped') }, icon('clip', 13)));
     if (l.isGroup) {
       const chev = el('button', { class: 'lrow-chev' }, icon(l.expanded ? 'chevronDown' : 'chevronRight', 14));
       chev.addEventListener('click', e => { e.stopPropagation(); l.expanded = !l.expanded; app.update('layers'); });
       r.append(chev, el('span', { class: 'lrow-folder' }, icon(l.expanded ? 'folderOpen' : 'folder', 18)));
     } else {
-      if (l.clipped) r.append(el('span', { class: 'lrow-clip', title: t('layers.clipped') }, icon('clip', 13)));
       const th = el('canvas', { class: 'lthumb' + (active && !d.editMask ? ' target' : ''), width: TW * 2, height: TH * 2, title: t('layers.thumb') }) as HTMLCanvasElement;
       (th as any)._layer = l;
       th.addEventListener('click', e => {
@@ -180,8 +183,10 @@ export class LayersPanel extends Panel {
         e.stopPropagation();
         if (open) this.fxOpen.delete(l.id); else this.fxOpen.add(l.id);
         app.update('layers');
+        // our own double click, as on the rows: two separate quick clicks (folding the list and unfolding it)
+        // were taken by the system as a double click and opened Layer Style
+        if (this.isDouble(`fx:${l.id}:button`, e)) this.openStyle(d, l);
       });
-      fx.addEventListener('dblclick', e => { e.stopPropagation(); d.setActive(l); layerStyleDialog(); });
       r.append(fx);
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
@@ -215,7 +220,7 @@ export class LayersPanel extends Panel {
     const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent + 'px' } }), el('span', { class: 'lfx-label' }, t('layers.effects')));
     // our own double click (isDouble), not the system one: two quick clicks on an effect's eye counted as a
     // double click on its row and opened Layer Style
-    head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) { d.setActive(l); layerStyleDialog(); } });
+    head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
     this.list.append(head);
     for (const k of FX_KEYS) {
       const fxo = l.effects[k] as { enabled: boolean };
@@ -225,14 +230,23 @@ export class LayersPanel extends Panel {
       eye.addEventListener('click', e => {
         e.stopPropagation();
         // hidden effects keep their settings (like Photoshop's per-effect eye)
-        if (hidden) { fxo.enabled = true; delete (fxo as any)._hidden; } else { fxo.enabled = false; (fxo as any)._hidden = true; }
+        // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
+        if (!fxo.enabled) { fxo.enabled = true; delete (fxo as any)._hidden; } else { fxo.enabled = false; (fxo as any)._hidden = true; }
         l.touch();
         app.commit('h.layerProps');
       });
       const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
-      row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}`, e)) { d.setActive(l); layerStyleDialog(k); } });
+      row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}`, e)) this.openStyle(d, l, k); });
       this.list.append(row);
     }
+  }
+
+  /** Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first. */
+  private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0]) {
+    if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
+    if (app.doc !== d) return;
+    d.setActive(l);
+    layerStyleDialog(tab);
   }
 
   /** Right-click menu on a layer row. */
@@ -265,7 +279,16 @@ export class LayersPanel extends Panel {
     let ids = this.multi.get(d) || new Set<number>();
     if (e.ctrlKey || e.metaKey) {
       if (d.activeId !== l.id) ids.add(d.activeId);
-      if (ids.has(l.id) && l.id !== d.activeId) ids.delete(l.id); else ids.add(l.id);
+      if (ids.has(l.id) && ids.size > 1) {
+        // Ctrl+click on a selected layer takes it out (it was made the active one, and so stayed selected);
+        // the active one passes to another selected layer
+        ids.delete(l.id);
+        if (l.id === d.activeId) { const next = d.layers.find(x => ids.has(x.id)); if (next) d.setActive(next); }
+        this.multi.set(d, ids);
+        app.update('layers', 'options');
+        return;
+      }
+      ids.add(l.id);
     } else if (e.shiftKey) {
       const order = [...this.list.querySelectorAll('.lrow')].map(n => +(n as HTMLElement).dataset.id!);
       const a = order.indexOf(d.activeId), b = order.indexOf(l.id);
@@ -381,9 +404,9 @@ export class LayersPanel extends Panel {
       } else if (ml?.mask) {
         const m = ml.mask;
         g.fillStyle = m.fill === 255 ? '#fff' : '#000'; g.fillRect(ox, oy, w, h);
+        // mask stores coverage in alpha: black under the mask's own area, then its white (beyond it, its default)
         g.fillStyle = '#000';
-        // mask stores coverage in alpha: draw black background then white mask
-        g.fillRect(ox, oy, w, h);
+        g.fillRect(ox + m.x * scale, oy + m.y * scale, m.canvas.width * scale, m.canvas.height * scale);
         g.drawImage(m.canvas, ox + m.x * scale, oy + m.y * scale, m.canvas.width * scale, m.canvas.height * scale);
       }
       g.restore();

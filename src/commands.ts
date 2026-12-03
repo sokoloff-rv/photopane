@@ -72,7 +72,8 @@ export function registerCommands(app: App) {
   R('close', () => (app.doc ? app.closeDoc(D()) : app.closeNewTab()), ['Ctrl+W'], () => hasDoc() || app.newTabActive);
 
   /* ---------- Edit ---------- */
-  R('undo', () => app.historyGo(d => d.history.undo()), ['Ctrl+Z'], () => !!app.doc?.history.canUndo);
+  // (the tool first: an open lasso outline loses its last point, one closed a moment ago opens again)
+  R('undo', () => { if (!app.tool.undo()) app.historyGo(d => d.history.undo()); }, ['Ctrl+Z'], () => app.tool.canUndo() || !!app.doc?.history.canUndo);
   R('redo', () => app.historyGo(d => d.history.redo()), ['Ctrl+Shift+Z', 'Ctrl+Y'], () => !!app.doc?.history.canRedo);
   const copy = (merged: boolean) => {
     const d = D();

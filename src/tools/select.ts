@@ -6,6 +6,8 @@ import { floodMask } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { snapPoint, clearSmart } from '../core/snap';
+import type { Doc } from '../core/document';
+import type { HistoryEntry } from '../core/history';
 
 /** Selection mode from modifiers at the start of an operation (Photoshop conventions). */
 export function modeFromEvent(e: { shift: boolean; alt: boolean }, def: SelMode): SelMode {
@@ -167,6 +169,10 @@ const LASSO_ICONS: Record<LassoType, string> = { free: 'freeLasso', poly: 'polyL
  * points with Ctrl in Photoshop): a point missed fifteen points back is put right without removing all the
  * later ones. A magnetic outline's two stretches beside the point follow the edge again; a polygon's stay
  * straight. Released, the outline goes on from its last point.
+ *
+ * Undo right after a polygonal or magnetic outline was closed (by a click on the first point, a double click or
+ * Enter: easily done by accident) opens it again as it was, its selection taken back without a trace in History,
+ * and it goes on. While an outline is open, Undo takes back its last point (as Backspace does).
  */
 export class LassoTool extends Tool<LassoOpts> {
   readonly id = 'lasso';
@@ -194,6 +200,14 @@ export class LassoTool extends Tool<LassoOpts> {
   private hot = -1;
   /** the point being dragged */
   private grab: number | null = null;
+  /**
+   * The outline just closed, as it was before closing: Undo opens it again while nothing else has happened since
+   * (its step is still the current one in History, the selection the same, the tool and the picture not left)
+   */
+  private closed: {
+    doc: Doc; entry: HistoryEntry; committed: boolean; sel: Selection | null;
+    type: LassoType; mode: SelMode; pts: P[]; anchors: number[];
+  } | null = null;
 
   constructor() { super({ type: 'free', mode: 'new', feather: 0, antialias: true }); }
 
@@ -201,7 +215,66 @@ export class LassoTool extends Tool<LassoOpts> {
   cancel() {
     this.pts = []; this.anchors = []; this.wire = []; this.hoverPt = null; this.dragging = false;
     this.editing = false; this.hot = -1; this.grab = null; this.setEditCursor(false);
+    // (an undo or a jump in History, another picture, another lasso type: the closed outline is not opened again)
+    if (this.closed) { this.closed = null; app.update('status'); }
     app.update('overlay');
+  }
+  // after a close the status bar says that Undo opens the outline again
+  get hintKey() { return this.canReopen() ? 'hint.lassoReopen' : 'hint.lasso'; }
+
+  canUndo() { return (this.o.type !== 'free' && this.pts.length > 0) || this.canReopen(); }
+  undo() {
+    if (this.o.type !== 'free' && this.pts.length) { this.removeLast(); return true; }
+    return this.reopen();
+  }
+
+  private canReopen() {
+    const c = this.closed, d = app.doc;
+    if (!c || !d || d !== c.doc || app.tool !== this || this.pts.length || this.o.type !== c.type) return false;
+    const h = d.history;
+    return h.entries[h.index] === c.entry && d.selection === c.sel && (!c.committed || h.canUndo);
+  }
+
+  /** The outline closed a moment ago opens again, its selection's step taken out of History (no redo left). */
+  private reopen() {
+    const c = this.closed;
+    if (!c || !this.canReopen()) return false;
+    if (c.committed) {
+      // (a layer chosen since the close stays chosen: choosing one is no step in History)
+      const id = c.doc.activeId, mask = c.doc.editMask;
+      app.historyGo(d => {
+        d.history.undo(); d.history.entries.splice(d.history.index + 1);
+        const l = d.find(id);
+        if (l) { d.activeId = id; d.editMask = mask && !!l.mask; }
+      });
+    }
+    this.closed = null;
+    this.mode = c.mode;
+    this.pts = c.pts; this.anchors = c.anchors; this.wire = []; this.hoverPt = null;
+    // (the next click puts a point, even on the spot of a double click that closed it)
+    this.lastClick = { t: 0, sx: 0, sy: 0 };
+    if (c.type === 'magnetic' && !this.grad) this.prepareEdges();
+    this.followPointer();
+    app.update('overlay', 'status');
+    return true;
+  }
+
+  /** The last point goes (Backspace, Undo); with none left the outline is gone. */
+  private removeLast() {
+    this.grab = null;
+    if (this.o.type === 'poly') { this.pts.pop(); if (!this.pts.length) this.cancel(); }
+    else if (this.anchors.length > 1) { this.anchors.pop(); this.pts.length = this.anchors[this.anchors.length - 1] + 1; this.wire = []; }
+    else this.cancel();
+    app.update('overlay');
+  }
+
+  /** The outline follows the cursor again from where it is (when it is over the picture). */
+  private followPointer() {
+    const v = app.viewport;
+    if (this.pts.length && v.pointer.inside) {
+      const c = v.toDoc(v.pointer.sx, v.pointer.sy);
+      if (this.o.type === 'magnetic') this.updateWire(c); else this.hoverPt = c;
+    }
   }
   activate() { this.cursor = arrowBadgeCursor(this.typeIcon); }
   deactivate() { this.cancel(); this.grad = null; }
@@ -222,6 +295,8 @@ export class LassoTool extends Tool<LassoOpts> {
     }
     const now = performance.now();
     if (!this.pts.length) {
+      // a new outline: the one closed before is not opened again
+      if (this.closed) { this.closed = null; app.update('status'); }
       this.mode = modeFromEvent(e, this.o.mode);
       this.lastClick = { t: now, sx: e.sx, sy: e.sy };
       const p = { x: e.x, y: e.y };
@@ -301,28 +376,17 @@ export class LassoTool extends Tool<LassoOpts> {
       if (!this.editing) { this.editing = true; this.wire = []; this.hoverPt = null; app.update('overlay'); }
       return false;
     }
-    if (this.grab !== null && (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) this.grab = null;
+    if (this.grab !== null && e.key === 'Enter') this.grab = null;
     if (e.key === 'Enter') { this.close(); return true; }
     if (e.key === 'Escape') { this.cancel(); return true; }
-    if (e.key === 'Backspace' || e.key === 'Delete') {
-      if (this.o.type === 'poly') { this.pts.pop(); if (!this.pts.length) this.cancel(); }
-      else if (this.anchors.length > 1) { this.anchors.pop(); this.pts.length = this.anchors[this.anchors.length - 1] + 1; this.wire = []; }
-      else this.cancel();
-      app.update('overlay');
-      return true;
-    }
+    if (e.key === 'Backspace' || e.key === 'Delete') { this.removeLast(); return true; }
     return false;
   }
 
   keyup(e: KeyboardEvent) {
     if ((e.key === 'Control' || e.key === 'Meta') && this.editing) {
       this.editing = false; this.hot = -1; this.setEditCursor(false);
-      // the outline follows the cursor again from where it is
-      const v = app.viewport;
-      if (this.pts.length && v.pointer.inside) {
-        const c = v.toDoc(v.pointer.sx, v.pointer.sy);
-        if (this.o.type === 'magnetic') this.updateWire(c); else this.hoverPt = c;
-      }
+      this.followPointer();
       app.update('overlay');
     }
   }
@@ -366,6 +430,9 @@ export class LassoTool extends Tool<LassoOpts> {
   }
 
   private close() {
+    // (as it is before the closing stretches: what Undo opens again; a freehand outline is drawn anew)
+    const type = this.o.type;
+    const was = type !== 'free' ? { type, mode: this.mode, pts: this.pts.slice(), anchors: this.anchors.slice() } : null;
     if (this.o.type === 'magnetic' && this.pts.length > 1) {
       // follow the edge back to the start
       this.commitWire();
@@ -385,7 +452,11 @@ export class LassoTool extends Tool<LassoOpts> {
       g.closePath();
       g.fill();
     });
+    const h = d.history, before = h.entries[h.index];
     applySelection(shape, this.mode, this.o.feather);
+    const entry = h.entries[h.index];
+    this.closed = was && entry ? { ...was, doc: d, entry, committed: entry !== before, sel: d.selection } : null;
+    app.update('status');
   }
 
   /* ---------- magnetic lasso ---------- */

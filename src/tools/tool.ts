@@ -60,4 +60,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   finish() { this.cancel(); }
   /** Is an operation in progress that blocks switching documents etc. */
   busy() { return false; }
+  /**
+   * Undo (Ctrl+Z, the menu, the History panel) asks the tool first: a step of its own is taken back (the lasso's
+   * last point, or its outline closed a moment ago opened again). True if it took one; else History steps back.
+   */
+  undo(): boolean { return false; }
+  /** Whether undo() has a step to take now (Undo is available then even with nothing to undo in History). */
+  canUndo(): boolean { return false; }
 }

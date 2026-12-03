@@ -416,7 +416,8 @@ export function registerCommands(app: App) {
   }, ['Ctrl+R'], undefined, { checked: () => app.settings.rulers ?? false });
   toggleSetting('showGuides', 'showGuides', true, ['Ctrl+;']);
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
-  R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); app.update('all'); });
+  // (the blocks folded in the Adjust window unfold too)
+  R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); delete app.settings.enhanceFolded; app.saveSettings(); app.update('all'); });
   R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */

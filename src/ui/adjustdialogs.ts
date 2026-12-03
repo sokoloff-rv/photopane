@@ -101,33 +101,63 @@ export function enhanceDialog(vignetteOnly = false) {
   /** Name of the preset the sliders show (until one is moved). */
   let current: string | null = null;
   const forgetPreset = () => { if (current) { current = null; app.update('options'); } };
-  const section = (title: string, specs: SliderSpec[]) => {
-    body.append(el('div', { class: 'adj-section' }, title));
-    for (const spec of specs) {
-      const row = sliderRow(spec, (p as any)[spec.key], v => { (p as any)[spec.key] = v; refresh(); forgetPreset(); });
+  // the blocks fold with a click on their title (or Enter / Space on it), remembered for the next time; the
+  // sliders of a folded block keep their values and keep working, and a dot by its title tells that some of them
+  // were moved
+  const folded = new Set<string>(Array.isArray(app.settings.enhanceFolded) ? app.settings.enhanceFolded : []);
+  const groups: { box: HTMLElement; specs: SliderSpec[] }[] = [];
+  const markChanged = () => { for (const g of groups) g.box.classList.toggle('changed', g.specs.some(s => (p as any)[s.key] !== s.def)); };
+  /** The sliders show the settings after Reset, Auto or a preset. */
+  const showAll = () => { rows.forEach(r => r.row.set((p as any)[r.spec.key])); markChanged(); refresh(); };
+  // a block unfolded at the bottom: the window stays on screen and its sliders come into view
+  const reveal = (box: HTMLElement) => {
+    const card = body.closest('.dlg') as HTMLElement | null;
+    if (card?.style.position === 'fixed' && card.getBoundingClientRect().bottom > window.innerHeight) card.style.top = Math.max(0, window.innerHeight - card.offsetHeight) + 'px';
+    const sc = body.closest('.dlg-body');
+    if (!sc) return;
+    const b = box.getBoundingClientRect(), s = sc.getBoundingClientRect();
+    if (b.bottom > s.bottom) sc.scrollTop += Math.min(b.bottom - s.bottom, b.top - s.top);
+  };
+  const section = (id: string, title: string, specs: SliderSpec[]) => {
+    const made = specs.map(spec => {
+      const row = sliderRow(spec, (p as any)[spec.key], v => { (p as any)[spec.key] = v; markChanged(); refresh(); forgetPreset(); });
       rows.push({ spec, row });
-      body.append(row);
-    }
+      return row;
+    });
+    // (the Vignette window has this block alone: nothing to fold)
+    if (vignetteOnly) { body.append(el('div', { class: 'adj-section' }, title), ...made); return; }
+    const head = el('button', { type: 'button', class: 'adj-section adj-group-head' }, el('span', {}, title), el('span', { class: 'adj-group-dot' }), icon('chevronDown', 14));
+    const box = el('div', { class: 'adj-group' }, head, el('div', { class: 'adj-group-body' }, ...made));
+    const fold = (on: boolean) => { box.classList.toggle('collapsed', on); head.setAttribute('aria-expanded', String(!on)); };
+    fold(folded.has(id));
+    head.addEventListener('click', () => {
+      const on = !box.classList.contains('collapsed');
+      fold(on);
+      if (on) folded.add(id); else folded.delete(id);
+      app.settings.enhanceFolded = [...folded];
+      app.saveSettings();
+      if (!on) reveal(box);
+    });
+    groups.push({ box, specs });
+    body.append(box);
   };
   const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0): SliderSpec => ({ key, label: t('adj.' + key), min, max, def });
   if (!vignetteOnly) {
-    section(t('adj.sec.light'), [S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
-    section(t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);
-    section(t('adj.sec.detail'), [S('sharpness', 0, 100), S('clarity', -100, 100), S('grain', 0, 100)]);
+    section('light', t('adj.sec.light'), [S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
+    section('color', t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);
+    section('detail', t('adj.sec.detail'), [S('sharpness', 0, 100), S('clarity', -100, 100), S('grain', 0, 100)]);
   }
-  section(t('adj.sec.vignette'), [S('vignette'), S('vigMidpoint', 0, 100, 50), S('vigRoundness', -100, 100, 0), S('vigFeather', 0, 100, 50)]);
+  section('vignette', t('adj.sec.vignette'), [S('vignette'), S('vigMidpoint', 0, 100, 50), S('vigRoundness', -100, 100, 0), S('vigFeather', 0, 100, 50)]);
   const reset = el('button', { class: 'btn sm' }, t('adj.reset'));
   reset.addEventListener('click', () => {
     Object.assign(p, ENHANCE_DEFAULTS);
     if (vignetteOnly) p.vignette = 40;
-    rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-    refresh();
+    showAll();
   });
   // presets: saved sets of all the sliders, applied in one click
   const applyAll = (q: Partial<EnhanceParams>) => {
     Object.assign(p, ENHANCE_DEFAULTS, q);
-    rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-    refresh();
+    showAll();
   };
   // presets live in the options bar while Adjust is open, to keep the window itself compact
   const openPresets = (presetBtn: HTMLElement) => {
@@ -173,8 +203,7 @@ export function enhanceDialog(vignetteOnly = false) {
     const r0 = res;
     r0?.input(data => {
       Object.assign(p, autoEnhanceParams(data, r0.chain.w, r0.chain.h, r0.sel, p));
-      rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-      refresh();
+      showAll();
       forgetPreset();
     });
   });

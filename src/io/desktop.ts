@@ -34,11 +34,18 @@ export async function initDesktop() {
     if (shown) return;
     shown = true;
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      const w = getCurrentWindow();
-      await w.show();
-      await w.setFocus();
-    } catch (e) { console.warn('PhotoPane: show window', e); }
+      // (by the app, which shows a window to be maximized as maximized at once: see show_window in main.rs)
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('show_window');
+    } catch (e) {
+      console.warn('PhotoPane: show window', e);
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const w = getCurrentWindow();
+        await w.show();
+        await w.setFocus();
+      } catch (e2) { console.warn('PhotoPane: show window', e2); }
+    }
   };
   requestAnimationFrame(() => requestAnimationFrame(() => void show()));
   setTimeout(() => void show(), 120);

@@ -42,6 +42,36 @@ fn associate_psd() -> Result<(), String> {
     }
 }
 
+/// Shows the main window, which starts hidden (the page asks once its first frame is drawn). On Windows a window
+/// that is to open maximized is shown maximized in one step: the window-state plugin maximizes it while it is still
+/// hidden, which tao only carries out when it is shown, so it came up at its normal place, a little too high, and
+/// then dropped into the maximized frame.
+#[tauri::command]
+fn show_window(window: tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if window.is_maximized().unwrap_or(false) && !window.is_visible().unwrap_or(true) {
+        show_maximized(&window);
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Windows: show the window maximized at once, keeping the size and place it returns to when restored.
+#[cfg(windows)]
+fn show_maximized(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, SetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT};
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let h = hwnd.0 as _;
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h, &mut wp) != 0 {
+            wp.showCmd = SW_SHOWMAXIMIZED as _;
+            SetWindowPlacement(h, &wp);
+        }
+    }
+}
+
 /// Help → About: the source code page in the system's browser (this one address only; the page asks no other).
 #[tauri::command]
 fn open_source_page() -> Result<(), String> {
@@ -93,7 +123,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, open_source_page])
+        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, open_source_page, show_window])
         .build(tauri::generate_context!())
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

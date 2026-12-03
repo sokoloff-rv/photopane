@@ -129,7 +129,8 @@ export function canvasSizeDialog() {
       if (W === d.width && H === d.height) return;
       const x = -Math.round((W - d.width) * ax / 2), y = -Math.round((H - d.height) * ay / 2);
       const oldW = d.width, oldH = d.height;
-      cropDocument(d, { x, y, w: W, h: H }, true);
+      // as in Photoshop, only the canvas changes: what layers have beyond its edge is kept (hidden, not cut)
+      cropDocument(d, { x, y, w: W, h: H }, false);
       if (fill !== 'transparent' && (W > oldW || H > oldH)) {
         const color = fill === 'bg' ? css(app.bg) : fill;
         const l = new Layer('raster', t('layers.background'), W, H);

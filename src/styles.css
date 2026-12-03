@@ -249,6 +249,8 @@ button { cursor: default; }
 .select:hover { background: var(--fill-hover); }
 .select:focus { box-shadow: inset 0 0 0 1px var(--accent); background: var(--fill-hover); }
 .select option { background: #2c2c2c; }
+/* (a list as wide as its choice rather than its longest item, where the browser can) */
+.select.fit { field-sizing: content; }
 .seg { display: inline-flex; background: var(--fill); border-radius: 6px; padding: 2px; gap: 1px; }
 .seg-btn { border: 0; background: none; color: var(--text2); height: 22px; min-width: 26px; padding: 0 6px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
 .seg-btn:hover { color: var(--text); }

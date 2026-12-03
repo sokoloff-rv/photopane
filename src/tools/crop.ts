@@ -18,6 +18,7 @@ import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } fr
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
 import { extendWithContent, confirmModelDownload } from '../ui/contentfill';
+import { hasWebGpu } from '../ai/models';
 import { cloneCanvas } from '../core/util';
 
 /** A crop preset: an aspect ratio, or an exact size in pixels (the result is resampled to it). */
@@ -397,32 +398,34 @@ export class CropTool extends Tool<CropOpts> {
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
       this.extendSelect(),
+      this.o.fill === 'content' ? this.methodSelect() : null,
       spacer(),
       textButton(t('dlg.cancel'), () => this.clear()),
       textButton(t('opt.apply'), () => this.apply(), true),
     ];
   }
 
-  /**
-   * What the area the crop adds is filled with. Content-aware is offered by each of its methods (the classic one,
-   * then the local models), in this one list rather than a second one next to it; the method is the same setting
-   * as Edit → Fill's.
-   */
+  /** What the area the crop adds is filled with. */
   private extendSelect() {
-    const m = defaultFillMethod();
-    const value = this.o.fill === 'content' && m !== 'patch' ? `content:${m}` : this.o.fill;
-    return select<string>([
+    return select<CropOpts['fill']>([
       { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
       { value: 'content', label: t('opt.extendContent') },
-      { value: 'content:migan', label: t('opt.extendContentBy', 'MI-GAN') },
-      { value: 'content:lama', label: t('opt.extendContentBy', 'LaMa') },
       { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
-    ], value, v => {
-      if (v.startsWith('content')) {
-        aiSettings().fillMethod = v === 'content:migan' ? 'migan' : v === 'content:lama' ? 'lama' : 'patch';
-        this.set('fill', 'content');
-      } else this.set('fill', v as CropOpts['fill']);
-    });
+    ], this.o.fill, v => this.set('fill', v), 'fit');
+  }
+
+  /**
+   * The content-aware extension's method, next to it: the same setting as Edit → Fill's, by shorter names, and
+   * each list as wide as its choice, so that the bar keeps to one row on a common screen.
+   */
+  private methodSelect() {
+    const m = defaultFillMethod();
+    const s = select<FillMethod>([
+      { value: 'patch', label: t('fill.method.patchShort') }, { value: 'migan', label: 'MI-GAN' }, { value: 'lama', label: 'LaMa' },
+    ], m, v => { aiSettings().fillMethod = v; app.saveSettings(); app.update('options'); }, 'fit');
+    const cpu = m === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '';
+    s.title = `${t('fill.method.' + m)}. ${t('fill.method.' + m + 'Desc')}${cpu}`;
+    return s;
   }
 
   /** Ratios, sizes in pixels, the user's own presets and "New preset…". */

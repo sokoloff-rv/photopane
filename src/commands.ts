@@ -121,8 +121,9 @@ export function registerCommands(app: App) {
     g.fillRect(0, 0, d.width, d.height);
     if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
     const sg = s.ctx;
+    // a mask: what is taken away is given back in the colour's grey, added (a feathered edge keeps its grey)
     if (target.isMask) { sg.globalCompositeOperation = 'destination-out'; sg.drawImage(d.selection ? d.selection.mask : buf, -s.x, -s.y); }
-    sg.globalCompositeOperation = target.layer.lockAlpha && !target.isMask ? 'source-atop' : 'source-over';
+    sg.globalCompositeOperation = target.isMask ? 'lighter' : target.layer.lockAlpha ? 'source-atop' : 'source-over';
     sg.drawImage(buf, -s.x, -s.y);
     sg.globalCompositeOperation = 'source-over';
     s.markDirtyDoc({ x: 0, y: 0, w: d.width, h: d.height });

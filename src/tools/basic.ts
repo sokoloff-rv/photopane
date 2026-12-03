@@ -436,7 +436,9 @@ export class GradientTool extends Tool<GradOpts> {
       sg.globalAlpha = this.o.opacity / 100;
       sg.globalCompositeOperation = 'destination-out'; sg.drawImage(cut, -s.x, -s.y);
       if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
-      sg.globalCompositeOperation = 'source-over'; sg.drawImage(buf, -s.x, -s.y);
+      // added, not laid over: m(1 − c) + gradient·c, so a soft selection edge does not darken the mask
+      sg.globalCompositeOperation = 'lighter'; sg.drawImage(buf, -s.x, -s.y);
+      sg.globalCompositeOperation = 'source-over';
       sg.globalAlpha = 1;
       tg.layer.touch();
     } else applyBuffer(tg, buf, 0, 0, this.o.opacity / 100, app.fg, this.backup!, this.scratch!);

@@ -1,4 +1,5 @@
 import { alphaBounds, createCanvas, ctx2d, Rect } from './util';
+import { blurChannel, canvasBlurWorks } from './blur';
 
 export type SelMode = 'new' | 'add' | 'subtract' | 'intersect';
 
@@ -153,11 +154,27 @@ export class Selection {
 
   feather(radius: number): Selection | null {
     if (radius <= 0) return this;
-    const c = createCanvas(this.width, this.height);
-    const g = ctx2d(c);
-    g.filter = `blur(${radius / 2}px)`;
-    g.drawImage(this.mask, 0, 0);
-    return Selection.fromMask(c);
+    const w = this.width, h = this.height;
+    if (canvasBlurWorks()) {
+      const c = createCanvas(w, h);
+      const g = ctx2d(c);
+      g.filter = `blur(${radius / 2}px)`;
+      g.drawImage(this.mask, 0, 0);
+      return Selection.fromMask(c);
+    }
+    // WebKit ignores ctx.filter: blur the selected part's strengths here, as the filter would
+    const b = this.bounds, a = this.alpha();
+    const part = new Uint8Array(b.w * b.h);
+    for (let y = 0; y < b.h; y++) part.set(a.subarray((b.y + y) * w + b.x, (b.y + y) * w + b.x + b.w), y * b.w);
+    const bl = blurChannel(part, b.w, b.h, radius / 2);
+    const out = new Uint8Array(w * h);
+    const x0 = Math.max(0, b.x - bl.pad), y0 = Math.max(0, b.y - bl.pad);
+    const x1 = Math.min(w, b.x - bl.pad + bl.w), y1 = Math.min(h, b.y - bl.pad + bl.h);
+    for (let y = y0; y < y1; y++) {
+      const o = (y - b.y + bl.pad) * bl.w - b.x + bl.pad;
+      for (let x = x0; x < x1; x++) out[y * w + x] = Math.round(bl.data[o + x]);
+    }
+    return Selection.fromAlphaArray(out, w, h, { x0, y0, x1, y1 });
   }
 
   /** Grow (r > 0) or shrink (r < 0) by r pixels using a euclidean distance transform. */

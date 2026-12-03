@@ -97,8 +97,11 @@ export class Selection {
     if (x1 <= x0 || y1 <= y0) return null;
     const c = createCanvas(w, h);
     ctx2d(c).drawImage(p.mask, x, y);
-    const s = new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
-    if (x < 0 || y < 0 || x + pw > w || y + ph > h) s.outside = { mask: p.mask, x, y };
+    const cut = x < 0 || y < 0 || x + pw > w || y + ph > h;
+    if (!cut) return new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    // partly outside: the bounds of what is left inside are found (Crop to Selection crops to them)
+    const s = Selection.fromMask(c);
+    if (s) s.outside = { mask: p.mask, x, y };
     return s;
   }
 

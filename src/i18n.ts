@@ -405,7 +405,6 @@ const D: Record<string, [string, string]> = {
   'prefs.language': ['Язык', 'Language'],
   'prefs.overscroll': ['Прокрутка рабочей области', 'Overscroll'],
   'prefs.wheelZoom': ['Масштабирование колёсиком мыши', 'Zoom with scroll wheel'],
-  'prefs.wheelZoomHint': ['Колесо будет приближать и отдалять изображение под курсором без Ctrl, а сдвигать его можно мышью с зажатым пробелом.','The wheel then zooms in and out around the pointer without Ctrl. To move the image, drag it while holding Space.'],
   'prefs.history': ['Шагов в истории', 'History steps'],
   'prefs.gpu': ['Аппаратное ускорение', 'Hardware acceleration'],
   'prefs.reset': ['Сбросить все настройки', 'Reset All Settings'],

@@ -365,8 +365,6 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .prefs-head { font-size: 14.5px; font-weight: 600; color: var(--text); }
 .prefs-sub { color: var(--text); font-weight: 600; }
 .prefs .check { align-self: flex-start; }
-.prefs-item { display: flex; flex-direction: column; gap: 4px; }
-.prefs-hint { line-height: 1.45; padding-left: 21px; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }

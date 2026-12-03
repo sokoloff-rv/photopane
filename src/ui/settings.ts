@@ -70,8 +70,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       if (v) app.settings.wheelZoom = true; else delete app.settings.wheelZoom;
       app.saveSettings();
     });
-    return group(t('prefs.workspace'), over,
-      el('div', { class: 'prefs-item' }, wheel, el('div', { class: 'prefs-hint muted sm' }, t('prefs.wheelZoomHint'))));
+    return group(t('prefs.workspace'), over, wheel);
   };
 
   const performance = () => {

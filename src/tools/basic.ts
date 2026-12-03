@@ -55,7 +55,8 @@ export class MoveTool extends Tool<MoveOpts> {
   cursor = arrowBadgeCursor('move');
   private start: { x: number; y: number } | null = null;
   private items: ReturnType<typeof movable> = [];
-  private float: { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; sel: Selection } | null = null;
+  /** `back`: the layer's pixels under the piece before it was lifted (null for an Alt copy, which cuts nothing) */
+  private float: { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; sel: Selection; back: HTMLCanvasElement | null } | null = null;
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
   private layers: Layer[] = [];
@@ -74,6 +75,7 @@ export class MoveTool extends Tool<MoveOpts> {
     if (!l) return;
     this.start = { x: e.x, y: e.y };
     this.moved = false;
+    (this as any)._d = null;
     if (d.selection && !l.isGroup && !(d.editMask && l.mask)) {
       // move selected pixels: lift them into a floating piece (with what an earlier move took past the document's
       // edge: the selection keeps that part, so it comes back whole)
@@ -85,15 +87,19 @@ export class MoveTool extends Tool<MoveOpts> {
       g.drawImage(l.canvas, l.x - b.x, l.y - b.y);
       g.globalCompositeOperation = 'destination-in';
       g.drawImage(p.mask, 0, 0);
+      let back: HTMLCanvasElement | null = null;
       if (e.alt) {
         // Alt+drag duplicates selection contents (layer stays intact)
       } else {
+        // (kept to be put back exactly: a soft edge cut and drawn back over itself loses some of its opacity)
+        back = createCanvas(b.w, b.h);
+        ctx2d(back).drawImage(l.canvas, l.x - b.x, l.y - b.y);
         const lg = l.content.ctx;
         lg.globalCompositeOperation = 'destination-out';
         lg.drawImage(p.mask, b.x - l.x, b.y - l.y);
         lg.globalCompositeOperation = 'source-over';
       }
-      this.float = { canvas: fc, x: b.x, y: b.y, layer: l, sel };
+      this.float = { canvas: fc, x: b.x, y: b.y, layer: l, sel, back };
       l.content.markDirtyDoc(b);
       this.items = [];
       this.layers = [l];
@@ -159,6 +165,14 @@ export class MoveTool extends Tool<MoveOpts> {
       const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
       previews.delete(f.layer.id);
       app.selOffset = { x: 0, y: 0 };
+      if (!dx && !dy) {
+        // a click without a move: the layer as it was, exactly, and no step in History
+        this.putBack(f);
+        this.float = null; (this as any)._d = null;
+        this.items = []; this.layers = [];
+        app.update('canvas', 'overlay');
+        return;
+      }
       const nx = f.x + dx, ny = f.y + dy;
       f.layer.content.ensureCovers({ x: nx, y: ny, w: f.canvas.width, h: f.canvas.height });
       const lg = f.layer.content.ctx;
@@ -182,11 +196,25 @@ export class MoveTool extends Tool<MoveOpts> {
       const f = this.float;
       previews.delete(f.layer.id);
       app.selOffset = { x: 0, y: 0 };
-      f.layer.content.ctx.drawImage(f.canvas, f.x - f.layer.x, f.y - f.layer.y);
+      this.putBack(f);
       this.float = null;
     } else for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; }
     this.start = null;
+    (this as any)._d = null;
     app.update('canvas', 'overlay');
+  }
+
+  /** The lifted piece's place in the layer as it was before (nothing to do for an Alt copy). */
+  private putBack(f: NonNullable<MoveTool['float']>) {
+    if (!f.back) return;
+    const g = f.layer.content.ctx, x = f.x - f.layer.x, y = f.y - f.layer.y;
+    g.save();
+    g.beginPath(); g.rect(x, y, f.back.width, f.back.height); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(f.back, x, y);
+    g.restore();
+    f.layer.content.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
+    f.layer.touch();
   }
 
   busy() { return !!this.start; }

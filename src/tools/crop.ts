@@ -276,6 +276,15 @@ export class CropTool extends Tool<CropOpts> {
         for (let i = smartLines.length - 1; i >= 0; i--) if (smartLines[i][other] !== undefined) smartLines.splice(i, 1);
       }
       this.rect = roundRect(normRect(x0, y0, x1, y1));
+      // only the lines the frame's edges really lie on (a corner with a ratio moves one of its edges away from
+      // where the pointer stuck)
+      const fr = this.rect;
+      const onX = (v: number) => Math.abs(v - fr.x) < 1 || Math.abs(v - (fr.x + fr.w)) < 1;
+      const onY = (v: number) => Math.abs(v - fr.y) < 1 || Math.abs(v - (fr.y + fr.h)) < 1;
+      for (let i = smartLines.length - 1; i >= 0; i--) {
+        const s = smartLines[i];
+        if ((s.x !== undefined && !onX(s.x)) || (s.y !== undefined && !onY(s.y))) smartLines.splice(i, 1);
+      }
     }
     app.update('overlay', 'options');
   }
@@ -326,12 +335,14 @@ export class CropTool extends Tool<CropOpts> {
     const W = px ? (this.o.portrait ? px.h : px.w) : d.width, H = px ? (this.o.portrait ? px.w : px.h) : d.height;
     // the frame is the whole image: nothing to cut, but a pixel preset still changes the size (4K → Full HD)
     const whole = r.x === 0 && r.y === 0 && r.w === d.width && r.h === d.height;
+    // With Delete Cropped Pixels a whole frame still cuts away what layers have beyond the canvas (kept by
+    // Canvas Size or a move), before a pixel preset resizes the picture
+    const beyond = (s: { x: number; y: number; w: number; h: number } | null) => !!s && (s.x < 0 || s.y < 0 || s.x + s.w > d.width || s.y + s.h > d.height);
+    const trim = whole && this.o.deletePixels && d.layers.some(l => (!l.isGroup && beyond(l.content)) || beyond(l.mask));
     // the same picture comes out: the frame goes as after any crop (as in Photoshop and Affinity), instead of
-    // staying as if Apply had not been pressed. With Delete Cropped Pixels, what layers have beyond the canvas
-    // (kept by Canvas Size or a move) is cut away all the same.
+    // staying as if Apply had not been pressed
     if (whole && d.width === W && d.height === H) {
-      const beyond = (s: { x: number; y: number; w: number; h: number } | null) => !!s && (s.x < 0 || s.y < 0 || s.x + s.w > d.width || s.y + s.h > d.height);
-      if (this.o.deletePixels && d.layers.some(l => (!l.isGroup && beyond(l.content)) || beyond(l.mask))) {
+      if (trim) {
         cropDocument(d, r, true);
         app.commit('tool.crop', d);
       }
@@ -375,7 +386,7 @@ export class CropTool extends Tool<CropOpts> {
     const z = d.zoom, sx = d.panX + rr.x * z, sy = d.panY + rr.y * z;
     // where the old picture lands in the cropped document (cropDocument rounds the frame the same way)
     const inner = { x: -Math.round(r.x), y: -Math.round(r.y), w: d.width, h: d.height };
-    if (!whole) cropDocument(d, r, this.o.deletePixels);
+    if (!whole || trim) cropDocument(d, r, this.o.deletePixels);
     if (extends_ && this.o.fill === 'bg') {
       const l = new Layer('raster', t('layers.background'), d.width, d.height);
       const g = l.content.ctx; g.fillStyle = css(app.bg); g.fillRect(0, 0, d.width, d.height);

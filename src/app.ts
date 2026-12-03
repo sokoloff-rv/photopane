@@ -376,8 +376,9 @@ export class App {
     if (!d) return;
     d.history.push(label);
     d.dirty = true;
-    // (a picture other than the current one, such as the other side of Compare, is composited anew when drawn)
-    if (d !== this.doc) d.invalidate();
+    // composited anew when drawn: the current picture would be anyway, and another one (the other side of
+    // Compare, or the one left by Compare's pane switch) must not keep a cached preview
+    d.invalidate();
     this.update('canvas', 'layers', 'history', 'tabs');
   }
 

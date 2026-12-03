@@ -44,14 +44,14 @@ export function nudgeSelection(e: KeyboardEvent): boolean {
   return true;
 }
 
-export function applySelection(shape: Selection | null, mode: SelMode, feather = 0) {
-  const d = app.doc!;
+/** `d`: the picture it is for (an operation that finished after another one was shown), the current one by default. */
+export function applySelection(shape: Selection | null, mode: SelMode, feather = 0, d = app.doc!) {
   if (shape && feather > 0) shape = shape.feather(feather);
   const before = d.selection;
   d.selection = Selection.combine(d.selection, shape, mode, d.width, d.height);
   if (d.selection !== before) {
     if (!d.selection) app.lastSelection = before;
-    app.commit(d.selection ? 'h.select' : 'h.deselect');
+    app.commit(d.selection ? 'h.select' : 'h.deselect', d);
   }
   app.update('overlay');
 }

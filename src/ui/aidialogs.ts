@@ -723,7 +723,7 @@ async function runSelectSubject(d: Doc, engine: SubjectEngine) {
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     const sel = Selection.fromMask(alpha);
     if (!sel) { toast(t('ai.subjectNotFound')); return; }
-    applySelection(sel, 'new');
+    applySelection(sel, 'new', 0, d);
     if (engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }
 }

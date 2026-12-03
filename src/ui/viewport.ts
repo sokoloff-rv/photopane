@@ -247,7 +247,8 @@ export class Viewport {
     if (!d) return;
     if (d.autoFit) { this.fit(true); return; }
     const a = this.area();
-    if (w * d.zoom <= a.w + 0.5 && h * d.zoom <= a.h + 0.5) {
+    // (wholly in view: its place on the screen within the view, not only its size)
+    if (d.panX >= a.x - 0.5 && d.panY >= a.y - 0.5 && d.panX + w * d.zoom <= a.x + a.w + 0.5 && d.panY + h * d.zoom <= a.y + a.h + 0.5) {
       const pad = 48;
       const z = Math.min(d.zoom, Math.max(0.01, Math.min((a.w - pad) / d.width, (a.h - pad) / d.height)));
       const z1 = d.width * d.zoom <= a.w && d.height * d.zoom <= a.h ? d.zoom : z;

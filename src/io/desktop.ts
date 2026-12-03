@@ -9,6 +9,14 @@ export const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 /** The Windows desktop app: its window has no system frame, the menu bar is the title bar. */
 export const windowsDesktop = () => inTauri() && /Windows/i.test(navigator.userAgent);
 
+let portable = false;
+/**
+ * The portable version (Windows, the zip): it keeps its data in the "PhotoPane Data" folder next to PhotoPane.exe
+ * (main.rs), registers nothing in the system (no PSD files) and does not install updates itself. Known once the
+ * desktop start has asked (initDesktop), right after the page loads.
+ */
+export const isPortable = () => portable;
+
 /** Open files given by path (read with the fs plugin; saving goes back to the same path). */
 async function openPaths(paths: string[]) {
   const fs = await import('@tauri-apps/plugin-fs');
@@ -73,6 +81,9 @@ export async function initDesktop() {
   setTimeout(() => void show(), 120);
   try {
     const { invoke } = await import('@tauri-apps/api/core');
+    // (asked alongside, not waited for: the files go on at once; the answer is in long before Settings or an update
+    // offer needs it)
+    void invoke<boolean>('is_portable').then(v => { portable = v === true; }, () => {});
     const { listen } = await import('@tauri-apps/api/event');
     await listen<string[]>('open-files', e => void openPaths(e.payload));
     const files = await invoke<string[]>('startup_files');
@@ -80,7 +91,7 @@ export async function initDesktop() {
   } catch (e) { console.warn('PhotoPane: desktop start', e); }
 }
 
-/** Edit → Settings → Open PSD Files in PhotoPane (Windows): registers PhotoPane for .psd for this user. */
+/** Edit → Settings → Open PSD Files in PhotoPane (Windows; not in the portable version): registers PhotoPane for .psd. */
 export async function associatePsd(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('associate_psd');

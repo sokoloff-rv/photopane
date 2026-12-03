@@ -15,9 +15,37 @@ fn startup_files() -> Vec<String> {
     files_in(std::env::args())
 }
 
+/// The portable version's folder (Windows, the zip): "PhotoPane Data" next to PhotoPane.exe. It is there, so the
+/// app keeps all it stores in it (see main) and none in the user's profile: the folder can go on a USB stick.
+const PORTABLE_DATA: &str = "PhotoPane Data";
+static PORTABLE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+fn portable_dir() -> Option<&'static std::path::PathBuf> {
+    PORTABLE
+        .get_or_init(|| {
+            if !cfg!(windows) {
+                return None;
+            }
+            let dir = std::env::current_exe().ok()?.parent()?.join(PORTABLE_DATA);
+            dir.is_dir().then_some(dir)
+        })
+        .as_ref()
+}
+
+/// The portable version: the page leaves out what it cannot do there (making PhotoPane the program for .psd files,
+/// installing an update itself).
+#[tauri::command]
+fn is_portable() -> bool {
+    portable_dir().is_some()
+}
+
 /// Windows: PhotoPane as the program for .psd files of this user (Edit → Settings → Open PSD Files in PhotoPane).
+/// Not in the portable version: it would leave the system pointing at wherever the stick was.
 #[tauri::command]
 fn associate_psd() -> Result<(), String> {
+    if portable_dir().is_some() {
+        return Err("not in the portable version".into());
+    }
     #[cfg(windows)]
     {
         use winreg::{enums::HKEY_CURRENT_USER, RegKey};
@@ -125,6 +153,14 @@ fn open_report_page(query: String) -> Result<(), String> {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // The portable version: the app's folders (config, data and local data, its cache and logs below) are "PhotoPane
+    // Data", and what resolves through them follows: the web view's storage (settings, downloaded AI models, fonts;
+    // the web view's data folder is the local data one on Windows), the window's place (the window-state plugin).
+    if let Some(dir) = portable_dir() {
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(dir.clone()));
+    }
     tauri::Builder::default()
         // a second launch (a file opened from Explorer while PhotoPane runs) brings this window forward and
         // opens the file here
@@ -163,8 +199,8 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, show_window, open_source_page, open_release_page, open_report_page])
-        .build(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_release_page, open_report_page])
+        .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
             // macOS: files opened from Finder arrive as an event

@@ -12,7 +12,7 @@ import { openDialog, confirmDialog, toast, resetDialogPositions } from './dialog
 import { resetPanelLayout } from './panels/panel';
 import { checkbox, select, numberField } from './controls';
 import { aiSettingsPane, AiSettingsTab } from './aidialogs';
-import { inTauri, windowsDesktop, associatePsd } from '../io/desktop';
+import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
 
@@ -48,9 +48,10 @@ export function settingsDialog(o: { section?: SettingsSection; aiTab?: AiSetting
     });
     const items = [item(row(t('prefs.language'), lang))];
     // (the place for the theme)
-    // the desktop app's: updates come only to it, and only the Windows app registers itself for PSD files
+    // the desktop app's: updates come only to it, and only the installed Windows app registers itself for PSD files
+    // (the portable version registers nothing in the system)
     if (inTauri()) items.push(item(checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate), t('prefs.autoUpdateHint')));
-    if (windowsDesktop()) {
+    if (windowsDesktop() && !isPortable()) {
       const psd = el('button', { class: 'btn sm', type: 'button' }, t('cmd.psdAssoc'));
       psd.addEventListener('click', async () => {
         try { await associatePsd(); toast(t('app.psdAssocDone'), 'info', 6000); }

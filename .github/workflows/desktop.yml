@@ -1,9 +1,9 @@
 name: Desktop builds
 
 # Builds the PhotoPane desktop app (Tauri) for Windows, macOS and Linux and attaches the installers
-# to the workflow run as artifacts. Runs only on request: the "Run workflow" button in Actions
-# or a version tag (v1.0.0 …), not on every push. On a version tag, also creates (or updates) a
-# draft GitHub Release with all installers attached, ready to review and publish.
+# (and the portable zip for Windows) to the workflow run as artifacts. Runs only on request: the "Run
+# workflow" button in Actions or a version tag (v1.0.0 …), not on every push. On a version tag, also
+# creates (or updates) a draft GitHub Release with all installers attached, ready to review and publish.
 #
 # macOS: the app is signed ad hoc (bundle.macOS.signingIdentity "-" in tauri.conf.json). Without any
 # signature of the whole bundle, current macOS calls a downloaded app damaged and will not open it; signed
@@ -35,6 +35,7 @@ jobs:
               src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/bundle/nsis/*.sig
               src-tauri/target/release/bundle/msi/*.sig
+              src-tauri/target/release/bundle/portable/*.zip
           - platform: macos-latest
             name: PhotoPane-macOS
             args: '--target universal-apple-darwin'
@@ -106,6 +107,28 @@ jobs:
             echo "No TAURI_SIGNING_PRIVATE_KEY: building without updater files"
             npx tauri build ${{ matrix.args }}
           fi
+
+      # The portable version (Windows): the same PhotoPane.exe in a zip, with an empty "PhotoPane Data" folder beside
+      # it. Started with that folder next to it, PhotoPane keeps all its data there instead of the user's profile
+      # (main.rs). No installer: it needs the WebView2 runtime already in Windows, opens no PSD files by double click
+      # and does not update itself (it shows the release page of a new version)
+      - name: Portable zip
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          D=portable/PhotoPane
+          mkdir -p "$D/PhotoPane Data" src-tauri/target/release/bundle/portable
+          cp src-tauri/target/release/photopane.exe "$D/PhotoPane.exe"
+          cp LICENSE THIRD_PARTY_NOTICES.txt "$D/"
+          # (Windows line ends, for Notepad of older systems)
+          sed 's/$/\r/' .github/portable/readme.txt > "$D/readme.txt"
+          # (7-Zip keeps the empty folder, which marks the portable version)
+          Z="src-tauri/target/release/bundle/portable/PhotoPane_${V}_x64_portable.zip"
+          (cd portable && 7z a -tzip -mx=9 "../$Z" PhotoPane)
+          L=$(7z l "$Z")
+          echo "$L"
+          grep -qF "PhotoPane Data" <<<"$L" || { echo "::error::The portable zip has no PhotoPane Data folder"; exit 1; }
 
       # the bundle must carry a valid signature as a whole, not only its executable (the linker's)
       - name: Check the macOS signature

@@ -741,6 +741,7 @@ const D: Record<string, [string, string]> = {
   'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for updates at start'],
   'upd.title': ['Обновление PhotoPane', 'PhotoPane Update'],
   'upd.text': ['Вышла версия {0}, у вас {1}. Обновление скачается и установится, а PhotoPane перезапустится.', 'Version {0} is out; you have {1}. The update is downloaded and installed, and PhotoPane starts again.'],
+  'upd.portable': ['Вышла версия {0}, у вас {1}. Портативная версия не обновляется сама: скачайте её архив на странице выпуска, закройте PhotoPane и замените PhotoPane.exe новым. Настройки и скачанные модели останутся в папке «PhotoPane Data».', 'Version {0} is out; you have {1}. The portable version does not update itself: download its zip from the release page, close PhotoPane and replace PhotoPane.exe with the new one. Your settings and downloaded models stay in the "PhotoPane Data" folder.'],
   'upd.whatsNew': ['Что нового в этой версии', 'What\'s new in this version'],
   'upd.install': ['Обновить', 'Update'],
   'upd.later': ['Позже', 'Later'],

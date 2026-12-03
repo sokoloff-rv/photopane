@@ -4,13 +4,15 @@
  * Updates. An update found is offered with its version; accepted, it is downloaded, checked against the signature in
  * tauri.conf.json, installed, and PhotoPane starts again. A release is seen only once it is published (latest.json of
  * the newest published release), so a draft reaches no one.
+ * The portable version (Windows, the zip) installs nothing: an update found is announced with its release page,
+ * where the new zip is.
  */
 import { app } from '../app';
 import { t } from '../i18n';
 import { el } from '../core/util';
 import { openDialog, toast, busy, confirmDialog, sideDialogOpen, dialogOpen } from '../ui/dialog';
 import { checkbox } from '../ui/controls';
-import { inTauri } from './desktop';
+import { inTauri, isPortable } from './desktop';
 import type { Update } from '@tauri-apps/plugin-updater';
 
 export const autoUpdateOn = () => app.settings.autoUpdate !== false;
@@ -96,6 +98,18 @@ function offer(u: Update) {
   offering = true;
   // (Later: the update's resource in the app is let go, and the next check may offer it again)
   const done = () => { offering = false; void u.close().catch(() => {}); };
+  // the portable version is not installed: the new one is downloaded from the release page by hand
+  if (isPortable()) {
+    openDialog({
+      title: t('upd.title'), width: 420, okLabel: t('upd.download'), cancelLabel: t('upd.later'),
+      body: el('div', { class: 'form' },
+        el('p', { class: 'dlg-text' }, t('upd.portable', u.version, u.currentVersion)),
+        checkbox(t('cmd.autoUpdate'), autoUpdateOn(), v => setAutoUpdate(v))),
+      onOk: () => { releasePage(u.version); done(); },
+      onCancel: done,
+    });
+    return;
+  }
   const news = el('button', { type: 'button', class: 'about-link' }, t('upd.whatsNew'));
   news.addEventListener('click', () => releasePage(u.version));
   const body = el('div', { class: 'form' },

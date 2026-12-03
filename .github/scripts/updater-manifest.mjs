@@ -37,7 +37,8 @@ if (process.env.REQUIRE_UPDATER && missing.length) {
   process.exit(1);
 }
 
-const attach = ['exe', 'msi', 'dmg', 'deb', 'rpm', 'AppImage'].map(e => `${dir}/**/*.${e}`);
+// (zip: the portable version for Windows)
+const attach = ['exe', 'msi', 'zip', 'dmg', 'deb', 'rpm', 'AppImage'].map(e => `${dir}/**/*.${e}`);
 if (Object.keys(platforms).length) {
   fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({
     version: tag.replace(/^v/, ''),

@@ -62,7 +62,7 @@ Grab the latest release from the [Releases](https://github.com/sokoloff-rv/photo
 
 | System | File |
 | --- | --- |
-| Windows 10 and 11 | `…-setup.exe` (installer) or `.msi` |
+| Windows 10 and 11 | `…-setup.exe` (installer) or `.msi`; `…_portable.zip` — the portable version, runs without installation (from a USB stick, for example) |
 | macOS 11 and newer (Apple Silicon and Intel) | `.dmg` |
 | Linux | `.deb`, `.rpm`, or `.AppImage` |
 

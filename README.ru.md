@@ -62,7 +62,7 @@ PhotoPane закрывает всё, ради чего обычно запуск
 
 | Система | Файл |
 | --- | --- |
-| Windows 10 и 11 | `…-setup.exe` (установщик) или `.msi` |
+| Windows 10 и 11 | `…-setup.exe` (установщик) или `.msi`; `…_portable.zip` — портативная версия, работает без установки (например, с флешки) |
 | macOS 11 и новее (Apple Silicon и Intel) | `.dmg` |
 | Linux | `.deb`, `.rpm` или `.AppImage` |
 

@@ -1,7 +1,7 @@
 /**
  * Local subject segmentation (Remove Background & Select Subject) running in `ai/ortworker.ts`:
  * - BiRefNet_lite FP16 (wonfy/BiRefNet_lite-ONNX-webgpu, MIT, 118 MiB): accurate hair & fine edges.
- * - IS-Net INT8 (onnx-community/ISNet-ONNX, AGPL-3.0, 42 MiB): faster and lighter on CPU/WASM.
+ * - IS-Net FP16 (onnx-community/ISNet-ONNX, AGPL-3.0, 84 MiB): faster and lighter, on CPU/WASM too.
  *
  * Returns a canvas matching `src` whose alpha channel is the foreground matte.
  */

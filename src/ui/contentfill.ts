@@ -6,13 +6,14 @@
  */
 import { app } from '../app';
 import { t } from '../i18n';
-import { createCanvas, ctx2d, el, Rect } from '../core/util';
+import { createCanvas, ctx2d, Rect } from '../core/util';
 import { Layer } from '../core/layer';
 import type { Doc } from '../core/document';
-import { busy, openDialog, toast } from './dialog';
+import { busy, toast } from './dialog';
 import type { FillMethod } from '../ai/cloud';
 import { LOCAL_MODELS, hasWebGpu, isModelCached, modelSizeMb } from '../ai/models';
 import { ensureModelLoaded, isAbortError } from '../ai/ortclient';
+import { confirmModelDownload } from './modeldownload';
 import type { NeuralLayout, NeuralModel } from '../ai/neuralfill';
 
 /**
@@ -111,21 +112,13 @@ export function showFillMethodNote(method: FillMethod, out: HTMLElement) {
 }
 
 /**
- * Before a fill by a local model that is not downloaded yet, where no window has said so: what it downloads, once
- * (Edit → Fill says it under its choice). True to go on; false, without asking, when `wanted` says the fill is no
- * longer wanted by the time the cache has been looked in.
+ * Before a fill by a local model that is not downloaded yet: which model and how large, asked once. True to go on;
+ * false when declined, or, without asking, when `wanted` says the fill is no longer wanted by the time the cache
+ * has been looked in.
  */
-export async function confirmModelDownload(method: FillMethod, wanted: () => boolean = () => true): Promise<boolean> {
-  if (method === 'patch') return true;
-  const cached = await isModelCached(method);
-  if (!wanted()) return false;
-  if (cached) return true;
-  return new Promise(res => openDialog({
-    title: t('ai.modelDownloadTitle'),
-    body: el('p', { class: 'dlg-text' }, t('ai.modelDownloadText', LOCAL_MODELS[method].title, modelSizeMb(method))),
-    width: 400, okLabel: t('ai.modelDownloadOk'),
-    onOk: () => res(true), onCancel: () => res(false),
-  }));
+export async function confirmFillModel(method: FillMethod, wanted: () => boolean = () => true): Promise<boolean> {
+  if (method === 'patch') return wanted();
+  return confirmModelDownload(method, wanted);
 }
 
 function readRegion(src: CanvasImageSource, sx: number, sy: number, w: number, h: number): Uint8ClampedArray {

@@ -5,7 +5,7 @@ import { compositeStroke } from '../tools/paint';
 import { t } from '../i18n';
 import { openDialog } from './dialog';
 import { numberField, select, colorSwatch } from './controls';
-import { contentAwareFillSelection, fillMethodOptions, showFillMethodNote } from './contentfill';
+import { confirmFillModel, contentAwareFillSelection, fillMethodOptions, showFillMethodNote } from './contentfill';
 import { aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 
 type FillSource = 'fg' | 'bg' | 'color' | 'content' | 'white' | 'black' | 'gray';
@@ -57,7 +57,9 @@ export function fillDialog() {
   sync();
   openDialog({
     title: t('dlg.fill.title'), body, width: 420,
-    onOk: () => {
+    onOk: async () => {
+      // a model not downloaded yet: its size is said and agreed to first (declined, this window stays)
+      if (src === 'content' && !(await confirmFillModel(method))) return false;
       app.settings.fillSrc = src; app.settings.fillColor = custom;
       if (src === 'content') aiSettings().fillMethod = method;
       app.saveSettings();

@@ -17,7 +17,7 @@ import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from 
 import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
-import { extendWithContent, confirmModelDownload, fillMethodOptions } from '../ui/contentfill';
+import { extendWithContent, confirmFillModel, fillMethodOptions } from '../ui/contentfill';
 import { hasWebGpu } from '../ai/models';
 import { cloneCanvas } from '../core/util';
 
@@ -308,7 +308,7 @@ export class CropTool extends Tool<CropOpts> {
       const ask = ++this.modelAsk;
       const same = () => ask === this.modelAsk && app.tool === this && this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
       // (should the check fail all the same: nothing is done, and the next Apply asks again)
-      void confirmModelDownload(method, same).catch(() => false).then(ok => {
+      void confirmFillModel(method, same).catch(() => false).then(ok => {
         if (!ok || !same()) return;
         this.modelConfirmed = method;
         try { this.apply(); } finally { this.modelConfirmed = null; }

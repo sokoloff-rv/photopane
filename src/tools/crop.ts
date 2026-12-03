@@ -410,7 +410,8 @@ export class CropTool extends Tool<CropOpts> {
       { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
       { value: 'content', label: t('opt.extendContent') },
       { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
-    ], this.o.fill, v => this.set('fill', v), 'fit');
+    // the method list next to it is there only for the content-aware extension
+    ], this.o.fill, v => { this.set('fill', v); app.update('options'); }, 'fit');
   }
 
   /**

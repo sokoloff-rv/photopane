@@ -25,6 +25,8 @@ export class Tabs {
   private els = new Map<TabItem, HTMLElement>();
   /** the tab shown at the last render (scrolled into view when another one is shown) */
   private shown: TabItem | undefined;
+  /** the tab a layer dragged with the Move tool is over (layerdrag.ts) */
+  private dropDoc: Doc | null = null;
   /** a press on a tab: `on` once it is a drag; `grab` is where the tab was taken, from its left edge */
   private drag: { item: TabItem; id: number; x0: number; x: number; grab: number; on: boolean; raf: number } | null = null;
 
@@ -52,7 +54,7 @@ export class Tabs {
     for (const d of app.tabOrder()) {
       const on = d ? d === app.doc : app.newTabActive;
       const x = el('button', { class: 'tab-x', title: t('cmd.close') }, icon('x', 12));
-      const tab = el('div', { class: 'tab' + (on ? ' on' : '') },
+      const tab = el('div', { class: 'tab' + (on ? ' on' : '') + (d && d === this.dropDoc ? ' drop-target' : '') },
         el('span', { class: 'tab-name' }, d ? d.name + (d.dirty ? ' •' : '') : t('tabs.newTab')),
         d && el('span', { class: 'tab-zoom' }, Math.round(d.zoom * app.viewport.dpr * 100) + '%'), x);
       // (no tooltip while dragging: it would show over the dragged tab)
@@ -82,6 +84,12 @@ export class Tabs {
       if (d && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return d;
     }
     return null;
+  }
+
+  /** The tab a layer is dragged over with the Move tool, highlighted (null: none). */
+  markDrop(d: Doc | null) {
+    this.dropDoc = d;
+    for (const [x, tab] of this.els) tab.classList.toggle('drop-target', !!x && x === d);
   }
 
   private show(d: TabItem) { if (d) app.setDoc(d); else app.openNewTab(); }

@@ -50,6 +50,9 @@ export class LayersPanel extends Panel {
 
   clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
 
+  /** These layers selected together (layers copied in from another document); the active one stays active. */
+  setSelected(d: Doc, layers: Layer[]) { this.multi.set(d, new Set(layers.map(l => l.id))); }
+
   render() {
     this.renderTitle();
     this.renderTop();

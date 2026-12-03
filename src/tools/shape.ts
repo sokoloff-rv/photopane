@@ -135,7 +135,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
       o.kind !== 'line' ? checkbox(t('opt.fill'), o.fill, v => this.set('fill', v)) : null,
       colorSwatch(o.fillColor, t('opt.fill'), c => this.set('fillColor', c)),
       sep(),
-      numberField({ label: o.kind === 'line' ? t('opt.lineWidth') : t('opt.stroke'), value: o.strokeWidth, min: 0, max: 500, unit: 'px', onChange: v => this.set('strokeWidth', v) }),
+      // (on the brush size's scale too: on an even one, 1–3 px lines could not be set with the slider)
+      numberField({ label: o.kind === 'line' ? t('opt.lineWidth') : t('opt.stroke'), value: o.strokeWidth, min: 0, max: 500, unit: 'px', log: true, onChange: v => this.set('strokeWidth', v) }),
       colorSwatch(o.strokeColor, t('opt.stroke'), c => this.set('strokeColor', c)),
       o.kind === 'rect' ? sep() : null,
       // (the corner radius on the brush size's scale: on an even one, each pixel of the slider was 13 px of radius)

@@ -2,6 +2,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { Layer } from '../core/layer';
+import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
 import { css, RGB } from '../core/color';
@@ -40,6 +41,17 @@ function movable(l: Layer): { s: { x: number; y: number }; x: number; y: number 
 /** A layer and everything in it changed (a move): cached effects and thumbnails are made again. */
 function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
 
+/** A layer's lifted piece. `back`: the layer's pixels there before it was lifted (null for an Alt copy, which cuts nothing). */
+type Float = { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null };
+/** A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas). */
+type Put = { layer: Layer; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; version: number; surface: HTMLCanvasElement };
+
+function unionRect(a: Rect | null, b: Rect): Rect {
+  if (!a) return b;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
 export function pickLayerAt(x: number, y: number): Layer | null {
   const d = app.doc!;
   const all = d.layers.filter(l => !l.isGroup && l.effectiveVisible).reverse();
@@ -60,8 +72,16 @@ export class MoveTool extends Tool<MoveOpts> {
   cursor = arrowBadgeCursor('move');
   private start: { x: number; y: number } | null = null;
   private items: ReturnType<typeof movable> = [];
-  /** `back`: the layer's pixels under the piece before it was lifted (null for an Alt copy, which cuts nothing) */
-  private float: { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; sel: Selection; back: HTMLCanvasElement | null } | null = null;
+  /** the selected pixels lifted, one piece for each layer they are moved on */
+  private floats: Float[] = [];
+  /** the selection they were lifted with */
+  private fsel: Selection | null = null;
+  /**
+   * The pieces the last move put down, still floating as in Photoshop: moved again with the selection that move
+   * left (their layers unchanged since), they are lifted off what they covered, which shows again. A piece moved
+   * several times leaves one hole, where it was first taken from, not one at every place it was put down.
+   */
+  private last: { doc: Doc; sel: Selection; puts: Put[] } | null = null;
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
   private layers: Layer[] = [];
@@ -86,36 +106,34 @@ export class MoveTool extends Tool<MoveOpts> {
     this.start = { x: e.x, y: e.y };
     this.moved = false;
     (this as any)._d = null;
-    // (a type layer moves whole, as in Photoshop: its pixels are drawn from the text, a moved piece would be lost)
-    if (d.selection && !l.isGroup && l.kind !== 'text' && !(d.editMask && l.mask)) {
-      // move selected pixels: lift them into a floating piece (with what an earlier move took past the document's
+    // the layers selected in the panel (a group stands for its layers): with a selection, its pixels move on each of
+    // them, as in Photoshop; a type layer among them moves whole (its pixels are drawn from the text)
+    const chosen: Layer[] = [];
+    const addLayer = (x: Layer) => { if (x.isGroup) x.children.forEach(addLayer); else if (!chosen.includes(x)) chosen.push(x); };
+    const panelSel = app.layersPanel.selected();
+    (panelSel.length ? panelSel : [l]).forEach(addLayer);
+    const rasters = chosen.filter(x => x.kind !== 'text');
+    if (d.selection && rasters.length && !(d.editMask && l.mask)) {
+      // move selected pixels: lift them into floating pieces (with what an earlier move took past the document's
       // edge: the selection keeps that part, so it comes back whole)
       const sel = d.selection;
       const p = sel.piece();
       const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
-      const fc = createCanvas(b.w, b.h);
-      const g = ctx2d(fc);
-      g.drawImage(l.canvas, l.x - b.x, l.y - b.y);
-      g.globalCompositeOperation = 'destination-in';
-      g.drawImage(p.mask, 0, 0);
-      let back: HTMLCanvasElement | null = null;
-      if (e.alt) {
-        // Alt+drag duplicates selection contents (layer stays intact)
-      } else {
-        // (kept to be put back exactly: a soft edge cut and drawn back over itself loses some of its opacity)
-        back = createCanvas(b.w, b.h);
-        ctx2d(back).drawImage(l.canvas, l.x - b.x, l.y - b.y);
-        const lg = l.content.ctx;
-        lg.globalCompositeOperation = 'destination-out';
-        lg.drawImage(p.mask, b.x - l.x, b.y - l.y);
-        lg.globalCompositeOperation = 'source-over';
+      const last = this.last && this.last.doc === d && this.last.sel === sel ? this.last.puts : [];
+      this.floats = rasters.map(x => this.lift(x, p.mask, b, e.alt,
+        last.find(u => u.layer === x && u.version === x.version && u.surface === x.canvas && u.x === b.x && u.y === b.y) ?? null));
+      this.fsel = sel;
+      this.last = null;
+      const texts = chosen.filter(x => x.kind === 'text');
+      this.items = texts.flatMap(movable);
+      this.layers = [...rasters, ...texts];
+      let sb: Rect | null = null;
+      for (const f of this.floats) {
+        const ab = alphaBounds(f.canvas);
+        if (ab) sb = unionRect(sb, { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h });
       }
-      this.float = { canvas: fc, x: b.x, y: b.y, layer: l, sel, back };
-      l.content.markDirtyDoc(b);
-      this.items = [];
-      this.layers = [l];
-      const ab = alphaBounds(fc);
-      this.startBounds = ab ? { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h } : null;
+      for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
+      this.startBounds = sb;
     } else {
       // every layer selected in the panel moves together (Ctrl/Shift+click there), as in Photoshop
       // (a selected group stands for its layers, the active one among them)
@@ -150,21 +168,65 @@ export class MoveTool extends Tool<MoveOpts> {
   }
 
   private apply(dx: number, dy: number) {
-    if (this.float) {
-      const f = this.float;
+    for (const f of this.floats) {
       const l = f.layer;
       previews.set(l.id, g => {
         g.drawImage(l.canvas, l.x, l.y);
         g.drawImage(f.canvas, f.x + dx, f.y + dy);
       });
-      app.selOffset = { x: dx, y: dy };
-      (this as any)._d = { dx, dy };
-    } else {
+    }
+    if (this.floats.length) { app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy }; }
+    if (this.items.length) {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
       // (every layer in a moved group too: its effects and thumbnail are cached by its own version)
-      for (const l of this.layers) touchAll(l);
+      for (const l of this.wholeLayers()) touchAll(l);
     }
     app.update('canvas');
+  }
+
+  /** The layers moved whole (not by a lifted piece). */
+  private wholeLayers() { return this.layers.filter(l => !this.floats.some(f => f.layer === l)); }
+
+  /**
+   * One layer's selected pixels lifted into a floating piece. `put`: the piece the last move put down there, lifted
+   * off again, so that what it covered shows again (instead of a second hole).
+   */
+  private lift(l: Layer, mask: HTMLCanvasElement, b: Rect, copy: boolean, put: Put | null): Float {
+    const lg = l.content.ctx;
+    if (put && !copy) {
+      const back = createCanvas(b.w, b.h);
+      ctx2d(back).drawImage(l.canvas, l.x - b.x, l.y - b.y);
+      lg.save();
+      lg.beginPath(); lg.rect(b.x - l.x, b.y - l.y, b.w, b.h); lg.clip();
+      lg.globalCompositeOperation = 'copy';
+      lg.drawImage(put.under, b.x - l.x, b.y - l.y);
+      lg.restore();
+      l.content.markDirtyDoc(b);
+      return { canvas: put.canvas, x: b.x, y: b.y, layer: l, back, put };
+    }
+    const fc = createCanvas(b.w, b.h);
+    const g = ctx2d(fc);
+    g.drawImage(l.canvas, l.x - b.x, l.y - b.y);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(mask, 0, 0);
+    let back: HTMLCanvasElement | null = null;
+    // (Alt+drag duplicates the selection's contents: the layer stays intact)
+    if (!copy) {
+      // (kept to be put back exactly: a soft edge cut and drawn back over itself loses some of its opacity)
+      back = createCanvas(b.w, b.h);
+      ctx2d(back).drawImage(l.canvas, l.x - b.x, l.y - b.y);
+      lg.globalCompositeOperation = 'destination-out';
+      lg.drawImage(mask, b.x - l.x, b.y - l.y);
+      lg.globalCompositeOperation = 'source-over';
+      l.content.markDirtyDoc(b);
+    }
+    return { canvas: fc, x: b.x, y: b.y, layer: l, back, put: null };
+  }
+
+  /** After a click without a move or a cancelled one: what floated before it floats still. */
+  private keepFloating(d: Doc) {
+    const puts = this.floats.filter(f => f.put).map(f => ({ ...f.put!, version: f.layer.version, surface: f.layer.canvas }));
+    this.last = puts.length && this.fsel && d.selection === this.fsel ? { doc: d, sel: this.fsel, puts } : null;
   }
 
   up() {
@@ -172,30 +234,38 @@ export class MoveTool extends Tool<MoveOpts> {
     this.start = null;
     clearSmart();
     const d = app.doc!;
-    if (this.float) {
-      const f = this.float;
+    if (this.floats.length) {
       const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
-      previews.delete(f.layer.id);
+      for (const f of this.floats) previews.delete(f.layer.id);
       app.selOffset = { x: 0, y: 0 };
       if (!dx && !dy) {
-        // a click without a move: the layer as it was, exactly, and no step in History
-        this.putBack(f);
-        this.float = null; (this as any)._d = null;
+        // a click without a move: the layers as they were, exactly, and no step in History
+        for (const f of this.floats) this.putBack(f);
+        this.keepFloating(d);
+        this.floats = []; this.fsel = null; (this as any)._d = null;
         this.items = []; this.layers = [];
         app.update('canvas', 'overlay');
         return;
       }
-      const nx = f.x + dx, ny = f.y + dy;
-      f.layer.content.ensureCovers({ x: nx, y: ny, w: f.canvas.width, h: f.canvas.height });
-      const lg = f.layer.content.ctx;
-      lg.drawImage(f.canvas, nx - f.layer.x, ny - f.layer.y);
-      f.layer.content.markDirtyDoc({ x: nx, y: ny, w: f.canvas.width, h: f.canvas.height });
-      f.layer.content.markDirtyDoc({ x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height });
-      f.layer.touch();
-      if (dx || dy) d.selection = f.sel.translate(dx, dy);
-      this.float = null;
+      const puts: Put[] = [];
+      for (const f of this.floats) {
+        const nx = f.x + dx, ny = f.y + dy, w = f.canvas.width, h = f.canvas.height, s = f.layer.content;
+        s.ensureCovers({ x: nx, y: ny, w, h });
+        // (what the piece covers, kept: moved on, the piece is lifted off it again)
+        const under = createCanvas(w, h);
+        ctx2d(under).drawImage(f.layer.canvas, f.layer.x - nx, f.layer.y - ny);
+        s.ctx.drawImage(f.canvas, nx - f.layer.x, ny - f.layer.y);
+        s.markDirtyDoc({ x: nx, y: ny, w, h });
+        s.markDirtyDoc({ x: f.x, y: f.y, w, h });
+        f.layer.touch();
+        puts.push({ layer: f.layer, canvas: f.canvas, x: nx, y: ny, under, version: 0, surface: f.layer.canvas });
+      }
+      d.selection = this.fsel!.translate(dx, dy);
+      this.floats = []; this.fsel = null;
       (this as any)._d = null;
       app.commit('h.move');
+      for (const u of puts) { u.version = u.layer.version; u.surface = u.layer.canvas; }
+      this.last = d.selection ? { doc: d, sel: d.selection, puts } : null;
     } else if (this.moved) app.commit('h.move');
     // the move is done: nothing left for cancel() to put back (it moved the layers back after leaving the tab)
     this.items = []; this.layers = [];
@@ -205,13 +275,14 @@ export class MoveTool extends Tool<MoveOpts> {
   cancel() {
     if (!this.start) return;
     clearSmart();
-    if (this.float) {
-      const f = this.float;
-      previews.delete(f.layer.id);
+    if (this.floats.length) {
+      for (const f of this.floats) { previews.delete(f.layer.id); this.putBack(f); }
       app.selOffset = { x: 0, y: 0 };
-      this.putBack(f);
-      this.float = null;
-    } else { for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; } for (const l of this.layers) touchAll(l); }
+      if (app.doc) this.keepFloating(app.doc);
+    }
+    for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; }
+    for (const l of this.wholeLayers()) touchAll(l);
+    this.floats = []; this.fsel = null;
     this.start = null;
     (this as any)._d = null;
     // at once: a pane switch in Compare cancels the move, and the other picture becomes the current one
@@ -220,7 +291,7 @@ export class MoveTool extends Tool<MoveOpts> {
   }
 
   /** The lifted piece's place in the layer as it was before (nothing to do for an Alt copy). */
-  private putBack(f: NonNullable<MoveTool['float']>) {
+  private putBack(f: Float) {
     if (!f.back) return;
     const g = f.layer.content.ctx, x = f.x - f.layer.x, y = f.y - f.layer.y;
     g.save();
@@ -233,6 +304,9 @@ export class MoveTool extends Tool<MoveOpts> {
   }
 
   busy() { return !!this.start; }
+
+  /** (another tool: what floated is left as it lies) */
+  deactivate() { this.cancel(); this.last = null; }
 
   keydown(e: KeyboardEvent) {
     const k = e.key;

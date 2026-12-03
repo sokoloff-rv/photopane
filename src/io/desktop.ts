@@ -23,6 +23,9 @@ async function openPaths(paths: string[]) {
   if (items.length) await openFiles(items, 'open');
 }
 
+/** Settled once the title bar's maximize button shows the window's state (the window is shown after that). */
+let buttonsReady: Promise<unknown> = Promise.resolve();
+
 /** At start: the files PhotoPane was launched with, and the ones a later launch passes on. */
 export async function initDesktop() {
   if (!inTauri()) return;
@@ -33,6 +36,11 @@ export async function initDesktop() {
   const show = async () => {
     if (shown) return;
     shown = true;
+    // (a maximized window showed the maximize button's square for a frame or two, then the restore icon: the
+    // window's state is asked asynchronously. A short wait, then a frame for it to be drawn)
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+    await Promise.race([buttonsReady, wait(150)]);
+    await Promise.race([new Promise(r => requestAnimationFrame(r)), wait(50)]);
     try {
       // (by the app: on Windows a window that opens maximized is shown without the system's opening animation,
       // see show_window in main.rs)
@@ -97,7 +105,7 @@ export async function windowControls(): Promise<HTMLElement | null> {
   // close goes through the unsaved-work question (onCloseRequested in app.ts)
   btn('close', ICON.close, () => void win.close());
   const sync = async () => { max.innerHTML = (await win.isMaximized()) ? ICON.restore : ICON.max; };
-  void sync();
+  buttonsReady = sync().catch(() => {});
   void win.onResized(() => void sync());
   return box;
 }

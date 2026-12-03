@@ -10,6 +10,7 @@ import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParal
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
+import type { Doc } from '../core/document';
 
 interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' }
 interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
@@ -32,6 +33,8 @@ export class TransformTool extends Tool {
   private maskStates: { s: Layer; enabled: boolean }[] = [];
   /** Type layer being transformed: its text is transformed (stays editable) instead of its pixels */
   private textLayer: Layer | null = null;
+  /** the document being transformed (a question asked on applying may be answered after another one is shown) */
+  private doc: Doc | null = null;
   private drag: { kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean } | null = null;
 
   constructor() { super({}); }
@@ -41,6 +44,7 @@ export class TransformTool extends Tool {
     const d = app.doc;
     const l = d?.active;
     if (!d || (!l && !selOnly)) return false;
+    this.doc = d;
     this.items = [];
     this.floatInfo = null;
     this.maskStates = [];
@@ -154,13 +158,16 @@ export class TransformTool extends Tool {
 
   apply(pop = true) {
     if (!this.active) return;
+    const d = this.doc ?? app.doc!;
     const tl = this.textLayer;
     if (tl && tl.kind === 'text') {
       const M = this.affineMatrix();
       if (!M) {
         // distort / perspective cannot be expressed by type: ask, like a pixel operation would
         confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
-          if (!ok || !this.active) return;
+          if (!this.active) return;
+          // declined after another picture was shown (the transform was being applied on leaving): as Escape
+          if (!ok) { if (app.doc !== d) this.cancel(); return; }
           tl.kind = 'raster'; tl.text = null;
           this.textLayer = null;
           this.apply(pop);
@@ -173,20 +180,19 @@ export class TransformTool extends Tool {
       // the layer mask (if any) is transformed as pixels
       for (const it of this.items) {
         if (it.kind !== 'mask' || !it.surface) continue;
-        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, app.doc!);
+        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, d);
         it.surface.replace(r.c, r.x, r.y);
         it.layer.touch();
       }
       this.items = [];
       this.textLayer = null;
       app.hideSelection = false;
-      app.commit('cmd.freeTransform');
+      app.commit('cmd.freeTransform', d);
       if (pop) app.popTool();
       return;
     }
     this.active = false;
     this.removePreview();
-    const d = app.doc!;
     const affine = !!this.aff;
     const M = affine ? this.matrix() : null;
     const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
@@ -242,7 +248,7 @@ export class TransformTool extends Tool {
     }
     this.items = [];
     app.hideSelection = false;
-    app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform');
+    app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     if (pop) app.popTool();
   }
 
@@ -263,6 +269,8 @@ export class TransformTool extends Tool {
   }
 
   deactivate() { if (this.active) this.apply(false); }
+  /** leaving the picture or running a command applies the transform, as Enter does */
+  finish() { if (this.active) this.apply(); }
   busy() { return this.active; }
 
   /* ---------------- interaction ---------------- */
@@ -423,7 +431,7 @@ export class TransformTool extends Tool {
   }
 
   overlay(g: CanvasRenderingContext2D) {
-    if (!this.active) return;
+    if (!this.active || app.doc !== this.doc) return;
     const v = app.viewport;
     const q = this.quad.map(p => v.toScreen(p.x, p.y));
     g.save();

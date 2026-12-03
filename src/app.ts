@@ -244,7 +244,8 @@ export class App {
       this.endCompare();
     }
     if (this.doc === doc) return;
-    this.tool.cancel();
+    // a transform under way is applied (as by Enter), not lost; typed text is kept
+    this.tool.finish();
     this.doc = doc;
     // the pointer's look depends on whether there is a picture (closing the last one shows the welcome screen)
     this.viewport.updateCursor();
@@ -252,6 +253,9 @@ export class App {
   }
 
   async closeDoc(doc: Doc) {
+    // what the tool has under way is finished first, so that a transform counts as a change to save; a question
+    // it asks on the way (rasterize the type?) is answered before the picture can close
+    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
     if (doc.dirty && !(await confirmDialog(t('app.unsaved')))) return;
     forgetLayerRead();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
@@ -272,7 +276,7 @@ export class App {
   startCompare() {
     const a = this.doc;
     if (!a || this.split) return;
-    this.tool.cancel();
+    this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
     this.docs.splice(this.docs.indexOf(a) + 1, 0, b);
@@ -290,7 +294,7 @@ export class App {
   /** Back to one view; both documents stay open as tabs. */
   endCompare() {
     if (!this.split) return;
-    this.tool.cancel();
+    this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const keep = this.viewport.bound;
     this.split = null;
@@ -308,7 +312,7 @@ export class App {
   /** Make a Compare pane the active one (its document becomes the current document). */
   activatePane(vp: Viewport) {
     if (!this.split || vp === this.viewport) return;
-    this.tool.cancel();
+    this.tool.finish();
     this.viewport = vp;
     this.doc = vp.bound;
     this.markActivePane();
@@ -474,7 +478,9 @@ export class App {
     if (sideDialogs().some(d => d.key === id)) { nudgeSideDialog(id); return; }
     if (this.commandLocked(id)) { nudgeSideDialog(); return; }
     if (c.enabled && !c.enabled()) return;
-    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) this.tool.cancel();
+    // a command finishes what the tool has under way (a transform is applied as by Enter); a question asked on
+    // the way (rasterize the type?) holds the command back until it is answered
+    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) { this.tool.finish(); if (this.tool.busy()) return; }
     this.startingCmd = id;
     let res: unknown;
     try { res = c.run(); }

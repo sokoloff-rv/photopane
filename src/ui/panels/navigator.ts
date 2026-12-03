@@ -51,7 +51,8 @@ export class NavigatorPanel extends Panel {
     const fresh = t && t.doc === d && t.canvas.width === tw && t.canvas.height === th;
     if (fresh && t!.ver === d.version) return t!.canvas;
     const now = performance.now();
-    if (fresh && now - t!.at < 200) {
+    // (while a stroke is under way the copy waits for it to end: it is made from the whole picture)
+    if (fresh && (now - t!.at < 200 || app.viewport.stroking)) {
       if (!this.thumbTimer) this.thumbTimer = window.setTimeout(() => { this.thumbTimer = 0; this.render(); }, 220);
       return t!.canvas;
     }

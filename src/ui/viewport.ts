@@ -26,6 +26,12 @@ export class Viewport {
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
+  /**
+   * A tool is being dragged (a brush stroke under way). Work that redoes the whole picture (the sharp reduced
+   * view, the navigator's and the Layers panel's thumbnails) waits for it to end: on a large picture on a
+   * laptop each took a good part of the stroke's time.
+   */
+  get stroking() { return this.dragging === 'tool'; }
   private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
   private checker: CanvasPattern | null = null;
@@ -299,7 +305,9 @@ export class Viewport {
    */
   renderPaint(r: { x: number; y: number; w: number; h: number }) {
     const d = this.doc, s = this.drawn;
-    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr > 1) {
+    // (above 100 % only the changed part is drawn as well, as drawPicture draws it; from 1200 % on, where the
+    // pixel grid is drawn over the picture, the whole view is)
+    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr >= 12) {
       this.render();
       return;
     }
@@ -307,7 +315,9 @@ export class Viewport {
     const comp = d.displayComposite();
     const k = this.dpr, dz = d.zoom * k;
     const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
+    // the picture's size on the screen as drawPicture draws it: rounded below 100 %, exact above
+    const up = dz > 1 + 1e-6;
+    const dw = up ? d.width * dz : Math.max(1, Math.round(d.width * dz)), dh = up ? d.height * dz : Math.max(1, Math.round(d.height * dz));
     const sc = dw / d.width, sv = dh / d.height;
     // the changed area in device pixels (whole pixels, a little margin for the filter), inside the picture
     const x0 = Math.max(dx, Math.floor(dx + r.x * sc) - 2), y0 = Math.max(dy, Math.floor(dy + r.y * sv) - 2);
@@ -321,7 +331,8 @@ export class Viewport {
     g.fillStyle = this.checker!;
     g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    // (pixels are drawn square from 200 % on, as in drawPicture)
+    g.imageSmoothingEnabled = !up || dz < 2; g.imageSmoothingQuality = 'high';
     // The same mapping as the full draw (picture at dx, dy, dw × dh), only the changed part of it. The part is
     // first copied 1:1 into a small canvas: scaling the large picture itself makes the browser rebuild its
     // reduced copies of the whole picture (about 12 ms on 11 MP) on every change.
@@ -340,7 +351,13 @@ export class Viewport {
     // the sharp resampling of the whole picture follows once painting pauses
     this.lastChange = performance.now();
     clearTimeout(this.sharpTimer);
-    if (dz < 1) this.sharpTimer = window.setTimeout(() => this.render(), 260);
+    if (dz < 1) this.sharpLater();
+  }
+
+  /** The sharp reduced picture a moment after the last change, once no stroke is under way any more. */
+  private sharpLater() {
+    clearTimeout(this.sharpTimer);
+    this.sharpTimer = window.setTimeout(() => { if (this.stroking) this.sharpLater(); else this.render(); }, 260);
   }
 
   render() {
@@ -413,8 +430,7 @@ export class Viewport {
         const burst = s && s.doc === d && s.w === dw && s.h === dh && now - this.lastChange < 250;
         this.lastChange = now;
         if (burst) {
-          clearTimeout(this.sharpTimer);
-          this.sharpTimer = window.setTimeout(() => this.render(), 260);
+          this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
           g.restore();

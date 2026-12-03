@@ -348,10 +348,15 @@ export class LayersPanel extends Panel {
   /* ---------- thumbnails ---------- */
   refreshThumbs() {
     if (this.thumbTimer) return;
-    this.thumbTimer = window.setTimeout(() => { this.thumbTimer = 0; this.drawThumbs(); }, 200);
+    this.thumbTimer = window.setTimeout(() => {
+      this.thumbTimer = 0;
+      // while a stroke is under way the thumbnails wait for it to end: each is made from the whole layer
+      if (app.viewport.stroking) this.refreshThumbs(); else this.drawThumbs(true);
+    }, 200);
   }
 
-  private drawThumbs() {
+  /** `changed`: only the thumbnails of layers changed since they were drawn (the rest are kept). */
+  private drawThumbs(changed = false) {
     const d = app.doc;
     if (!d) return;
     const scale = Math.min((TW * 2) / d.width, (TH * 2) / d.height);
@@ -359,10 +364,13 @@ export class LayersPanel extends Panel {
     const ox = (TW * 2 - w) / 2, oy = (TH * 2 - h) / 2;
     this.list.querySelectorAll('canvas.lthumb').forEach(node => {
       const c = node as HTMLCanvasElement;
-      const g = c.getContext('2d')!;
-      g.clearRect(0, 0, c.width, c.height);
       const l: Layer | undefined = (c as any)._layer;
       const ml: Layer | undefined = (c as any)._mask;
+      const key = `${(l ?? ml)?.version}|${d.width}x${d.height}`;
+      if (changed && (c as any)._drawn === key) return;
+      (c as any)._drawn = key;
+      const g = c.getContext('2d')!;
+      g.clearRect(0, 0, c.width, c.height);
       g.save();
       g.beginPath(); g.rect(ox, oy, w, h); g.clip();
       if (l) {

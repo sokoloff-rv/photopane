@@ -1,8 +1,8 @@
 /**
- * Files dragged into the window, as in Photoshop: dropped on the editing area of an open picture (the canvas and
- * the grey space around it) they are added to it as new layers; dropped on the tab bar, or anywhere else (panels,
- * tools, menus), each opens as a document of its own. With no picture open, a drop anywhere opens them.
- * While dragging, a frame shows the zone the files will go to, with a short hint.
+ * Files dragged into the window: dropped on the editing area of an open picture (the canvas and the grey space
+ * around it) they are added to it as new layers; dropped on the tab bar, or anywhere else (panels, tools, menus),
+ * each opens as a document of its own. With no picture open, a drop anywhere opens them.
+ * While dragging, the zone the files will go to is tinted, with a short hint in it as plain text.
  *
  * (The desktop app gets the same HTML5 drag events: Tauri's own file drop is switched off, dragDropEnabled in
  * tauri.conf.json.)
@@ -14,7 +14,7 @@ import { openFiles, type PickedFile } from '../io/files';
 import { recentSupported } from '../io/recent';
 import { inTauri } from '../io/desktop';
 import { sideDialogOpen, nudgeSideDialog } from './dialog';
-import type { Viewport } from './viewport';
+import { RULER_BAND, type Viewport } from './viewport';
 
 /** Where dropped files go: opened as documents, or added as layers to the picture of a pane. */
 export type DropZone = { kind: 'open'; frame: HTMLElement } | { kind: 'layer'; pane: Viewport; frame: HTMLElement };
@@ -47,10 +47,11 @@ export function installFileDrop(root: HTMLElement) {
   let shown: { frame: HTMLElement; text: string } | null = null;
 
   const show = (z: DropZone, count: number) => {
-    const text = t(z.kind === 'layer' ? (count > 1 ? 'drop.layers' : 'drop.layer') : (count > 1 ? 'drop.openMany' : 'drop.open'));
+    // (with no picture shown, the start screen or an empty tab, the files open right there)
+    const text = t(z.kind === 'layer' ? (count > 1 ? 'drop.layers' : 'drop.layer') : !app.doc ? 'drop.openHere' : count > 1 ? 'drop.openMany' : 'drop.open');
     if (shown?.frame === z.frame && shown.text === text) return;
     shown = { frame: z.frame, text };
-    // the editing area is framed a little inside its edges, the tab bar as it is
+    // the editing area is marked a little inside its edges, the tab bar as it is
     const strip = z.frame === app.tabs.el;
     const r = z.frame.getBoundingClientRect(), inset = strip ? 2 : 6;
     Object.assign(box.style, { left: r.left + inset + 'px', top: r.top + inset + 'px', width: r.width - inset * 2 + 'px', height: r.height - inset * 2 + 'px' });
@@ -58,13 +59,18 @@ export function installFileDrop(root: HTMLElement) {
     box.classList.toggle('empty', !app.doc);
     label.textContent = text;
     box.classList.add('on');
-    // on the tab bar the hint stands after the tabs and "+"; when the tabs fill the bar, just before "+"
-    label.style.marginLeft = '';
+    // on the tab bar the hint stands after the tabs and "+", where the new tab will be; when the tabs fill the bar,
+    // under it at its end (over the tabs it would hide their names), below the top ruler if the rulers are shown
+    label.style.marginLeft = label.style.top = '';
+    box.classList.remove('below');
     if (strip) {
       const plus = app.tabs.el.querySelector('.tab-add')!.getBoundingClientRect();
-      let x = plus.right - r.left + 8;
-      if (x + label.offsetWidth > r.width - 10) x = plus.left - r.left - label.offsetWidth - 8;
-      label.style.marginLeft = Math.max(4, x - inset) + 'px';
+      const x = plus.right - r.left + 12;
+      if (x + label.offsetWidth <= r.width - 10) label.style.marginLeft = x - inset + 'px';
+      else {
+        box.classList.add('below');
+        if (app.settings.rulers) label.style.top = `calc(100% + ${RULER_BAND + 8}px)`;
+      }
     }
   };
   const hide = () => { shown = null; box.classList.remove('on'); };

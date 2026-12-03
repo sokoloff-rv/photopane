@@ -13,6 +13,8 @@ import { resampleSharp } from './resample';
 import type { Doc } from '../core/document';
 
 const RB = 18; // ruler band size
+/** The height of the top ruler (and width of the left one), when the rulers are shown. */
+export const RULER_BAND = RB;
 
 const ZOOM_STEPS = [0.01, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64];
 

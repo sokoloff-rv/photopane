@@ -13,9 +13,10 @@ const D: Record<string, [string, string]> = {
   'app.error': ['Ошибка', 'Error'],
   'app.openFailed': ['Не удалось открыть файл', 'Could not open file'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
-  // files dragged into the window: the hint on the frame of the zone they go to
-  'drop.open': ['Открыть как документ', 'Open as a document'],
-  'drop.openMany': ['Открыть как документы', 'Open as documents'],
+  // files dragged into the window: the hint in the zone they go to
+  'drop.open': ['Открыть в новой вкладке', 'Open in a new tab'],
+  'drop.openMany': ['Открыть в новых вкладках', 'Open in new tabs'],
+  'drop.openHere': ['Открыть', 'Open'],
   'drop.layer': ['Добавить новым слоем', 'Add as a new layer'],
   'drop.layers': ['Добавить новыми слоями', 'Add as new layers'],
   'app.saved': ['Сохранено', 'Saved'],

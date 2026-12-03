@@ -33,6 +33,7 @@ const D: Record<string, [string, string]> = {
   'hint.transformKeys': ['Ctrl — искажение, Ctrl+Alt+Shift — перспектива', 'Ctrl: distort, Ctrl+Alt+Shift: perspective'],
   'opt.distortMode': ['Режим искажения', 'Distort mode'],
   'opt.angle': ['Угол', 'Angle'],
+  'opt.keepRatio': ['Сохранять пропорции', 'Keep proportions'],
   'opt.apply': ['Применить', 'Apply'],
   'hint.crop': ['Тяните края рамки (Shift сохраняет пропорции). Enter — кадрировать, Esc — сбросить рамку', 'Drag the frame edges (hold Shift to keep proportions). Press Enter to crop or Esc to clear the frame'],
   'hint.perspCrop': ['Перетащите углы рамки на края объекта и нажмите Enter', 'Drag the four corners onto the object\'s edges, then press Enter'],

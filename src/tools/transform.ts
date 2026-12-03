@@ -19,6 +19,12 @@ const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns=
 
 const HANDLES: [number, number][] = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 
+/**
+ * «Keep proportions» (the chain link between W and H, remembered): the side handles scale in proportion too, and
+ * W or H typed changes the other; Shift frees them while held. Off, only the corners keep proportions.
+ */
+const keepRatio = () => app.settings.transformKeepRatio === true;
+
 export class TransformTool extends Tool {
   readonly id = 'transform';
   readonly iconName = 'move';
@@ -388,7 +394,7 @@ export class TransformTool extends Tool {
         }
         this.quad = q;
       } else {
-        this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, corner && !e.shift, e.alt);
+        this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, (corner || keepRatio()) && !e.shift, e.alt);
         this.quad = this.quadFromAffine(this.aff);
       }
     }
@@ -472,9 +478,32 @@ export class TransformTool extends Tool {
     const a = this.aff;
     const els: (HTMLElement | null)[] = [];
     if (a) {
+      const pct = (s: number) => Math.round(s * 1000) / 10;
+      /** W or H typed (or dragged on its label); with «Keep proportions» the other one follows, its sign kept */
+      const scale = (axis: 'sx' | 'sy', v: number, fin: boolean) => {
+        const f = this.aff;
+        if (!f) return;
+        const s = v / 100 || 0.001;
+        if (keepRatio()) {
+          const other = axis === 'sx' ? 'sy' : 'sx';
+          f[other] *= Math.abs(s / f[axis]);
+          (other === 'sx' ? wField : hField).set(pct(f[other]));
+        }
+        f[axis] = s;
+        this.quad = this.quadFromAffine(f);
+        app.update('canvas');
+        if (fin) app.update('options');
+      };
+      const wField = numberField({ label: 'W', value: pct(a.sx), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sx', v, fin) });
+      const hField = numberField({ label: 'H', value: pct(a.sy), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sy', v, fin) });
+      const link = iconButton('link', t('opt.keepRatio'), () => {
+        const on = !keepRatio();
+        app.settings.transformKeepRatio = on;
+        app.saveSettings();
+        link.classList.toggle('on', on);
+      }, 'toggle' + (keepRatio() ? ' on' : ''));
       els.push(
-        numberField({ label: 'W', value: Math.round(a.sx * 1000) / 10, min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => { if (!this.aff) return; this.aff.sx = v / 100 || 0.001; this.quad = this.quadFromAffine(this.aff); app.update('canvas'); if (fin) app.update('options'); } }),
-        numberField({ label: 'H', value: Math.round(a.sy * 1000) / 10, min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => { if (!this.aff) return; this.aff.sy = v / 100 || 0.001; this.quad = this.quadFromAffine(this.aff); app.update('canvas'); if (fin) app.update('options'); } }),
+        wField, link, hField,
         numberField({ label: t('opt.angle'), value: Math.round(a.rot * 1800 / Math.PI) / 10, min: -360, max: 360, step: 0.1, unit: '°', width: 44, onChange: v => { if (!this.aff) return; this.aff.rot = v * Math.PI / 180; this.quad = this.quadFromAffine(this.aff); app.update('canvas'); } }),
         sep(),
         iconButton('flipH', t('cmd.flipLayerH'), () => { if (!this.aff) return; this.aff.sx = -this.aff.sx; this.quad = this.quadFromAffine(this.aff); app.update('canvas', 'options'); }),

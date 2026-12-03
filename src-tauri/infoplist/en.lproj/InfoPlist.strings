@@ -1,0 +1,3 @@
+/* English, the development language */
+CFBundleDisplayName = "PhotoPane";
+CFBundleName = "PhotoPane";

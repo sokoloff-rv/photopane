@@ -16,12 +16,17 @@ import { AdjustChain, PixelFn, StageCtx } from '../core/adjustchain';
 import { GpuStageDesc } from '../core/gpuchain';
 
 /* ---------------- controls ---------------- */
-export interface SliderSpec { key: string; label: string; min: number; max: number; def: number; step?: number; unit?: string }
+export interface SliderSpec {
+  key: string; label: string; min: number; max: number; def: number; step?: number; unit?: string;
+  /** A gradient for the track that shows what the slider does (the colour sliders of Adjust). */
+  track?: string;
+}
 
 export function sliderRow(spec: SliderSpec, value: number, onInput: (v: number) => void) {
   const range = el('input', { type: 'range', class: 'range' + (spec.min < 0 ? ' bipolar' : ''), min: spec.min, max: spec.max, step: spec.step ?? 1, value }) as HTMLInputElement;
   const val = el('input', { class: 'slider-val', value: String(value) + (spec.unit || '') }) as HTMLInputElement;
   const label = el('label', { title: t('adj.resetHint') }, spec.label);
+  if (spec.track) range.style.background = spec.track;
   let cur = value;
   const show = (v: number) => { cur = v; range.value = String(v); val.value = String(v) + (spec.unit || ''); };
   const set = (v: number) => { v = clamp(v, spec.min, spec.max); show(v); onInput(v); };
@@ -92,6 +97,22 @@ export function adjustDialog(opts: {
 }
 
 /* ---------------- Enhance / Vignette ---------------- */
+/**
+ * The tracks of the colour sliders show where each way leads, in muted colours that read on a dark or a light
+ * window: cooler ↔ warmer, greener ↔ more magenta, greyer ↔ more colourful, pinker ↔ more golden skin; Hue shows
+ * what red turns into (the colours of a picture all turn the same way round the colour wheel). The middle, where the
+ * slider changes nothing, is muted: grey, a plain skin colour for Skin tone, red (the colour it starts from) for Hue.
+ */
+const colorful = 'linear-gradient(90deg, #7a7a7a, #74808c 50%, #4a8fc0 62%, #46a77c 75%, #bfb043 88%, #cc5a43)';
+const COLOR_TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
+  warmth: 'linear-gradient(90deg, #4677c8, #848484 50%, #cfab3d)',
+  tint: 'linear-gradient(90deg, #4a9c4f, #848484 50%, #b453b0)',
+  saturation: colorful,
+  vibrance: colorful,
+  skin: 'linear-gradient(90deg, #c97a92, #b49282 50%, #cc9b48)',
+  hue: 'linear-gradient(90deg, hsl(180,50%,50%), hsl(240,50%,58%) 16.7%, hsl(300,50%,52%) 33.3%, hsl(0,55%,52%) 50%, hsl(60,50%,48%) 66.7%, hsl(120,45%,45%) 83.3%, hsl(180,50%,50%))',
+};
+
 export function enhanceDialog(vignetteOnly = false) {
   const p: EnhanceParams = { ...ENHANCE_DEFAULTS };
   if (vignetteOnly) p.vignette = 40;
@@ -141,7 +162,7 @@ export function enhanceDialog(vignetteOnly = false) {
     groups.push({ box, specs });
     body.append(box);
   };
-  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step });
+  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step, track: COLOR_TRACKS[key] });
   if (!vignetteOnly) {
     section('light', t('adj.sec.light'), [S('exposure', -5, 5, 0, 0.05), S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
     section('color', t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);

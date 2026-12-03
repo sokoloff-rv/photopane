@@ -141,7 +141,42 @@ export function select<T extends string>(options: { value: T; label: string }[],
   s.value = value;
   s.addEventListener('change', () => onChange(s.value as T));
   s.addEventListener('keydown', e => e.stopPropagation());
+  if (/\bfit\b/.test(cls)) roomInDropDown(s);
   return s;
+}
+
+/**
+ * A list as wide as its choice: its drop-down, drawn by the browser (and by the Windows app's WebView2), is as wide
+ * as the longest item and sets it 2 px from the right edge, while the left keeps the list's padding; no style
+ * reaches the drop-down. While it is open each item ends in an em space, so the longest has room on the right too.
+ * The list keeps its width meanwhile, and the items are as before once it is closed (a choice, focus leaving,
+ * the next press or key).
+ */
+function roomInDropDown(s: HTMLSelectElement) {
+  const PAD = '\u2003';
+  let open = false;
+  const restore = () => {
+    if (!open) return;
+    open = false;
+    for (const o of s.options) if (o.text.endsWith(PAD)) o.text = o.text.slice(0, -PAD.length);
+    s.style.width = ''; s.style.textOverflow = '';
+    window.removeEventListener('pointerdown', restore, true);
+    window.removeEventListener('keydown', restore, true);
+  };
+  const widen = () => {
+    if (open) return;
+    open = true;
+    s.style.width = s.getBoundingClientRect().width + 'px'; s.style.textOverflow = 'clip';
+    for (const o of s.options) if (!o.disabled) o.text = o.text + PAD;
+    window.addEventListener('pointerdown', restore, true);
+    window.addEventListener('keydown', restore, true);
+  };
+  s.addEventListener('pointerdown', e => { if (e.button === 0) { restore(); widen(); } });
+  s.addEventListener('keydown', e => {
+    if (e.key === 'F4' || e.key === ' ' || e.key === 'Enter' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) widen();
+  });
+  s.addEventListener('change', restore);
+  s.addEventListener('blur', restore);
 }
 
 export function segmented<T extends string>(items: { value: T; icon?: string; label?: string; title: string }[], value: T, onChange: (v: T) => void): HTMLElement & { set(v: T): void } {

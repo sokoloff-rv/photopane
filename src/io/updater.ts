@@ -8,7 +8,7 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { el } from '../core/util';
-import { openDialog, toast, busy, confirmDialog } from '../ui/dialog';
+import { openDialog, toast, busy, confirmDialog, sideDialogOpen } from '../ui/dialog';
 import { checkbox } from '../ui/controls';
 import { inTauri } from './desktop';
 import type { Update } from '@tauri-apps/plugin-updater';
@@ -20,15 +20,17 @@ export function setAutoUpdate(on: boolean) {
   app.saveSettings();
 }
 
-/** At start: a few seconds later, once, when the automatic check is on. */
+/** At start: a few seconds later, once, when the automatic check is on (then still). */
 export function updateCheckAtStart() {
-  if (inTauri() && autoUpdateOn()) setTimeout(() => void checkForUpdates(false), 5000);
+  if (inTauri() && autoUpdateOn()) setTimeout(() => { if (autoUpdateOn()) void checkForUpdates(false); }, 5000);
 }
 
 let checking = false;
+/** an update is being offered or installed: another check (the one at start, a manual one) offers nothing more */
+let offering = false;
 /** `manual`: Help → Check for Updates says when there is none or the check failed; the automatic one stays quiet. */
 export async function checkForUpdates(manual: boolean) {
-  if (!inTauri() || checking) return;
+  if (!inTauri() || checking || offering) return;
   checking = true;
   let update: Update | null = null;
   try {
@@ -40,6 +42,7 @@ export async function checkForUpdates(manual: boolean) {
     return;
   } finally { checking = false; }
   if (!update) { if (manual) toast(t('upd.latest', __APP_VERSION__), 'info', 4000); return; }
+  if (offering) { void update.close(); return; }
   offer(update);
 }
 
@@ -49,6 +52,9 @@ function releasePage(version: string) {
 }
 
 function offer(u: Update) {
+  offering = true;
+  // (Later: the update's resource in the app is let go, and the next check may offer it again)
+  const done = () => { offering = false; void u.close().catch(() => {}); };
   const news = el('button', { type: 'button', class: 'about-link' }, t('upd.whatsNew'));
   news.addEventListener('click', () => releasePage(u.version));
   const body = el('div', { class: 'form' },
@@ -58,14 +64,20 @@ function offer(u: Update) {
   openDialog({
     title: t('upd.title'), body, width: 420, okLabel: t('upd.install'), cancelLabel: t('upd.later'),
     onOk: async () => {
-      // the installer closes PhotoPane: what is not saved would be lost without a word
-      if (app.docs.some(d => d.dirty) && !(await confirmDialog(t('upd.unsaved'), t('upd.install')))) return false;
-      void install(u);
+      // what the tool has under way is finished first (a transform applied as by Enter), so that it counts as a
+      // change; a question it asks on the way is answered before the update goes on
+      app.tool.finish();
+      if (app.tool.busy()) return false;
+      // the installer closes PhotoPane: what is not saved (or is still in a correction window) would be lost
+      // without a word
+      if ((app.docs.some(d => d.dirty) || sideDialogOpen()) && !(await confirmDialog(t('upd.unsaved'), t('upd.install')))) return false;
+      void install(u, done);
     },
+    onCancel: done,
   });
 }
 
-async function install(u: Update) {
+async function install(u: Update, done: () => void) {
   const ui = busy(t('upd.downloading'));
   let total = 0, got = 0;
   try {
@@ -79,6 +91,7 @@ async function install(u: Update) {
     await relaunch();
   } catch (e: any) {
     ui.close();
+    done();
     console.warn('PhotoPane: update install', e);
     // (a .deb or .rpm install, which the updater cannot replace, among others): the release page, to download it
     openDialog({

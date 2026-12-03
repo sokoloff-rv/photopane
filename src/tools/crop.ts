@@ -391,7 +391,9 @@ export class CropTool extends Tool<CropOpts> {
     const z = d.zoom, sx = d.panX + rr.x * z, sy = d.panY + rr.y * z;
     // where the old picture lands in the cropped document (cropDocument rounds the frame the same way)
     const inner = { x: -Math.round(r.x), y: -Math.round(r.y), w: d.width, h: d.height };
-    if (!whole || trim) cropDocument(d, r, this.o.deletePixels);
+    if (!whole) cropDocument(d, r, this.o.deletePixels);
+    // (a whole-frame trim keeps the guides, which the resize to the preset then scales)
+    else if (trim) { const g = d.guides; cropDocument(d, r, true); d.guides = g; }
     if (extends_ && this.o.fill === 'bg') {
       const l = new Layer('raster', t('layers.background'), d.width, d.height);
       const g = l.content.ctx; g.fillStyle = css(app.bg); g.fillRect(0, 0, d.width, d.height);

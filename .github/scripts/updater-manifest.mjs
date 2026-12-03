@@ -38,6 +38,9 @@ if (Object.keys(platforms).length) {
   }, null, 2));
   attach.push(`${dir}/**/*.sig`, `${dir}/**/*.app.tar.gz`, `${dir}/latest.json`);
   console.log(`latest.json: ${Object.keys(platforms).join(', ')}`);
-} else console.log('no signed bundles: no latest.json (TAURI_SIGNING_PRIVATE_KEY not set?)');
+} else {
+  console.log('no signed bundles: no latest.json (TAURI_SIGNING_PRIVATE_KEY not set?)');
+  if (process.env.REQUIRE_UPDATER) { console.log('::error::A release needs the updater files: add TAURI_SIGNING_PRIVATE_KEY to the secrets'); process.exit(1); }
+}
 
 if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `files<<EOF\n${attach.join('\n')}\nEOF\n`);

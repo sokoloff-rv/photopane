@@ -76,7 +76,7 @@
         "mimeType": "image/vnd.adobe.photoshop"
       }
     ],
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "updater": {

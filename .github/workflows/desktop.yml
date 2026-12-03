@@ -79,9 +79,21 @@ jobs:
 
       - run: npm ci
 
+      # a version tag must be the version the app is built as: the updater checks the signed bundle's version
+      # against latest.json's (which comes from the tag) and refuses a mismatch
+      - name: Tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          P=$(node -p "require('./package.json').version")
+          if [ "v$V" != "${{ github.ref_name }}" ] || [ "$P" != "$V" ]; then
+            echo "::error::Tag ${{ github.ref_name }} does not match the version (tauri.conf.json $V, package.json $P)"; exit 1
+          fi
+
       # Updates are signed with the key in the repository's secrets (its public half is in tauri.conf.json): the
-      # updater files (.sig, the macOS .app.tar.gz) are made only where the key is there, so a build without it
-      # (a fork) still works, just without updates
+      # updater files (.sig, the macOS .app.tar.gz) are made only where the key is there (tauri.conf.json leaves
+      # them off, so a local build or a fork builds without a key, just without updates)
       - name: Build
         shell: bash
         env:
@@ -89,10 +101,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            npx tauri build ${{ matrix.args }}
+            npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
           else
             echo "No TAURI_SIGNING_PRIVATE_KEY: building without updater files"
-            npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            npx tauri build ${{ matrix.args }}
           fi
 
       # the bundle must carry a valid signature as a whole, not only its executable (the linker's)
@@ -126,7 +138,11 @@ jobs:
         with:
           path: source
           sparse-checkout: .github/scripts
+      # (a release without latest.json, once published, would leave installed apps finding no update at all: the
+      # signing key must be in the secrets for a release)
       - id: manifest
+        env:
+          REQUIRE_UPDATER: '1'
         run: node source/.github/scripts/updater-manifest.mjs release-assets "${{ github.ref_name }}" "${{ github.repository }}"
 
       - uses: softprops/action-gh-release@v3

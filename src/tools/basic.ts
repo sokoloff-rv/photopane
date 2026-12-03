@@ -205,6 +205,8 @@ export class MoveTool extends Tool<MoveOpts> {
     } else { for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; } for (const l of this.layers) touchAll(l); }
     this.start = null;
     (this as any)._d = null;
+    // at once: a pane switch in Compare cancels the move, and the other picture becomes the current one
+    app.doc?.invalidate();
     app.update('canvas', 'overlay');
   }
 

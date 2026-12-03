@@ -69,7 +69,9 @@ export class Viewport {
     const ro = new ResizeObserver(entries => {
       const dp = entries[0]?.devicePixelContentBoxSize?.[0];
       this.devSize = dp ? { w: dp.inlineSize, h: dp.blockSize } : null;
-      requestAnimationFrame(() => this.resize());
+      // at once, before the frame is drawn: put off to the next frame, the canvas showed the picture stretched
+      // from its old size for a frame (the desktop app opening maximized)
+      this.resize();
     });
     try { ro.observe(this.main, { box: 'device-pixel-content-box' }); } catch { ro.observe(this.main); }
     this.resize();

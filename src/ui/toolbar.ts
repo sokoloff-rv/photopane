@@ -17,7 +17,10 @@ export class Toolbar {
     this.colors.className = 'colors';
     this.build();
     this.buildColors();
-    new ResizeObserver(() => requestAnimationFrame(() => this.layout())).observe(el);
+    // laid out at once, before the frame is drawn (put off to the next frame, the desktop app opening maximized
+    // showed one frame with all tools in a row across the top). The area around is watched, whose size does not
+    // follow the toolbar's width, so that the new width does not set it off again.
+    new ResizeObserver(() => this.layout()).observe(el.parentElement ?? el);
   }
 
   /** One column when there is room, otherwise wrap into more columns. */

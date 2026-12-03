@@ -227,6 +227,21 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   return { close, root: card };
 }
 
+/**
+ * A document with unsaved changes is about to close: Save (the default, on Enter, as in Photoshop: closing with
+ * Enter keeps the work), Don't Save, or Cancel.
+ */
+export function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {
+  return new Promise(res => {
+    const discard = el('button', { class: 'btn' }, t('app.dontSave'));
+    const dlg = openDialog({
+      title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, t('app.saveBeforeClose', name)), okLabel: t('cmd.save'), width: 420,
+      extraButtons: [discard], onOk: () => res('save'), onCancel: () => res('cancel'),
+    });
+    discard.addEventListener('click', () => { res('discard'); dlg.close(); });
+  });
+}
+
 export function confirmDialog(text: string, okLabel?: string): Promise<boolean> {
   return new Promise(res => {
     openDialog({ title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, text), okLabel, width: 380, onOk: () => res(true), onCancel: () => res(false) });

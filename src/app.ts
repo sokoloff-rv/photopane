@@ -20,8 +20,8 @@ import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop } from './io/desktop';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
-import { handlePaste, openFiles } from './io/files';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
+import { handlePaste, openFiles, saveDoc } from './io/files';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 
 export interface Command {
@@ -163,8 +163,13 @@ export class App {
         e.preventDefault();
         if (asking) return;
         asking = true;
-        try { if (await confirmDialog(t('app.unsaved'), t('dlg.close'))) await win.destroy(); }
-        finally { asking = false; }
+        try {
+          // as Photoshop quits: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
+          this.tool.finish();
+          if (this.tool.busy()) return;
+          for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return;
+          await win.destroy();
+        } finally { asking = false; }
       });
     } catch (err) { console.error(err); }
   }
@@ -258,11 +263,25 @@ export class App {
     this.update('all');
   }
 
+  /**
+   * A document with unsaved changes, before it closes: shown, and asked about as Photoshop asks, Save being the
+   * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
+   * may close: saved, or not to be saved.
+   */
+  async saveBeforeClosing(doc: Doc): Promise<boolean> {
+    if (this.doc !== doc) this.setDoc(doc);
+    const a = await askSaveChanges(doc.name);
+    if (a === 'cancel') return false;
+    if (a === 'discard') return true;
+    try { return (await saveDoc(false)) && !doc.dirty; }
+    catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+  }
+
   async closeDoc(doc: Doc) {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
     if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
-    if (doc.dirty && !(await confirmDialog(t('app.unsaved')))) return;
+    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
     forgetLayerRead();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();

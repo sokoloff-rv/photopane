@@ -34,6 +34,24 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
       return Promise.all(handles.map(async (h: any) => ({ file: await h.getFile(), handle: h })));
     } catch (e: any) { if (e?.name === 'AbortError') return []; }
   }
+  // The desktop app without that API (macOS, Linux): the system's own dialog, through Tauri. The webview's file
+  // input showed it on macOS in English and opened nothing on a double click, only with Open; with the file's
+  // path, Save also writes the picture back in place, as on Windows.
+  if (inTauri()) {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const picked = await open({ multiple, filters: [{ name: t('file.images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'psd'] }] });
+      if (!picked) return [];
+      const fs = await import('@tauri-apps/plugin-fs');
+      const out: PickedFile[] = [];
+      for (const p of Array.isArray(picked) ? picked : [picked]) {
+        const name = p.split(/[\\/]/).pop() || p;
+        try { out.push({ file: new File([await fs.readFile(p)], name), handle: { tauriPath: p, name } }); }
+        catch (e) { console.warn('PhotoPane: cannot open', p, e); }
+      }
+      return out;
+    } catch (e) { console.warn('PhotoPane: open dialog', e); }
+  }
   return new Promise(res => {
     const input = el('input', { type: 'file', accept: IMAGE_ACCEPT, multiple }) as HTMLInputElement;
     input.addEventListener('change', () => res([...(input.files || [])].map(file => ({ file }))));
@@ -244,22 +262,23 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any):
 }
 
 /** Ctrl+S: write back to the opened file (PSD keeps layers), otherwise Save As. */
-export async function saveDoc(asNew: boolean) {
+/** Saves the current document (to its file, or through Save As); resolves true once it is saved, false if not. */
+export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
-  if (!d) return;
+  if (!d) return false;
   if (!asNew && d.fileHandle && d.fileName) {
     const fmt = fmtOf(d.fileName);
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
-    await writeBlob(blob, d.fileName, fmt, d.fileHandle);
+    if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
     d.dirty = false;
     toast(t('app.saved'));
     app.update('tabs');
-    return;
+    return true;
   }
-  fileDialog(true);
+  return fileDialog(true);
 }
 
-export function exportDialog(_setAsDocFile = false) { fileDialog(false); }
+export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
 
 /**
  * Save As: the file the document is kept in (PSD with layers by default); Ctrl+S then writes there.
@@ -267,9 +286,9 @@ export function exportDialog(_setAsDocFile = false) { fileDialog(false); }
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
  */
-function fileDialog(saveAs: boolean) {
+function fileDialog(saveAs: boolean): Promise<boolean> {
   const d = app.doc;
-  if (!d) return;
+  if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers, text, masks or effects is saved as PSD unless another format is picked here:
   // a remembered JPEG would flatten it and mark it saved (layers lost on closing without a warning)
@@ -349,8 +368,12 @@ function fileDialog(saveAs: boolean) {
     el('p', { class: 'muted sm' }, t(saveAs ? 'dlg.saveHint' : 'dlg.exportHint')));
   renderRows();
   updateSize();
+  // (settled once written, or false once the window is cancelled: closing a picture waits for it)
+  let done!: (ok: boolean) => void;
+  const result = new Promise<boolean>(r => { done = r; });
   openDialog({
     title: saveAs ? t('dlg.save.title') : t('cmd.export'), body, width: 460, okLabel: t(saveAs ? 'cmd.save' : 'dlg.exportOk'),
+    onCancel: () => done(false),
     onOk: async () => {
       if (saveAs) app.settings.saveFmt = fmt; else app.settings.exportFmt = fmt;
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
@@ -367,6 +390,8 @@ function fileDialog(saveAs: boolean) {
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');
+      done(true);
     },
   });
+  return result;
 }

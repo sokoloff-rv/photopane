@@ -11,8 +11,8 @@ export function numberField(opts: {
   /** Usual values to pick from (a list opens instead of the slider); typing any value still works. */
   presets?: number[];
   /**
-   * Sizes (1…2500 px): the slider moves on Photoshop's kind of scale (ui/sizecurve.ts): 200 px at 80 % of the
-   * track, almost even below it; typing any value still works.
+   * Sizes (1…2500 px, or from 0 such as a corner radius): the slider moves on Photoshop's kind of scale
+   * (ui/sizecurve.ts): 200 px at 80 % of the track, almost even below it; typing any value still works.
    */
   log?: boolean;
 }): HTMLElement & { set(v: number): void } {
@@ -20,7 +20,7 @@ export function numberField(opts: {
   let value = opts.value;
   const dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
   const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: (opts.width ?? 44) + 'px' } }) as HTMLInputElement;
-  const lg = !!opts.log && opts.min > 0;
+  const lg = !!opts.log && opts.min >= 0;
   /** slider position (0…1000 on the size scale) ↔ value */
   const toPos = (v: number) => (lg ? Math.round(sizeToPos(v, opts.min, opts.max)) : v);
   const fromPos = (p: number) => (lg ? posToSize(p, opts.min, opts.max) : p);

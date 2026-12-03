@@ -138,7 +138,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
       numberField({ label: o.kind === 'line' ? t('opt.lineWidth') : t('opt.stroke'), value: o.strokeWidth, min: 0, max: 500, unit: 'px', onChange: v => this.set('strokeWidth', v) }),
       colorSwatch(o.strokeColor, t('opt.stroke'), c => this.set('strokeColor', c)),
       o.kind === 'rect' ? sep() : null,
-      o.kind === 'rect' ? numberField({ label: t('opt.radius'), value: o.radius, min: 0, max: 2000, unit: 'px', onChange: v => this.set('radius', v) }) : null,
+      // (the corner radius on the brush size's scale: on an even one, each pixel of the slider was 13 px of radius)
+      o.kind === 'rect' ? numberField({ label: t('opt.radius'), value: o.radius, min: 0, max: 2000, unit: 'px', log: true, onChange: v => this.set('radius', v) }) : null,
     ];
   }
 }

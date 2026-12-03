@@ -41,12 +41,20 @@ const withoutName = (s: Service, e: unknown) => {
 
 /** the spending shown in the open AI settings, redrawn as a charge is recorded */
 let usageView: (() => void) | null = null;
+/** the charges of a batch being processed, by service: summed up at its end instead of said one by one */
+let collected: Map<Service, { prices: Promise<number | null>[]; key: string }> | null = null;
 
 // every charge said as it happens, with what is left on the key it was made with (a cancelled request is charged
 // too, the service has done it). The balances are asked at once, the notices given in the order of the charges.
 const said: Record<Service, Promise<void>> = { stability: Promise.resolve(), topaz: Promise.resolve() };
 onSpent((s, price, key) => {
   usageView?.();
+  if (collected) {
+    const c = collected.get(s) ?? { prices: [], key };
+    c.prices.push(price); c.key = key;
+    collected.set(s, c);
+    return;
+  }
   // (the balance after the price: Topaz has charged by the time it is known)
   const both = price.then(async credits => ({ credits, b: await within(accountBalance(s, key)).catch(() => null) }));
   said[s] = said[s].then(() => both).then(({ credits, b }) => {
@@ -55,6 +63,27 @@ onSpent((s, price, key) => {
     toast(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`, 'info', 5000);
   });
 });
+
+/**
+ * The cloud charges made from now on (a batch): recorded as always, but not said one by one, nor the balance asked
+ * after each. `end()` gives a line for each service charged, what was spent and what is left (asked once).
+ */
+export function collectSpending(): { end(): Promise<string[]> } {
+  const mine: NonNullable<typeof collected> = collected = new Map();
+  return {
+    async end() {
+      if (collected === mine) collected = null;
+      const lines: string[] = [];
+      for (const [s, c] of mine) {
+        const known = (await Promise.all(c.prices)).filter((n): n is number => n != null);
+        const b = await within(accountBalance(s, c.key)).catch(() => null);
+        const what = known.length ? t('ai.spent', tn('ai.credits', known.reduce((a, n) => a + n, 0))) : t('ai.spentUnknown');
+        lines.push(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`);
+      }
+      return lines;
+    },
+  };
+}
 
 /**
  * Before a cloud operation that has no window of its own: where the picture goes, what it costs and what is left
@@ -306,11 +335,18 @@ export function aiSettingsPane() {
 
 /* ---------------- upscale ---------------- */
 const MAX_SIDE = 16384, MAX_PX = 120e6;
-const isLocalUpscale = (e: UpscaleEngine) => e === 'local' || e === 'localPhoto';
-const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
+export const isLocalUpscale = (e: UpscaleEngine) => e === 'local' || e === 'localPhoto';
+export const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
   e === 'localPhoto' ? (scale === 2 ? 'realplksr2' : 'realplksr4') : 'esrgan';
+/** A w × h picture enlarged `scale` times would be too large for a canvas. */
+export const upscaleTooBig = (w: number, h: number, scale: number) =>
+  w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
 
-async function upscaleCanvas(
+/**
+ * A picture enlarged by the engine (the Upscale window, batch processing): what it is doing and its progress said
+ * through `ui`; null when cancelled (a cloud request is not stopped: it is charged by then). Errors are thrown.
+ */
+export async function upscaleCanvas(
   src: HTMLCanvasElement,
   scale: 2 | 4,
   engine: UpscaleEngine,
@@ -364,7 +400,7 @@ function cloudFlattens(d: Doc): boolean {
 
 /** The result too large for a canvas: the document's for the cloud, every layer's for the local model. */
 function sizeProblem(d: Doc, engine: UpscaleEngine, scale: number): string | null {
-  const big = (w: number, h: number) => w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
+  const big = (w: number, h: number) => upscaleTooBig(w, h, scale);
   if (big(d.width, d.height)) return t('ai.tooBig');
   // the local model enlarges every surface the resize makes, layers, text as drawn and masks, kept beyond the
   // canvas by a crop too (the cloud flattens to the document first)
@@ -372,7 +408,7 @@ function sizeProblem(d: Doc, engine: UpscaleEngine, scale: number): string | nul
   return null;
 }
 
-function upscaleProblem(engine: UpscaleEngine, w: number, h: number): string | null {
+export function upscaleProblem(engine: UpscaleEngine, w: number, h: number): string | null {
   if (engine !== 'stability') return null;
   const u = STABILITY.upscale, size = `${w} × ${h}`;
   if (Math.min(w, h) < u.minSide) return t('ai.stabilityTooSmall', size);
@@ -587,8 +623,11 @@ function limitSize(c: HTMLCanvasElement, maxPx = STABILITY.removeBg.maxPx, minSi
   return { c: o, k };
 }
 
-/** Alpha of the subject (document-sized canvas whose alpha is the mask): local ONNX or Stability AI. */
-async function subjectAlpha(
+/**
+ * Alpha of the subject (a canvas of the picture's size whose alpha is the mask): local ONNX or Stability AI. Null
+ * when cancelled; errors are thrown (batch processing lists them with their files).
+ */
+export async function subjectMatte(
   src: HTMLCanvasElement,
   engine: SubjectEngine,
   busyLabel: string,
@@ -600,20 +639,23 @@ async function subjectAlpha(
     const mb = modelSizeMb(model);
     ui.note(t(LOCAL_MODELS[model].nameKey));
     const { localSubjectAlpha } = await import('../ai/matting');
-    return guarded(() => localSubjectAlpha(
+    return localSubjectAlpha(
       src, model,
       (stage, p) => ui.set(stage === 'download' ? t('ai.downloadingMb', mb) : busyLabel, p),
       signal,
-    ));
+    );
   }
   const { c } = limitSize(src);
   ui.set(t('ai.sending', NAME.stability));
-  const res = await guarded(async () => blobCanvas(await stabilityRemoveBg(await sendableBlob(c))));
-  if (!res) return null;
+  const res = await blobCanvas(await stabilityRemoveBg(await sendableBlob(c)));
   const out = createCanvas(src.width, src.height);
   const g = ctx2d(out); g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, src.width, src.height);
   return out;
 }
+
+/** The same for a document: a missing key opens the settings, errors become a toast (null then). */
+const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: string, ui: ReturnType<typeof busy>, signal?: AbortSignal) =>
+  guarded(() => subjectMatte(src, engine, busyLabel, ui, signal));
 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or

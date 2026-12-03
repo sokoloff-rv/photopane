@@ -22,3 +22,23 @@ export async function confirmModelDownload(id: ModelId, wanted: () => boolean = 
   if (ok) allowDownload(id);
   return ok;
 }
+
+/**
+ * The same for several models needed at once (batch processing that upscales and removes the background): those
+ * not downloaded yet, asked about in one question.
+ */
+export async function confirmModelDownloads(ids: ModelId[]): Promise<boolean> {
+  const missing: ModelId[] = [];
+  for (const id of ids) if (!(await isModelCached(id))) missing.push(id);
+  if (missing.length < 2) return missing.length ? confirmModelDownload(missing[0]) : true;
+  // (a name is not broken at its hyphen: IS-Net)
+  const list = missing.map(id => `${LOCAL_MODELS[id].title.replace(/-/g, '\u2011')} (${modelSizeMb(id)} ${t('ai.mb')})`).join(', ');
+  const ok = await new Promise<boolean>(res => openDialog({
+    title: t('ai.modelDownloadTitle'),
+    body: el('p', { class: 'dlg-text' }, t('ai.modelsDownloadText', list)),
+    width: 400, okLabel: t('ai.modelDownloadOk'),
+    onOk: () => res(true), onCancel: () => res(false),
+  }));
+  if (ok) missing.forEach(allowDownload);
+  return ok;
+}

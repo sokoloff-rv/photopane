@@ -91,13 +91,19 @@ async function failure(service: Service, r: Response): Promise<Error> {
     : s === 429 ? t('ai.err.busy')
     : s >= 500 ? t('ai.err.server')
     : t('ai.err.rejected', detail);
-  return new Error(`${NAME[service]}: ${why}`);
+  return everyFile(new Error(`${NAME[service]}: ${why}`), why === t('ai.err.key') || why === t('ai.err.credits'));
 }
+
+/**
+ * An error that is not about the picture sent (the key or the account refused, no connection): batch processing
+ * stops at it, as every other file would fail the same way.
+ */
+const everyFile = (e: Error, yes = true) => Object.assign(e, { everyFile: yes });
 
 /** The request, and a failure to reach the service (no connection) in words. */
 async function send(service: Service, path: string, init: RequestInit): Promise<Response> {
   let r: Response;
-  try { r = await aiFetch(service, path, init); } catch { throw new Error(`${NAME[service]}: ${t('ai.err.network')}`); }
+  try { r = await aiFetch(service, path, init); } catch { throw everyFile(new Error(`${NAME[service]}: ${t('ai.err.network')}`)); }
   if (!r.ok) throw await failure(service, r);
   return r;
 }

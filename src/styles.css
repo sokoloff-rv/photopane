@@ -362,6 +362,9 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .slider-row label:hover { color: #fff; }
 /* room for the 14 px knob above and below the 3 px track, so it never touches the label */
 .slider-row .range { grid-column: 1 / -1; margin: 7px 0 6px; }
+/* a list, check box, switch, hint or row of colours among the sliders: room above and below, so that it does
+   not stick to the slider's knob or the next label */
+.adj > .form-row, .adj > .check, .adj > .seg, .adj > .gm-custom, .adj > .muted { margin: 4px 0; }
 .slider-val { text-align: right; background: transparent; border: 0; color: var(--text2); font-variant-numeric: tabular-nums; outline: none; width: 52px; padding: 0; }
 .slider-val:focus { color: var(--text); }
 .range.bipolar { background: linear-gradient(to right, rgba(255,255,255,.16) 0, rgba(255,255,255,.16) 100%); }
@@ -410,7 +413,7 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 
 .adj-foot-wrap { flex-wrap: wrap; row-gap: 8px; }
 /* right under the title: the body's top padding is meant for content, the row needs less */
-.adj-foot.adj-top { margin: -6px 0 4px; }
+.adj-foot.adj-top { margin: -6px 0 8px; }
 .gm-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .gm-preset { height: 22px; border-radius: 6px; border: 0; cursor: default; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
 .gm-preset.on { box-shadow: 0 0 0 2px var(--accent); }

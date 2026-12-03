@@ -129,20 +129,17 @@ function readRegion(src: CanvasImageSource, sx: number, sy: number, w: number, h
 }
 
 /**
- * Edit → Fill → Content-Aware: the selected area of the active layer is rebuilt from the layer's own pixels
- * around it. A soft selection blends the fill in by its strength, and `opacity` over that.
+ * What Edit → Fill → Content-Aware works on: the neighbourhood the fill can take from (the selection's box with
+ * room around it; each separate part of the selection takes from its own, smaller neighbourhood inside this), the
+ * active layer's pixels there, the selection's, and the hole (1 to fill, 2 never taken from), with `n` pixels to fill
+ * and `source` whether any pixel there can be taken from. Null when there is nothing to fill it on.
  */
-export async function contentAwareFillSelection(opacity: number, method: FillMethod) {
+function selectionFill(method: FillMethod) {
   const d = app.doc;
-  if (!d) return;
-  const sel = d.selection;
-  if (!sel) { toast(t('fill.needSel'), 'error'); return; }
+  const sel = d?.selection;
   const target = app.paintTarget();
-  if (!target) return;
-  if (target.isMask) { toast(t('ai.needRaster'), 'error'); return; }
-  const l = target.layer, s = target.surface;
-  // the neighbourhood the fill can take from: the selection's box with room around it (each separate part
-  // of the selection takes from its own, smaller neighbourhood inside this)
+  if (!d || !sel || !target || target.isMask) return null;
+  const s = target.surface;
   const b = sel.bounds;
   // (a model sees a window of at least 512 px around a part: a small selection needs more room around it)
   const m = Math.max(method === 'patch' ? 48 : 256, b.w, b.h);
@@ -152,12 +149,36 @@ export async function contentAwareFillSelection(opacity: number, method: FillMet
   const img = readRegion(s.canvas, R.x - s.x, R.y - s.y, R.w, R.h);
   const sa = readRegion(sel.mask, R.x, R.y, R.w, R.h);
   const hole = new Uint8Array(R.w * R.h);
-  let n = 0;
+  let n = 0, source = false;
   // the faintest edge of a soft selection would hardly change: left out (less to compute). Fully transparent
   // pixels (beyond the layer, around a cut-out) are never taken from: the fill would come out transparent
   for (let i = 0; i < hole.length; i++) {
-    if (sa[i * 4 + 3] > 3) { hole[i] = 1; n++; } else if (!img[i * 4 + 3]) hole[i] = 2;
+    if (sa[i * 4 + 3] > 3) { hole[i] = 1; n++; } else if (!img[i * 4 + 3]) hole[i] = 2; else source = true;
   }
+  return { d, sel, target, b, R, img, sa, hole, n, source };
+}
+
+/**
+ * Whether Edit → Fill → Content-Aware has anything to take its fill from (picture next to the selection, on the
+ * layer): without, there is no use asking to download a model first, only to say so after.
+ */
+export function selectionFillHasSource(method: FillMethod): boolean {
+  return !!selectionFill(method)?.source;
+}
+
+/**
+ * Edit → Fill → Content-Aware: the selected area of the active layer is rebuilt from the layer's own pixels
+ * around it. A soft selection blends the fill in by its strength, and `opacity` over that.
+ */
+export async function contentAwareFillSelection(opacity: number, method: FillMethod) {
+  const d0 = app.doc;
+  if (!d0) return;
+  if (!d0.selection) { toast(t('fill.needSel'), 'error'); return; }
+  if (app.paintTarget()?.isMask) { toast(t('ai.needRaster'), 'error'); return; }
+  const f = selectionFill(method);
+  if (!f) return;
+  const { d, sel, target, b, R, img, sa, hole, n } = f;
+  const l = target.layer, s = target.surface;
   if (!n) return;
   const res = await runFill(img, R.w, R.h, hole, method, { kind: 'areas' });
   // (the progress window holds the editor, but a file opened from outside can still arrive meanwhile)

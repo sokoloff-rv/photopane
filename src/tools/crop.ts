@@ -403,9 +403,10 @@ export class CropTool extends Tool<CropOpts> {
         return;
       }
     }
-    // content-aware by a local model not downloaded yet: the download is accepted before the crop is made
+    // content-aware by a local model not downloaded yet: the download is accepted before the crop is made (not asked
+    // when the picture is empty: nothing to take the fill from, which the fill says at once)
     const method = defaultFillMethod();
-    if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method) {
+    if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method && alphaBounds(d.composite())) {
       // (still the latest Apply, the crop still the tool, with the same frame, document and method; otherwise
       // nothing is asked, or done)
       const ask = ++this.modelAsk;
@@ -446,8 +447,15 @@ export class CropTool extends Tool<CropOpts> {
       if (before && !px) outpaintAfterCrop(before, rr);
     };
     // the new area is filled from the picture before the crop goes into History, in the same step (the
-    // progress window holds the editor meanwhile; cancelled, the area stays transparent)
-    if (extends_ && this.o.fill === 'content') { this.rect = null; void extendWithContent(d, inner, method).then(finish); return; }
+    // progress window holds the editor meanwhile; cancelled, the area stays transparent). Should the fill fail,
+    // the crop is made already: it still goes into History, its new area transparent, and the error is said
+    if (extends_ && this.o.fill === 'content') {
+      this.rect = null;
+      void extendWithContent(d, inner, method)
+        .catch((e: any) => { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000); })
+        .then(finish);
+      return;
+    }
     finish();
   }
 

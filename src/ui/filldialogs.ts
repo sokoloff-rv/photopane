@@ -5,7 +5,7 @@ import { compositeStroke } from '../tools/paint';
 import { t } from '../i18n';
 import { openDialog } from './dialog';
 import { numberField, select, colorSwatch } from './controls';
-import { confirmFillModel, contentAwareFillSelection, fillMethodOptions, showFillMethodNote } from './contentfill';
+import { confirmFillModel, contentAwareFillSelection, fillMethodOptions, selectionFillHasSource, showFillMethodNote } from './contentfill';
 import { aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 
 type FillSource = 'fg' | 'bg' | 'color' | 'content' | 'white' | 'black' | 'gray';
@@ -60,9 +60,12 @@ export function fillDialog() {
     title: t('dlg.fill.title'), body, width: 420,
     onOk: async () => {
       // a model not downloaded yet: its size is said and agreed to first (declined, this window stays; the method
-      // changed behind the question: asked anew; another picture shown meanwhile: this window's is gone, nothing done)
+      // changed behind the question: asked anew; another picture shown meanwhile: this window's is gone, nothing done).
+      // Nothing next to the selection to take from (all of the picture selected, an empty layer): not asked, the
+      // fill says so at once
       const asked = method, askedSrc = src;
-      const ok = src !== 'content' || await confirmFillModel(method, () => src === askedSrc && method === asked && app.doc === d);
+      const ok = src !== 'content' || method !== 'patch' && !selectionFillHasSource(method)
+        || await confirmFillModel(method, () => src === askedSrc && method === asked && app.doc === d);
       if (app.doc !== d) return;
       if (!ok || method !== asked || src !== askedSrc) return false;
       app.settings.fillSrc = src; app.settings.fillColor = custom;

@@ -141,9 +141,9 @@ export function enhanceDialog(vignetteOnly = false) {
     groups.push({ box, specs });
     body.append(box);
   };
-  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0): SliderSpec => ({ key, label: t('adj.' + key), min, max, def });
+  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step });
   if (!vignetteOnly) {
-    section('light', t('adj.sec.light'), [S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
+    section('light', t('adj.sec.light'), [S('exposure', -5, 5, 0, 0.05), S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
     section('color', t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);
     section('detail', t('adj.sec.detail'), [S('sharpness', 0, 100), S('clarity', -100, 100), S('grain', 0, 100)]);
   }

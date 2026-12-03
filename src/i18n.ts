@@ -279,6 +279,7 @@ const D: Record<string, [string, string]> = {
   'adj.sec.color': ['Цвет', 'Color'],
   'adj.sec.detail': ['Детали', 'Detail'],
   'adj.sec.vignette': ['Виньетка', 'Vignette'],
+  'adj.exposure': ['Экспозиция', 'Exposure'],
   'adj.brightness': ['Яркость', 'Brightness'],
   'adj.contrast': ['Контраст', 'Contrast'],
   'adj.highlights': ['Светлые участки', 'Highlights'],

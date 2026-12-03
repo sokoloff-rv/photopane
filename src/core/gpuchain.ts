@@ -434,7 +434,7 @@ precision highp float; precision highp int;
 uniform sampler2D uIn, uSmall, uLarge, uSel;
 uniform ivec2 uSize; uniform ivec2 uOrigin;
 uniform int uHasSel, uHasSmall, uHasLarge, uHasVig;
-uniform float uGamma, uCf, uBp, uWp, uSh, uHl, uWr, uWb, uTg, uHshift, uSkin, uSat, uVib, uSharp, uClar, uGrain, uVamt;
+uniform float uExp, uGamma, uCf, uBp, uWp, uSh, uHl, uWr, uWb, uTg, uHshift, uSkin, uSat, uVib, uSharp, uClar, uGrain, uVamt;
 uniform vec2 uVc, uVr; uniform float uInner, uWidth;
 out vec4 o;
 
@@ -482,13 +482,18 @@ float grainNoise(int x, int y) {
 }
 float luma(vec3 c) { return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b; }
 vec3 straight(vec4 c) { return c.a > 0.01 / 255.0 ? c.rgb / c.a : vec3(0.0); }
+// sRGB to linear light and back (toLinear / fromLinear in core/adjust.ts)
+vec3 toLinear(vec3 v) { return mix(pow((v + 0.055) / 1.055, vec3(2.4)), v / 12.92, vec3(lessThanEqual(v, vec3(0.04045)))); }
+vec3 fromLinear(vec3 v) { return mix(1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, v * 12.92, vec3(lessThanEqual(v, vec3(0.0031308)))); }
 
 void main() {
   ivec2 q = ivec2(gl_FragCoord.xy);
   vec4 s = texelFetch(uIn, q, 0);
   vec4 res = vec4(0.0);
   if (s.a > 0.0) {
-    vec3 c = pow(s.rgb, vec3(uGamma));
+    vec3 c = s.rgb;
+    if (uExp != 1.0) c = fromLinear(toLinear(c) * uExp);
+    c = pow(c, vec3(uGamma));
     c = 0.5 + (c - 0.5) * uCf;
     c = (c - uBp) / (uWp - uBp);
     if (uSh != 0.0 || uHl != 0.0) {
@@ -687,7 +692,7 @@ function init(): GL | null {
       return { p, u };
     };
     const enh = prog(FS_ENH, ['uIn', 'uSmall', 'uLarge', 'uSel', 'uSize', 'uOrigin', 'uHasSel', 'uHasSmall', 'uHasLarge', 'uHasVig',
-      'uGamma', 'uCf', 'uBp', 'uWp', 'uSh', 'uHl', 'uWr', 'uWb', 'uTg', 'uHshift', 'uSkin', 'uSat', 'uVib', 'uSharp', 'uClar', 'uGrain', 'uVamt', 'uVc', 'uVr', 'uInner', 'uWidth']);
+      'uExp', 'uGamma', 'uCf', 'uBp', 'uWp', 'uSh', 'uHl', 'uWr', 'uWb', 'uTg', 'uHshift', 'uSkin', 'uSat', 'uVib', 'uSharp', 'uClar', 'uGrain', 'uVamt', 'uVc', 'uVr', 'uInner', 'uWidth']);
     const lut = prog(FS_LUT, ['uIn', 'uLut', 'uSel', 'uHasSel']);
     const hsl = prog(FS_HSL, ['uIn', 'uSel', 'uHasSel', 'uHue', 'uSat', 'uLum']);
     const tone = prog(FS_TONE, ['uIn', 'uSel', 'uHasSel', 'uTS', 'uTH', 'uAS', 'uAH', 'uMid']);
@@ -1218,6 +1223,7 @@ export class GpuChain {
       gl.uniform1i(u.uHasSmall, small ? 1 : 0);
       gl.uniform1i(u.uHasLarge, large ? 1 : 0);
       // the same constants as enhance()
+      gl.uniform1f(u.uExp, Math.pow(2, p.exposure));
       gl.uniform1f(u.uGamma, Math.pow(2, -p.brightness / 100));
       gl.uniform1f(u.uCf, p.contrast >= 0 ? 1 + (p.contrast / 100) * 1.2 : 1 + (p.contrast / 100) * 0.8);
       gl.uniform1f(u.uBp, -(p.blacks / 100) * 0.15);

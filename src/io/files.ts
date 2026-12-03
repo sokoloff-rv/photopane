@@ -60,14 +60,18 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
   });
 }
 
+type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
+
 export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
+  // pictures placed into the current document are read first and added together, as one step
+  const placed: PlacedImage[] = [];
   for (const item of files) {
     const f = item instanceof File ? item : item.file;
     const handle = item instanceof File ? undefined : item.handle;
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
-        if (mode === 'place' && app.doc) { placeImage(psdComposite(buf), baseName(f.name), 'h.place'); continue; }
+        if (mode === 'place' && app.doc) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
         const d = psdToDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
@@ -76,7 +80,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         continue;
       }
       const bmp = await decodeImage(f);
-      if (mode === 'place' && app.doc) placeImage(bmp, baseName(f.name), 'h.place');
+      if (mode === 'place' && app.doc) placed.push({ img: bmp, name: baseName(f.name) });
       else {
         const d = Doc.fromImage(baseName(f.name), bmp);
         d.root.children[0].name = t('layers.background');
@@ -90,15 +94,24 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
       toast(`${t('app.openFailed')}: ${f.name}`, 'error');
     }
   }
+  if (placed.length && app.doc) placeImages(placed, 'h.place');
+  for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
 }
 
 /** Add an image as a new layer centered in the document (or at x,y). */
 export function placeImage(img: CanvasImageSource & { width: number; height: number }, name: string, label: string, x?: number, y?: number) {
+  placeImages([{ img, name, x, y }], label);
+}
+
+/** Add images as new layers, each centered in the document (or at its x,y) above the one before: one history step. */
+function placeImages(items: PlacedImage[], label: string) {
   const d = app.doc!;
-  const l = newRasterLayer(name, img.width, img.height,
-    x ?? Math.round((d.width - img.width) / 2), y ?? Math.round((d.height - img.height) / 2));
-  l.content.ctx.drawImage(img, 0, 0);
-  d.add(l);
+  for (const { img, name, x, y } of items) {
+    const l = newRasterLayer(name, img.width, img.height,
+      x ?? Math.round((d.width - img.width) / 2), y ?? Math.round((d.height - img.height) / 2));
+    l.content.ctx.drawImage(img, 0, 0);
+    d.add(l);
+  }
   app.layersPanel.clearMulti();
   app.commit(label);
 }

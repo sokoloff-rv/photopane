@@ -12,6 +12,11 @@ const D: Record<string, [string, string]> = {
   'file.images': ['Изображения', 'Images'],
   'app.error': ['Ошибка', 'Error'],
   'app.openFailed': ['Не удалось открыть файл', 'Could not open file'],
+  // files dragged into the window: the hint on the frame of the zone they go to
+  'drop.open': ['Открыть как документ', 'Open as a document'],
+  'drop.openMany': ['Открыть как документы', 'Open as documents'],
+  'drop.layer': ['Добавить новым слоем', 'Add as a new layer'],
+  'drop.layers': ['Добавить новыми слоями', 'Add as new layers'],
   'app.saved': ['Сохранено', 'Saved'],
   'app.copied': ['Скопировано', 'Copied'],
   'app.noSelection': ['Нет выделенной области', 'No selection'],

@@ -23,8 +23,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Открыть и создать', 'Open and create'], k: 'Ctrl+O, Ctrl+N',
         d: [
-          'Чтобы открыть изображение, выберите «Файл → Открыть», перетащите файлы прямо в окно редактора или вставьте картинку из буфера обмена сочетанием Ctrl+V. Редактор поддерживает PNG, JPEG, WebP, GIF, BMP, AVIF и PSD со слоями, масками и редактируемым текстом.\n\nКоманда «Создать» открывает чистый документ с нужными размерами и фоном, а «Создать из буфера обмена» сразу делает новый документ из скопированного изображения.',
-          'Open images via File → Open, by dragging files straight into the window, or by pasting from the clipboard with Ctrl+V. PhotoPane supports PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files with layers, masks, and editable text.\n\nUse New to start with a blank canvas of your chosen size and background, or New from Clipboard to create a document from a copied image.',
+          'Чтобы открыть изображение, выберите «Файл → Открыть», перетащите файлы на панель вкладок (пока ничего не открыто — в любое место окна) или вставьте картинку из буфера обмена сочетанием Ctrl+V. Редактор поддерживает PNG, JPEG, WebP, GIF, BMP, AVIF и PSD со слоями, масками и редактируемым текстом.\n\nКоманда «Создать» открывает чистый документ с нужными размерами и фоном, а «Создать из буфера обмена» сразу делает новый документ из скопированного изображения.',
+          'Open images via File → Open, by dragging files onto the tab bar (or anywhere in the window when nothing is open yet), or by pasting from the clipboard with Ctrl+V. PhotoPane supports PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files with layers, masks, and editable text.\n\nUse New to start with a blank canvas of your chosen size and background, or New from Clipboard to create a document from a copied image.',
         ],
       },
       {
@@ -675,8 +675,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Поместить', 'Place'],
         d: [
-          'Добавляет изображение из файла новым слоем в открытый документ. Тот же результат даёт перетаскивание файла в окно редактора с зажатым Alt.',
-          'Imports an image file as a new layer in your open document. You can also hold Alt while dragging a file into the window to do the same.',
+          'Добавляет изображение из файла новым слоем в открытый документ. Тот же результат даёт перетаскивание файлов на холст — каждый станет отдельным слоем; файлы, перетащенные на панель вкладок, откроются как новые документы.',
+          'Imports an image file as a new layer in your open document. You can also drag files onto the canvas to add each one as its own layer; files dropped on the tab bar open as new documents instead.',
         ],
       },
       {

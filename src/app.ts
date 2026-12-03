@@ -20,8 +20,9 @@ import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop } from './io/desktop';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
-import { handlePaste, openFiles, saveDoc } from './io/files';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog } from './ui/dialog';
+import { handlePaste, saveDoc } from './io/files';
+import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 
 export interface Command {
@@ -133,20 +134,8 @@ export class App {
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
     setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
     window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
-    // drag & drop files
-    // only files from outside show the drop frame (a layer dragged in the Layers panel is not a file)
-    this.root.addEventListener('dragover', e => { if (!e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); this.root.classList.add('dropping'); });
-    this.root.addEventListener('dragleave', e => { if (e.target === this.root || !this.root.contains(e.relatedTarget as Node)) this.root.classList.remove('dropping'); });
-    this.root.addEventListener('drop', e => {
-      e.preventDefault();
-      this.root.classList.remove('dropping');
-      // a correction window previews on the current layer: finish it first
-      if (sideDialogOpen()) { nudgeSideDialog(); return; }
-      // a transform under way is applied first, as for a command (Alt+drop places a layer over it)
-      if (this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
-      const files = [...(e.dataTransfer?.files || [])];
-      if (files.length) openFiles(files, !!this.doc && e.altKey ? 'place' : 'open');
-    });
+    // drag & drop files: onto the canvas they become layers, elsewhere they open as documents
+    installFileDrop(this.root);
 
     this.tool.activate();
     this.update('all');

@@ -22,21 +22,13 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
 
 export interface PickedFile { file: File; handle?: any }
 
-/** Open dialog; uses the File System Access API when available so files can be saved back in place. */
+/** Open dialog: the system's own in the desktop app, else the File System Access API where there is one (files can be saved back in place). */
 export async function pickFiles(multiple = true): Promise<PickedFile[]> {
   const w = window as any;
-  if (w.showOpenFilePicker) {
-    try {
-      const handles = await w.showOpenFilePicker({
-        multiple,
-        types: [{ description: 'Images', accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'], 'image/vnd.adobe.photoshop': ['.psd'] } }],
-      });
-      return Promise.all(handles.map(async (h: any) => ({ file: await h.getFile(), handle: h })));
-    } catch (e: any) { if (e?.name === 'AbortError') return []; }
-  }
-  // The desktop app without that API (macOS, Linux): the system's own dialog, through Tauri. The webview's file
-  // input showed it on macOS in English and opened nothing on a double click, only with Open; with the file's
-  // path, Save also writes the picture back in place, as on Windows.
+  // The desktop app: the system's own dialog, through Tauri, and the file's path, so that Save writes the picture
+  // back in place with nothing more asked. (The webview's own pickers asked again on Windows, the browser's
+  // "save changes to the file?" after PhotoPane's own question; on macOS their window was in English and opened
+  // nothing on a double click.)
   if (inTauri()) {
     try {
       const { open } = await import('@tauri-apps/plugin-dialog');
@@ -51,6 +43,15 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
       }
       return out;
     } catch (e) { console.warn('PhotoPane: open dialog', e); }
+  }
+  if (w.showOpenFilePicker) {
+    try {
+      const handles = await w.showOpenFilePicker({
+        multiple,
+        types: [{ description: 'Images', accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'], 'image/vnd.adobe.photoshop': ['.psd'] } }],
+      });
+      return Promise.all(handles.map(async (h: any) => ({ file: await h.getFile(), handle: h })));
+    } catch (e: any) { if (e?.name === 'AbortError') return []; }
   }
   return new Promise(res => {
     const input = el('input', { type: 'file', accept: IMAGE_ACCEPT, multiple }) as HTMLInputElement;
@@ -225,12 +226,14 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 
 /** Desktop app (Tauri) without the File System Access API (macOS WebView): system save dialog + file write. */
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
-async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }) {
+/** `near`: a file whose folder the save dialog opens in (the picture's own file, when it is saved as another one). */
+async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }, near?: string) {
   const { writeFile } = await import('@tauri-apps/plugin-fs');
   let path = handle?.tauriPath;
   if (!path) {
     const { save } = await import('@tauri-apps/plugin-dialog');
-    const picked = await save({ defaultPath: suggested, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
+    const defaultPath = near ? near.replace(/[^\\/]*$/, '') + suggested : suggested;
+    const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
     if (!picked) return null;
     path = picked;
   }
@@ -238,9 +241,10 @@ async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { ta
   return { tauriPath: path, name: path.split(/[\\/]/).pop() || suggested };
 }
 
-async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any): Promise<any> {
+async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
   const w = window as any;
-  if (handle?.tauriPath || (!handle && !w.showSaveFilePicker && inTauri())) return writeTauri(blob, suggested, fmt, handle);
+  // (the desktop app writes through Tauri: by path, with no question from the webview)
+  if (handle?.tauriPath || (!handle && inTauri())) return writeTauri(blob, suggested, fmt, handle, near);
   if (!handle && w.showSaveFilePicker) {
     try {
       handle = await w.showSaveFilePicker({
@@ -261,12 +265,16 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any):
   return 'download';
 }
 
-/** Ctrl+S: write back to the opened file (PSD keeps layers), otherwise Save As. */
-/** Saves the current document (to its file, or through Save As); resolves true once it is saved, false if not. */
+/**
+ * Ctrl+S, and Save on closing. Saves the current document; resolves true once it is saved, false if not. A PSD with its file is written over
+ * in place, as Photoshop does. A picture from a JPEG, PNG or WebP goes through the save window, set to that file:
+ * the format and quality are chosen there (a PSD beside the original, say), and a picture with layers is not
+ * flattened into the JPEG without a word (Photoshop asks for a JPEG's options too). Without a file: Save As.
+ */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
-  if (!asNew && d.fileHandle && d.fileName) {
+  if (!asNew && d.fileHandle && d.fileName && fmtOf(d.fileName) === 'psd') {
     const fmt = fmtOf(d.fileName);
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
     if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
@@ -381,7 +389,10 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       app.saveSettings();
       const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
       const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
-      const h = await writeBlob(blob, name, fmt);
+      // the picture's own file under the same name and format: written over in place, as Save does; another name
+      // or format (a PSD beside the original JPEG): a new file, its folder offered first
+      const own = saveAs && d.fileHandle && d.fileName === name ? d.fileHandle : undefined;
+      const h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
       if (!h) return false;
       if (saveAs) {
         if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); }

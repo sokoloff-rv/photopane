@@ -486,7 +486,8 @@ export class App {
     if (c.enabled && !c.enabled()) return;
     // a command finishes what the tool has under way (a transform is applied as by Enter); a question asked on
     // the way (rasterize the type?) holds the command back until it is answered
-    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) {
+    // (what only shows something, Help's windows and the update check, leaves the tool's work as it is)
+    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual', 'checkUpdates', 'autoUpdate', 'about', 'shortcuts', 'guide'].includes(id)) {
       this.tool.finish();
       if (this.tool.busy()) return;
       // (what was finished may have taken away what the command needs: a transform that moved the selection off)

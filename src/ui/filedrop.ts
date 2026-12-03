@@ -10,7 +10,9 @@
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
-import { openFiles } from '../io/files';
+import { openFiles, type PickedFile } from '../io/files';
+import { recentSupported } from '../io/recent';
+import { inTauri } from '../io/desktop';
 import { sideDialogOpen, nudgeSideDialog } from './dialog';
 import type { Viewport } from './viewport';
 
@@ -97,11 +99,28 @@ export function installFileDrop(root: HTMLElement) {
     if (sideDialogOpen()) { nudgeSideDialog(); return; }
     const files = [...e.dataTransfer!.files];
     if (!files.length) return;
+    const handles = dropHandles(e.dataTransfer!, files.length);
     const z = dropZoneAt(e.target as Node);
     // (Compare: the pane dropped on becomes the active one)
     if (z.kind === 'layer') app.activatePane(z.pane);
     // a transform under way is applied first, as for a command (the layers go over it)
     if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
-    void openFiles(files, z.kind === 'layer' ? 'place' : 'open');
+    void handles.then(hs => openFiles(files.map((file, i): PickedFile => ({ file, recent: hs[i] })), z.kind === 'layer' ? 'place' : 'open'));
   });
+}
+
+/**
+ * The dropped files' handles in a Chromium browser, for File → Open Recent (asked for during the drop: the items
+ * are gone after it); none in other browsers and in the desktop app, which gets no paths from a drop.
+ */
+function dropHandles(dt: DataTransfer, count: number): Promise<any[]> {
+  const items = [...dt.items].filter(i => i.kind === 'file');
+  if (inTauri() || !recentSupported() || items.length !== count || !items.every(i => 'getAsFileSystemHandle' in i)) return Promise.resolve([]);
+  const handle = (i: DataTransferItem) => {
+    try { return (i as any).getAsFileSystemHandle().then((h: any) => (h?.kind === 'file' ? h : undefined), () => undefined); }
+    catch { return undefined; }
+  };
+  const all = Promise.all(items.map(handle));
+  // (the files open anyway, should the browser not answer)
+  return Promise.race([all, new Promise<any[]>(r => setTimeout(() => r([]), 1000))]);
 }

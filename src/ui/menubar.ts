@@ -1,5 +1,6 @@
 import { app } from '../app';
 import { windowsDesktop, windowControls, inTauri } from '../io/desktop';
+import { recentSupported, recentFiles, openRecent, forgetRecent, type RecentFile } from '../io/recent';
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { icon } from './icons';
@@ -11,9 +12,11 @@ type Item = string | { sub: string; items: Item[] };
 // keep working.
 /** Items of the desktop app on every system (updates come only to it). */
 const APP_ONLY = new Set(['checkUpdates']);
+/** File → Open Recent: a submenu of the files themselves (io/recent.ts), drawn each time the menu opens. */
+const RECENT = 'openRecent';
 
 const MENUS: { key: string; items: Item[] }[] = [
-  { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'close'] },
+  { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', RECENT, '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'close'] },
   { key: 'menu.edit', items: ['undo', 'redo', '-', 'cut', 'copy', 'copyMerged', 'paste', 'clear', '-', 'aiSettings', 'settings'] },
   { key: 'menu.image', items: [
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', '-',
@@ -97,36 +100,91 @@ export class MenuBar {
     const shown: Item[] = [];
     for (const it of items) {
       if (typeof it === 'string' && APP_ONLY.has(it) && !inTauri()) continue;
+      // (only where a file can be opened again: the desktop app, browsers that give the files' handles; in Safari
+      // and Firefox the list could never fill, and a submenu that is always empty only looks broken)
+      if (it === RECENT && !recentSupported()) continue;
       if (it === '-' && (!shown.length || shown[shown.length - 1] === '-')) continue;
       shown.push(it);
     }
     if (shown[shown.length - 1] === '-') shown.pop();
     for (const it of shown) {
       if (it === '-') { list.append(el('div', { class: 'menu-sep' })); continue; }
-      if (typeof it === 'object') {
-        const sub = el('div', { class: 'menu-item has-sub' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, t(it.sub)), icon('chevronRight', 14));
-        const child = this.buildList(it.items);
+      if (typeof it === 'object' || it === RECENT) {
+        const sub = el('div', { class: 'menu-item has-sub' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, t(typeof it === 'object' ? it.sub : 'cmd.' + it)), icon('chevronRight', 14));
+        const child = typeof it === 'object' ? this.buildList(it.items) : this.recentList();
         child.classList.add('sub');
         sub.append(child);
         list.append(sub);
         continue;
       }
-      const c = app.commands.get(it);
-      const enabled = !!c && (!c.enabled || c.enabled()) && !app.commandLocked(it);
-      const checked = !!c?.checked?.();
-      const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },
-        el('span', { class: 'mi-check' }, checked ? icon('check', 13) : ''),
-        el('span', { class: 'mi-label' }, t(c?.label || 'cmd.' + it)),
-        el('span', { class: 'mi-key' }, c?.keys?.[0] && !noKeys ? prettyKey(c.keys[0]) : ''));
-      if (!c) row.title = t('app.soon');
-      row.addEventListener('click', e => {
-        e.stopPropagation();
-        if (!enabled) return;
-        this.close();
-        app.run(it);
-      });
-      list.append(row);
+      list.append(this.commandRow(it, noKeys));
     }
     return list;
+  }
+
+  private commandRow(it: string, noKeys = false): HTMLElement {
+    const c = app.commands.get(it);
+    const enabled = !!c && (!c.enabled || c.enabled()) && !app.commandLocked(it);
+    const checked = !!c?.checked?.();
+    const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },
+      el('span', { class: 'mi-check' }, checked ? icon('check', 13) : ''),
+      el('span', { class: 'mi-label' }, t(c?.label || 'cmd.' + it)),
+      el('span', { class: 'mi-key' }, c?.keys?.[0] && !noKeys ? prettyKey(c.keys[0]) : ''));
+    if (!c) row.title = t('app.soon');
+    row.addEventListener('click', e => {
+      e.stopPropagation();
+      if (!enabled) return;
+      this.close();
+      app.run(it);
+    });
+    return row;
+  }
+
+  /**
+   * The recent files, newest first (the folder in the tooltip where it is known), each with an × that takes it out
+   * of the list (the menu stays open), and Clear Recent after them.
+   */
+  private recentList(): HTMLElement {
+    const list = el('div', { class: 'menu-drop recent-menu' });
+    // a double click counts once: its second click would land on the row that moved up under the pointer after a
+    // removal (another file's ×, or Clear Recent after the last one)
+    list.addEventListener('click', e => { if (e.detail > 1) e.stopPropagation(); }, true);
+    const fill = () => {
+      const files = recentFiles();
+      list.replaceChildren();
+      if (!files.length) {
+        list.append(el('div', { class: 'menu-item disabled' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, t('recent.none'))));
+        return;
+      }
+      // (as File → Open: not while a correction window is open)
+      const enabled = !app.commandLocked('open');
+      for (const f of files) list.append(this.recentRow(f, enabled, fill));
+      list.append(el('div', { class: 'menu-sep' }), this.commandRow('clearRecent'));
+    };
+    fill();
+    return list;
+  }
+
+  private recentRow(f: RecentFile, enabled: boolean, refill: () => void): HTMLElement {
+    const del = el('button', { class: 'icon-btn recent-del', type: 'button', title: t('recent.remove') }, icon('x', 12));
+    const label = el('span', { class: 'mi-label' }, f.name);
+    const row = el('div', { class: 'menu-item recent-item' + (enabled ? '' : ' disabled') }, el('span', { class: 'mi-check' }), label, del);
+    // the tooltip beside the row, not over the next one: the path, or (a browser knows no folders) the name when it
+    // is cut short (set as the pointer comes, before the tooltip looks for it)
+    row.dataset.tipPos = 'right';
+    if (f.path) row.title = f.path;
+    else row.addEventListener('pointerover', () => { if (label.scrollWidth > label.clientWidth) row.dataset.tip = f.name; });
+    row.addEventListener('click', e => {
+      e.stopPropagation();
+      if (!enabled) return;
+      this.close();
+      void openRecent(f);
+    });
+    del.addEventListener('click', e => {
+      e.stopPropagation();
+      void forgetRecent(f);
+      refill();
+    });
+    return row;
   }
 }

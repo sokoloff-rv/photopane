@@ -10,6 +10,7 @@ import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
 import { cloneLayer, transformLayer, transformDocument, cropDocument, mergeDown, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage } from './io/files';
+import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
 import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog } from './ui/docdialogs';
 import { fillDialog, strokeDialog } from './ui/filldialogs';
@@ -61,6 +62,8 @@ export function registerCommands(app: App) {
     app.addDoc(d, 'h.new');
   }, ['Ctrl+Alt+N']);
   R('open', async () => openFiles(await pickFiles(), 'open'), ['Ctrl+O']);
+  // (File → Open Recent's last item; the files themselves are in its submenu, ui/menubar.ts)
+  R('clearRecent', () => clearRecent(), [], () => recentFiles().length > 0);
   R('place', async () => openFiles(await pickFiles(), 'place'), [], hasDoc);
   R('save', () => saveDoc(false), ['Ctrl+S'], hasDoc);
   R('saveAs', () => saveDoc(true), ['Ctrl+Shift+S'], hasDoc);

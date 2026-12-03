@@ -83,6 +83,12 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .mi-label { flex: 1; }
 .mi-key { color: var(--text3); font-size: 11.5px; margin-left: 28px; }
 .menu-sep { height: 1px; background: var(--sep-strong); margin: 5px 8px; }
+/* File → Open Recent: long names cut short, the list scrolls on a short window, the × shows on the row under the pointer */
+.recent-menu { max-height: calc(100vh - 120px); overflow-y: auto; }
+.recent-item .mi-label { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn.recent-del { width: 20px; height: 20px; margin: -2px -4px -2px 6px; opacity: 0; color: inherit; }
+.recent-item:hover .recent-del { opacity: 0.8; }
+.icon-btn.recent-del:hover { opacity: 1; background: rgba(255, 255, 255, 0.2); color: inherit; }
 
 .chip { display: inline-flex; align-items: center; gap: 5px; border: 0; background: var(--fill); color: var(--text2); border-radius: 6px; padding: 3px 8px; font-size: 11.5px; }
 .chip:hover { color: var(--text); background: var(--fill-hover); }

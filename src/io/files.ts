@@ -11,6 +11,7 @@ import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
 import { hasEffects } from '../core/layer';
+import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
 
@@ -20,7 +21,11 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
   return await createImageBitmap(file, { imageOrientation: 'from-image' } as any);
 }
 
-export interface PickedFile { file: File; handle?: any }
+/**
+ * `handle`: the file the document is saved back to (a path in the desktop app, a browser's file handle);
+ * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window).
+ */
+export interface PickedFile { file: File; handle?: any; recent?: any }
 
 /** Open dialog: the system's own in the desktop app, else the File System Access API where there is one (files can be saved back in place). */
 export async function pickFiles(multiple = true): Promise<PickedFile[]> {
@@ -68,6 +73,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
   for (const item of files) {
     const f = item instanceof File ? item : item.file;
     const handle = item instanceof File ? undefined : item.handle;
+    const recent = item instanceof File ? undefined : item.handle ?? item.recent;
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
@@ -76,6 +82,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.fileName = f.name;
         d.fileHandle = handle || null;
         app.addDoc(d);
+        rememberRecent(recent);
         ensureDocFonts(d);
         continue;
       }
@@ -88,6 +95,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.fileHandle = handle || null;
         if (/\.jpe?g$/i.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         app.addDoc(d);
+        rememberRecent(recent);
       }
     } catch (e) {
       console.error(e);
@@ -290,6 +298,7 @@ export async function saveDoc(asNew: boolean): Promise<boolean> {
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
     if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
     d.dirty = false;
+    rememberRecent(d.fileHandle);
     toast(t('app.saved'));
     app.update('tabs');
     return true;
@@ -406,7 +415,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       const h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
       if (!h) return false;
       if (saveAs) {
-        if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); }
+        if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
         else d.fileName = name;
         d.dirty = false;
       }

@@ -20,6 +20,7 @@ import { installPanelResizers } from './ui/panels/panel';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop } from './io/desktop';
+import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
@@ -140,6 +141,8 @@ export class App {
     window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
     // drag & drop files: onto the canvas they become layers, elsewhere they open as documents
     installFileDrop(this.root);
+    // File → Open Recent: the files opened or saved before
+    initRecent();
 
     this.tool.activate();
     this.update('all');
@@ -540,8 +543,9 @@ export class App {
   register(c: Command) { this.commands.set(c.id, c); }
 
   /** Commands that only change the view: available while correction/filter windows are open. */
-  // (the settings too: the language changes with correction windows open, and a transform under way waits)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'aiSettings', 'metadata', 'checkUpdates']);
+  // (the settings too: the language changes with correction windows open, and a transform under way waits; and
+  // clearing the recent files list, which touches no picture)
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'aiSettings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',

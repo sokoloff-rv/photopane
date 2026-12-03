@@ -163,7 +163,8 @@ function viewLimitsChanged() {
 
 /**
  * Settings as after installation. Kept: the cloud API keys, the saved presets (Adjust's and the crop's), the
- * downloaded AI models, the recent colours and the record of cloud spending (they are the user's, not settings).
+ * downloaded AI models, the recent colours, the recent files and the record of cloud spending (they are the user's,
+ * not settings).
  * Reset: the options of every tool, the colours, the remembered values of the windows, the view's toggles
  * (rulers, guides, snapping), this window's settings, the language, and where windows and panels were put.
  */

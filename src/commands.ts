@@ -433,7 +433,7 @@ export function registerCommands(app: App) {
     const showText = (titleKey: string, load: () => Promise<{ default: string }>) => {
       void load().then(m => {
         const pre = el('pre', { class: 'legal-text' }, m.default);
-        openDialog({ title: t(titleKey), body: pre, okLabel: t('dlg.close'), cancelLabel: null, width: 640 });
+        openDialog({ title: t(titleKey), body: pre, okLabel: null, cancelLabel: null, width: 640 });
       }).catch(err => toast(String(err), 'error'));
     };
     const licBtn = el('button', { type: 'button', class: 'about-link' }, t('about.licenseLink'));
@@ -447,7 +447,7 @@ export function registerCommands(app: App) {
       el('div', {}, t('about.copyright')),
       el('div', { class: 'about-legal sm' }, t('about.licenseText')),
       el('div', { class: 'about-links' }, t('about.source'), link, el('span', { class: 'about-sep' }, '·'), licBtn, el('span', { class: 'about-sep' }, '·'), thirdBtn));
-    openDialog({ title: t('cmd.about'), body, okLabel: t('dlg.close'), cancelLabel: null, width: 420 });
+    openDialog({ title: t('cmd.about'), body, okLabel: null, cancelLabel: null, width: 420 });
   });
 
   void placeImage;
@@ -492,5 +492,5 @@ function shortcutsDialog(app: App) {
   const cmds = ['undo', 'redo', 'copy', 'copyMerged', 'paste', 'freeTransform', 'newLayer', 'layerViaCopy', 'groupLayers', 'mergeDown', 'stampVisible', 'selectAll', 'deselect', 'inverse', 'save', 'saveAs'];
   for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id)), el('kbd', {}, c.keys[0]))); }
   const body = el('div', {}, el('p', { class: 'muted sm' }, t('sc.space')), el('p', { class: 'muted sm' }, t('sc.zoom')), el('p', { class: 'muted sm' }, t('sc.colors')), el('div', { class: 'sc-grid' }, ...rows));
-  openDialog({ title: t('sc.title'), body, cancelLabel: null, width: 560 });
+  openDialog({ title: t('sc.title'), body, okLabel: null, cancelLabel: null, width: 560 });
 }

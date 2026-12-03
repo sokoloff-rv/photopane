@@ -5,7 +5,11 @@ import { icon } from './icons';
 export interface DialogOptions {
   title: string;
   body: HTMLElement;
-  okLabel?: string;
+  /**
+   * null: no OK button. With no Cancel and no extra buttons either, the window has no button row at all (an
+   * information window: the × closes it, as do Esc and Enter).
+   */
+  okLabel?: string | null;
   cancelLabel?: string | null;
   width?: number;
   onOk?: () => boolean | void | Promise<boolean | void>;
@@ -119,14 +123,16 @@ const GUARDED = ['pointerdown', 'click', 'dblclick', 'contextmenu'];
 
 export function openDialog(o: DialogOptions): { close: () => void; root: HTMLElement } {
   if (!o.floating) openCount++;
-  const ok = el('button', { class: 'btn primary' }, o.okLabel || t('dlg.ok'));
+  const ok = o.okLabel === null ? null : el('button', { class: 'btn primary' }, o.okLabel || t('dlg.ok'));
   const cancel = o.cancelLabel === null ? null : el('button', { class: 'btn' }, o.cancelLabel || t('dlg.cancel'));
   const closeX = el('button', { class: 'icon-btn dlg-x' }, icon('x', 16));
   const header = el('div', { class: 'dlg-head' }, el('div', { class: 'dlg-title' }, o.title), closeX);
-  const card = el('div', { class: 'dlg', style: { width: (o.width || 420) + 'px' } },
+  const foot = ok || cancel || o.extraButtons?.length
+    ? el('div', { class: 'dlg-foot' }, ...(o.extraButtons || []), el('div', { style: { flex: '1' } }), cancel, ok) : null;
+  const card = el('div', { class: 'dlg' + (foot ? '' : ' no-foot'), style: { width: (o.width || 420) + 'px' } },
     header,
     el('div', { class: 'dlg-body' }, o.body),
-    el('div', { class: 'dlg-foot' }, ...(o.extraButtons || []), el('div', { style: { flex: '1' } }), cancel, ok));
+    foot);
   const overlay = el('div', { class: 'dlg-overlay' + (o.side ? ' side' : '') + (o.passthrough || o.floating ? ' pass' : '') }, card);
   // under the correction windows and other dialogs, outside their keyboard order
   if (o.floating) overlay.style.zIndex = '290';
@@ -202,7 +208,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     } else e.stopPropagation();
   };
   window.addEventListener('keydown', onKey, true);
-  ok.addEventListener('click', doOk);
+  ok?.addEventListener('click', doOk);
   cancel?.addEventListener('click', doCancel);
   closeX.addEventListener('click', doCancel);
 

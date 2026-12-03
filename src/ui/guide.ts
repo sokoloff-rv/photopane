@@ -82,7 +82,7 @@ export async function openGuide() {
 
   const body = el('div', { class: 'guide' }, el('div', { class: 'guide-side' }, search, nav), content);
   open = openDialog({
-    title: t('guide.title'), body, width: 860, okLabel: t('dlg.close'), cancelLabel: null,
+    title: t('guide.title'), body, width: 860, okLabel: null, cancelLabel: null,
     floating: true, posKey: 'guide', autoFocus: false,
     onOk: () => { open = null; app.saveSettings(); },
     onCancel: () => { open = null; app.saveSettings(); },

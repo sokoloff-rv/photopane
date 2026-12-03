@@ -47,6 +47,6 @@ export function metadataDialog() {
   const table = el('div', { class: 'meta-table' }, ...rows.map(([k, v]) => el('div', { class: 'meta-row' }, el('span', { class: 'muted' }, k), el('span', { class: 'meta-val' }, v))));
   const body = el('div', { class: 'form' }, table, x ? null : el('div', { class: 'muted sm' }, t('meta.none')));
   // a window to keep beside the picture while working, like Adjust, not a blocking dialog
-  const dlg = openDialog({ title: t('meta.title'), body, width: 440, okLabel: t('dlg.close'), cancelLabel: null, floating: true, posKey: 'metadata', onCancel: () => { open = null; }, onOk: () => { open = null; } });
+  const dlg = openDialog({ title: t('meta.title'), body, width: 440, okLabel: null, cancelLabel: null, floating: true, posKey: 'metadata', onCancel: () => { open = null; }, onOk: () => { open = null; } });
   open = dlg;
 }

@@ -98,13 +98,21 @@ export function adjustDialog(opts: {
 
 /* ---------------- Enhance / Vignette ---------------- */
 /**
- * The tracks of the colour sliders show where each way leads, in muted colours that read on a dark or a light
- * window: cooler ↔ warmer, greener ↔ more magenta, greyer ↔ more colourful, pinker ↔ more golden skin; Hue shows
- * what red turns into (the colours of a picture all turn the same way round the colour wheel). The middle, where the
- * slider changes nothing, is muted: grey, a plain skin colour for Skin tone, red (the colour it starts from) for Hue.
+ * The tracks of the sliders show where each way leads, in muted greys and colours that read on a dark or a light
+ * window. The light sliders go from a dark grey to a light one (darker ↔ lighter), the vignette's amount the other
+ * way (lighter ↔ darker edges); Contrast and the detail sliders stay plain. The colour sliders: cooler ↔ warmer,
+ * greener ↔ more magenta, greyer ↔ more colourful, pinker ↔ more golden skin; Hue shows what red turns into (the
+ * colours of a picture all turn the same way round the colour wheel). The middle, where the slider changes nothing,
+ * is muted: grey, a plain skin colour for Skin tone, red (the colour it starts from) for Hue.
  */
-const colorful = 'linear-gradient(90deg, #7a7a7a, #74808c 50%, #4a8fc0 62%, #46a77c 75%, #bfb043 88%, #cc5a43)';
-const COLOR_TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
+const TRACK_DARK = '#454545', TRACK_LIGHT = '#9c9c9c';
+/** The grey at the colourless end of a saturation track (also in the HSL mixer and Toning). */
+export const TRACK_GREY = '#7a7a7a';
+const tones = `linear-gradient(90deg, ${TRACK_DARK}, ${TRACK_LIGHT})`;
+const colorful = `linear-gradient(90deg, ${TRACK_GREY}, #74808c 50%, #4a8fc0 62%, #46a77c 75%, #bfb043 88%, #cc5a43)`;
+const TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
+  exposure: tones, brightness: tones, highlights: tones, shadows: tones, whites: tones, blacks: tones,
+  vignette: `linear-gradient(90deg, ${TRACK_LIGHT}, ${TRACK_DARK})`,
   warmth: 'linear-gradient(90deg, #4677c8, #848484 50%, #cfab3d)',
   tint: 'linear-gradient(90deg, #4a9c4f, #848484 50%, #b453b0)',
   saturation: colorful,
@@ -179,7 +187,7 @@ export function enhanceDialog(vignetteOnly = false) {
     groups.push({ box, specs });
     body.append(box);
   };
-  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step, track: COLOR_TRACKS[key] });
+  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step, track: TRACKS[key] });
   if (!vignetteOnly) {
     section('light', t('adj.sec.light'), [S('exposure', -5, 5, 0, 0.05), S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
     section('color', t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);

@@ -212,7 +212,9 @@ export class LayersPanel extends Panel {
   private fxRows(d: Doc, l: Layer, depth: number) {
     const indent = depth * 14 + 34;
     const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent + 'px' } }), el('span', { class: 'lfx-label' }, t('layers.effects')));
-    head.addEventListener('dblclick', () => { d.setActive(l); layerStyleDialog(); });
+    // our own double click (isDouble), not the system one: two quick clicks on an effect's eye counted as a
+    // double click on its row and opened Layer Style
+    head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) { d.setActive(l); layerStyleDialog(); } });
     this.list.append(head);
     for (const k of FX_KEYS) {
       const fxo = l.effects[k] as { enabled: boolean };
@@ -227,7 +229,7 @@ export class LayersPanel extends Panel {
         app.commit('h.layerProps');
       });
       const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
-      row.addEventListener('dblclick', () => { d.setActive(l); layerStyleDialog(k); });
+      row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}`, e)) { d.setActive(l); layerStyleDialog(k); } });
       this.list.append(row);
     }
   }

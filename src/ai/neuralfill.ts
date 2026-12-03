@@ -10,7 +10,7 @@
  * The model runs in the ONNX worker (ortclient.ts); the windows are cut and scaled here, on canvases.
  */
 import { runModel } from './ortclient';
-import { holeClusters, pullPush3 } from '../core/inpaint';
+import { pullPush3 } from '../core/inpaint';
 import type { Rect } from '../core/util';
 
 export type NeuralModel = 'migan' | 'lama';
@@ -45,29 +45,31 @@ export async function neuralFill(
   for (let i = 0; i < w * h; i++) if (hole[i] === 1) total++;
   if (!total) return;
   let filled = 0;
-  const run = async (win: Rect, only?: Rect, pad?: Pad, bands?: Pad) => {
-    const n = await fillWindow(img, w, h, hole, win, model, signal, only, pad, bands);
+  const run = async (win: Rect, only?: Rect, pad?: Pad, bands?: Pad, part?: Part) => {
+    const n = await fillWindow(img, w, h, hole, win, model, signal, only, pad, bands, part);
     filled += n;
     onProgress(Math.min(1, filled / total));
     return n;
   };
 
   if (layout.kind === 'areas') {
-    // (a part with too little picture around it is tried again once others are filled, as long as that helps)
-    let parts = holeClusters(hole, w, h);
-    while (parts.length) {
-      const left: typeof parts = [];
-      for (const b of parts) {
-        const T = Math.max(S, Math.ceil(Math.max(b.w, b.h) * 2));
+    // (a group with too little picture around it is tried again once others are filled, as long as that helps)
+    const { label, groups } = groupParts(hole, w, h);
+    let todo = groups.map((_, i) => i);
+    while (todo.length) {
+      const left: number[] = [];
+      for (const id of todo) {
+        const b = groups[id];
+        const T = Math.max(S, Math.ceil(Math.max(b.w, b.h) + 2 * b.room));
         const ww = Math.min(T, w), wh = Math.min(T, h);
         const x = Math.max(0, Math.min(w - ww, Math.round(b.x + b.w / 2 - ww / 2)));
         const y = Math.max(0, Math.min(h - wh, Math.round(b.y + b.h / 2 - wh / 2)));
-        // (only this part is written: a window reaching into the next part would fill half of it, the other half
-        // then filled by another run, with a seam between)
-        if (!(await run({ x, y, w: ww, h: wh }, b))) left.push(b);
+        // (only this group's parts are written: a window reaching into the next part would fill half of it, the
+        // other half then filled by another run, with a seam between)
+        if (!(await run({ x, y, w: ww, h: wh }, b, undefined, undefined, { label, id: id + 1 }))) left.push(id);
       }
-      if (left.length === parts.length) return;
-      parts = left;
+      if (left.length === todo.length) return;
+      todo = left;
     }
     return;
   }
@@ -162,6 +164,79 @@ export async function neuralFill(
   }
 }
 
+/** The parts of the hole one window fills: those whose pixels carry `id` in `label`. */
+interface Part { label: Uint16Array; id: number }
+
+/** A window's worth of the hole: its box, and the room the model needs around its largest part. */
+interface Group { x: number; y: number; w: number; h: number; room: number }
+
+/**
+ * The parts of the hole (8-connected), gathered into groups that one window each fills: a large part alone, with a
+ * window twice its size around it, as before; small ones by the square of the model's side their middle falls in,
+ * so that many specks (dust over a photo) share a window near their own scale. Each part its own window took minutes
+ * for a hundred of them; one window over all of them, past 400 parts, was scaled down until they came out as flat
+ * squares. `label`: each hole pixel's group, numbered from 1.
+ */
+function groupParts(hole: Uint8Array, w: number, h: number): { label: Uint16Array; groups: Group[] } {
+  const label = new Uint16Array(w * h);
+  const seen = new Uint8Array(w * h);
+  const groups: Group[] = [];
+  const cellOf = new Map<number, number>();
+  const G = S, cols = Math.ceil(w / G);
+  const on = (i: number) => hole[i] === 1 && !seen[i];
+  const stack: number[] = [], runs: number[] = [];
+  for (let i = 0; i < w * h; i++) {
+    if (!on(i)) continue;
+    // (a scanline flood fill; the runs it found are kept to be labelled once the part's group is known)
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    runs.length = 0;
+    stack.push(i);
+    while (stack.length) {
+      const s = stack.pop()!;
+      if (seen[s]) continue;
+      const y = (s / w) | 0, row = y * w;
+      let lx = s - row, rx = lx;
+      while (lx > 0 && on(row + lx - 1)) lx--;
+      while (rx < w - 1 && on(row + rx + 1)) rx++;
+      seen.fill(1, row + lx, row + rx + 1);
+      runs.push(row + lx, row + rx);
+      if (lx < minX) minX = lx;
+      if (rx > maxX) maxX = rx;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      for (const ny of [y - 1, y + 1]) {
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        let inRun = false;
+        for (let x = Math.max(0, lx - 1); x <= Math.min(w - 1, rx + 1); x++) {
+          const o = on(nrow + x);
+          if (o && !inRun) stack.push(nrow + x);
+          inRun = o;
+        }
+      }
+    }
+    const pw = maxX - minX + 1, ph = maxY - minY + 1, side = Math.max(pw, ph);
+    // (room around a part: half its size each way, a window twice its size; some at least for a speck)
+    const room = Math.max(32, Math.ceil(side / 2));
+    let id: number;
+    const cell = side > G / 2 ? -1 : Math.floor((minY + ph / 2) / G) * cols + Math.floor((minX + pw / 2) / G);
+    const had = cell >= 0 ? cellOf.get(cell) : undefined;
+    // (a group is numbered as long as the labels hold one; past that, the rest share the last)
+    if (had !== undefined) id = had;
+    else if (groups.length < 65535) {
+      id = groups.length;
+      groups.push({ x: minX, y: minY, w: pw, h: ph, room });
+      if (cell >= 0) cellOf.set(cell, id);
+    } else id = groups.length - 1;
+    const g = groups[id];
+    const x0 = Math.min(g.x, minX), y0 = Math.min(g.y, minY);
+    g.w = Math.max(g.x + g.w, maxX + 1) - x0; g.h = Math.max(g.y + g.h, maxY + 1) - y0; g.x = x0; g.y = y0;
+    g.room = Math.max(g.room, room);
+    for (let k = 0; k < runs.length; k += 2) label.fill(id + 1, runs[k], runs[k + 1] + 1);
+  }
+  return { label, groups };
+}
+
 /** A canvas with a 2D context that is read back often. */
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
@@ -198,19 +273,20 @@ function mirrorPast(i: number, n: number, lo: number, hi: number) {
 }
 
 /**
- * One window: its pixels to fill (hole 1; within `only`, if given) are filled by the model and marked done (0).
+ * One window: its pixels to fill (hole 1; within `only` and of `part`, if given) are filled by the model and marked
+ * done (0).
  * Returns how many; 0 when the window has too little picture in it. With `pad`, the model sees the window grown past
  * the picture's edges by those amounts, mirrored there about the middle of the new `bands` along them: the crop's new
  * area then lies inside what the model fills, with picture beyond it too, instead of along the border of its square.
  */
 async function fillWindow(
   img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, win: Rect, model: NeuralModel, signal?: AbortSignal,
-  only?: Rect, pad: Pad = { l: 0, t: 0, r: 0, b: 0 }, bands: Pad = { l: 0, t: 0, r: 0, b: 0 },
+  only?: Rect, pad: Pad = { l: 0, t: 0, r: 0, b: 0 }, bands: Pad = { l: 0, t: 0, r: 0, b: 0 }, part?: Part,
 ): Promise<number> {
   const { x: wx, y: wy, w: ww, h: wh } = win;
   const ox0 = only ? only.x - wx : 0, oy0 = only ? only.y - wy : 0;
   const ox1 = only ? ox0 + only.w : ww, oy1 = only ? oy0 + only.h : wh;
-  const mine = (x: number, y: number) => x >= ox0 && x < ox1 && y >= oy0 && y < oy1;
+  const mine = (x: number, y: number) => x >= ox0 && x < ox1 && y >= oy0 && y < oy1 && (!part || part.label[(wy + y) * w + wx + x] === part.id);
   // the picture in the window, opaque; what is not picture (to fill, or excluded) in its mean colour, so that
   // nothing of the removed object or of the transparency is scaled into the pixels next to it
   let sr = 0, sg = 0, sb = 0, n = 0, todo = 0;

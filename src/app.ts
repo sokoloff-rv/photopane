@@ -273,7 +273,9 @@ export class App {
     const a = await askSaveChanges(doc.name);
     if (a === 'cancel') return false;
     if (a === 'discard') return true;
-    try { return (await saveDoc(false)) && !doc.dirty; }
+    // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
+    // name and format write over its file)
+    try { return (await saveDoc(true)) && !doc.dirty; }
     catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
   }
 

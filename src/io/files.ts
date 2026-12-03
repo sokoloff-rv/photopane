@@ -266,15 +266,13 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, 
 }
 
 /**
- * Ctrl+S, and Save on closing. Saves the current document; resolves true once it is saved, false if not. A PSD with its file is written over
- * in place, as Photoshop does. A picture from a JPEG, PNG or WebP goes through the save window, set to that file:
- * the format and quality are chosen there (a PSD beside the original, say), and a picture with layers is not
- * flattened into the JPEG without a word (Photoshop asks for a JPEG's options too). Without a file: Save As.
+ * Ctrl+S writes the changes into the picture's own file, whatever its format; without a file, and asNew (Save As,
+ * Save on closing), the save window, where the format is chosen. Resolves true once saved, false if not.
  */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
-  if (!asNew && d.fileHandle && d.fileName && fmtOf(d.fileName) === 'psd') {
+  if (!asNew && d.fileHandle && d.fileName) {
     const fmt = fmtOf(d.fileName);
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
     if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;

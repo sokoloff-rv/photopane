@@ -105,6 +105,23 @@ export class Selection {
     return s;
   }
 
+  /** The part beyond the document's edges as History stores it (its mask run-length coded, and where it lies), or null. */
+  outsideRle(): { rle: Uint32Array; w: number; h: number; x: number; y: number } | null {
+    const o = this.outside;
+    if (!o) return null;
+    if (this._outRle) return this._outRle;
+    const s = Selection.fromMask(o.mask);
+    return (this._outRle = s ? { rle: s.rle(), w: o.mask.width, h: o.mask.height, x: o.x, y: o.y } : null);
+  }
+  private _outRle: { rle: Uint32Array; w: number; h: number; x: number; y: number } | null = null;
+
+  /** This selection (just made from History) with the part beyond the edges History stored for it. */
+  withOutside(o: { rle: Uint32Array; w: number; h: number; x: number; y: number }): Selection {
+    const s = Selection.fromRle(o.rle, o.w, o.h);
+    if (s) { this.outside = { mask: s.mask, x: o.x, y: o.y }; this._outRle = o; }
+    return this;
+  }
+
   /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */
   piece(): { mask: HTMLCanvasElement; x: number; y: number } {
     if (this.outside) return this.outside;

@@ -16,6 +16,10 @@ interface LayerSnap {
 interface DocSnap {
   w: number; h: number; layers: LayerSnap[]; activeId: number; editMask: boolean;
   sel: Uint32Array | null; selObj: Selection | null;
+  /** the selection's part beyond the document's edges (moved there with its pixels), which `sel` does not hold */
+  selOut?: ReturnType<Selection['outsideRle']>;
+  /** what a tool keeps with the step (the Move tool: the pieces it put down, which still float), for recent steps */
+  float?: unknown;
   /** the document's ICC profile (the same bytes object while it is unchanged) */
   icc?: Uint8Array | null;
   /** Doc.scaleX, scaleY */
@@ -46,6 +50,8 @@ export class History {
     this.index = this.entries.length - 1;
     // keep live selection objects only for recent steps (they hold document-sized canvases)
     for (let i = 0; i < this.entries.length - 3; i++) this.entries[i].snap.selObj = null;
+    // and the floating pieces of moves (each one's pixels and what they cover) for a few more
+    for (let i = 0; i < this.entries.length - 10; i++) this.entries[i].snap.float = undefined;
     this.trim();
   }
 
@@ -78,7 +84,7 @@ export class History {
     const layer = (l: LayerSnap): LayerSnap => ({ ...l, id: id(l.id), children: l.children.map(layer) });
     this.entries = src.entries.map(e => ({
       label: e.label, bytes: e.bytes,
-      snap: { ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, selObj: null },
+      snap: { ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, selObj: null, float: undefined },
     }));
     this.index = src.index;
     if (this.index >= 0) this.restore(this.entries[this.index].snap);
@@ -155,15 +161,18 @@ export class History {
 
   private snapshot(): DocSnap {
     const d = this.doc;
-    let sel: Uint32Array | null = null;
+    let sel: Uint32Array | null = null, selOut: DocSnap['selOut'] = null;
     const prevSel = this.index >= 0 ? this.entries[this.index]?.snap : undefined;
     if (d.selection) {
-      if (prevSel && prevSel.selObj === d.selection) sel = prevSel.sel;
-      else { sel = d.selection.rle(); this.newBytes += sel.byteLength; }
+      if (prevSel && prevSel.selObj === d.selection) { sel = prevSel.sel; selOut = prevSel.selOut ?? null; }
+      else {
+        sel = d.selection.rle(); this.newBytes += sel.byteLength;
+        selOut = d.selection.outsideRle(); if (selOut) this.newBytes += selOut.rle.byteLength;
+      }
     }
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
-      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, icc: d.iccProfile, scale: [d.scaleX, d.scaleY],
+      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY],
     };
   }
 
@@ -227,7 +236,11 @@ export class History {
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;
     if (snap.selObj && snap.selObj.width === snap.w && snap.selObj.height === snap.h) d.selection = snap.selObj;
-    else d.selection = snap.sel ? Selection.fromRle(snap.sel, snap.w, snap.h) : null;
+    else {
+      // (with its part beyond the edges, so a piece moved out and back after an undo comes back whole)
+      const s = snap.sel ? Selection.fromRle(snap.sel, snap.w, snap.h) : null;
+      d.selection = s && snap.selOut ? s.withOutside(snap.selOut) : s;
+    }
     snap.selObj = d.selection;
     if (snap.icc !== undefined && snap.icc !== d.iccProfile) d.setIccProfile(snap.icc);
     if (!d.find(d.activeId)) d.activeId = d.root.children[d.root.children.length - 1]?.id ?? -1;

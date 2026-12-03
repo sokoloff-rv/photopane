@@ -53,6 +53,50 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Shows the main window, which starts hidden: the page asks once its first frame is drawn.
+#[tauri::command]
+fn show_window(window: tauri::WebviewWindow) {
+    show_main(&window);
+}
+
+fn show_main(window: &tauri::WebviewWindow) {
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+    // Windows: a window that opens maximized came up with the system's opening animation drawn a little too high
+    // (some 25 px at 175 %), and its content then jumped down into place as the animation ended. It is shown
+    // without that animation; the window's other animations (minimizing, restoring) are back a moment later.
+    #[cfg(windows)]
+    let quiet = window.is_maximized().unwrap_or(false) && set_window_animations(window, false);
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(windows)]
+    if quiet {
+        let w = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            set_window_animations(&w, true);
+        });
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: *const std::ffi::c_void, size: u32) -> i32;
+}
+
+/// Windows: the system's animations of the window (opening, minimizing, restoring) off or back on.
+#[cfg(windows)]
+fn set_window_animations(window: &tauri::WebviewWindow, on: bool) -> bool {
+    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+    let Ok(hwnd) = window.hwnd() else { return false };
+    let disabled: i32 = if on { 0 } else { 1 };
+    unsafe {
+        DwmSetWindowAttribute(hwnd.0 as _, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled as *const i32 as *const _, 4) == 0
+    }
+}
+
 /// Help → About: the source code page in the system's browser (this one address only; the page asks no other).
 #[tauri::command]
 fn open_source_page() -> Result<(), String> {
@@ -102,15 +146,12 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
-                    if !w.is_visible().unwrap_or(true) {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
+                    show_main(&w);
                 });
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, open_source_page, open_release_page])
+        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, show_window, open_source_page, open_release_page])
         .build(tauri::generate_context!())
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

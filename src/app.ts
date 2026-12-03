@@ -233,8 +233,58 @@ export class App {
   }
 
   /* ---------------- documents ---------------- */
+  /**
+   * The empty tab "+" opens (the start screen, as with no picture): its place among the documents' tabs, before
+   * docs[newTabAt]; null when there is none. One at most: it is shown when no document is (doc is null), the next
+   * picture opened or created then takes its place; switching to another tab keeps it, as in a browser.
+   */
+  newTabAt: number | null = null;
+  /** The empty tab is the one shown. */
+  get newTabActive() { return this.newTabAt !== null && !this.doc; }
+
+  /** The tabs in their order: the documents, and null for the empty tab. */
+  tabOrder(): (Doc | null)[] {
+    const o: (Doc | null)[] = [...this.docs];
+    if (this.newTabAt !== null) o.splice(this.newTabAt, 0, null);
+    return o;
+  }
+
+  /** The same tabs put in another order (dragged on the tab bar). */
+  setTabOrder(o: (Doc | null)[]) {
+    this.docs.splice(0, this.docs.length, ...o.filter((d): d is Doc => !!d));
+    const i = o.indexOf(null);
+    this.newTabAt = i < 0 ? null : i;
+    this.update('tabs');
+  }
+
+  /** A document into the tabs at this index of docs (the empty tab stays after it when it was there). */
+  private insertDoc(doc: Doc, at: number) {
+    this.docs.splice(at, 0, doc);
+    if (this.newTabAt !== null && at <= this.newTabAt) this.newTabAt++;
+  }
+
+  /** "+": the empty tab, made if there is none, is shown. */
+  openNewTab() {
+    if (!this.docs.length) return;   // (with no picture the start screen shows anyway, and no tabs)
+    if (this.newTabAt === null) this.newTabAt = this.docs.length;
+    this.setDoc(null);
+    this.update('all');
+  }
+
+  /** The empty tab's ×: it goes (nothing to save); shown, it gives way to the tab after it, else the one before. */
+  closeNewTab() {
+    const i = this.newTabAt;
+    if (i === null) return;
+    const shown = this.newTabActive;
+    this.newTabAt = null;
+    if (shown) this.setDoc(this.docs[Math.min(i, this.docs.length - 1)] ?? null);
+    this.update('all');
+  }
+
   addDoc(doc: Doc, historyLabel = 'h.open') {
-    this.docs.push(doc);
+    // the empty tab, when it is the one shown, gives its place to the new picture
+    if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
+    else this.insertDoc(doc, this.docs.length);
     doc.history.push(historyLabel);
     this.setDoc(doc);
     this.viewport.fit(true);
@@ -280,9 +330,13 @@ export class App {
     forgetLayerRead();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();
-    const i = this.docs.indexOf(doc);
+    const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
-    if (this.doc === doc) { this.doc = null; this.setDoc(this.docs[Math.min(i, this.docs.length - 1)] || null); }
+    if (this.newTabAt !== null && this.newTabAt > i) this.newTabAt--;
+    // (no picture left: the start screen, without tabs)
+    if (!this.docs.length) this.newTabAt = null;
+    // the tab after it is shown, else the one before (the empty tab, maybe)
+    if (this.doc === doc) { const o = this.tabOrder(); this.doc = null; this.setDoc(o[Math.min(k, o.length - 1)] ?? null); }
     // setDoc(null) changes nothing when the last picture closes (doc is already null): the pointer here
     this.viewport.updateCursor();
     this.update('all');
@@ -299,7 +353,7 @@ export class App {
     this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
-    this.docs.splice(this.docs.indexOf(a) + 1, 0, b);
+    this.insertDoc(b, this.docs.indexOf(a) + 1);
     this.split = { a, b };
     this.viewportA.bound = a;
     this.viewportB.bound = b;

@@ -126,7 +126,11 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .reset-ico i:last-child { background: #fff; right: 0; bottom: 0; }
 
 /* ---------- tabs ---------- */
-.tabs { display: flex; gap: 1px; padding: 0 6px; height: 32px; align-items: center; background: var(--win); border-bottom: 1px solid var(--sep); overflow-x: auto; flex: none; }
+.tabs { display: flex; gap: 2px; padding: 0 6px; height: 32px; align-items: center; background: var(--win); border-bottom: 1px solid var(--sep); flex: none; min-width: 0; }
+/* the tabs scroll when they do not fit; "+" stays after them, in view (tabs.ts) */
+.tabs-list { position: relative; display: flex; gap: 1px; align-items: center; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.tab-add { flex: none; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text2); }
+.tab-add:hover { color: var(--text); background: var(--fill); }
 .tab { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 6px 0 10px; border-radius: 6px; color: var(--text2); max-width: 240px; white-space: nowrap; user-select: none; }
 .tab:hover { color: var(--text); background: var(--fill); }
 .tab.on { color: var(--text); background: var(--fill-active); }
@@ -135,6 +139,9 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .tab-x { border: 0; background: none; color: var(--text3); padding: 2px; border-radius: 4px; display: flex; opacity: 0; }
 .tab:hover .tab-x, .tab.on .tab-x { opacity: 1; }
 .tab-x:hover { background: var(--fill-hover); color: var(--text); }
+/* a tab dragged along the bar: above the others, under the pointer */
+.tab.dragged { position: relative; z-index: 1; color: var(--text); background: var(--raised); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+.tabs.dragging .tab:not(.dragged) { background: none; }
 
 /* ---------- viewport ---------- */
 .viewport { position: relative; flex: 1; min-height: 0; background: var(--canvas); overflow: hidden; }

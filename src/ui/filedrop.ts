@@ -24,8 +24,9 @@ export function dropZoneAt(node: Node | null): DropZone {
   const pane = [app.viewportA, app.viewportB].find(vp => vp.el.contains(node))
     ?? (node === app.viewportA.el.parentElement ? app.viewport : undefined);
   if (pane?.doc) return { kind: 'layer', pane, frame: pane.el };
-  // the tab bar, where the documents show (the empty editing area while there is none)
-  return { kind: 'open', frame: app.docs.length ? app.tabs.el : app.viewport.el };
+  // the tab bar, where the documents show (the start screen while it is shown, with no picture or in the empty
+  // tab, which they fill)
+  return { kind: 'open', frame: app.doc ? app.tabs.el : app.viewport.el };
 }
 
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
@@ -52,14 +53,15 @@ export function installFileDrop(root: HTMLElement) {
     const r = z.frame.getBoundingClientRect(), inset = strip ? 2 : 6;
     Object.assign(box.style, { left: r.left + inset + 'px', top: r.top + inset + 'px', width: r.width - inset * 2 + 'px', height: r.height - inset * 2 + 'px' });
     box.classList.toggle('strip', strip);
-    box.classList.toggle('empty', !app.docs.length);
+    box.classList.toggle('empty', !app.doc);
     label.textContent = text;
     box.classList.add('on');
-    // on the tab bar the hint stands where the new tab will be, after the last one (at the end when they fill it)
+    // on the tab bar the hint stands after the tabs and "+"; when the tabs fill the bar, just before "+"
     label.style.marginLeft = '';
     if (strip) {
-      const last = app.tabs.el.lastElementChild?.getBoundingClientRect();
-      const x = Math.min((last ? last.right - r.left : 0) + 8, r.width - label.offsetWidth - 10);
+      const plus = app.tabs.el.querySelector('.tab-add')!.getBoundingClientRect();
+      let x = plus.right - r.left + 8;
+      if (x + label.offsetWidth > r.width - 10) x = plus.left - r.left - label.offsetWidth - 8;
       label.style.marginLeft = Math.max(4, x - inset) + 'px';
     }
   };

@@ -67,7 +67,8 @@ export function registerCommands(app: App) {
   R('export', () => exportDialog(false), ['Ctrl+Alt+Shift+W'], hasDoc);
   R('batch', () => batchDialog());
   R('print', () => printDoc(), ['Ctrl+P'], hasDoc);
-  R('close', () => app.closeDoc(D()), ['Ctrl+W'], hasDoc);
+  // (the empty tab closes too)
+  R('close', () => (app.doc ? app.closeDoc(D()) : app.closeNewTab()), ['Ctrl+W'], () => hasDoc() || app.newTabActive);
 
   /* ---------- Edit ---------- */
   R('undo', () => app.historyGo(d => d.history.undo()), ['Ctrl+Z'], () => !!app.doc?.history.canUndo);

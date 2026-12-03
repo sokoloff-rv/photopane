@@ -30,8 +30,9 @@ export function fillDialog() {
   const d = app.doc;
   if (!d) return;
   let src: FillSource = SOURCES.includes(app.settings.fillSrc) ? app.settings.fillSrc : 'fg';
-  // Content-Aware fills a selected area: offered only with a selection
-  if (src === 'content' && !d.selection) src = 'fg';
+  // Content-Aware fills a selected area of a layer's pixels: offered only with a selection, not on a mask
+  const contentOk = !!d.selection && !app.paintTarget()?.isMask;
+  if (src === 'content' && !contentOk) src = 'fg';
   let custom: RGB = app.settings.fillColor || { r: 128, g: 128, b: 128 };
   let opacity = 100;
   // Content-Aware's method (the same as the crop's), with what it does under it: shown only for Content-Aware
@@ -45,7 +46,7 @@ export function fillDialog() {
   };
   const sourceSelect = select<FillSource>([
     { value: 'fg', label: t('dlg.fill.fg') }, { value: 'bg', label: t('dlg.fill.bg') }, { value: 'color', label: t('dlg.fill.color') },
-    ...(d.selection ? [{ value: 'content' as FillSource, label: t('dlg.fill.content') }] : []),
+    ...(contentOk ? [{ value: 'content' as FillSource, label: t('dlg.fill.content') }] : []),
     { value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }, { value: 'gray', label: t('dlg.fill.gray') },
   ], src, v => { src = v; sync(); });
   const body = el('div', { class: 'form' },

@@ -220,6 +220,7 @@ export class CropTool extends Tool<CropOpts> {
       let w = p.x - dr.start.x, h = p.y - dr.start.y;
       if (ratio) { if (Math.abs(w) / ratio > Math.abs(h)) h = Math.sign(h || 1) * Math.abs(w) / ratio; else w = Math.sign(w || 1) * Math.abs(h) * ratio; }
       this.rect = roundRect(normRect(dr.start.x, dr.start.y, dr.start.x + w, dr.start.y + h));
+      this.keepTrueLines();
     } else {
       const [hx, hy] = dr.h!;
       let x0 = dr.r.x, y0 = dr.r.y, x1 = dr.r.x + dr.r.w, y1 = dr.r.y + dr.r.h;
@@ -276,17 +277,21 @@ export class CropTool extends Tool<CropOpts> {
         for (let i = smartLines.length - 1; i >= 0; i--) if (smartLines[i][other] !== undefined) smartLines.splice(i, 1);
       }
       this.rect = roundRect(normRect(x0, y0, x1, y1));
-      // only the lines the frame's edges really lie on (a corner with a ratio moves one of its edges away from
-      // where the pointer stuck)
-      const fr = this.rect;
-      const onX = (v: number) => Math.abs(v - fr.x) < 1 || Math.abs(v - (fr.x + fr.w)) < 1;
-      const onY = (v: number) => Math.abs(v - fr.y) < 1 || Math.abs(v - (fr.y + fr.h)) < 1;
-      for (let i = smartLines.length - 1; i >= 0; i--) {
-        const s = smartLines[i];
-        if ((s.x !== undefined && !onX(s.x)) || (s.y !== undefined && !onY(s.y))) smartLines.splice(i, 1);
-      }
+      this.keepTrueLines();
     }
     app.update('overlay', 'options');
+  }
+
+  /** Only the snapping lines the frame's edges really lie on (a ratio moves one way's edge away from where the pointer stuck). */
+  private keepTrueLines() {
+    const fr = this.rect;
+    if (!fr) return;
+    const onX = (v: number) => Math.abs(v - fr.x) < 1 || Math.abs(v - (fr.x + fr.w)) < 1;
+    const onY = (v: number) => Math.abs(v - fr.y) < 1 || Math.abs(v - (fr.y + fr.h)) < 1;
+    for (let i = smartLines.length - 1; i >= 0; i--) {
+      const s = smartLines[i];
+      if ((s.x !== undefined && !onX(s.x)) || (s.y !== undefined && !onY(s.y))) smartLines.splice(i, 1);
+    }
   }
 
   up() {

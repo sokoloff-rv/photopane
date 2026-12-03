@@ -251,7 +251,7 @@ export class Viewport {
     if (d.panX >= a.x - 0.5 && d.panY >= a.y - 0.5 && d.panX + w * d.zoom <= a.x + a.w + 0.5 && d.panY + h * d.zoom <= a.y + a.h + 0.5) {
       const pad = 48;
       const z = Math.min(d.zoom, Math.max(0.01, Math.min((a.w - pad) / d.width, (a.h - pad) / d.height)));
-      const z1 = d.width * d.zoom <= a.w && d.height * d.zoom <= a.h ? d.zoom : z;
+      const z1 = d.width * d.zoom <= a.w + 0.5 && d.height * d.zoom <= a.h + 0.5 ? d.zoom : z;
       this.place(z1, a.x + (a.w - d.width * z1) / 2, a.y + (a.h - d.height * z1) / 2);
       return;
     }

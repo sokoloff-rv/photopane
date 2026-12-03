@@ -35,6 +35,9 @@ function movable(l: Layer): { s: { x: number; y: number }; x: number; y: number 
   return out;
 }
 
+/** A layer and everything in it changed (a move): cached effects and thumbnails are made again. */
+function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
+
 export function pickLayerAt(x: number, y: number): Layer | null {
   const d = app.doc!;
   const all = d.layers.filter(l => !l.isGroup && l.effectiveVisible).reverse();
@@ -150,7 +153,8 @@ export class MoveTool extends Tool<MoveOpts> {
       (this as any)._d = { dx, dy };
     } else {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
-      for (const l of this.layers) l.touch();
+      // (every layer in a moved group too: its effects and thumbnail are cached by its own version)
+      for (const l of this.layers) touchAll(l);
     }
     app.update('canvas');
   }
@@ -198,7 +202,7 @@ export class MoveTool extends Tool<MoveOpts> {
       app.selOffset = { x: 0, y: 0 };
       this.putBack(f);
       this.float = null;
-    } else for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; }
+    } else { for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; } for (const l of this.layers) touchAll(l); }
     this.start = null;
     (this as any)._d = null;
     app.update('canvas', 'overlay');

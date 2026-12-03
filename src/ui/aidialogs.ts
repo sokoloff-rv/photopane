@@ -441,10 +441,10 @@ export function upscaleDialog() {
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<UpscaleEngine>([
-        { value: 'local', label: t('ai.engine.local') },
-        { value: 'localPhoto', label: t('ai.engine.localPhoto') },
-        { value: 'topaz', label: 'Topaz Labs' },
-        { value: 'stability', label: 'Stability AI' },
+        { value: 'local', label: 'Real-ESRGAN' },
+        { value: 'localPhoto', label: 'RealPLKSR' },
+        { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
+        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
       ], engine, v => { engine = v; refresh(); })),
     el('div', { class: 'form-row' }, el('label', {}, t('ai.scale')),
       select([{ value: '2', label: '2×' }, { value: '4', label: '4×' }], '2', v => { scale = +v as 2 | 4; refresh(); })),
@@ -636,9 +636,9 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<SubjectEngine>([
-        { value: 'local', label: t('ai.subject.local') },
-        { value: 'localFast', label: t('ai.subject.localFast') },
-        { value: 'stability', label: 'Stability AI' },
+        { value: 'local', label: 'BiRefNet Lite' },
+        { value: 'localFast', label: 'IS-Net' },
+        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
       ], engine, v => { engine = v; refresh(); })),
     cost, short, note, maskWarn);
   refresh();

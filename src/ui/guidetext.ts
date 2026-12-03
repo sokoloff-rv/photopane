@@ -636,7 +636,7 @@ export const GUIDE: GuideSection[] = [
         t: ['Удалить фон (ИИ)', 'Remove Background (AI)'],
         d: [
           'Определяет главный объект на слое и прячет фон с помощью маски слоя. Исходные пиксели при этом не удаляются, поэтому края всегда можно аккуратно подправить кистью по маске.\n\nВ окне можно выбрать локальную BiRefNet Lite (118 МБ — точнее выделяет волосы и мелкие детали, оптимальна с WebGPU), локальную IS-Net (42 МБ — легче и быстрее, особенно на процессоре) или облачный Stability AI. Последний выбор запоминается.',
-          'Detects the main subject on the active layer and hides the background using a layer mask. Because no pixels are erased, you can always refine the edges afterward with a brush on the mask.\n\nChoose Local BiRefNet Lite (118 MB — more accurate on hair and fine edges, best with WebGPU), Local IS-Net (42 MB — lighter and faster, especially on CPU), or cloud Stability AI. Your last choice is remembered.',
+          'Detects the main subject on the active layer and hides the background using a layer mask. Because no pixels are erased, you can always refine the edges afterward with a brush on the mask.\n\nChoose local BiRefNet Lite (118 MB — more accurate on hair and fine edges, best with WebGPU), local IS-Net (42 MB — lighter and faster, especially on CPU), or cloud Stability AI. Your last choice is remembered.',
         ],
       },
       {
@@ -649,15 +649,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Заливка с учётом содержимого', 'Content-Aware Fill'], k: 'Shift+F5',
         d: [
-          'В окне «Выполнить заливку» и при расширении холста кадрированием режим «С учётом содержимого» работает одним из трёх способов. Классический алгоритм достраивает область кусочками окружающего изображения и сохраняет его резкость. Локальная MI-GAN (28 МБ) — быстрая нейросеть, хорошо убирает небольшие предметы. Локальная LaMa (198 МБ) точнее продолжает линии и крупные формы, но работает медленнее.\n\nНейросети видят область в квадрате 512 × 512 пикселей, поэтому большая область у них получается мягче окружающего снимка. Выбранный способ запоминается и общий для заливки и кадрирования.',
-          'In the Fill dialog and when extending the canvas with the Crop tool, Content-Aware works in one of three ways. The classic algorithm rebuilds the area from pieces of the surrounding image and keeps it sharp. Local MI-GAN (28 MB) is a fast neural network, good at removing small objects. Local LaMa (198 MB) carries on lines and large shapes more faithfully, but runs slower.\n\nThe neural networks see the area in a 512 × 512 pixel square, so a large area comes out softer than the photo around it. Your choice is remembered and shared between Fill and Crop.',
+          'В окне «Выполнить заливку» и при расширении холста кадрированием режим «С учётом содержимого» работает одним из трёх способов. Классический алгоритм достраивает область кусочками окружающего изображения и сохраняет его резкость. MI-GAN (28 МБ) — быстрая локальная нейросеть, хорошо убирает небольшие предметы. LaMa (198 МБ, тоже локальная) точнее продолжает линии и крупные формы, но работает медленнее.\n\nНейросети видят область в квадрате 512 × 512 пикселей, поэтому большая область у них получается мягче окружающего снимка. Выбранный способ запоминается и общий для заливки и кадрирования.',
+          'In the Fill dialog and when extending the canvas with the Crop tool, Content-Aware works in one of three ways. The classic algorithm rebuilds the area from pieces of the surrounding image and keeps it sharp. MI-GAN (28 MB) is a fast local neural network, good at removing small objects. LaMa (198 MB, also local) carries on lines and large shapes more faithfully, but runs slower.\n\nThe neural networks see the area in a 512 × 512 pixel square, so a large area comes out softer than the photo around it. Your choice is remembered and shared between Fill and Crop.',
         ],
       },
       {
         t: ['Дорисовка при кадрировании', 'AI fill when cropping'],
         d: [
-          'Вытяните рамку кадрирования за края снимка и выберите «Расширение: дорисовать через ИИ» — недостающие участки сгенерируются на отдельном слое поверх изображения. Чтобы сервис принял запрос, часть снимка внутри рамки не должна быть длиннее соотношения 2,5 : 1. Если нет ключа или интернета, выберите вариант «С учётом содержимого» — он работает локально.',
-          'Drag the crop frame beyond the canvas edges and select Extend: Fill in with AI to generate the missing areas on a new layer above your image. The portion of the photo inside the frame must have an aspect ratio of 2.5 : 1 or less. If you\'re offline or don\'t have an API key, choose Content-Aware to fill the space locally instead.',
+          'Вытяните рамку кадрирования за края снимка и выберите в списке «Расширение» вариант «Дорисовать через ИИ» — недостающие участки сгенерируются на отдельном слое поверх изображения. Чтобы сервис принял запрос, часть снимка внутри рамки не должна быть длиннее соотношения 2,5 : 1. Если нет ключа или интернета, выберите вариант «С учётом содержимого» — он работает локально.',
+          'Drag the crop frame beyond the canvas edges and set Extend to Fill in with AI to generate the missing areas on a new layer above your image. The portion of the photo inside the frame must have an aspect ratio of 2.5 : 1 or less. If you\'re offline or don\'t have an API key, choose Content-Aware to fill the space locally instead.',
         ],
       },
       {

@@ -126,6 +126,11 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
   return el('label', { class: 'check', title: title || '' }, input, el('span', { class: 'check-box' }, icon('check', 11)), el('span', {}, label));
 }
 
+/** Controls of the options bar under one label in front of them (as a number field's). */
+export function labelled(text: string, ...controls: (HTMLElement | null)[]): HTMLElement {
+  return el('label', { class: 'opt-labelled' }, el('span', {}, text), ...controls);
+}
+
 export function select<T extends string>(options: { value: T; label: string }[], value: T, onChange: (v: T) => void, cls = ''): HTMLSelectElement {
   const s = el('select', { class: 'select ' + cls }) as HTMLSelectElement;
   for (const o of options) {

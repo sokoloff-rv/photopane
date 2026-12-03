@@ -6,7 +6,7 @@ import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
 import { snapPoint, snapRect, collectTargets, clearSmart } from '../core/snap';
-import { select, checkbox, iconButton, sep } from '../ui/controls';
+import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
 import { span, spacer, textButton } from './transform';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
@@ -17,7 +17,7 @@ import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from 
 import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
-import { extendWithContent, confirmModelDownload } from '../ui/contentfill';
+import { extendWithContent, confirmModelDownload, fillMethodOptions } from '../ui/contentfill';
 import { hasWebGpu } from '../ai/models';
 import { cloneCanvas } from '../core/util';
 
@@ -397,8 +397,7 @@ export class CropTool extends Tool<CropOpts> {
       r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
-      this.extendSelect(),
-      this.o.fill === 'content' ? this.methodSelect() : null,
+      labelled(t('opt.extend'), this.extendSelect(), this.o.fill === 'content' ? this.methodSelect() : null),
       spacer(),
       textButton(t('dlg.cancel'), () => this.clear()),
       textButton(t('opt.apply'), () => this.apply(), true),
@@ -415,16 +414,14 @@ export class CropTool extends Tool<CropOpts> {
   }
 
   /**
-   * The content-aware extension's method, next to it: the same setting as Edit → Fill's, by shorter names, and
-   * each list as wide as its choice, so that the bar keeps to one row on a common screen.
+   * The content-aware extension's method, next to it: the same setting as Edit → Fill's. Each list is as wide as
+   * its choice, so that the bar keeps to one row on a common screen.
    */
   private methodSelect() {
     const m = defaultFillMethod();
-    const s = select<FillMethod>([
-      { value: 'patch', label: t('fill.method.patchShort') }, { value: 'migan', label: 'MI-GAN' }, { value: 'lama', label: 'LaMa' },
-    ], m, v => { aiSettings().fillMethod = v; app.saveSettings(); app.update('options'); }, 'fit');
+    const s = select<FillMethod>(fillMethodOptions(), m, v => { aiSettings().fillMethod = v; app.saveSettings(); app.update('options'); }, 'fit');
     const cpu = m === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '';
-    s.title = `${t('fill.method.' + m)}. ${t('fill.method.' + m + 'Desc')}${cpu}`;
+    s.title = t('fill.method.' + m + 'Desc') + cpu;
     return s;
   }
 
@@ -445,7 +442,7 @@ export class CropTool extends Tool<CropOpts> {
     const s = select(opts, this.o.ratio, v => {
       if (v === '__new') { s.value = this.o.ratio; this.newPresetDialog(); return; }
       this.set('ratio', v); this.fitRatio();
-    }, 'crop-preset');
+    }, 'crop-preset fit');
     return s;
   }
 

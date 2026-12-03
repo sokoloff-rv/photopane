@@ -1,8 +1,8 @@
 /**
- * Content-aware fill by a local neural network: the methods «Local MI-GAN» and «Local LaMa» of Edit → Fill and of
- * the crop's new area (the other method, matching pieces of the picture, is core/inpaint.ts). Both models see a
- * square of 512 × 512 pixels: the area is filled through windows around it, each scaled to that square, so a large
- * area comes out softer than the picture around it.
+ * Content-aware fill by a local neural network: the methods MI-GAN and LaMa of Edit → Fill and of the crop's new
+ * area (the other method, the classic algorithm that matches pieces of the picture, is core/inpaint.ts). Both
+ * models see a square of 512 × 512 pixels: the area is filled through windows around it, each scaled to that
+ * square, so a large area comes out softer than the picture around it.
  * - MI-GAN (Picsart AI Research, MIT): fast. Bytes in and out, any size (it works at 512 inside); 255 in the mask
  *   is a pixel to keep.
  * - LaMa (big-lama, Apache-2.0): slower, better at long lines and large areas. 512 × 512 exactly, values 0..1 in

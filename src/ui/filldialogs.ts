@@ -62,9 +62,9 @@ export function fillDialog() {
       // a model not downloaded yet: its size is said and agreed to first (declined, this window stays; the method
       // changed behind the question: asked anew; another picture shown meanwhile: this window's is gone, nothing done)
       const asked = method, askedSrc = src;
-      if (src === 'content' && !(await confirmFillModel(method, () => src === askedSrc && method === asked && app.doc === d))) return false;
-      if (method !== asked || src !== askedSrc) return false;
+      const ok = src !== 'content' || await confirmFillModel(method, () => src === askedSrc && method === asked && app.doc === d);
       if (app.doc !== d) return;
+      if (!ok || method !== asked || src !== askedSrc) return false;
       app.settings.fillSrc = src; app.settings.fillColor = custom;
       if (src === 'content') aiSettings().fillMethod = method;
       app.saveSettings();

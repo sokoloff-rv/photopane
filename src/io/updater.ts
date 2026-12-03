@@ -64,13 +64,10 @@ function offer(u: Update) {
   openDialog({
     title: t('upd.title'), body, width: 420, okLabel: t('upd.install'), cancelLabel: t('upd.later'),
     onOk: async () => {
-      // what the tool has under way is finished first (a transform applied as by Enter), so that it counts as a
-      // change; a question it asks on the way is answered before the update goes on
-      app.tool.finish();
-      if (app.tool.busy()) return false;
-      // the installer closes PhotoPane: what is not saved (or is still in a correction window) would be lost
-      // without a word
-      if ((app.docs.some(d => d.dirty) || sideDialogOpen()) && !(await confirmDialog(t('upd.unsaved'), t('upd.install')))) return false;
+      // the installer closes PhotoPane: what is not saved, still under way in a tool (a transform, the Blur Gallery)
+      // or in a correction window would be lost without a word
+      const pending = app.docs.some(d => d.dirty) || app.tool.busy() || sideDialogOpen();
+      if (pending && !(await confirmDialog(t('upd.unsaved'), t('upd.install')))) return false;
       void install(u, done);
     },
     onCancel: done,

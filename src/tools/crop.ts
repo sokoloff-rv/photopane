@@ -286,8 +286,9 @@ export class CropTool extends Tool<CropOpts> {
   private keepTrueLines() {
     const fr = this.rect;
     if (!fr) return;
-    const onX = (v: number) => Math.abs(v - fr.x) < 1 || Math.abs(v - (fr.x + fr.w)) < 1;
-    const onY = (v: number) => Math.abs(v - fr.y) < 1 || Math.abs(v - (fr.y + fr.h)) < 1;
+    // (the frame is in whole pixels: a guide at a fraction of one counts where it rounds to)
+    const onX = (v: number) => Math.round(v) === fr.x || Math.round(v) === fr.x + fr.w;
+    const onY = (v: number) => Math.round(v) === fr.y || Math.round(v) === fr.y + fr.h;
     for (let i = smartLines.length - 1; i >= 0; i--) {
       const s = smartLines[i];
       if ((s.x !== undefined && !onX(s.x)) || (s.y !== undefined && !onY(s.y))) smartLines.splice(i, 1);
@@ -348,7 +349,9 @@ export class CropTool extends Tool<CropOpts> {
     // staying as if Apply had not been pressed
     if (whole && d.width === W && d.height === H) {
       if (trim) {
+        const g = d.guides;
         cropDocument(d, r, true);
+        d.guides = g;
         app.commit('tool.crop', d);
       }
       this.rect = null; this.drag = null; app.update('overlay', 'options');

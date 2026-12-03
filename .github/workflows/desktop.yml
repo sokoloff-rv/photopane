@@ -87,8 +87,8 @@ jobs:
         run: |
           V=$(node -p "require('./src-tauri/tauri.conf.json').version")
           P=$(node -p "require('./package.json').version")
-          if [ "v$V" != "${{ github.ref_name }}" ] || [ "$P" != "$V" ]; then
-            echo "::error::Tag ${{ github.ref_name }} does not match the version (tauri.conf.json $V, package.json $P)"; exit 1
+          if [ "v$V" != "$GITHUB_REF_NAME" ] || [ "$P" != "$V" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version (tauri.conf.json $V, package.json $P)"; exit 1
           fi
 
       # Updates are signed with the key in the repository's secrets (its public half is in tauri.conf.json): the
@@ -143,7 +143,7 @@ jobs:
       - id: manifest
         env:
           REQUIRE_UPDATER: '1'
-        run: node source/.github/scripts/updater-manifest.mjs release-assets "${{ github.ref_name }}" "${{ github.repository }}"
+        run: node source/.github/scripts/updater-manifest.mjs release-assets "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
 
       - uses: softprops/action-gh-release@v3
         with:

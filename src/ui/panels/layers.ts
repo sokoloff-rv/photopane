@@ -239,8 +239,8 @@ export class LayersPanel extends Panel {
     const mask: CtxItem[] = l.mask
       ? [{ cmd: 'maskToggle' }, { cmd: 'maskApply' }, { cmd: 'maskDelete' }]
       : [{ cmd: 'maskReveal', label: 'layers.mask' }, ...(d.selection ? [{ cmd: 'maskFromSel', label: 'ctx.maskFromSel' } as CtxItem] : [])];
+    // (Blending Options was a second way to the same Layer Style window: only Layer Style… stays)
     const items: CtxItem[] = [
-      { label: t('ctx.blending'), run: () => layerStyleDialog('blending') },
       { cmd: 'layerStyle' },
       { cmd: 'clearStyle' },
       '-',

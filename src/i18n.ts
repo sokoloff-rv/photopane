@@ -339,7 +339,6 @@ const D: Record<string, [string, string]> = {
 
   'layers.effects': ['Эффекты', 'Effects'],
   'layers.fxHint': ['Скрыть или показать эффекты; двойной клик открывает стиль слоя', 'Toggle effects visibility; double-click to edit Layer Style'],
-  'ctx.blending': ['Параметры наложения', 'Blending Options'],
 
   // menus
   'menu.file': ['Файл', 'File'],

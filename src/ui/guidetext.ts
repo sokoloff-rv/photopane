@@ -207,8 +207,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Фигура', 'Shape'], k: 'U',
         d: [
-          'Рисует на новом слое прямоугольник (при желании со скруглёнными углами), эллипс, треугольник или линию с настраиваемой заливкой и обводкой. Во время рисования Shift сохраняет правильные пропорции, а Alt строит фигуру от центра.',
-          'Draws a rectangle (with optional rounded corners), ellipse, triangle, or line on a new layer, complete with customizable fill and stroke. Hold Shift to keep proportions even, and hold Alt to draw from the center.',
+          'Рисует прямоугольник (при желании со скруглёнными углами), эллипс, треугольник или линию с настраиваемой заливкой и обводкой. По умолчанию фигура ложится на текущий слой, так что на одном слое можно собрать несколько фигур; переключатель на панели параметров позволяет рисовать каждую на новом слое. Во время рисования Shift сохраняет правильные пропорции, а Alt строит фигуру от центра.',
+          'Draws a rectangle (with optional rounded corners), ellipse, triangle, or line with customizable fill and stroke. By default the shape goes onto the current layer, so several shapes can share one layer; a switch in the options bar draws each one on a new layer instead. Hold Shift to keep proportions even, and hold Alt to draw from the center.',
         ],
       },
       {

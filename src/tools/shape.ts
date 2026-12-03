@@ -1,15 +1,18 @@
-import { app } from '../app';
+import { app, PaintTarget } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { RGB, css } from '../core/color';
 import { newRasterLayer } from '../core/layer';
 import { snapPoint, clearSmart } from '../core/snap';
-import { numberField, segmented, checkbox, colorSwatch, sep } from '../ui/controls';
+import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
 import { snap45 } from './select';
+import { applyBuffer } from './paint';
+import { createCanvas, ctx2d } from '../core/util';
 
 type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circle', triangle: 'shapeTriangle', line: 'line' };
-interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number }
+/** `layer`: where a shape is drawn, the layer selected in the Layers panel (as Photoshop's Pixels mode) or a new one */
+interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number; layer: 'current' | 'new' }
 
 const counters: Record<ShapeKind, number> = { rect: 1, ellipse: 1, triangle: 1, line: 1 };
 
@@ -23,7 +26,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private live = { shift: false, alt: false };
 
   constructor() {
-    super({ kind: 'rect', fill: true, fillColor: { r: 10, g: 132, b: 255 }, strokeWidth: 0, strokeColor: { r: 0, g: 0, b: 0 }, radius: 0 });
+    super({ kind: 'rect', fill: true, fillColor: { r: 10, g: 132, b: 255 }, strokeWidth: 0, strokeColor: { r: 0, g: 0, b: 0 }, radius: 0, layer: 'current' });
   }
 
   down(e: PEvent) {
@@ -100,6 +103,27 @@ export class ShapeTool extends Tool<ShapeOpts> {
     const x = Math.floor(Math.min(k.x0, k.x1)) - pad, y = Math.floor(Math.min(k.y0, k.y1)) - pad;
     const w = Math.ceil(Math.abs(k.x1 - k.x0)) + pad * 2 + 1, h = Math.ceil(Math.abs(k.y1 - k.y0)) + pad * 2 + 1;
     const kind = this.o.kind;
+    // "Current layer": on the layer selected in the Layers panel (or its mask being edited), as Photoshop draws a
+    // shape in pixels, so several shapes can share a layer; within the selection, keeping a locked transparency,
+    // as a brush does. A new layer when that one cannot take pixels (a group, type) or does not show, or when
+    // "New layer" is chosen.
+    const l0 = this.o.layer === 'new' ? null : d.active;
+    const onMask = !!(d.editMask && l0?.mask);
+    const target: PaintTarget | null = l0 && l0.effectiveVisible && (onMask || (!l0.isGroup && l0.kind !== 'text'))
+      ? { layer: l0, surface: onMask ? l0.mask! : l0.content, isMask: onMask } : null;
+    if (target) {
+      const buf = createCanvas(w, h), bg = ctx2d(buf);
+      bg.translate(-x, -y);
+      this.paint(bg, k);
+      // (on a mask the shape's colour stands for its grey: the fill's, or the stroke's for a line or an outline)
+      const o = this.o;
+      const color = kind === 'line' ? (o.strokeWidth ? o.strokeColor : o.fillColor) : (o.fill ? o.fillColor : o.strokeColor);
+      applyBuffer(target, buf, x, y, 1, color);
+      // (the changed part, for History: unmarked, its step kept the layer as it was before)
+      target.surface.markDirtyDoc({ x, y, w, h });
+      app.commit('tool.shape');
+      return;
+    }
     const l = newRasterLayer(`${t('shape.' + kind)} ${counters[kind]++}`, w, h, x, y);
     const g = l.content.ctx;
     g.translate(-x, -y);
@@ -131,6 +155,9 @@ export class ShapeTool extends Tool<ShapeOpts> {
         { value: 'triangle', icon: 'shapeTriangle', title: t('shape.triangle') },
         { value: 'line', icon: 'line', title: t('shape.line') },
       ], o.kind, v => { this.set('kind', v); app.update('options'); }),
+      select<ShapeOpts['layer']>([
+        { value: 'current', label: t('opt.shapeCurrent') }, { value: 'new', label: t('opt.shapeNew') },
+      ], o.layer, v => this.set('layer', v), 'fit'),
       sep(),
       o.kind !== 'line' ? checkbox(t('opt.fill'), o.fill, v => this.set('fill', v)) : null,
       colorSwatch(o.fillColor, t('opt.fill'), c => this.set('fillColor', c)),

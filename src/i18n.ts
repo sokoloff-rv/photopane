@@ -74,6 +74,8 @@ const D: Record<string, [string, string]> = {
   'opt.stroke': ['Обводка', 'Stroke'],
   'opt.lineWidth': ['Толщина', 'Weight'],
   'opt.radius': ['Скругление', 'Radius'],
+  'opt.shapeCurrent': ['Текущий слой', 'Current layer'],
+  'opt.shapeNew': ['Новый слой', 'New layer'],
   'opt.alLeft': ['Выровнять по левому краю', 'Align left edges'],
   'opt.alCX': ['Выровнять центры по горизонтали', 'Align horizontal centers'],
   'opt.alRight': ['Выровнять по правому краю', 'Align right edges'],

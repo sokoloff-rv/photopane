@@ -726,8 +726,9 @@ const D: Record<string, [string, string]> = {
   'upd.installing': ['Установка обновления…', 'Installing the update…'],
   'upd.failed': ['Не удалось установить версию {0} автоматически. Её можно скачать со страницы выпуска и установить вручную.', 'Version {0} could not be installed automatically. You can download it from the release page and install it yourself.'],
   'upd.download': ['Открыть страницу выпуска', 'Open the Release Page'],
-  'upd.latest': ['У вас последняя версия PhotoPane ({0})', 'You have the latest version of PhotoPane ({0})'],
-  'upd.checkFailed': ['Не удалось проверить обновления — проверьте подключение к интернету', 'Couldn\'t check for updates — check your internet connection'],
+  'upd.checking': ['Проверка обновлений…', 'Checking for updates…'],
+  'upd.latest': ['У вас последняя версия PhotoPane ({0}).', 'You have the latest version of PhotoPane ({0}).'],
+  'upd.checkFailed': ['Не удалось проверить обновления. Проверьте подключение к интернету и попробуйте ещё раз.', 'Couldn\'t check for updates. Check your internet connection and try again.'],
 
   // tools
   'tool.move': ['Перемещение', 'Move'],

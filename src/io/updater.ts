@@ -26,31 +26,65 @@ export function updateCheckAtStart() {
 }
 
 let checking = false;
-/** Help → Check for Updates while the check at start is running: its answer is said */
-let askedMeanwhile = false;
+/** the check at start asked for the check under way: an update it finds is offered, nothing else is said */
+let atStart = false;
+/** Help → Check for Updates: its window, waiting for the answer of the check under way (the one at start, if it runs) */
+let asked: CheckWindow | null = null;
 /** an update is being offered or installed: another check (the one at start, a manual one) offers nothing more */
 let offering = false;
-/** `manual`: Help → Check for Updates says when there is none or the check failed; the automatic one stays quiet. */
+/**
+ * `manual`: Help → Check for Updates opens a window at once, saying it checks, and then gives the answer in it (an
+ * update found is offered in its own window); the automatic check stays quiet unless it finds an update.
+ */
 export async function checkForUpdates(manual: boolean) {
   if (!inTauri() || offering) return;
-  if (checking) { if (manual) askedMeanwhile = true; return; }
+  if (manual) { if (asked) return; asked = checkWindow(); }
+  else atStart = true;
+  if (checking) return;
   checking = true;
   let update: Update | null = null, failed = false;
   try {
     const { check } = await import('@tauri-apps/plugin-updater');
-    update = await check();
+    // (a request that stalls ends as a failed check, not a window checking for ever)
+    update = await check({ timeout: 30000 });
   } catch (e) {
     console.warn('PhotoPane: update check', e);
     failed = true;
   } finally { checking = false; }
-  const said = manual || askedMeanwhile;
-  askedMeanwhile = false;
-  if (failed) { if (said) toast(t('upd.checkFailed'), 'error', 6000); return; }
-  if (!update) { if (said) toast(t('upd.latest', __APP_VERSION__), 'info', 4000); return; }
+  const win = asked, quiet = atStart;
+  asked = null; atStart = false;
+  if (failed) { win?.answer(t('upd.checkFailed')); return; }
+  if (!update) { win?.answer(t('upd.latest', __APP_VERSION__)); return; }
+  if (win) win.close();
+  // the window of a manual check was cancelled: the update is not offered (unless the check at start wants it)
+  else if (!quiet) { void update.close().catch(() => {}); return; }
   // the offer at start waits while a window or a busy screen is up: under it, unseen, a key could accept it
-  if (!said) await new Promise<void>(res => { const tick = () => (dialogOpen() || sideDialogOpen() ? setTimeout(tick, 1000) : res()); tick(); });
+  else await new Promise<void>(res => { const tick = () => (dialogOpen() || sideDialogOpen() ? setTimeout(tick, 1000) : res()); tick(); });
   if (offering) { void update.close().catch(() => {}); return; }
   offer(update);
+}
+
+interface CheckWindow { answer: (text: string) => void; close: () => void }
+/** The window of Help → Check for Updates while it checks (Cancel: its answer is not waited for), then its answer (OK). */
+function checkWindow(): CheckWindow {
+  const spin = el('div', { class: 'busy-spin' });
+  const text = el('span', {}, t('upd.checking'));
+  const forget = () => { if (asked === w) asked = null; };
+  const dlg = openDialog({
+    title: t('upd.title'), body: el('div', { class: 'dlg-text upd-check' }, spin, text), width: 420,
+    okLabel: t('dlg.cancel'), cancelLabel: null, onOk: forget, onCancel: forget,
+    // Enter does nothing while it checks: pressed as the offer of an update replaces this window, it would land
+    // on its Update (Esc, × and Cancel still cancel)
+    keys: e => e.key === 'Enter' && spin.isConnected,
+  });
+  // its one button: a plain Cancel while it checks, OK once it answers
+  const ok = dlg.root.querySelector('.dlg-foot .btn.primary');
+  ok?.classList.remove('primary');
+  const w: CheckWindow = {
+    answer: s => { spin.remove(); text.textContent = s; if (ok) { ok.textContent = t('dlg.ok'); ok.classList.add('primary'); } },
+    close: dlg.close,
+  };
+  return w;
 }
 
 function releasePage(version: string) {

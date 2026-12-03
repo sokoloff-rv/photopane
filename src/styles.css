@@ -596,4 +596,7 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .about-sep { color: var(--text3); margin: 0 2px; }
 .about a, .about-link { color: var(--accent); text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .about a:hover, .about-link:hover { text-decoration: underline; }
+/* Help → Check for Updates: a small spinner before "Checking…", then the answer alone */
+.upd-check { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.upd-check .busy-spin { width: 16px; height: 16px; border-width: 2px; flex: none; }
 .legal-text { margin: 0; padding: 12px 14px; max-height: 62vh; overflow-y: auto; background: var(--canvas); border: 1px solid var(--sep); border-radius: var(--r-sm); color: var(--text2); font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: text; }

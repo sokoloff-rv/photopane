@@ -5,7 +5,7 @@ import { Rect, normRect } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
-import { snapPoint, snapRect, collectTargets, clearSmart } from '../core/snap';
+import { snapPoint, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol } from '../core/snap';
 import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
 import { span, spacer, textButton } from './transform';
 import { css } from '../core/color';
@@ -225,12 +225,55 @@ export class CropTool extends Tool<CropOpts> {
       let x0 = dr.r.x, y0 = dr.r.y, x1 = dr.r.x + dr.r.w, y1 = dr.r.y + dr.r.h;
       if (hx < 0) x0 = p.x; if (hx > 0) x1 = p.x;
       if (hy < 0) y0 = p.y; if (hy > 0) y1 = p.y;
+      /** the edges the ratio moves have stuck to something (their lines are shown) */
+      let derived = false;
       if (ratio) {
         let w = x1 - x0, h = y1 - y0;
-        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (Math.abs(w) / ratio > Math.abs(h)) h = w / ratio * Math.sign(h * w || 1); else w = h * ratio * Math.sign(h * w || 1);
-        if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
-        if (hy < 0) y0 = y1 - h; else if (hy > 0) y1 = y0 + h; else { const cy = dr.r.y + dr.r.h / 2; y0 = cy - h / 2; y1 = cy + h / 2; }
-        if (!hx) { const cx = dr.r.x + dr.r.w / 2; x0 = cx - w / 2; x1 = cx + w / 2; }
+        // the dragged edge sets the size; at a corner the longer way does
+        const byW = !hy || (!!hx && Math.abs(w) / ratio > Math.abs(h));
+        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (byW) h = w / ratio * Math.sign(h * w || 1); else w = h * ratio * Math.sign(h * w || 1);
+        const cx = dr.r.x + dr.r.w / 2, cy = dr.r.y + dr.r.h / 2;
+        const place = () => {
+          if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
+          if (hy < 0) y0 = y1 - h; else if (hy > 0) y1 = y0 + h; else { y0 = cy - h / 2; y1 = cy + h / 2; }
+          if (!hx) { x0 = cx - w / 2; x1 = cx + w / 2; }
+        };
+        place();
+        // The edges the ratio moves stick to the picture's edges, middle and guides too (dragging the top, the
+        // sides): unless the dragged edge itself has stuck to one, the size is set so that the nearest of them
+        // lands on its target
+        const dragAxis = byW ? 'x' : 'y';
+        if (snapEnabled() && !smartLines.some(s => s[dragAxis] !== undefined)) {
+          const T = tol(), tg = collectTargets(null, false);
+          let best: { d: number; size: number; line: { x?: number; y?: number } } | null = null;
+          const tryEdge = (edge: number, targets: number[], toSize: (t: number) => number, axis: 'x' | 'y', cur: number) => {
+            for (const t of targets) {
+              const dd = Math.abs(t - edge), size = toSize(t);
+              if (dd <= T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, size, line: axis === 'x' ? { x: t } : { y: t } };
+            }
+          };
+          if (!hx) { tryEdge(x0, tg.xs, t => 2 * (cx - t), 'x', w); tryEdge(x1, tg.xs, t => 2 * (t - cx), 'x', w); }
+          else if (!hy) { tryEdge(y0, tg.ys, t => 2 * (cy - t), 'y', h); tryEdge(y1, tg.ys, t => 2 * (t - cy), 'y', h); }
+          else if (byW) tryEdge(hy < 0 ? y0 : y1, tg.ys, t => (hy < 0 ? y1 - t : t - y0), 'y', h);
+          else tryEdge(hx < 0 ? x0 : x1, tg.xs, t => (hx < 0 ? x1 - t : t - x0), 'x', w);
+          const b = best as { d: number; size: number; line: { x?: number; y?: number } } | null;
+          if (b) {
+            if (b.line.x !== undefined) { w = b.size; h = hx && hy ? w / ratio * Math.sign(h * w || 1) : w / ratio; }
+            else { h = b.size; w = hx && hy ? h * ratio * Math.sign(h * w || 1) : h * ratio; }
+            place();
+            derived = true;
+            // the lines shown: the edges the frame now sticks to (both sides of a centred one)
+            smartLines.length = 0;
+            const on = (v: number, ts: number[]) => ts.some(t => Math.abs(t - v) < 0.5);
+            if (b.line.x !== undefined) { for (const v of [x0, x1]) if (on(v, tg.xs)) smartLines.push({ x: v }); }
+            else for (const v of [y0, y1]) if (on(v, tg.ys)) smartLines.push({ y: v });
+          }
+        }
+      }
+      // a side handle moves its own edge only: no line for where the pointer is the other way
+      if ((!hx || !hy) && !derived) {
+        const other = hx ? 'y' : 'x';
+        for (let i = smartLines.length - 1; i >= 0; i--) if (smartLines[i][other] !== undefined) smartLines.splice(i, 1);
       }
       this.rect = roundRect(normRect(x0, y0, x1, y1));
     }

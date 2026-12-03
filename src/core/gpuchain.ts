@@ -526,7 +526,7 @@ void main() {
     if (uHasSmall == 1) c += uSharp * (s.rgb - straight(texelFetch(uSmall, q, 0)));
     if (uHasLarge == 1) {
       vec2 uv = (vec2(q) + 0.5) / vec2(uSize);
-      float L = luma(c);
+      float L = clamp(luma(c), 0.0, 1.0);
       c += uClar * 4.0 * L * (1.0 - L) * (s.rgb - straight(texture(uLarge, uv)));
     }
     vec2 dp = vec2(q + uOrigin);

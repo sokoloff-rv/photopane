@@ -420,7 +420,8 @@ export function enhance(p: EnhanceParams, s: { w: number; h: number; ox: number;
     }
     if (small) { r += sharp * (src[i] - small[i]) / 255; g += sharp * (src[i + 1] - small[i + 1]) / 255; b += sharp * (src[i + 2] - small[i + 2]) / 255; }
     if (large) {
-      const L = 0.299 * r + 0.587 * g + 0.114 * b;
+      // (clamped: light past white, after Exposure, would turn the midtone weight negative and ring dark)
+      const L = Math.min(1, Math.max(0, 0.299 * r + 0.587 * g + 0.114 * b));
       const mw = 4 * L * (1 - L);
       r += clar * mw * (src[i] - large[i]) / 255; g += clar * mw * (src[i + 1] - large[i + 1]) / 255; b += clar * mw * (src[i + 2] - large[i + 2]) / 255;
     }

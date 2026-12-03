@@ -1,7 +1,7 @@
 import {
   createElement, Move, SquareDashed, CircleDashed, LassoSelect, WandSparkles, Crop, Grid3x3, Pipette, Bandage,
   Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Lollipop, Flame, Type, Shapes, Hand,
-  Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight,
+  Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight, ChevronUp,
   ArrowLeftRight, Sparkles, Square, Circle, Minus, X, Check, Undo2, Redo2, ZoomIn, ZoomOut,
   Lasso, CornerLeftDown, SquarePlus, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowUpDown,
   TextAlignStart, TextAlignCenter, TextAlignEnd, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
@@ -43,7 +43,7 @@ const lucideMap: Record<string, IconNode> = {
   italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload,
   burn: Flame, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
   folder: Folder, folderOpen: FolderOpen, folderPlus: FolderPlus, plus: Plus, trash: Trash, copy: Copy,
-  chevronDown: ChevronDown, chevronRight: ChevronRight, swap: ArrowLeftRight, sparkles: Sparkles,
+  chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, swap: ArrowLeftRight, sparkles: Sparkles,
   square: Square, circle: Circle, line: Minus, x: X, check: Check, undo: Undo2, redo: Redo2,
   zoomIn: ZoomIn, zoomOut: ZoomOut, clip: CornerLeftDown, newLayer: SquarePlus, link: Link2, fit: Maximize,
   fileNew: FilePlus, image: ImageIcon, settings: Settings, updown: ArrowUpDown,

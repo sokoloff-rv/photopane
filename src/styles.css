@@ -612,6 +612,12 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .crop-num { padding: 0 6px; }
 /* long preset names (1080 × 1920 — Stories / Reels) are cut in the bar; the open list shows them whole */
 .crop-preset { max-width: 175px; }
+/* Crop → Edit presets: a row per preset, its width and height narrow, its name taking the rest */
+.crop-presets { display: flex; flex-direction: column; gap: 6px; }
+.crop-presets .form-row { gap: 6px; }
+.crop-presets .form-row > .num { flex: none; width: 64px; }
+.crop-presets .form-row > .select, .crop-presets .form-row > .icon-btn { flex: none; }
+.crop-presets .form-row > .muted { flex: none; width: 8px; text-align: center; }
 .ai-balance { display: flex; align-items: center; gap: 4px; min-height: 22px; }
 .ai-balance .ai-refresh { width: 22px; height: 22px; flex: none; }
 .ai-usage { display: flex; flex-direction: column; gap: 2px; }

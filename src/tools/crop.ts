@@ -47,14 +47,58 @@ const PIXEL_PRESETS: CropPreset[] = [
   PX(1500, 500, 'X / Twitter'),
 ];
 
+/** A preset the user saved (settings). */
+interface SavedPreset { kind: 'ratio' | 'px'; w: number; h: number; name?: string }
+const savedPresets = (): SavedPreset[] => app.settings.cropPresets || [];
+/** A saved preset's value in the list (and in the tool's option): its numbers and name. */
+const savedValue = (p: SavedPreset) => (p.kind === 'px' ? `cpx:${p.w}x${p.h}:${p.name || ''}` : `cr:${p.w}:${p.h}:${p.name || ''}`);
+
 /** Saved user presets (settings). */
 function customPresets(): CropPreset[] {
-  const list: { kind: 'ratio' | 'px'; w: number; h: number; name?: string }[] = app.settings.cropPresets || [];
-  return list.map(p => p.kind === 'px'
-    ? { ...PX(p.w, p.h, p.name || t('opt.cropCustom')), value: `cpx:${p.w}x${p.h}:${p.name || ''}`, custom: true }
-    : { value: `cr:${p.w}:${p.h}:${p.name || ''}`, label: `${p.w} : ${p.h}${p.name ? ' — ' + p.name : ''}`, r: p.w / p.h, custom: true });
+  return savedPresets().map(p => p.kind === 'px'
+    ? { ...PX(p.w, p.h, p.name || t('opt.cropCustom')), value: savedValue(p), custom: true }
+    : { value: savedValue(p), label: `${p.w} : ${p.h}${p.name ? ' — ' + p.name : ''}`, r: p.w / p.h, custom: true });
 }
 function allPresets(): CropPreset[] { return [...RATIOS, ...PIXEL_PRESETS, ...customPresets()]; }
+
+/**
+ * The fields of a saved preset, for New preset and Edit presets: its type, width and height (arithmetic works in
+ * them) and name. Another type keeps the proportions: a size in pixels becomes its smallest ratio, a ratio a size
+ * 1920 px on its longer side (numbers that large already stay). `read` gives the preset, or null with the field
+ * that is not a valid size selected. `short`: the type's names as in the options bar's unit list.
+ */
+function presetFields(p: SavedPreset, short: boolean) {
+  let kind = p.kind;
+  const name = el('input', { class: 'text-input', type: 'text', value: p.name || '', maxlength: 60, placeholder: t(short ? 'opt.cropNameLabel' : 'opt.cropName'), title: t('opt.cropNameLabel') }) as HTMLInputElement;
+  const w = numberInput(el('input', { class: 'text-input num', value: p.w, title: t('opt.cropWidth') }) as HTMLInputElement, 1);
+  const h = numberInput(el('input', { class: 'text-input num', value: p.h, title: t('opt.cropHeight') }) as HTMLInputElement, 1);
+  for (const i of [name, w, h]) i.addEventListener('keydown', e => e.stopPropagation());
+  const by = el('span', { class: 'muted' }, kind === 'px' ? '×' : ':');
+  const kindSel = select<'ratio' | 'px'>([
+    { value: 'ratio', label: t(short ? 'opt.cropUnitRatio' : 'opt.cropKindRatio') }, { value: 'px', label: t(short ? 'opt.cropUnitPx' : 'opt.cropKindPx') },
+  ], kind, v => {
+    kind = v;
+    by.textContent = v === 'px' ? '×' : ':';
+    const a = evalNumber(w.value) ?? 0, b = evalNumber(h.value) ?? 0;
+    if (!(a > 0 && b > 0)) return;
+    const A = Math.round(a), B = Math.round(b);
+    if (v === 'ratio') { if (A && B) { const g = gcd(A, B); w.value = String(A / g); h.value = String(B / g); } }
+    else if (Math.max(a, b) < 50) { const s = 1920 / Math.max(a, b); w.value = String(Math.round(a * s)); h.value = String(Math.round(b * s)); }
+  });
+  /** a size in whole pixels (up to 30000, as in Image Size), a ratio to two decimals (2.39 : 1) */
+  const num = (i: HTMLInputElement) => {
+    const n = evalNumber(i.value) ?? NaN;
+    const v = kind === 'px' ? Math.round(n) : Math.round(n * 100) / 100;
+    return v > 0 && (kind === 'ratio' || v <= 30000) ? v : NaN;
+  };
+  const read = (): SavedPreset | null => {
+    const W = num(w), H = num(h);
+    const bad = !(W > 0) ? w : !(H > 0) ? h : null;
+    if (bad) { bad.focus(); bad.select(); return null; }
+    return { kind, w: W, h: H, name: name.value.trim() || undefined };
+  };
+  return { name, w, h, by, kindSel, read };
+}
 
 /**
  * `ratio`: the chosen preset, or 'custom': the numbers typed in the options bar (customKind says whether they
@@ -128,6 +172,8 @@ export class CropTool extends Tool<CropOpts> {
    */
   private setCustom(kind: 'ratio' | 'px', w: number, h: number) {
     if (!(w > 0 && h > 0)) return;
+    // (a size in pixels up to 30000, as in Image Size)
+    if (kind === 'px') { w = Math.min(30000, w); h = Math.min(30000, h); }
     this.o.customKind = kind; this.o.customW = w; this.o.customH = h;
     this.o.portrait = false;
     this.set('ratio', 'custom');
@@ -543,7 +589,7 @@ export class CropTool extends Tool<CropOpts> {
     return s;
   }
 
-  /** Ratios, sizes in pixels, the user's own presets and "New preset…". */
+  /** Ratios, sizes in pixels, the user's own presets, "New preset…" and (with presets of one's own) "Edit presets…". */
   private presetSelect() {
     const lab = (x: CropPreset) => x.value === 'free' ? t('opt.ratioFree') : x.value === 'orig' ? t('opt.ratioOrig') : x.label;
     const custom = customPresets();
@@ -556,47 +602,94 @@ export class CropTool extends Tool<CropOpts> {
       ...(custom.length ? [{ value: '-', label: '' }, ...custom.map(x => ({ value: x.value, label: x.label }))] : []),
       { value: '-', label: '' },
       { value: '__new', label: t('opt.cropNew') },
+      ...(custom.length ? [{ value: '__edit', label: t('opt.cropEdit') }] : []),
     ];
     const s = select(opts, this.o.ratio, v => {
       if (v === '__new') { s.value = this.o.ratio; this.newPresetDialog(); return; }
+      if (v === '__edit') { s.value = this.o.ratio; this.editPresetsDialog(); return; }
       this.set('ratio', v); this.fitRatio();
     }, 'crop-preset fit');
     return s;
   }
 
   private newPresetDialog() {
-    let kind: 'ratio' | 'px' = 'ratio';
-    const name = el('input', { class: 'text-input', type: 'text', placeholder: t('opt.cropName') }) as HTMLInputElement;
-    const w = numberInput(el('input', { class: 'text-input', value: 3 }) as HTMLInputElement, 1);
-    const h = numberInput(el('input', { class: 'text-input', value: 2 }) as HTMLInputElement, 1);
-    const kindSel = select([{ value: 'ratio', label: t('opt.cropKindRatio') }, { value: 'px', label: t('opt.cropKindPx') }], kind, v => {
-      kind = v as any;
-      if (kind === 'px' && +w.value < 50) { w.value = '1920'; h.value = '1080'; }
-      if (kind === 'ratio' && +w.value > 50) { w.value = '3'; h.value = '2'; }
-    });
-    for (const i of [name, w, h]) i.addEventListener('keydown', e => e.stopPropagation());
+    const f = presetFields({ kind: 'ratio', w: 3, h: 2 }, false);
     const body = el('div', { class: 'form' },
-      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropKind')), kindSel),
-      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropSize')), w, el('span', { class: 'muted' }, '×'), h),
-      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropNameLabel')), name));
+      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropKind')), f.kindSel),
+      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropSize')), f.w, f.by, f.h),
+      el('div', { class: 'form-row' }, el('label', {}, t('opt.cropNameLabel')), f.name));
     openDialog({
       title: t('opt.cropNewTitle'), body, width: 360,
       onOk: () => {
-        const W = Math.round(evalNumber(w.value) ?? NaN), H = Math.round(evalNumber(h.value) ?? NaN);
-        if (!(W > 0 && H > 0)) return false;
-        const list = app.settings.cropPresets || [];
-        list.push({ kind, w: W, h: H, name: name.value.trim() || undefined });
-        app.settings.cropPresets = list;
-        this.set('ratio', kind === 'px' ? `cpx:${W}x${H}:${name.value.trim()}` : `cr:${W}:${H}:${name.value.trim()}`);
+        const p = f.read();
+        if (!p) return false;
+        app.settings.cropPresets = [...savedPresets(), p];
+        this.set('ratio', savedValue(p));
         this.fitRatio();
+      },
+    });
+  }
+
+  /**
+   * The user's own presets, to change: each one's numbers, type and name, its place in the list (↑ ↓), or removed;
+   * Add puts a new one at the end. OK keeps it all, Cancel nothing. The preset in use follows its row: the frame
+   * takes its new proportions; removed, the crop is left free.
+   */
+  private editPresetsDialog() {
+    const saved = savedPresets();
+    // the preset in use, by its place in the list (the first of equal ones)
+    const inUse = saved.findIndex(p => savedValue(p) === this.o.ratio);
+    type Row = ReturnType<typeof presetFields> & { from: number; row: HTMLElement; up: HTMLButtonElement; down: HTMLButtonElement };
+    const rows: Row[] = [];
+    const list = el('div', { class: 'crop-presets' });
+    const none = el('div', { class: 'muted' }, t('opt.cropNone'));
+    const render = () => {
+      list.replaceChildren(...(rows.length ? rows.map(r => r.row) : [none]));
+      rows.forEach((r, i) => { r.up.disabled = i === 0; r.down.disabled = i === rows.length - 1; });
+    };
+    const move = (r: Row, by: number, b: HTMLButtonElement) => {
+      const i = rows.indexOf(r);
+      rows.splice(i, 1); rows.splice(i + by, 0, r);
+      render();
+      // the focus stays on the button, to move the row on (at the end of the list, on the other one)
+      (b.disabled ? (b === r.up ? r.down : r.up) : b).focus();
+    };
+    const add = (p: SavedPreset, from: number) => {
+      const r = { ...presetFields(p, true), from } as Row;
+      r.up = iconButton('chevronUp', t('opt.cropUp'), () => move(r, -1, r.up));
+      r.down = iconButton('chevronDown', t('opt.cropDown'), () => move(r, 1, r.down));
+      const del = iconButton('trash', t('opt.cropDelete'), () => { rows.splice(rows.indexOf(r), 1); render(); });
+      r.row = el('div', { class: 'form-row' }, r.w, r.by, r.h, r.kindSel, r.name, r.up, r.down, del);
+      rows.push(r);
+      return r;
+    };
+    saved.forEach(add);
+    render();
+    const addBtn = el('button', { class: 'btn' }, t('opt.cropAdd'));
+    addBtn.addEventListener('click', () => { const r = add({ kind: 'ratio', w: 3, h: 2 }, -1); render(); r.w.focus(); r.w.select(); });
+    openDialog({
+      title: t('opt.cropEditTitle'), body: list, width: 520, extraButtons: [addBtn],
+      onOk: () => {
+        const next: SavedPreset[] = [];
+        for (const r of rows) { const p = r.read(); if (!p) return false; next.push(p); }
+        const at = rows.findIndex(r => r.from === inUse && inUse >= 0);
+        const before = this.preset()?.r;
+        app.settings.cropPresets = next;
+        if (inUse >= 0 && at < 0) this.set('ratio', 'free');
+        else if (at >= 0) {
+          this.set('ratio', savedValue(next[at]));
+          // new proportions: the frame of them, as on choosing the preset (the same ones keep the frame)
+          if (this.preset()?.r !== before) { this.fitRatio(); return; }
+        }
+        app.saveSettings();
+        app.update('options');
       },
     });
   }
 
   private deletePreset() {
     const cur = this.o.ratio;
-    const list: { kind: 'ratio' | 'px'; w: number; h: number; name?: string }[] = app.settings.cropPresets || [];
-    app.settings.cropPresets = list.filter(p => (p.kind === 'px' ? `cpx:${p.w}x${p.h}:${p.name || ''}` : `cr:${p.w}:${p.h}:${p.name || ''}`) !== cur);
+    app.settings.cropPresets = savedPresets().filter(p => savedValue(p) !== cur);
     this.set('ratio', 'free');
     app.update('options');
   }

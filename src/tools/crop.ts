@@ -218,7 +218,27 @@ export class CropTool extends Tool<CropOpts> {
       this.rect = { ...dr.r, x: Math.round(r0.x + s.dx), y: Math.round(r0.y + s.dy) };
     } else if (dr.mode === 'new') {
       let w = p.x - dr.start.x, h = p.y - dr.start.y;
-      if (ratio) { if (Math.abs(w) / ratio > Math.abs(h)) h = Math.sign(h || 1) * Math.abs(w) / ratio; else w = Math.sign(w || 1) * Math.abs(h) * ratio; }
+      if (ratio) {
+        const byW = Math.abs(w) / ratio > Math.abs(h);
+        if (byW) h = Math.sign(h || 1) * Math.abs(w) / ratio; else w = Math.sign(w || 1) * Math.abs(h) * ratio;
+        // the edge the ratio sets sticks to the picture's edges, middle and guides too, as with a corner handle
+        // (unless the pointer's own edge has stuck to something)
+        if (snapEnabled() && !smartLines.some(s => s[byW ? 'x' : 'y'] !== undefined)) {
+          const T = tol(), tg = collectTargets(null, false);
+          const o = byW ? dr.start.y : dr.start.x, cur = byW ? h : w;
+          let best: { d: number; t: number } | null = null;
+          for (const t of byW ? tg.ys : tg.xs) {
+            const dd = Math.abs(t - (o + cur)), size = t - o;
+            // (the pointer's edge moves with it: by no more than ordinary snapping would move an edge, about)
+            const moves = byW ? Math.abs(size - cur) * ratio : Math.abs(size - cur) / ratio;
+            if (dd <= T && moves <= 2 * T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, t };
+          }
+          if (best) {
+            if (byW) { h = best.t - o; w = Math.sign(w || 1) * Math.abs(h) * ratio; smartLines.push({ y: best.t }); }
+            else { w = best.t - o; h = Math.sign(h || 1) * Math.abs(w) / ratio; smartLines.push({ x: best.t }); }
+          }
+        }
+      }
       this.rect = roundRect(normRect(dr.start.x, dr.start.y, dr.start.x + w, dr.start.y + h));
       this.keepTrueLines();
     } else {
@@ -232,7 +252,8 @@ export class CropTool extends Tool<CropOpts> {
         let w = x1 - x0, h = y1 - y0;
         // the dragged edge sets the size; at a corner the longer way does
         const byW = !hy || (!!hx && Math.abs(w) / ratio > Math.abs(h));
-        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (byW) h = w / ratio * Math.sign(h * w || 1); else w = h * ratio * Math.sign(h * w || 1);
+        // (a corner exactly on the fixed corner's line keeps the frame on its side: the other way's sign was taken as +)
+        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (byW) h = Math.abs(w) / ratio * (Math.sign(h) || 1); else w = Math.abs(h) * ratio * (Math.sign(w) || 1);
         const cx = dr.r.x + dr.r.w / 2, cy = dr.r.y + dr.r.h / 2;
         const place = () => {
           if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
@@ -250,7 +271,10 @@ export class CropTool extends Tool<CropOpts> {
           const tryEdge = (edge: number, targets: number[], toSize: (t: number) => number, axis: 'x' | 'y', cur: number) => {
             for (const t of targets) {
               const dd = Math.abs(t - edge), size = toSize(t);
-              if (dd <= T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, size, line: axis === 'x' ? { x: t } : { y: t } };
+              // the dragged edge moves with it, the more the wider the ratio: no further than ordinary snapping
+              // would move an edge, about (at 16:9 the frame jumped some 25 screen pixels past the pointer)
+              const moves = axis === 'x' ? Math.abs(size - cur) / ratio : Math.abs(size - cur) * ratio;
+              if (dd <= T && moves <= 2 * T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, size, line: axis === 'x' ? { x: t } : { y: t } };
             }
           };
           if (!hx) { tryEdge(x0, tg.xs, t => 2 * (cx - t), 'x', w); tryEdge(x1, tg.xs, t => 2 * (t - cx), 'x', w); }
@@ -259,8 +283,8 @@ export class CropTool extends Tool<CropOpts> {
           else tryEdge(hx < 0 ? x0 : x1, tg.xs, t => (hx < 0 ? x1 - t : t - x0), 'x', w);
           const b = best as { d: number; size: number; line: { x?: number; y?: number } } | null;
           if (b) {
-            if (b.line.x !== undefined) { w = b.size; h = hx && hy ? w / ratio * Math.sign(h * w || 1) : w / ratio; }
-            else { h = b.size; w = hx && hy ? h * ratio * Math.sign(h * w || 1) : h * ratio; }
+            if (b.line.x !== undefined) { w = b.size; h = hx && hy ? Math.abs(w) / ratio * (Math.sign(h) || 1) : w / ratio; }
+            else { h = b.size; w = hx && hy ? Math.abs(h) * ratio * (Math.sign(w) || 1) : h * ratio; }
             place();
             derived = true;
             // the lines shown: the edges the frame now sticks to (both sides of a centred one)

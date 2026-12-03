@@ -12,10 +12,10 @@
  *    with coherent offsets from already-filled neighbors, evaluated by exact weighted RGBA SSD, and
  *    refined on a small local integer grid for pixel-exact alignment. A source pasted again at another
  *    place costs more each time, so one rock or ledge is not stamped over the area as a pattern.
- * 3. The pieces are blended in the gradient domain (a Poisson blend, solved by conjugate gradients): each
- *    keeps its texture while the pieces are shifted in tone to fit each other and the pixels around the area,
- *    so neither the mosaic of copied squares nor the border of the area shows on smooth skies and water.
- *    (A huge area gets a cheaper membrane over its border instead.)
+ * 3. The pieces are blended in the gradient domain (a Poisson blend, solved by conjugate gradients with a
+ *    multigrid preconditioner): each keeps its texture while the pieces are shifted in tone to fit each other and
+ *    the pixels around the area, so neither the mosaic of copied squares nor the border of the area shows on
+ *    smooth skies and water. (An area too large for that at full size is blended at the scale it was solved at.)
  *
  * Not PatchMatch (Barnes et al. 2009, patented by Adobe): there is no random search and no field of matches
  * improved over iterations; the search is a deterministic scan, and the candidates taken from neighbours
@@ -40,6 +40,12 @@ const RETRY_BUDGET = 4 * WORK_BUDGET;
 const GRID_TARGET = 5500;
 /** Largest box around an area the seams are smoothed in (memory: a few arrays of this many pixels). */
 const SEAM_BOX_MAX = 16_000_000;
+/** How strongly the mean colours of a patch's quadrants are pulled towards the colour guide inside the hole. */
+const GUIDE_W = 0.55;
+/** The uncertainty of the guide (a variance per channel, in levels²) at which it is trusted by half. */
+const GUIDE_SPREAD = 1200;
+/** The uncertainty (as a variance) of carrying a colour along a line from one side of the hole only. */
+const GUIDE_ONE_SIDE = 400;
 
 export type Progress = (p: number) => void;
 
@@ -253,9 +259,15 @@ function markUnreachable(mask: Uint8Array, w: number, h: number): boolean {
   return any;
 }
 
-/** The seams of the fill: blended, or (a huge area) a membrane over its border; nothing past a size it would not fit. */
-function smoothSeams(img: Uint8ClampedArray, w: number, h: number, mask: Uint8Array, srcOf: Int32Array, orig: Uint8ClampedArray, atEdge: boolean, onProgress: Progress) {
-  if (!blendPieces(img, w, h, mask, srcOf, orig, p => onProgress(0.8 + p * 0.2))) harmonizeSeam(img, orig, w, h, mask, srcOf, atEdge);
+/**
+ * The seams of the fill: blended, or (a huge area) a membrane over its border; nothing past a size it would not fit.
+ * `blended`: the pieces were blended already at a working scale, which is all a huge area gets.
+ */
+function smoothSeams(
+  img: Uint8ClampedArray, w: number, h: number, mask: Uint8Array, srcOf: Int32Array, orig: Uint8ClampedArray, atEdge: boolean, onProgress: Progress,
+  blended = false,
+) {
+  if (!blendPieces(img, w, h, mask, srcOf, orig, p => onProgress(0.8 + p * 0.2)) && !blended) harmonizeSeam(img, orig, w, h, mask, srcOf, atEdge);
   onProgress(1);
 }
 
@@ -278,11 +290,40 @@ function fillDownsampled(
   // (cells nothing reached, where a finer scale may still reach them: tried there first, nothing written yet)
   if (!last) for (let i = 0; i < cw * ch; i++) if (cMask[i] === LEFT) return false;
 
+  // The pieces are blended at the working scale first: the tone shift that gives each cell is carried over to its
+  // pixels below. For an area too large to blend at full size that is all of its blend (without it the pieces kept
+  // their own tones, a mosaic over a sky, and only the border was evened out), for the others a close start.
+  const cSrc = res.srcOf;
+  let shift: Float32Array | null = null;
+  if (blendPieces(cImg, cw, ch, cMask, cSrc, res.orig, p => onProgress(0.75 + p * 0.05))) {
+    shift = new Float32Array(cw * ch * 3);
+    for (let c = 0; c < cw * ch; c++) {
+      const s = cSrc[c];
+      if (cMask[c] !== 1 || s < 0) continue;
+      // (a copied cell had its source's colour before the blend)
+      for (let k = 0; k < 3; k++) shift[c * 3 + k] = cImg[c * 4 + k] - res.orig[s * 4 + k];
+    }
+  }
+  /** a pixel's shift: between the cells around it copied with the same offset as its own (a piece), none across */
+  const shiftAt = (x: number, y: number, own: number, ch_: number) => {
+    const u = Math.min(cw - 1, Math.max(0, (x + 0.5) / S - 0.5));
+    const v = Math.min(ch - 1, Math.max(0, (y + 0.5) / S - 0.5));
+    const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(cw - 1, x0 + 1), y1 = Math.min(ch - 1, y0 + 1);
+    const fx = u - x0, fy = v - y0, off = cSrc[own] - own;
+    let acc = 0, sw = 0;
+    const add = (c: number, wt: number) => {
+      if (wt <= 0 || cMask[c] !== 1 || cSrc[c] < 0 || cSrc[c] - c !== off) return;
+      acc += shift![c * 3 + ch_] * wt; sw += wt;
+    };
+    add(y0 * cw + x0, (1 - fx) * (1 - fy)); add(y0 * cw + x1, fx * (1 - fy)); add(y1 * cw + x0, (1 - fx) * fy); add(y1 * cw + x1, fx * fy);
+    // (its own cell always counts, by a quarter at least)
+    return acc / sw;
+  };
+
   // Map source offsets found on the working level back to full-resolution pixels so fine grain stays crisp.
   // (sources are known pixels, which the fill never writes: read from the picture itself, no copy of it)
   const orig = img;
   const fullSrcOf = new Int32Array(w * h).fill(-1);
-  const cSrc = res.srcOf;
   for (let y = 0; y < h; y++) {
     const cy = Math.min(ch - 1, (y / S) | 0);
     for (let x = 0; x < w; x++) {
@@ -300,6 +341,10 @@ function fillDownsampled(
           const si = fy * w + fx;
           const o = q * 4, so = si * 4;
           img[o] = orig[so]; img[o + 1] = orig[so + 1]; img[o + 2] = orig[so + 2]; img[o + 3] = orig[so + 3];
+          if (shift) {
+            const own = cy * cw + cx;
+            img[o] += shiftAt(x, y, own, 0); img[o + 1] += shiftAt(x, y, own, 1); img[o + 2] += shiftAt(x, y, own, 2);
+          }
           fullSrcOf[q] = si;
           copied = true;
         }
@@ -330,7 +375,7 @@ function fillDownsampled(
       }
     }
   }
-  smoothSeams(img, w, h, mask, fullSrcOf, orig, atEdge, onProgress);
+  smoothSeams(img, w, h, mask, fullSrcOf, orig, atEdge, onProgress, !!shift);
   return true;
 }
 
@@ -484,22 +529,15 @@ function solveCriminisi(
   const P2 = P * P;
   const orig = img.slice();
 
-  // For interior holes (!atEdge), compute a smooth low-frequency colour guide inside the hole by harmonic
-  // pull-push interpolation from the surrounding original pixels. Comparing only patch/quadrant *means*
-  // against this guide prevents unrelated high-contrast regions (e.g. bright reflections) from invading a
-  // dark area while imposing zero penalty on crisp texture variance.
+  // For interior holes (!atEdge), a low-frequency colour guide inside the hole, from the surrounding original
+  // pixels (colourGuide). Comparing only patch/quadrant *means* against this guide prevents unrelated
+  // high-contrast regions (e.g. bright reflections) from invading a dark area while imposing zero penalty on
+  // crisp texture variance. Each guide pixel carries a trust: a guide that only averaged the border (a harmonic
+  // pull-push) mixed sky with grass across a hole over the horizon, and pulled towards that colour neither has
+  // the sky inside came out a dark blob and the grass a lighter patch.
   let guide: Float32Array | null = null;
-  if (!atEdge) {
-    guide = new Float32Array(N * 3);
-    const gwt = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      if (origMask[i] !== 0) continue;
-      const o = i * 4, g = i * 3;
-      guide[g] = orig[o]; guide[g + 1] = orig[o + 1]; guide[g + 2] = orig[o + 2];
-      gwt[i] = 1;
-    }
-    pullPush3(guide, gwt, w, h);
-  }
+  let trust: Float32Array | null = null;
+  if (!atEdge) ({ guide, trust } = colourGuide(orig, origMask, w, h));
 
   // RGB integral images of the original image for O(1) 4-quadrant patch descriptors
   const satR = new Uint32Array(W * (h + 1));
@@ -750,16 +788,14 @@ function solveCriminisi(
 
   // Quadrant accumulators for the current target patch (known pixels + coarse colour guide for unfilled pixels)
   const tqR = new Float64Array(4), tqG = new Float64Array(4), tqB = new Float64Array(4), tqN = new Int32Array(4);
-  const gqR = new Float64Array(4), gqG = new Float64Array(4), gqB = new Float64Array(4), gqN = new Int32Array(4);
+  const gqR = new Float64Array(4), gqG = new Float64Array(4), gqB = new Float64Array(4), gqN = new Float64Array(4);
   const qAct = new Int32Array(4);
+  // Per quadrant, for the exact comparison: the sums of the guide over its unfilled pixels and their count, the
+  // target's mean with them (known pixels as they are, unfilled ones by the guide) and the trusted share of guide in it
+  const rqR = new Float64Array(4), rqG = new Float64Array(4), rqB = new Float64Array(4), rqN = new Int32Array(4);
+  const xqR = new Float64Array(4), xqG = new Float64Array(4), xqB = new Float64Array(4), xqF = new Float64Array(4);
   const qTR = new Float64Array(4), qTG = new Float64Array(4), qTB = new Float64Array(4), qTW = new Float64Array(4);
-  let uMeanR = 0, uMeanG = 0, uMeanB = 0, hasGuide = false;
-  const GUIDE_W = 0.55;
-  const invP2 = 1 / P2;
-  const patchMean = (sat: Uint32Array, sx: number, sy: number) => {
-    const x0 = sx - R, y0 = sy - R, x1 = sx + R + 1, y1 = sy + R + 1;
-    return (sat[y1 * W + x1] - sat[y0 * W + x1] - sat[y1 * W + x0] + sat[y0 * W + x0]) * invP2;
-  };
+  let hasGuide = false;
 
   let filled = 0;
   let lastProgressAt = 0;
@@ -770,11 +806,15 @@ function solveCriminisi(
     const u = repeats(sx, sy, px, py);
     const penalty = (1 + proxWeight * distNorm) * (1 + reuseWeight * reusePen(u));
     let addCost = proxAdd * distNorm;
+    // (by quadrant rather than over the whole patch: where in the patch a line of mortar or a horizon lies counts)
     if (hasGuide) {
-      const dr = uMeanR - patchMean(satR, sx, sy);
-      const dg = uMeanG - patchMean(satG, sx, sy);
-      const db = uMeanB - patchMean(satB, sx, sy);
-      addCost += GUIDE_W * (dr * dr + dg * dg + db * db);
+      for (let q = 0; q < 4; q++) {
+        const f = xqF[q];
+        if (!f) continue;
+        const qx = q === 0 || q === 2 ? sx - R : sx, qy = q < 2 ? sy - R : sy;
+        const dr = xqR[q] - quadMean(satR, qx, qy), dg = xqG[q] - quadMean(satG, qx, qy), db = xqB[q] - quadMean(satB, qx, qy);
+        addCost += GUIDE_W * f * (dr * dr + dg * dg + db * db);
+      }
     }
     if (addCost >= limit) return Infinity;
     const rawLimit = (limit - addCost) / (penalty * invW);
@@ -798,9 +838,10 @@ function solveCriminisi(
 
     // 1. Gather known/filled pixels inside target patch Ψ_p, 4-quadrant means, and Ashikhmin coherent shifts
     let kLen = 0, wSum = 0, cSum = 0, cDen = 0;
-    let ugR = 0, ugG = 0, ugB = 0, ugN = 0;
+    let ugN = 0;
     tqR.fill(0); tqG.fill(0); tqB.fill(0); tqN.fill(0);
     gqR.fill(0); gqG.fill(0); gqB.fill(0); gqN.fill(0);
+    rqR.fill(0); rqG.fill(0); rqB.fill(0); rqN.fill(0);
     let fineN = 0;
     stepStamp++;
 
@@ -820,12 +861,15 @@ function solveCriminisi(
         if (st !== 0 && st !== 3) {
           if (guide) {
             const gi = ti * 3;
+            const t = trust![ti];
             const gr = guide[gi], gg = guide[gi + 1], gb = guide[gi + 2];
-            ugR += gr; ugG += gg; ugB += gb; ugN++;
-            if (topQ && leftQ) { gqR[0] += gr; gqG[0] += gg; gqB[0] += gb; gqN[0]++; }
-            if (topQ && rightQ) { gqR[1] += gr; gqG[1] += gg; gqB[1] += gb; gqN[1]++; }
-            if (botQ && leftQ) { gqR[2] += gr; gqG[2] += gg; gqB[2] += gb; gqN[2]++; }
-            if (botQ && rightQ) { gqR[3] += gr; gqG[3] += gg; gqB[3] += gb; gqN[3]++; }
+            ugN++;
+            // (the quadrants take the guide by its trust)
+            const tr = gr * t, tg = gg * t, tb = gb * t;
+            if (topQ && leftQ) { gqR[0] += tr; gqG[0] += tg; gqB[0] += tb; gqN[0] += t; rqR[0] += gr; rqG[0] += gg; rqB[0] += gb; rqN[0]++; }
+            if (topQ && rightQ) { gqR[1] += tr; gqG[1] += tg; gqB[1] += tb; gqN[1] += t; rqR[1] += gr; rqG[1] += gg; rqB[1] += gb; rqN[1]++; }
+            if (botQ && leftQ) { gqR[2] += tr; gqG[2] += tg; gqB[2] += tb; gqN[2] += t; rqR[2] += gr; rqG[2] += gg; rqB[2] += gb; rqN[2]++; }
+            if (botQ && rightQ) { gqR[3] += tr; gqG[3] += tg; gqB[3] += tb; gqN[3] += t; rqR[3] += gr; rqG[3] += gg; rqB[3] += gb; rqN[3]++; }
           }
           continue;
         }
@@ -868,19 +912,12 @@ function solveCriminisi(
     const invW = 1 / wSum;
     const patchConf = cDen ? cSum / cDen : 0.1;
     hasGuide = !!(guide && ugN > 0);
-    if (hasGuide) {
-      // Blend known mean and unfilled guide mean into target whole-patch mean for O(1) integral-image comparison
-      let kr = 0, kg = 0, kb = 0;
-      for (let m = 0; m < kLen; m++) { kr += kR[m]; kg += kG[m]; kb += kB[m]; }
-      const tot = kLen + ugN;
-      uMeanR = (kr + ugR) / tot; uMeanG = (kg + ugG) / tot; uMeanB = (kb + ugB) / tot;
-    }
 
     // Prepare active quadrant target vectors (using known pixels, supplemented softly by guide on unfilled quadrants)
     let actN = 0, actW = 0;
     for (let q = 0; q < 4; q++) {
       const kn = tqN[q], gn = gqN[q];
-      if (kn > 0 || gn > 0) {
+      if (kn > 0 || gn > 1e-3) {
         qAct[actN] = q * 3;
         const gw = gn * 0.45;
         const den = kn + gw;
@@ -893,6 +930,14 @@ function solveCriminisi(
       }
     }
     const invActW = actW > 0 ? 1 / actW : 1;
+    if (hasGuide) {
+      for (let q = 0; q < 4; q++) {
+        const cnt = tqN[q] + rqN[q];
+        if (!cnt || !rqN[q]) { xqF[q] = 0; continue; }
+        xqR[q] = (tqR[q] + rqR[q]) / cnt; xqG[q] = (tqG[q] + rqG[q]) / cnt; xqB[q] = (tqB[q] + rqB[q]) / cnt;
+        xqF[q] = gqN[q] / cnt;
+      }
+    }
 
     // 2A. Global deterministic coarse scan over 4-quadrant descriptors (clamped to edgeSearchR on edge extensions)
     let topN = 0;
@@ -1070,16 +1115,119 @@ function solveCriminisi(
   return { orig, srcOf };
 }
 
+/**
+ * The colour guide inside the hole, and how far each of its pixels is trusted (0..1). Three estimates, each with
+ * how uncertain it is (a variance per channel), are averaged by how sure each one is:
+ * - the pull-push of the colours around (a smooth mean of the whole border), as uncertain as those colours spread;
+ * - along the row, between the picture left and right of the hole: sure where both sides agree, so a horizon or a
+ *   line of mortar carries straight across instead of being mixed with what lies above and below it;
+ * - along the column, between the picture above and below, the same for upright edges (a trunk, a post).
+ */
+function colourGuide(orig: Uint8ClampedArray, mask: Uint8Array, w: number, h: number): { guide: Float32Array; trust: Float32Array } {
+  const N = w * h;
+  const guide = new Float32Array(N * 3), sq = new Float32Array(N * 3), gwt = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    if (mask[i] !== 0) continue;
+    const o = i * 4, g = i * 3;
+    guide[g] = orig[o]; guide[g + 1] = orig[o + 1]; guide[g + 2] = orig[o + 2];
+    sq[g] = orig[o] * orig[o]; sq[g + 1] = orig[o + 1] * orig[o + 1]; sq[g + 2] = orig[o + 2] * orig[o + 2];
+    gwt[i] = 1;
+  }
+  // (the pull-push takes the weights over as it fills them in: a copy for the second one)
+  const gwt2 = gwt.slice();
+  pullPush3(guide, gwt, w, h);
+  pullPush3(sq, gwt2, w, h);
+  // from here: guide holds the sums of estimate × weight, den the sums of weights (the inverse uncertainties)
+  const den = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    if (mask[i] === 0) continue;
+    const g = i * 3;
+    const v = Math.max(0, (sq[g] - guide[g] * guide[g] + sq[g + 1] - guide[g + 1] * guide[g + 1] + sq[g + 2] - guide[g + 2] * guide[g + 2]) / 3);
+    const wt = 1 / (v + 1);
+    guide[g] *= wt; guide[g + 1] *= wt; guide[g + 2] *= wt;
+    den[i] = wt;
+  }
+  // the picture's colour next to the end of a run of hole along a line: the mean of up to 3 × 3 known pixels there,
+  // and their spread
+  const side = new Float32Array(4);
+  const sample = (x: number, y: number, ax: number, ay: number): boolean => {
+    let n = 0, s0 = 0, s1 = 0, s2 = 0, q = 0;
+    for (let a = 0; a < 3; a++) {
+      for (let b = -1; b <= 1; b++) {
+        const xx = x + ax * a + ay * b, yy = y + ay * a + ax * b;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const i = yy * w + xx;
+        if (mask[i] !== 0) continue;
+        const o = i * 4;
+        s0 += orig[o]; s1 += orig[o + 1]; s2 += orig[o + 2];
+        q += orig[o] * orig[o] + orig[o + 1] * orig[o + 1] + orig[o + 2] * orig[o + 2];
+        n++;
+      }
+    }
+    if (!n) return false;
+    side[0] = s0 / n; side[1] = s1 / n; side[2] = s2 / n;
+    side[3] = Math.max(0, q / n - (side[0] * side[0] + side[1] * side[1] + side[2] * side[2])) / 3;
+    return true;
+  };
+  const A = new Float32Array(4), B = new Float32Array(4);
+  // one line (a row: step 1; a column: step w), from its first pixel `start`, `len` long
+  const line = (start: number, step: number, len: number, ax: number, ay: number) => {
+    for (let t = 0; t < len;) {
+      if (mask[start + t * step] === 0) { t++; continue; }
+      const t0 = t;
+      while (t < len && mask[start + t * step] !== 0) t++;
+      const t1 = t - 1;
+      // (the coordinates of the pixels just before and after the run)
+      const i0 = start + (t0 - 1) * step, i1 = start + (t1 + 1) * step;
+      const hasA = t0 > 0 && sample(i0 % w, (i0 / w) | 0, -ax, -ay) && (A.set(side), true);
+      const hasB = t1 < len - 1 && sample(i1 % w, (i1 / w) | 0, ax, ay) && (B.set(side), true);
+      if (!hasA && !hasB) continue;
+      let d2 = 0;
+      if (hasA && hasB) d2 = ((A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (A[2] - B[2]) ** 2) / 3;
+      for (let k = t0; k <= t1; k++) {
+        const i = start + k * step, g = i * 3;
+        let c0: number, c1: number, c2: number, v: number;
+        if (hasA && hasB) {
+          const f = (k - t0 + 1) / (t1 - t0 + 2);
+          c0 = A[0] + (B[0] - A[0]) * f; c1 = A[1] + (B[1] - A[1]) * f; c2 = A[2] + (B[2] - A[2]) * f;
+          // (as unsure as the two ends disagree, most so halfway)
+          v = d2 * 4 * f * (1 - f) + (A[3] + B[3]) / 2;
+        } else {
+          const E = hasA ? A : B;
+          c0 = E[0]; c1 = E[1]; c2 = E[2];
+          // (one end only: nothing to say the line goes on as it began)
+          v = E[3] + GUIDE_ONE_SIDE;
+        }
+        const wt = 1 / (v + 1);
+        guide[g] += c0 * wt; guide[g + 1] += c1 * wt; guide[g + 2] += c2 * wt;
+        den[i] += wt;
+      }
+    }
+  };
+  for (let y = 0; y < h; y++) line(y * w, 1, w, 1, 0);
+  for (let x = 0; x < w; x++) line(x, w, h, 0, 1);
+  const trust = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    if (mask[i] === 0) continue;
+    const g = i * 3, d = den[i];
+    guide[g] /= d; guide[g + 1] /= d; guide[g + 2] /= d;
+    // (the uncertainty of the average of estimates weighted so)
+    const v = Math.max(0, 1 / d - 1);
+    trust[i] = GUIDE_SPREAD / (GUIDE_SPREAD + v);
+  }
+  return { guide, trust };
+}
+
 /* ---------------- gradient-domain blending of the copied pieces ---------------- */
 
 /** Most unknowns the blend solves at once; beyond it (a huge area) the cheaper seam membrane is used. */
-const BLEND_MAX = 400_000;
+const BLEND_MAX = 1_000_000;
 /** A border pixel the copied piece disagrees with by more than this (a misplaced edge) is not blended across. */
 const BLEND_MISMATCH = 56;
 /** How strongly each pixel keeps its copied value (a small pull: corrections still spread across the area). */
 const BLEND_KEEP = 1e-4;
-/** Most steps of the blend's solver (a large area: its slowest, smoothest tone shift is left a little short). */
-const BLEND_ITERATIONS = 150;
+/** Most steps of the blend's solver (each with a multigrid cycle: a few tens settle an area of any size). */
+const BLEND_ITERATIONS = 100;
 
 /**
  * The filled area is a patchwork of pieces copied from different places: each piece is right in itself, but next
@@ -1160,10 +1308,20 @@ function blendPieces(
         if (sameSource(p, q) || srcOf[p] < 0 && srcOf[q] < 0) {
           g0 = img[p * 4] - img[q * 4]; g1 = img[p * 4 + 1] - img[q * 4 + 1]; g2 = img[p * 4 + 2] - img[q * 4 + 2];
         } else {
-          let cnt = 0; g0 = g1 = g2 = 0;
-          // p's source around q, and q's source around p
-          if (srcAt(p, p, a) && srcAt(p, q, b)) { g0 += a[0] - b[0]; g1 += a[1] - b[1]; g2 += a[2] - b[2]; cnt++; }
-          if (srcAt(q, p, c) && srcAt(q, q, e)) { g0 += c[0] - e[0]; g1 += c[1] - e[1]; g2 += c[2] - e[2]; cnt++; }
+          let cnt = 0, off = 0; g0 = g1 = g2 = 0;
+          // p's source around q, and q's source around p; and how far each is from what the other piece put there
+          if (srcAt(p, p, a) && srcAt(p, q, b)) {
+            g0 += a[0] - b[0]; g1 += a[1] - b[1]; g2 += a[2] - b[2]; cnt++;
+            off = Math.max(off, Math.abs(img[q * 4] - b[0]), Math.abs(img[q * 4 + 1] - b[1]), Math.abs(img[q * 4 + 2] - b[2]));
+          }
+          if (srcAt(q, p, c) && srcAt(q, q, e)) {
+            g0 += c[0] - e[0]; g1 += c[1] - e[1]; g2 += c[2] - e[2]; cnt++;
+            off = Math.max(off, Math.abs(img[p * 4] - c[0]), Math.abs(img[p * 4 + 1] - c[1]), Math.abs(img[p * 4 + 2] - c[2]));
+          }
+          // two pieces that disagree this much here (a brick's edge against its mortar) meet at an edge, not at a
+          // step of tone: not blended across (the same both ways, the system stays symmetric). Blended, the
+          // difference was spread over both as a smeared blob, a pattern's lines broken by soft patches
+          if (off > BLEND_MISMATCH) continue;
           if (cnt) { g0 /= cnt; g1 /= cnt; g2 /= cnt; }
           else { g0 = img[p * 4] - img[q * 4]; g1 = img[p * 4 + 1] - img[q * 4 + 1]; g2 = img[p * 4 + 2] - img[q * 4 + 2]; }
         }
@@ -1229,7 +1387,10 @@ function blendPieces(
     }
   }
 
-  // conjugate gradients (Jacobi preconditioned), the three channels together
+  // conjugate gradients, the three channels together, each step preconditioned by a multigrid cycle: plain
+  // steps settle the seams between pieces at once, but a tone shift across a large area only spreads a pixel
+  // further each step, and stopped after a limit of them it was left as a darker or lighter blob in the middle
+  const levels = blendLevels(n, diag, nb, pix, w, bx0, by0);
   const mul = (v: Float32Array, out: Float32Array) => {
     for (let k = 0; k < n; k++) {
       const d = diag[k], o = k * 3;
@@ -1242,38 +1403,31 @@ function blendPieces(
       out[o] = s0; out[o + 1] = s1; out[o + 2] = s2;
     }
   };
-  const inv = new Float32Array(n);
-  for (let k = 0; k < n; k++) inv[k] = 1 / diag[k];
   const res = new Float32Array(n * 3), z = new Float32Array(n * 3), dirv = new Float32Array(n * 3), Ad = new Float32Array(n * 3);
   mul(x, Ad);
-  let rz0 = 0, rz1 = 0, rz2 = 0, bn = 0;
-  for (let k = 0, i = 0; k < n; k++, i += 3) {
-    const q = inv[k];
-    res[i] = rhs[i] - Ad[i]; res[i + 1] = rhs[i + 1] - Ad[i + 1]; res[i + 2] = rhs[i + 2] - Ad[i + 2];
-    z[i] = res[i] * q; z[i + 1] = res[i + 1] * q; z[i + 2] = res[i + 2] * q;
+  for (let i = 0; i < n * 3; i++) res[i] = rhs[i] - Ad[i];
+  vCycle(levels, 0, res, z);
+  let rz0 = 0, rz1 = 0, rz2 = 0;
+  for (let i = 0; i < n * 3; i += 3) {
     dirv[i] = z[i]; dirv[i + 1] = z[i + 1]; dirv[i + 2] = z[i + 2];
     rz0 += res[i] * z[i]; rz1 += res[i + 1] * z[i + 1]; rz2 += res[i + 2] * z[i + 2];
-    bn += (rhs[i] * rhs[i] + rhs[i + 1] * rhs[i + 1] + rhs[i + 2] * rhs[i + 2]) * q;
   }
-  // (the copied picture is a close start: the fine seams settle in a few steps, the rest go to the slow, smooth
-  // tone shifts across the area, which grow with its size)
-  const maxIt = Math.min(BLEND_ITERATIONS, 40 + Math.round(2 * Math.sqrt(n)));
-  const tol = 1e-9 * bn;
-  for (let it = 0; it < maxIt; it++) {
+  // (done when the steps no longer move any pixel by more than a small fraction of a level)
+  const tol = (rz0 + rz1 + rz2) * 1e-8;
+  for (let it = 0; it < BLEND_ITERATIONS; it++) {
     if (rz0 + rz1 + rz2 <= tol) break;
-    if (onProgress && it % 16 === 0) onProgress(it / maxIt);
+    if (onProgress && it % 4 === 0) onProgress(it / BLEND_ITERATIONS);
     mul(dirv, Ad);
     let p0 = 0, p1 = 0, p2 = 0;
     for (let i = 0; i < n * 3; i += 3) { p0 += dirv[i] * Ad[i]; p1 += dirv[i + 1] * Ad[i + 1]; p2 += dirv[i + 2] * Ad[i + 2]; }
     const a0 = p0 > 0 ? rz0 / p0 : 0, a1 = p1 > 0 ? rz1 / p1 : 0, a2 = p2 > 0 ? rz2 / p2 : 0;
-    let n0 = 0, n1 = 0, n2 = 0;
-    for (let k = 0, i = 0; k < n; k++, i += 3) {
-      const q = inv[k];
+    for (let i = 0; i < n * 3; i += 3) {
       x[i] += a0 * dirv[i]; x[i + 1] += a1 * dirv[i + 1]; x[i + 2] += a2 * dirv[i + 2];
       res[i] -= a0 * Ad[i]; res[i + 1] -= a1 * Ad[i + 1]; res[i + 2] -= a2 * Ad[i + 2];
-      z[i] = res[i] * q; z[i + 1] = res[i + 1] * q; z[i + 2] = res[i + 2] * q;
-      n0 += res[i] * z[i]; n1 += res[i + 1] * z[i + 1]; n2 += res[i + 2] * z[i + 2];
     }
+    vCycle(levels, 0, res, z);
+    let n0 = 0, n1 = 0, n2 = 0;
+    for (let i = 0; i < n * 3; i += 3) { n0 += res[i] * z[i]; n1 += res[i + 1] * z[i + 1]; n2 += res[i + 2] * z[i + 2]; }
     const b0 = rz0 > 0 ? n0 / rz0 : 0, b1 = rz1 > 0 ? n1 / rz1 : 0, b2 = rz2 > 0 ? n2 / rz2 : 0;
     for (let i = 0; i < n * 3; i += 3) { dirv[i] = z[i] + b0 * dirv[i]; dirv[i + 1] = z[i + 1] + b1 * dirv[i + 1]; dirv[i + 2] = z[i + 2] + b2 * dirv[i + 2]; }
     rz0 = n0; rz1 = n1; rz2 = n2;
@@ -1283,6 +1437,137 @@ function blendPieces(
     img[p] = x[o]; img[p + 1] = x[o + 1]; img[p + 2] = x[o + 2];
   }
   return true;
+}
+
+/**
+ * One level of the blend's multigrid: the equations diag·x − Σ wt·x(neighbour) = b, on cells of a grid with up to 4
+ * neighbours each (left, right, up, down; -1 none). `wt` is null on the finest level, where every link weighs 1.
+ */
+interface BlendLevel {
+  n: number;
+  diag: Float32Array;
+  nb: Int32Array;
+  wt: Float32Array | null;
+  /** each cell's place on its grid */
+  gx: Int32Array;
+  gy: Int32Array;
+  /** each cell's cell on the next coarser level (null on the coarsest) */
+  up: Int32Array | null;
+  /** work vectors of the cycle (3 channels), on the coarser levels the cycle's own right-hand side and answer */
+  x: Float32Array;
+  b: Float32Array;
+  r: Float32Array;
+}
+
+/** Below this many cells the coarsest level is smoothed only. */
+const MG_COARSEST = 64;
+/** Damping of the levels' Jacobi smoothing (their equations are diagonally dominant: any below 1 converges). */
+const MG_OMEGA = 0.8;
+
+/**
+ * The blend's levels: each coarser one merges 2 × 2 cells of the one under it, with its equations summed over them
+ * (the Galerkin product with a constant per cell), halved: so summed, a smooth tone shift came out half its size,
+ * and halved the coarse grid is the same Laplacian as the fine one (the borders and cut seams of the area kept).
+ */
+function blendLevels(n: number, diag: Float32Array, nb: Int32Array, pix: Int32Array, w: number, bx0: number, by0: number): BlendLevel[] {
+  const gx = new Int32Array(n), gy = new Int32Array(n);
+  for (let k = 0; k < n; k++) { const px = pix[k] % w; gx[k] = px - bx0; gy[k] = (pix[k] - px) / w - by0; }
+  const levels: BlendLevel[] = [{ n, diag, nb, wt: null, gx, gy, up: null, x: new Float32Array(0), b: new Float32Array(0), r: new Float32Array(n * 3) }];
+  for (;;) {
+    const f = levels[levels.length - 1];
+    if (f.n <= MG_COARSEST) break;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < f.n; k++) {
+      const cx = f.gx[k] >> 1, cy = f.gy[k] >> 1;
+      if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy;
+    }
+    const cw = x1 - x0 + 1, map = new Int32Array(cw * (y1 - y0 + 1)).fill(-1);
+    const up = new Int32Array(f.n), cgx = new Int32Array(f.n), cgy = new Int32Array(f.n);
+    let m = 0;
+    for (let k = 0; k < f.n; k++) {
+      const cx = f.gx[k] >> 1, cy = f.gy[k] >> 1, c = (cy - y0) * cw + cx - x0;
+      if (map[c] < 0) { map[c] = m; cgx[m] = cx; cgy[m] = cy; m++; }
+      up[k] = map[c];
+    }
+    // (scattered specks hardly merge: no use going coarser, the smoothing settles each of them)
+    if (m > 0.8 * f.n) break;
+    const cd = new Float32Array(m), cnb = new Int32Array(m * 4).fill(-1), cwt = new Float32Array(m * 4);
+    for (let k = 0; k < f.n; k++) {
+      const I = up[k];
+      cd[I] += f.diag[k];
+      for (let dir = 0; dir < 4; dir++) {
+        const j = f.nb[k * 4 + dir];
+        if (j < 0) continue;
+        const v = f.wt ? f.wt[k * 4 + dir] : 1, J = up[j];
+        // (a link inside the merged cell; one between two cells keeps its direction on the coarser grid)
+        if (J === I) cd[I] -= v;
+        else { cnb[I * 4 + dir] = J; cwt[I * 4 + dir] += v; }
+      }
+    }
+    for (let i = 0; i < m; i++) cd[i] *= 0.5;
+    for (let i = 0; i < m * 4; i++) cwt[i] *= 0.5;
+    f.up = up;
+    levels.push({
+      n: m, diag: cd, nb: cnb, wt: cwt, gx: cgx.slice(0, m), gy: cgy.slice(0, m), up: null,
+      x: new Float32Array(m * 3), b: new Float32Array(m * 3), r: new Float32Array(m * 3),
+    });
+  }
+  return levels;
+}
+
+/** r = b − A·x on a level. */
+function blendResidual(L: BlendLevel, x: Float32Array, b: Float32Array, r: Float32Array) {
+  const { n, diag, nb, wt } = L;
+  for (let k = 0, o = 0; k < n; k++, o += 3) {
+    const d = diag[k];
+    let s0 = b[o] - d * x[o], s1 = b[o + 1] - d * x[o + 1], s2 = b[o + 2] - d * x[o + 2];
+    for (let dir = 0; dir < 4; dir++) {
+      const j = nb[k * 4 + dir];
+      if (j < 0) continue;
+      const v = wt ? wt[k * 4 + dir] : 1, q = j * 3;
+      s0 += v * x[q]; s1 += v * x[q + 1]; s2 += v * x[q + 2];
+    }
+    r[o] = s0; r[o + 1] = s1; r[o + 2] = s2;
+  }
+}
+
+/**
+ * x = an approximate solution of level l's equations for b, by a V-cycle from zero: a Jacobi step, the rest of the
+ * error (smooth by then) solved on the coarser level and added back, a Jacobi step again. The same steps before and
+ * after keep it symmetric, as the conjugate gradients need of a preconditioner.
+ */
+function vCycle(levels: BlendLevel[], l: number, b: Float32Array, x: Float32Array) {
+  const L = levels[l], { n, diag, r } = L;
+  const coarsest = l === levels.length - 1;
+  const steps = coarsest ? Math.min(40, 8 + Math.round(2 * Math.sqrt(n))) : 1;
+  for (let k = 0, o = 0; k < n; k++, o += 3) {
+    const q = MG_OMEGA / diag[k];
+    x[o] = b[o] * q; x[o + 1] = b[o + 1] * q; x[o + 2] = b[o + 2] * q;
+  }
+  const smooth = (times: number) => {
+    for (let s = 0; s < times; s++) {
+      blendResidual(L, x, b, r);
+      for (let k = 0, o = 0; k < n; k++, o += 3) {
+        const q = MG_OMEGA / diag[k];
+        x[o] += r[o] * q; x[o + 1] += r[o + 1] * q; x[o + 2] += r[o + 2] * q;
+      }
+    }
+  };
+  smooth(steps - 1);
+  if (coarsest) return;
+  const C = levels[l + 1], up = L.up!;
+  blendResidual(L, x, b, r);
+  C.b.fill(0);
+  for (let k = 0, o = 0; k < n; k++, o += 3) {
+    const c = up[k] * 3;
+    C.b[c] += r[o]; C.b[c + 1] += r[o + 1]; C.b[c + 2] += r[o + 2];
+  }
+  vCycle(levels, l + 1, C.b, C.x);
+  for (let k = 0, o = 0; k < n; k++, o += 3) {
+    const c = up[k] * 3;
+    x[o] += C.x[c]; x[o + 1] += C.x[c + 1]; x[o + 2] += C.x[c + 2];
+  }
+  smooth(steps);
 }
 
 /* ---------------- clamped harmonic seam correction (pull-push membrane) ---------------- */

@@ -188,9 +188,10 @@ function fillRegion(
   const cells = (s: number) => Math.ceil(w / s) * Math.ceil(h / s);
   let S = 1;
   while (cells(S) > WORK_BUDGET) S *= 2;
-  // a part of the hole with no known pixel next to it (excluded ones all around) has nowhere to start from at full
-  // size; a coarser scale would merge a thin ring of them away and fill across it: left there too
-  if (S > 1 && !markUnreachable(mask, w, h)) return true;
+  // a part of the hole with no known pixel next to it (excluded ones all around) has nowhere to start from: left
+  // (a coarser scale would merge a thin ring of them away and fill across it, and at full size a patch copied next
+  // to it would reach over the ring)
+  if (!markUnreachable(mask, w, h)) return true;
   // (a retry carries on from where the progress got to, rather than starting it again)
   let base = 0, hi = 0;
   const progress: Progress = p => { hi = Math.max(hi, base + p * (1 - base)); onProgress(hi); };

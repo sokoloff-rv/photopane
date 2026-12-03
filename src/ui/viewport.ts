@@ -235,15 +235,23 @@ export class Viewport {
   }
 
   /**
-   * After the canvas was rotated or flipped by `m` (old document coordinates to new): a picture fitted to the
-   * window is fitted again, never past 100 %; otherwise the zoom stays, and the point in the middle of the view
-   * stays there, turned with the picture. Fitting it to the window instead blew a small picture up to 350 %.
+   * After the canvas was rotated or flipped by `m` (old document coordinates to new; w, h: the size before): a
+   * picture fitted to the window is fitted again, never past 100 %; one that was wholly in view stays so, centred,
+   * zoomed out only as far as it must be; otherwise the zoom stays, and the point in the middle of the view stays
+   * there, turned with the picture. Fitting it to the window instead blew a small picture up to 350 %.
    */
-  afterTurn(m: DOMMatrix) {
+  afterTurn(m: DOMMatrix, w: number, h: number) {
     const d = this.doc;
     if (!d) return;
     if (d.autoFit) { this.fit(true); return; }
     const a = this.area();
+    if (w * d.zoom <= a.w + 0.5 && h * d.zoom <= a.h + 0.5) {
+      const pad = 48;
+      const z = Math.min(d.zoom, Math.max(0.01, Math.min((a.w - pad) / d.width, (a.h - pad) / d.height)));
+      const z1 = d.width * d.zoom <= a.w && d.height * d.zoom <= a.h ? d.zoom : z;
+      this.place(z1, a.x + (a.w - d.width * z1) / 2, a.y + (a.h - d.height * z1) / 2);
+      return;
+    }
     const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
     const p = new DOMPoint((cx - d.panX) / d.zoom, (cy - d.panY) / d.zoom).matrixTransform(m);
     this.place(d.zoom, cx - p.x * d.zoom, cy - p.y * d.zoom);

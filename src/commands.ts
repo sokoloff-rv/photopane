@@ -161,7 +161,7 @@ export function registerCommands(app: App) {
 
   /* ---------- Image ---------- */
   const docXform = (id: string, kind: Parameters<typeof transformDocument>[1]) =>
-    R(id, () => { const m = transformDocument(D(), kind); done('cmd.' + id); app.viewport.afterTurn(m); }, undefined, hasDoc);
+    R(id, () => { const w = D().width, h = D().height, m = transformDocument(D(), kind); done('cmd.' + id); app.viewport.afterTurn(m, w, h); }, undefined, hasDoc);
   docXform('rot180', '180');
   docXform('rotCW', 'cw');
   docXform('rotCCW', 'ccw');

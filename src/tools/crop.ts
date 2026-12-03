@@ -283,9 +283,18 @@ export class CropTool extends Tool<CropOpts> {
     const W = px ? (this.o.portrait ? px.h : px.w) : d.width, H = px ? (this.o.portrait ? px.w : px.h) : d.height;
     // the frame is the whole image: nothing to cut, but a pixel preset still changes the size (4K → Full HD)
     const whole = r.x === 0 && r.y === 0 && r.w === d.width && r.h === d.height;
-    // the same picture comes out: nothing changes, but the frame goes as after any crop (as in Photoshop and
-    // Affinity), instead of staying as if Apply had not been pressed
-    if (whole && d.width === W && d.height === H) { this.rect = null; this.drag = null; app.update('overlay', 'options'); return; }
+    // the same picture comes out: the frame goes as after any crop (as in Photoshop and Affinity), instead of
+    // staying as if Apply had not been pressed. With Delete Cropped Pixels, what layers have beyond the canvas
+    // (kept by Canvas Size or a move) is cut away all the same.
+    if (whole && d.width === W && d.height === H) {
+      const beyond = (s: { x: number; y: number; w: number; h: number } | null) => !!s && (s.x < 0 || s.y < 0 || s.x + s.w > d.width || s.y + s.h > d.height);
+      if (this.o.deletePixels && d.layers.some(l => (!l.isGroup && beyond(l.content)) || beyond(l.mask))) {
+        cropDocument(d, r, true);
+        app.commit('tool.crop', d);
+      }
+      this.rect = null; this.drag = null; app.update('overlay', 'options');
+      return;
+    }
     const extends_ = r.x < 0 || r.y < 0 || r.x + r.w > d.width || r.y + r.h > d.height;
     // AI outpainting: what Stability would refuse is said before the crop is made, the frame stays to be changed
     if (extends_ && this.o.fill === 'ai' && !px) {

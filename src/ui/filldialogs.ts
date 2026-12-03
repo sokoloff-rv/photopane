@@ -58,8 +58,12 @@ export function fillDialog() {
   openDialog({
     title: t('dlg.fill.title'), body, width: 420,
     onOk: async () => {
-      // a model not downloaded yet: its size is said and agreed to first (declined, this window stays)
+      // a model not downloaded yet: its size is said and agreed to first (declined, this window stays; the method
+      // changed behind the question: asked anew; another picture shown meanwhile: this window's is gone, nothing done)
+      const asked = method;
       if (src === 'content' && !(await confirmFillModel(method))) return false;
+      if (method !== asked) return false;
+      if (app.doc !== d) return;
       app.settings.fillSrc = src; app.settings.fillColor = custom;
       if (src === 'content') aiSettings().fillMethod = method;
       app.saveSettings();

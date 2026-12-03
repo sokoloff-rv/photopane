@@ -482,7 +482,12 @@ export class App {
     if (c.enabled && !c.enabled()) return;
     // a command finishes what the tool has under way (a transform is applied as by Enter); a question asked on
     // the way (rasterize the type?) holds the command back until it is answered
-    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) { this.tool.finish(); if (this.tool.busy()) return; }
+    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) {
+      this.tool.finish();
+      if (this.tool.busy()) return;
+      // (what was finished may have taken away what the command needs: a transform that moved the selection off)
+      if (c.enabled && !c.enabled()) return;
+    }
     this.startingCmd = id;
     let res: unknown;
     try { res = c.run(); }

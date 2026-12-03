@@ -472,8 +472,11 @@ export function upscaleDialog() {
       }
       const why = upscaleProblem(engine, d.width, d.height) ?? sizeProblem(d, engine, scale);
       if (why) { toast(why, 'error', 6000); return false; }
-      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays)
+      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
+      // choice changed meanwhile, behind the question, it is asked anew)
+      const asked = engine, askedScale = scale;
       if (isLocalUpscale(engine) && !(await confirmModelDownload(upscaleModelId(engine, scale)))) return false;
+      if (engine !== asked || scale !== askedScale) return false;
       // the document of this window (another may have been opened from outside meanwhile)
       if (!app.docs.includes(d)) return;
       aiSettings().upscaleEngine = engine;
@@ -655,8 +658,11 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
         aiSettingsDialog(refresh, 'cloud');
         return false;
       }
-      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays)
+      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
+      // choice changed meanwhile, behind the question, it is asked anew)
+      const asked = engine;
       if (engine !== 'stability' && !(await confirmModelDownload(engine === 'local' ? 'birefnet' : 'isnet'))) return false;
+      if (engine !== asked) return false;
       aiSettings().subjectEngine = engine;
       app.saveSettings();
       onRun(engine);

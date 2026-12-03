@@ -101,8 +101,9 @@ export class MoveTool extends Tool<MoveOpts> {
       this.startBounds = ab ? { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h } : null;
     } else {
       // every layer selected in the panel moves together (Ctrl/Shift+click there), as in Photoshop
+      // (a selected group stands for its layers, the active one among them)
       const sel = app.layersPanel.selected();
-      this.layers = sel.includes(l) ? sel : [l];
+      this.layers = sel.length ? sel : [l];
       this.items = this.layers.flatMap(movable);
       let b: Rect | null = null;
       if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
@@ -170,10 +171,13 @@ export class MoveTool extends Tool<MoveOpts> {
       (this as any)._d = null;
       app.commit('h.move');
     } else if (this.moved) app.commit('h.move');
+    // the move is done: nothing left for cancel() to put back (it moved the layers back after leaving the tab)
+    this.items = []; this.layers = [];
     app.update('canvas', 'overlay');
   }
 
   cancel() {
+    if (!this.start) return;
     if (this.float) {
       const f = this.float;
       previews.delete(f.layer.id);

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The MSI installer's addition (bundle.windows.wix in tauri.windows.conf.json): PSD files get an icon of their own in
+  Explorer, a page with PhotoPane's mark (psd-file.ico, installed next to the app: bundle.resources), instead of the
+  app's. The installer registers .psd (bundle.fileAssociations in tauri.conf.json) under the class "PhotoPane.psd"
+  (the product name and the extension), without an icon; this gives the class one. It goes with the app.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?if $(sys.BUILDARCH) = "x86" ?>
+    <?define PsdIconWin64 = "no" ?>
+  <?else ?>
+    <?define PsdIconWin64 = "yes" ?>
+  <?endif ?>
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="PsdFileIcon" Guid="BAC46D15-D639-4466-B253-9E764FD0FF9E" Win64="$(var.PsdIconWin64)">
+        <RegistryValue Root="HKCR" Key="PhotoPane.psd\DefaultIcon" Type="string" Value="&quot;[INSTALLDIR]psd-file.ico&quot;,0" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

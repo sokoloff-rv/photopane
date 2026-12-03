@@ -51,23 +51,63 @@ fn associate_psd() -> Result<(), String> {
         use winreg::{enums::HKEY_CURRENT_USER, RegKey};
         let err = |e: std::io::Error| e.to_string();
         let exe = std::env::current_exe().map_err(err)?.to_string_lossy().to_string();
+        // the PSD files' own icon; the app's where it is not there (a build run from its folder)
+        let icon_value = psd_icon_value().unwrap_or_else(|| format!("\"{}\",0", exe));
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (prog, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd").map_err(err)?;
         prog.set_value("", &"PSD Document").map_err(err)?;
         let (icon, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd\\DefaultIcon").map_err(err)?;
-        icon.set_value("", &format!("\"{}\",0", exe)).map_err(err)?;
+        icon.set_value("", &icon_value).map_err(err)?;
         let (cmd, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd\\shell\\open\\command").map_err(err)?;
         cmd.set_value("", &format!("\"{}\" \"%1\"", exe)).map_err(err)?;
         let (ext, _) = hkcu.create_subkey("Software\\Classes\\.psd").map_err(err)?;
         ext.set_value("", &"PhotoPane.psd").map_err(err)?;
         let (with, _) = hkcu.create_subkey("Software\\Classes\\.psd\\OpenWithProgids").map_err(err)?;
         with.set_value("PhotoPane.psd", &"").map_err(err)?;
+        associations_changed();
         Ok(())
     }
     #[cfg(not(windows))]
     {
         Err("only on Windows".into())
     }
+}
+
+/// Windows: the PSD files' own icon, a page with PhotoPane's mark (psd-file.ico, installed next to the app), as a
+/// DefaultIcon value (quoted, with its index, as the installers write them); None where it is not there.
+#[cfg(windows)]
+fn psd_icon_value() -> Option<String> {
+    let ico = std::env::current_exe().ok()?.with_file_name("psd-file.ico");
+    ico.is_file().then(|| format!("\"{}\",0", ico.display()))
+}
+
+/// Windows, at start: PhotoPane's own PSD class (from Settings → Open PSD Files in PhotoPane) shows the PSD files'
+/// icon. One registered before there was one names the app's icon, and being the user's, it hides the icon the
+/// installer gives the same class (the MSI's "PhotoPane.psd"). Only that key, and only where it is there.
+#[cfg(windows)]
+fn refresh_psd_icon() {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    const KEY: &str = "Software\\Classes\\PhotoPane.psd\\DefaultIcon";
+    let Some(value) = psd_icon_value() else { return };
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(KEY) else { return };
+    let current: String = key.get_value("").unwrap_or_default();
+    if current == value {
+        return;
+    }
+    if let Ok((key, _)) = hkcu.create_subkey(KEY) {
+        if key.set_value("", &value).is_ok() {
+            associations_changed();
+        }
+    }
+}
+
+/// Windows: Explorer takes changed file associations and their icons at once, not after a restart.
+#[cfg(windows)]
+fn associations_changed() {
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
 }
 
 /// An address of the project's page in the system's browser.
@@ -112,6 +152,13 @@ fn show_main(window: &tauri::WebviewWindow) {
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: *const std::ffi::c_void, size: u32) -> i32;
+}
+
+/// Windows: tells Explorer that file associations changed (associate_psd).
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHChangeNotify(event_id: i32, flags: u32, item1: *const std::ffi::c_void, item2: *const std::ffi::c_void);
 }
 
 /// Windows: the system's animations of the window (opening, minimizing, restoring) off or back on.
@@ -196,6 +243,11 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     show_main(&w);
                 });
+            }
+            // (the installed app: the portable one registers nothing)
+            #[cfg(windows)]
+            if portable_dir().is_none() {
+                std::thread::spawn(refresh_psd_icon);
             }
             Ok(())
         })

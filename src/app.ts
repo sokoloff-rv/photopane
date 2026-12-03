@@ -349,7 +349,8 @@ export class App {
   /**
    * Jump in history. When the document size changed: a resample alone (an upscale undone or redone: the size
    * changed exactly as the resample factor did) keeps the zoom and the middle of the view; anything else (a crop,
-   * a canvas size, a crop to an exact size in pixels, several steps at once) refits the view.
+   * a canvas size or rotation, a crop to an exact size in pixels, several steps at once) refits a picture fitted to
+   * the window (never past 100 %) and otherwise keeps the zoom and centres the picture.
    */
   historyGo(fn: (d: Doc) => void) {
     const d = this.doc;
@@ -363,7 +364,8 @@ export class App {
       const resample = Number.isFinite(kx) && Number.isFinite(ky) && kx > 0 && ky > 0 && (kx !== 1 || ky !== 1)
         && Math.abs(d.width - w * kx) <= 1 && Math.abs(d.height - h * ky) <= 1;
       if (resample) this.viewport.keepView(kx, ky, d);
-      else this.viewport.fit(false);
+      else if (d.autoFit) this.viewport.fit(true);
+      else this.viewport.centerPicture();
     }
     this.update('canvas', 'layers', 'history', 'overlay', 'tabs');
   }

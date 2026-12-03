@@ -219,6 +219,29 @@ export class Viewport {
   }
 
   /**
+   * After the canvas was rotated or flipped by `m` (old document coordinates to new): a picture fitted to the
+   * window is fitted again, never past 100 %; otherwise the zoom stays, and the point in the middle of the view
+   * stays there, turned with the picture. Fitting it to the window instead blew a small picture up to 350 %.
+   */
+  afterTurn(m: DOMMatrix) {
+    const d = this.doc;
+    if (!d) return;
+    if (d.autoFit) { this.fit(true); return; }
+    const a = this.area();
+    const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+    const p = new DOMPoint((cx - d.panX) / d.zoom, (cy - d.panY) / d.zoom).matrixTransform(m);
+    this.place(d.zoom, cx - p.x * d.zoom, cy - p.y * d.zoom);
+  }
+
+  /** The zoom stays and the picture is centred in the view (kept within reach when it is larger). */
+  centerPicture() {
+    const d = this.doc;
+    if (!d) return;
+    const a = this.area();
+    this.place(d.zoom, a.x + (a.w - d.width * d.zoom) / 2, a.y + (a.h - d.height * d.zoom) / 2);
+  }
+
+  /**
    * After the picture was resampled by kx, ky (upscaled, or such a step undone): the zoom stays as it was, and
    * the point that was in the middle of the view stays there. Fitting it to the window instead blew a small
    * picture up to 347 %, where its pixels showed.

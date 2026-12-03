@@ -156,7 +156,7 @@ export function registerCommands(app: App) {
 
   /* ---------- Image ---------- */
   const docXform = (id: string, kind: Parameters<typeof transformDocument>[1]) =>
-    R(id, () => { transformDocument(D(), kind); done('cmd.' + id); app.viewport.fit(false); }, undefined, hasDoc);
+    R(id, () => { const m = transformDocument(D(), kind); done('cmd.' + id); app.viewport.afterTurn(m); }, undefined, hasDoc);
   docXform('rot180', '180');
   docXform('rotCW', 'cw');
   docXform('rotCCW', 'ccw');
@@ -208,7 +208,13 @@ export function registerCommands(app: App) {
   R('applyImage', () => applyImageDialog(), [], hasPixelLayer);
   R('canvasSize', () => canvasSizeDialog(), ['Ctrl+Alt+C'], hasDoc);
   R('rotArbitrary', () => rotateArbitraryDialog(), [], hasDoc);
-  R('cropToSel', () => { cropDocument(D(), D().selection!.bounds); D().selection = null; done('cmd.cropToSel'); app.viewport.fit(false); }, undefined, hasSel);
+  R('cropToSel', () => {
+    const d = D(), b = d.selection!.bounds;
+    // the zoom stays and what is left stays where it was on the screen (as after the Crop tool)
+    const z = d.zoom, sx = d.panX + b.x * z, sy = d.panY + b.y * z;
+    cropDocument(d, b); d.selection = null; done('cmd.cropToSel');
+    app.viewport.place(z, sx, sy);
+  }, undefined, hasSel);
 
   /* ---------- Layer ---------- */
   const nextLayerName = () => `${t('layers.layer')} ${++layerCounter}`;

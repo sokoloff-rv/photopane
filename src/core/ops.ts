@@ -68,7 +68,8 @@ export function layerBounds(l: Layer): Rect | null {
 }
 
 /** Rotate/flip the whole document. kind: cw | ccw | 180 | flipH | flipV */
-export function transformDocument(d: Doc, kind: 'cw' | 'ccw' | '180' | 'flipH' | 'flipV') {
+/** Rotate or flip the whole canvas; returns the map from old document coordinates to new ones. */
+export function transformDocument(d: Doc, kind: 'cw' | 'ccw' | '180' | 'flipH' | 'flipV'): DOMMatrix {
   const W = d.width, H = d.height;
   let m = new DOMMatrix();
   let nw = W, nh = H;
@@ -88,6 +89,7 @@ export function transformDocument(d: Doc, kind: 'cw' | 'ccw' | '180' | 'flipH' |
   d.width = nw; d.height = nh;
   d.guides = { h: [], v: [] };
   d.invalidate();
+  return m;
 }
 
 /** Crop/extend the document to rect (document coords). Pixels outside are deleted. */

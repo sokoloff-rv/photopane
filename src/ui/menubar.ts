@@ -17,7 +17,7 @@ const RECENT = 'openRecent';
 
 const MENUS: { key: string; items: Item[] }[] = [
   { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', RECENT, '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'close'] },
-  { key: 'menu.edit', items: ['undo', 'redo', '-', 'cut', 'copy', 'copyMerged', 'paste', 'clear', '-', 'aiSettings', 'settings'] },
+  { key: 'menu.edit', items: ['undo', 'redo', '-', 'cut', 'copy', 'copyMerged', 'paste', 'clear', '-', 'settings'] },
   { key: 'menu.image', items: [
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', '-',
     'imageSize', 'canvasSize',

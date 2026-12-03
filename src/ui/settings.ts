@@ -1,7 +1,7 @@
 /**
- * Edit → Settings (Ctrl+K): the editor's own settings, in sections listed on the left. Each one applies at once
- * and is kept with the others (app.settings in localStorage; the language under its own key). The AI section is
- * the AI settings (local models, cloud services): Edit → AI Settings opens the window on it.
+ * Edit → Settings (Ctrl+K): the editor's own settings, in one list under group headings. Each one applies at once
+ * and is kept with the others (app.settings in localStorage; the language under its own key). The last group is
+ * the AI settings (local models, cloud services); a missing API key opens the window on its field.
  */
 import { app } from '../app';
 import { el, setGpuAllowed } from '../core/util';
@@ -11,55 +11,53 @@ import { t, getLang, setLang, resetLang, Lang } from '../i18n';
 import { openDialog, confirmDialog, toast, resetDialogPositions } from './dialog';
 import { resetPanelLayout } from './panels/panel';
 import { checkbox, select, numberField } from './controls';
-import { aiSettingsPane, AiSettingsTab } from './aidialogs';
+import { aiSettingsPane } from './aidialogs';
+import type { Service } from '../ai/cloud';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
 
-export type SettingsSection = 'general' | 'workspace' | 'performance' | 'ai';
-const SECTIONS: SettingsSection[] = ['general', 'workspace', 'performance', 'ai'];
-
 let isOpen = false;
 
-/** `section`: the one shown first (General by default); `aiTab`: the AI section's tab; `onClose`: once it closes. */
-export function settingsDialog(o: { section?: SettingsSection; aiTab?: AiSettingsTab; onClose?: () => void } = {}) {
+/**
+ * `key`: opened for that service's missing API key (scrolled to the cloud services, its field focused);
+ * `onClose`: once it closes.
+ */
+export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) {
   if (isOpen) return;
   isOpen = true;
-  let section: SettingsSection = o.section ?? 'general';
-  // the AI section is made the first time it is shown: it asks the cloud services for the balances of the keys
-  let ai: ReturnType<typeof aiSettingsPane> | null = null;
-  const aiHost = el('div');
-  const nav = el('div', { class: 'prefs-nav' });
-  const body = el('div', { class: 'prefs-body' });
-  const panes = new Map<SettingsSection, HTMLElement>();
+  // (made once: it may be downloading while the rest is drawn anew)
+  const ai = aiSettingsPane();
+  const aiHead = el('div', { class: 'prefs-head' });
+  const body = el('div', { class: 'prefs' });
 
-  /** A setting with what it does said under it. */
-  const item = (control: HTMLElement, hint?: string) =>
-    el('div', { class: 'prefs-item' }, control, hint ? el('div', { class: 'prefs-hint muted sm' }, hint) : null);
   const row = (label: string, control: HTMLElement) => el('div', { class: 'form-row' }, el('label', {}, label), control);
-  const pane = (...items: HTMLElement[]) => el('div', { class: 'prefs-pane' }, ...items);
+  const group = (title: string, ...items: (HTMLElement | null)[]) =>
+    el('section', { class: 'prefs-group' }, el('div', { class: 'prefs-head' }, title), ...items);
 
   const general = () => {
     const lang = select<Lang>([{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }], getLang(), v => {
       setLang(v);
       app.relocalize();
       build();
-      ai?.refresh(true);
+      ai.refresh(true);
     });
-    const items = [item(row(t('prefs.language'), lang))];
     // (the place for the theme)
     // the desktop app's: updates come only to it, and only the installed Windows app registers itself for PSD files
     // (the portable version registers nothing in the system)
-    if (inTauri()) items.push(item(checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate), t('prefs.autoUpdateHint')));
+    let psd: HTMLElement | null = null;
     if (windowsDesktop() && !isPortable()) {
-      const psd = el('button', { class: 'btn sm', type: 'button' }, t('cmd.psdAssoc'));
-      psd.addEventListener('click', async () => {
+      const b = el('button', { class: 'btn sm', type: 'button' }, t('cmd.psdAssoc'));
+      b.addEventListener('click', async () => {
         try { await associatePsd(); toast(t('app.psdAssocDone'), 'info', 6000); }
         catch (e: any) { toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000); }
       });
-      items.push(item(el('div', {}, psd), t('prefs.psdHint')));
+      psd = el('div', {}, b);
     }
-    return pane(...items);
+    return group(t('prefs.general'),
+      row(t('prefs.language'), lang),
+      inTauri() ? checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate) : null,
+      psd);
   };
 
   const workspace = () => {
@@ -68,11 +66,12 @@ export function settingsDialog(o: { section?: SettingsSection; aiTab?: AiSetting
       app.saveSettings();
       viewLimitsChanged();
     });
-    const wheel = select<'scroll' | 'zoom'>([
-      { value: 'scroll', label: t('prefs.wheelScroll') },
-      { value: 'zoom', label: t('prefs.wheelZoom') },
-    ], app.settings.wheel === 'zoom' ? 'zoom' : 'scroll', v => { app.settings.wheel = v; app.saveSettings(); });
-    return pane(item(over, t('prefs.overscrollHint')), item(row(t('prefs.wheel'), wheel), t('prefs.wheelHint')));
+    const wheel = checkbox(t('prefs.wheelZoom'), app.settings.wheelZoom === true, v => {
+      if (v) app.settings.wheelZoom = true; else delete app.settings.wheelZoom;
+      app.saveSettings();
+    });
+    return group(t('prefs.workspace'), over,
+      el('div', { class: 'prefs-item' }, wheel, el('div', { class: 'prefs-hint muted sm' }, t('prefs.wheelZoomHint'))));
   };
 
   const performance = () => {
@@ -91,69 +90,72 @@ export function settingsDialog(o: { section?: SettingsSection; aiTab?: AiSetting
       app.settings.gpu = v;
       app.saveSettings();
       setGpuAllowed(v);
-      // (the AI section says where its models run)
-      ai?.refresh();
+      // (the AI group says where its models run)
+      ai.refresh();
     });
-    return pane(item(row(t('prefs.history'), steps), t('prefs.historyHint')), item(gpu, t('prefs.gpuHint')));
+    return group(t('prefs.performance'), row(t('prefs.history'), steps), gpu);
   };
 
-  const show = (id: SettingsSection) => {
-    section = id;
-    nav.querySelectorAll<HTMLElement>('.prefs-link').forEach(b => b.classList.toggle('on', b.dataset.id === id));
-    if (id === 'ai' && !ai) {
-      ai = aiSettingsPane(o.aiTab);
-      aiHost.append(ai.el);
-      // opened for a missing API key: its field takes the focus
-      if (o.aiTab === 'cloud') { const f = ai.keyField; setTimeout(() => f.focus(), 30); }
-    }
-    for (const [k, p] of panes) p.style.display = k === id ? '' : 'none';
-  };
-
-  /** Drawn anew in the current language and with the current values (the AI section is kept: it may be downloading). */
+  const aiGroup = el('section', { class: 'prefs-group' }, aiHead, ai.el);
+  /** Drawn anew in the current language and with the current values (the AI group is kept: it may be downloading). */
   const build = () => {
-    panes.clear();
-    panes.set('general', general());
-    panes.set('workspace', workspace());
-    panes.set('performance', performance());
-    panes.set('ai', aiHost);
-    nav.innerHTML = '';
-    for (const id of SECTIONS) {
-      const b = el('button', { class: 'prefs-link', type: 'button', 'data-id': id }, t('prefs.' + id));
-      b.addEventListener('click', () => show(id));
-      nav.append(b);
-    }
-    body.replaceChildren(...SECTIONS.map(id => panes.get(id)!));
-    show(section);
+    aiHead.textContent = t('prefs.ai');
+    const top = body.scrollTop;
+    body.replaceChildren(general(), workspace(), performance(), aiGroup);
+    body.scrollTop = top;
   };
   build();
+
+  // the balances of the keys are asked for once the cloud services come into view (or the window is opened for a
+  // key), not each time the window opens
+  let shut = false;
+  const seen = new IntersectionObserver(es => {
+    if (!es.some(e => e.isIntersecting)) return;
+    seen.disconnect();
+    ai.loadBalances();
+  }, { root: body });
 
   const reset = el('button', { class: 'btn', type: 'button' }, t('prefs.reset'));
   reset.addEventListener('click', async () => {
     if (!(await confirmDialog(t('prefs.resetAsk'), t('adj.reset')))) return;
     resetAllSettings();
     build();
-    ai?.refresh(true);
+    ai.refresh(true);
     toast(t('prefs.resetDone'), 'info', 2500);
   });
 
   const closed = () => {
     isOpen = false;
-    ai?.close();
+    shut = true;
+    seen.disconnect();
+    ai.close();
     // fewer steps allowed: the open pictures keep only as many (the current state always stays)
     for (const d of app.docs) d.history.limit();
     app.update('history', 'options');
     o.onClose?.();
   };
   openDialog({
-    title: t('prefs.title'), body: el('div', { class: 'prefs' }, nav, body), width: 640,
+    title: t('prefs.title'), body, width: 480,
     // (no Close: ×, Esc and Enter close it, as the other information windows; Reset stays in the footer)
     okLabel: null, cancelLabel: null, extraButtons: [reset], posKey: 'settings', autoFocus: false,
     onOk: closed, onCancel: closed,
   });
+  if (o.key) ai.loadBalances();
+  // (the cloud services are in their place once the list of models is drawn above them)
+  void ai.ready.catch(e => console.error(e)).then(() => {
+    if (shut) return;
+    seen.observe(ai.cloud);
+    // opened for a missing API key: the cloud services at the top, the key's field focused
+    if (o.key) {
+      // (the list is the offset parent of what is in it)
+      body.scrollTop = ai.cloud.offsetTop;
+      ai.keyField(o.key).focus({ preventScroll: true });
+    }
+  });
 }
 
 /**
- * The limits of moving the picture changed (Scroll past image edges turned off): each picture is brought back
+ * The limits of moving the picture changed (Overscroll turned off): each picture is brought back
  * within them, the one shown at once, the others when they are shown again (relaid out as for another pane size).
  */
 function viewLimitsChanged() {

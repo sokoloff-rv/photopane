@@ -358,18 +358,15 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .guide-item kbd { white-space: nowrap; }
 .guide-found-in { margin: 12px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text3, var(--text2)); }
 .guide-more { padding-top: 12px; }
-/* Edit → Settings: sections on the left; the window keeps its height from one section to another */
-.prefs { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 18px; height: min(540px, calc(100vh - 180px)); }
-.prefs-nav { display: flex; flex-direction: column; gap: 1px; border-right: 1px solid var(--sep); padding-right: 10px; }
-.prefs-link { text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 6px 9px; color: var(--text2); }
-.prefs-link:hover { background: var(--fill); color: var(--text); }
-.prefs-link.on { background: var(--fill-hover); color: var(--text); }
-.prefs-body { overflow-y: auto; min-height: 0; padding-right: 6px; }
-.prefs-pane { display: flex; flex-direction: column; gap: 16px; }
-.prefs-item { display: flex; flex-direction: column; gap: 5px; }
-.prefs-hint { line-height: 1.45; }
-.prefs-item .check { white-space: normal; }
-.prefs-item .check-box { flex: none; }
+/* Edit → Settings: one list under group headings, scrolled within the window (it is the offset parent of its rows) */
+.prefs { position: relative; display: flex; flex-direction: column; gap: 14px; max-height: min(560px, calc(100vh - 170px)); overflow-y: auto; margin-right: -12px; padding-right: 12px; }
+.prefs-group { display: flex; flex-direction: column; gap: 10px; }
+.prefs-group + .prefs-group { border-top: 1px solid var(--sep); padding-top: 14px; }
+.prefs-head { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.prefs-sub { color: var(--text); font-weight: 600; }
+.prefs .check { align-self: flex-start; }
+.prefs-item { display: flex; flex-direction: column; gap: 4px; }
+.prefs-hint { line-height: 1.45; padding-left: 21px; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }
@@ -476,11 +473,8 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .busy-text { color: var(--text); }
 .busy-bar { width: 100%; height: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; visibility: hidden; }
 .busy-fill { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
-.ai-settings { display: flex; flex-direction: column; gap: 10px; }
-.ai-tabs { width: 100%; }
-.ai-tabs .seg-btn { flex: 1; height: 26px; font-size: 12.5px; }
+.ai-settings { display: flex; flex-direction: column; gap: 18px; }
 .ai-pane { display: flex; flex-direction: column; gap: 10px; }
-.ai-pane-note { line-height: 1.45; }
 .ai-model-groups { display: flex; flex-direction: column; gap: 10px; }
 .ai-model-group { display: flex; flex-direction: column; gap: 5px; }
 .ai-group-head { margin: 0; padding: 0; border: 0; }

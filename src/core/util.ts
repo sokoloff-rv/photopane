@@ -39,7 +39,7 @@ export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
- * Edit → Settings → Use graphics card. Off: the WebGL and WebGPU paths (adjustments, filters, blurs, retouching,
+ * Edit → Settings → Hardware acceleration. Off: the WebGL and WebGPU paths (adjustments, filters, blurs, retouching,
  * the view's sharp scaling, the AI models) are passed over for the CPU ones the app has for them anyway.
  */
 let gpuOn = true;

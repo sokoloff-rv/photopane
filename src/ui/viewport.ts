@@ -198,7 +198,7 @@ export class Viewport {
     // moved in both directions: along a side that does not fit up to a little past its edges, along a side
     // that fits within the free space
     const overflow = iw > a.w || ih > a.h;
-    // Settings → Scroll past image edges: any picture, even a small one, moves until an edge reaches the middle
+    // Settings → Overscroll: any picture, even a small one, moves until an edge reaches the middle
     // of the view (a corner can be brought to the centre to work near it); it never leaves the view
     const over = app.settings.overscroll === true;
     const axis = (pan: number, start: number, size: number, len: number) =>
@@ -768,9 +768,10 @@ export class Viewport {
     if (!d) return;
     const r = this.overlay.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
-    // Settings → Mouse wheel: it scrolls (Ctrl or Alt + wheel zooms) or zooms around the pointer (Shift + wheel and
-    // a sideways wheel still scroll). A touchpad's pinch comes as Ctrl + wheel: it zooms either way.
-    const zooms = app.settings.wheel === 'zoom' && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX);
+    // the wheel scrolls (Ctrl or Alt + wheel zooms); with Settings → Zoom with scroll wheel it zooms around the
+    // pointer (Shift + wheel and a sideways wheel still scroll). A touchpad's pinch comes as Ctrl + wheel: it zooms
+    // either way.
+    const zooms = app.settings.wheelZoom === true && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX);
     if (e.ctrlKey || e.altKey || e.metaKey || zooms) {
       const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0018));
       this.setZoom(d.zoom * f, sx, sy);

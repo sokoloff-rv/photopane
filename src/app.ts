@@ -87,6 +87,8 @@ export class App {
     try { this.settings = JSON.parse(localStorage.getItem('pp.settings') || '{}'); } catch { this.settings = {}; }
     if (this.settings.fg) this.fg = this.settings.fg;
     if (this.settings.bg) this.bg = this.settings.bg;
+    // (the mouse wheel's mode was a choice of two: 'zoom' is Zoom with scroll wheel turned on)
+    if ('wheel' in this.settings) { if (this.settings.wheel === 'zoom') this.settings.wheelZoom = true; delete this.settings.wheel; }
     // Edit → Settings → Performance
     setGpuAllowed(this.settings.gpu !== false);
     setHistoryLimit(this.settings.historySteps ?? HISTORY_STEPS.def);
@@ -545,7 +547,7 @@ export class App {
   /** Commands that only change the view: available while correction/filter windows are open. */
   // (the settings too: the language changes with correction windows open, and a transform under way waits; and
   // clearing the recent files list, which touches no picture)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'aiSettings', 'metadata', 'checkUpdates', 'clearRecent']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',

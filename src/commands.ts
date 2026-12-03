@@ -149,9 +149,8 @@ export function registerCommands(app: App) {
   R('transformSel', () => { if (transformTool.begin(true)) app.pushTool(transformTool); }, [], hasSel);
   R('fillDialog', () => fillDialog(), ['Shift+F5'], hasPixelLayer);
   R('strokeSel', () => strokeDialog(), [], () => hasPixelLayer() && hasSel());
-  // (as Photoshop's Preferences, Ctrl+K; AI Settings opens the same window on its AI section)
+  // (the editor's own settings, the AI ones among them, in one window)
   R('settings', () => settingsDialog(), ['Ctrl+K']);
-  R('aiSettings', () => settingsDialog({ section: 'ai' }));
 
   const layerXform = (id: string, mk: (b: { x: number; y: number; w: number; h: number }) => DOMMatrix) => {
     R(id, () => {
@@ -492,8 +491,7 @@ function shortcutsDialog(app: App) {
   const rows: HTMLElement[] = [];
   for (const tl of app.tools) if (tl.key) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t(tl.nameKey)), el('kbd', {}, tl.key)));
   const cmds = ['undo', 'redo', 'copy', 'copyMerged', 'paste', 'freeTransform', 'newLayer', 'layerViaCopy', 'groupLayers', 'mergeDown', 'stampVisible', 'selectAll', 'deselect', 'inverse', 'save', 'saveAs', 'settings'];
-  // (without the menu's «…»: Settings…)
-  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id).replace(/…$/, '')), el('kbd', {}, c.keys[0]))); }
+  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id)), el('kbd', {}, c.keys[0]))); }
   const body = el('div', {}, el('p', { class: 'muted sm' }, t('sc.space')), el('p', { class: 'muted sm' }, t('sc.zoom')), el('p', { class: 'muted sm' }, t('sc.colors')), el('div', { class: 'sc-grid' }, ...rows));
   openDialog({ title: t('sc.title'), body, okLabel: null, cancelLabel: null, width: 560 });
 }

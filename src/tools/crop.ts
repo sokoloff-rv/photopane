@@ -14,7 +14,7 @@ import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { evalNumber, numberInput } from '../ui/numexpr';
 import { resizeDocument } from '../ui/docdialogs';
-import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from '../ui/aidialogs';
+import { outpaintAfterCrop, outpaintPlan, keySettings, confirmCloud } from '../ui/aidialogs';
 import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
@@ -331,7 +331,7 @@ export class CropTool extends Tool<CropOpts> {
   keydown(e: KeyboardEvent) {
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { if (this.rect) { this.clear(); return true; } return false; }
-    // arrows move the frame by a screen pixel, with Shift by ten (as in Photoshop): in image pixels at the
+    // arrows move the frame by a screen pixel, with Shift by ten: in image pixels at the
     // current zoom, so the frame moves visibly on a large picture too, and never by less than one image pixel
     const k = e.key;
     if (this.rect && !this.drag && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k) && !e.ctrlKey && !e.altKey) {
@@ -376,8 +376,8 @@ export class CropTool extends Tool<CropOpts> {
       return !!ab && beyond({ x: l.content.x + ab.x, y: l.content.y + ab.y, w: ab.w, h: ab.h });
     };
     const trim = whole && this.o.deletePixels && d.layers.some(shows);
-    // the same picture comes out: the frame goes as after any crop (as in Photoshop and Affinity), instead of
-    // staying as if Apply had not been pressed
+    // the same picture comes out: the frame goes as after any crop, so Apply visibly finishes the crop, instead of
+    // the frame staying as if Apply had not been pressed
     if (whole && d.width === W && d.height === H) {
       if (trim) {
         const g = d.guides;
@@ -391,7 +391,7 @@ export class CropTool extends Tool<CropOpts> {
     const extends_ = r.x < 0 || r.y < 0 || r.x + r.w > d.width || r.y + r.h > d.height;
     // AI outpainting: what Stability would refuse is said before the crop is made, the frame stays to be changed
     if (extends_ && this.o.fill === 'ai' && !px) {
-      if (!hasKey('stability')) { toast(t('ai.needKey', 'Stability AI'), 'error', 4000); aiSettingsDialog(undefined, 'cloud'); return; }
+      if (!hasKey('stability')) { toast(t('ai.needKey', 'Stability AI'), 'error', 4000); keySettings('stability'); return; }
       const plan = outpaintPlan(d.width, d.height, r);
       if (typeof plan === 'string') { toast(plan, 'error', 6000); return; }
       // what it costs, asked before the crop is made (cancelled, the frame stays as it was)

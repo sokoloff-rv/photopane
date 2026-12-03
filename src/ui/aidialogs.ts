@@ -3,7 +3,7 @@ import { el, createCanvas, ctx2d, cloneCanvas } from '../core/util';
 import { t, tn, fmtNum } from '../i18n';
 import { openDialog, toast, busy } from './dialog';
 export { busy };
-import { select, iconButton, segmented } from './controls';
+import { select, iconButton } from './controls';
 import { icon } from './icons';
 import { Layer, hasEffects } from '../core/layer';
 import type { Doc } from '../core/document';
@@ -81,30 +81,28 @@ export function confirmCloud(title: string, s: Service, price: number): Promise<
 async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
   try { return await fn(); }
   catch (e: any) {
-    if (e instanceof NeedKeyError) { toast(t('ai.needKey', e.service === 'stability' ? 'Stability AI' : 'Topaz Labs'), 'error', 4000); aiSettingsDialog(undefined, 'cloud'); }
+    if (e instanceof NeedKeyError) { toast(t('ai.needKey', e.service === 'stability' ? 'Stability AI' : 'Topaz Labs'), 'error', 4000); keySettings(e.service); }
     else { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000); }
     return null;
   }
 }
 
 /* ---------------- settings ---------------- */
-export type AiSettingsTab = 'local' | 'cloud';
-
 /**
- * AI Settings: the window of Edit → Settings (Ctrl+K) on its AI section. `initialTab`: `'cloud'` when opened for a
- * missing API key (its field takes the focus); `onClosed`: the window that asked shows what changed.
+ * A service's API key is missing: Edit → Settings, scrolled to the cloud services with that key's field focused.
+ * `onClosed`: the window that asked shows what changed.
  */
-export function aiSettingsDialog(onClosed?: () => void, initialTab: AiSettingsTab = 'local') {
-  settingsDialog({ section: 'ai', aiTab: initialTab, onClose: onClosed });
+export function keySettings(s: Service, onClosed?: () => void) {
+  settingsDialog({ key: s, onClose: onClosed });
 }
 
 /**
- * The AI section of the settings: two compact tabs — Local models (cache & pre-download) and Cloud services
- * (API keys, balances, spending). The keys are kept as they are typed. `refresh` draws anew what depends on
- * the language or the settings (the list of models, the spending, the balances); `close` stops the downloads.
+ * The AI group of the settings: Local models (cache & pre-download) and Cloud services (API keys, balances,
+ * spending), one under the other. The keys are kept as they are typed. The balances are asked for only once
+ * `loadBalances` is called (the cloud services shown). `refresh` draws anew what depends on the language or the
+ * settings (the list of models, the spending, the balances once asked for); `close` stops the downloads.
  */
-export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
-  let tab: AiSettingsTab = initialTab;
+export function aiSettingsPane() {
   const keyInput = (v: string | undefined, ph: string, save: (v: string | undefined) => void) => {
     const i = el('input', { class: 'text-input', type: 'password', value: v || '', placeholder: ph, autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
     i.addEventListener('keydown', e => e.stopPropagation());
@@ -141,12 +139,15 @@ export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
       text.className = 'muted'; text.textContent = t('ai.balanceLoading');
     });
     input.addEventListener('change', () => { clearTimeout(wait); load(); });
-    load();
+    // (asked for once the cloud services are shown: until then only whether there is a key to show it for)
+    line.style.display = input.value.trim() ? '' : 'none';
+    text.className = 'muted';
+    text.textContent = t('ai.balanceLoading');
     return { line, load };
   };
   const stBalance = balanceLine('stability', st.i), tzBalance = balanceLine('topaz', tz.i);
 
-  // --- Local models tab: grouped by task, with cached state, pre-download and delete ---
+  // --- Local models: grouped by task, with cached state, pre-download and delete ---
   const downloads = new Map<ModelId, { ac: AbortController; pct: number }>();
   const modelGroups = el('div', { class: 'ai-model-groups' });
   const cacheFoot = el('div', { class: 'ai-cache-foot sm' });
@@ -228,14 +229,15 @@ export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
       cacheFoot.append(clearBtn);
     }
   };
-  void renderModels();
+  // (the list has its height once the cache is looked through)
+  const ready = renderModels();
 
   const localPane = el('div', { class: 'ai-pane' },
-    el('div', { class: 'muted sm ai-pane-note' }, t('ai.localIntro')),
+    el('div', { class: 'prefs-sub' }, t('ai.localModels')),
     modelGroups,
     cacheFoot);
 
-  // --- Cloud services tab: keys, balances, spending ---
+  // --- Cloud services: keys, balances, spending ---
   let period = aiSettings().usagePeriod ?? '30';
   const usage = el('div', { class: 'ai-usage sm' });
   const showUsage = () => {
@@ -262,7 +264,8 @@ export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
     showUsage();
   });
   const cloudPane = el('div', { class: 'ai-pane' },
-    el('div', { class: 'muted sm ai-pane-note' }, t('ai.cloudIntro')),
+    el('div', { class: 'prefs-sub' }, t('ai.cloudServices')),
+    el('div', { class: 'muted sm' }, t('ai.keysKept')),
     el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, stBalance.line),
     el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, tzBalance.line),
     el('div', { class: 'ai-usage-head' },
@@ -270,27 +273,27 @@ export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
       periodSelect),
     usage);
 
-  const syncTabs = () => {
-    localPane.style.display = tab === 'local' ? '' : 'none';
-    cloudPane.style.display = tab === 'cloud' ? '' : 'none';
-  };
-  const tabs = segmented<AiSettingsTab>([
-    { value: 'local', label: t('ai.localModels'), title: t('ai.localModels') },
-    { value: 'cloud', label: t('ai.cloudServices'), title: t('ai.cloudServices') },
-  ], tab, v => { tab = v; syncTabs(); });
-  tabs.classList.add('ai-tabs');
-  syncTabs();
-
+  let balancesAsked = false;
   return {
-    el: el('div', { class: 'form ai-settings' }, tabs, localPane, cloudPane) as HTMLElement,
-    /** the field of the first key (opened for a missing one) */
-    keyField: st.i,
+    el: el('div', { class: 'ai-settings' }, localPane, cloudPane) as HTMLElement,
+    /** the cloud services' part (shown, it asks for the balances) */
+    cloud: cloudPane,
+    /** the list of models drawn: the cloud services are in their place below it */
+    ready,
+    /** the field of a service's key (opened for a missing one) */
+    keyField: (s: Service) => (s === 'stability' ? st.i : tz.i),
+    /** asks the services for the balances of the keys given (once; Refresh and a changed key ask again) */
+    loadBalances() {
+      if (balancesAsked) return;
+      balancesAsked = true;
+      stBalance.load(); tzBalance.load();
+    },
     refresh(balances = false) {
       period = aiSettings().usagePeriod ?? '30';
       periodSelect.value = period;
       showUsage();
       void renderModels();
-      if (balances) { stBalance.load(); tzBalance.load(); }
+      if (balances && balancesAsked) { stBalance.load(); tzBalance.load(); }
     },
     close() {
       closed = true;
@@ -475,7 +478,7 @@ export function upscaleDialog() {
       // no key yet: the settings, and this window shows the price once one is given (before OK can send)
       if (!isLocalUpscale(engine) && !hasKey(engine as Service)) {
         toast(t('ai.needKey', NAME[engine as Service]), 'error', 4000);
-        aiSettingsDialog(refresh, 'cloud');
+        keySettings(engine as Service, refresh);
         return false;
       }
       // (Enter reaches here even while OK is off)
@@ -671,7 +674,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     onOk: async () => {
       if (engine === 'stability' && !hasKey('stability')) {
         toast(t('ai.needKey', NAME.stability), 'error', 4000);
-        aiSettingsDialog(refresh, 'cloud');
+        keySettings('stability', refresh);
         return false;
       }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the

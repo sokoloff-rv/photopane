@@ -33,6 +33,14 @@ export async function initDesktop() {
   // whole, at its size, without a white frame first
   // (after two frames, or a moment, whichever comes first: a hidden window may get no animation frames, macOS)
   let shown = false;
+  // the interface waits unseen, then comes up softly as the window appears (styles.css)
+  const root = document.documentElement;
+  root.classList.add('intro-wait');
+  const comeUp = () => {
+    root.classList.remove('intro-wait');
+    root.classList.add('intro');
+    setTimeout(() => root.classList.remove('intro'), 400);
+  };
   const show = async () => {
     if (shown) return;
     shown = true;
@@ -55,6 +63,11 @@ export async function initDesktop() {
         await w.setFocus();
       } catch (e2) { console.warn('PhotoPane: show window', e2); }
     }
+    // (in the frame after it is shown; a moment later at most, should no frame come)
+    let up = false;
+    const once = () => { if (!up) { up = true; comeUp(); } };
+    requestAnimationFrame(once);
+    setTimeout(once, 60);
   };
   requestAnimationFrame(() => requestAnimationFrame(() => void show()));
   setTimeout(() => void show(), 120);

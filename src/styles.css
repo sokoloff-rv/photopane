@@ -46,6 +46,12 @@ button { cursor: default; }
 .mono { font-variant-numeric: tabular-nums; }
 
 #app { display: grid; grid-template-rows: 34px auto 1fr 24px; height: 100vh; }
+/* Desktop app: the interface comes up softly once the window is shown (the system's opening animation is off for a
+   window that opens maximized, see show_window in main.rs: it drew the window a little too high) */
+html.intro-wait #app { opacity: 0; }
+html.intro #app { animation: app-intro 180ms ease-out both; }
+@keyframes app-intro { from { opacity: 0; transform: scale(0.985); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { html.intro-wait #app { opacity: 1; } html.intro #app { animation: none; } }
 #app.dropping::after { content: ''; position: fixed; inset: 6px; border: 1.5px solid var(--accent); border-radius: 10px; background: rgba(10, 132, 255, 0.05); pointer-events: none; z-index: 50; }
 
 /* ---------- menubar ---------- */

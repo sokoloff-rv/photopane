@@ -133,7 +133,7 @@ jobs:
           path: release-assets
 
       # latest.json, which the desktop app's updater reads from the newest published release (a draft reaches no
-      # one), and the list of files to attach
+      # one), and the list of files to attach (the .sig files are only read to build latest.json, not attached)
       - uses: actions/checkout@v4
         with:
           path: source

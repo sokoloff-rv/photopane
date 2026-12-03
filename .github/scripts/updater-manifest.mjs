@@ -1,6 +1,8 @@
 // The desktop app's updater manifest (latest.json) for a release: every signed bundle (a .sig file next to it) under
-// the platform keys Tauri's updater looks for. Writes <dir>/latest.json and, for the release step, the list of files
-// to attach (with the updater's files only when there are any: a build without the signing key has none).
+// the platform keys Tauri's updater looks for; the signatures are copied into it from the .sig files, which are not
+// attached to the release themselves. Writes <dir>/latest.json and, for the release step, the list of files to attach:
+// the installers, plus (only when there are signed bundles: a build without the signing key has none) the macOS
+// .app.tar.gz the updater downloads and latest.json.
 //   node updater-manifest.mjs <assets dir> <tag> <owner/repo>
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,7 +45,7 @@ if (Object.keys(platforms).length) {
     pub_date: new Date().toISOString(),
     platforms,
   }, null, 2));
-  attach.push(`${dir}/**/*.sig`, `${dir}/**/*.app.tar.gz`, `${dir}/latest.json`);
+  attach.push(`${dir}/**/*.app.tar.gz`, `${dir}/latest.json`);
   console.log(`latest.json: ${Object.keys(platforms).join(', ')}`);
 } else {
   console.log('no signed bundles: no latest.json (TAURI_SIGNING_PRIVATE_KEY not set?)');

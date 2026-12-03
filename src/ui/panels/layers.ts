@@ -9,6 +9,7 @@ import { numberField, select, iconButton } from '../controls';
 import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
+import { pointerHeld } from '../viewport';
 
 const FX_KEYS = ['bevel', 'stroke', 'colorOverlay', 'gradientOverlay', 'dropShadow'] as const;
 
@@ -350,8 +351,8 @@ export class LayersPanel extends Panel {
     if (this.thumbTimer) return;
     this.thumbTimer = window.setTimeout(() => {
       this.thumbTimer = 0;
-      // while a stroke is under way the thumbnails wait for it to end: each is made from the whole layer
-      if (app.viewport.stroking) this.refreshThumbs(); else this.drawThumbs(true);
+      // while a mouse button is held (a stroke, a slider drag) the thumbnails wait: each is made from the whole layer
+      if (pointerHeld()) this.refreshThumbs(); else this.drawThumbs(true);
     }, 200);
   }
 

@@ -3,6 +3,7 @@ import type { Doc } from '../../core/document';
 import { el, clamp } from '../../core/util';
 import { Panel } from './panel';
 import { iconButton } from '../controls';
+import { pointerHeld } from '../viewport';
 import { t } from '../../i18n';
 
 export class NavigatorPanel extends Panel {
@@ -51,8 +52,8 @@ export class NavigatorPanel extends Panel {
     const fresh = t && t.doc === d && t.canvas.width === tw && t.canvas.height === th;
     if (fresh && t!.ver === d.version) return t!.canvas;
     const now = performance.now();
-    // (while a stroke is under way the copy waits for it to end: it is made from the whole picture)
-    if (fresh && (now - t!.at < 200 || app.viewport.stroking)) {
+    // (while a mouse button is held, a stroke or a slider drag, the copy waits: it is made from the whole picture)
+    if (fresh && (now - t!.at < 200 || pointerHeld())) {
       if (!this.thumbTimer) this.thumbTimer = window.setTimeout(() => { this.thumbTimer = 0; this.render(); }, 220);
       return t!.canvas;
     }

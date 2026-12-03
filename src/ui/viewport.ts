@@ -16,6 +16,22 @@ const RB = 18; // ruler band size
 
 const ZOOM_STEPS = [0.01, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64];
 
+/*
+ * A mouse button or pen is held anywhere in the window: a brush stroke on the canvas, a slider in a correction or
+ * filter window, the opacity field. Work that redoes the whole picture (the sharp reduced view, the navigator's
+ * and the Layers panel's thumbnails) waits until it is let go: on a large picture on a laptop each took a good
+ * part of the time of every stroke and slider drag.
+ */
+let held = false;
+const letGo = () => { held = false; };
+window.addEventListener('pointerdown', () => { held = true; }, true);
+window.addEventListener('pointerup', letGo, true);
+window.addEventListener('pointercancel', letGo, true);
+window.addEventListener('blur', letGo);
+// (let go outside the window, where no pointerup comes)
+window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
+export const pointerHeld = () => held;
+
 export class Viewport {
   main: HTMLCanvasElement;
   overlay: HTMLCanvasElement;
@@ -26,12 +42,6 @@ export class Viewport {
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
-  /**
-   * A tool is being dragged (a brush stroke under way). Work that redoes the whole picture (the sharp reduced
-   * view, the navigator's and the Layers panel's thumbnails) waits for it to end: on a large picture on a
-   * laptop each took a good part of the stroke's time.
-   */
-  get stroking() { return this.dragging === 'tool'; }
   private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
   private checker: CanvasPattern | null = null;
@@ -357,7 +367,7 @@ export class Viewport {
   /** The sharp reduced picture a moment after the last change, once no stroke is under way any more. */
   private sharpLater() {
     clearTimeout(this.sharpTimer);
-    this.sharpTimer = window.setTimeout(() => { if (this.stroking) this.sharpLater(); else this.render(); }, 260);
+    this.sharpTimer = window.setTimeout(() => { if (pointerHeld()) this.sharpLater(); else this.render(); }, 260);
   }
 
   render() {
@@ -427,7 +437,9 @@ export class Viewport {
         // whole image (tens of ms on a large photo) waits: the browser's quick filter is drawn meanwhile,
         // and the sharp version follows a moment after the last change
         const now = performance.now();
-        const burst = s && s.doc === d && s.w === dw && s.h === dh && now - this.lastChange < 250;
+        // (a mouse button held counts too: where each step was slow, more than 250 ms apart, every step of a
+        // slider drag made the sharp version, which made each step slower still)
+        const burst = s && s.doc === d && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
         this.lastChange = now;
         if (burst) {
           this.sharpLater();

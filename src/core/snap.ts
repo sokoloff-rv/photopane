@@ -40,7 +40,8 @@ function isUnder(l: Layer, set: Set<Layer>) {
   return false;
 }
 
-const tol = () => 7 / (app.doc?.zoom || 1);
+/** How near (in document pixels: 7 screen pixels) an edge sticks to a target. */
+export const tol = () => 7 / (app.doc?.zoom || 1);
 
 /** Snap a moving rect: returns adjusted delta and records smart guide lines. */
 export function snapRect(r: Rect, t: Targets): { dx: number; dy: number } {

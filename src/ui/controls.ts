@@ -11,8 +11,8 @@ export function numberField(opts: {
   /** Usual values to pick from (a list opens instead of the slider); typing any value still works. */
   presets?: number[];
   /**
-   * Sizes (1…2500 px): the slider moves on Photoshop's kind of scale (ui/sizecurve.ts): 200 px at 80 % of the
-   * track, almost even below it; typing any value still works.
+   * Sizes (1…2500 px, or from 0 such as a corner radius): the slider moves on Photoshop's kind of scale
+   * (ui/sizecurve.ts): 200 px at 80 % of the track, almost even below it; typing any value still works.
    */
   log?: boolean;
 }): HTMLElement & { set(v: number): void } {
@@ -20,7 +20,7 @@ export function numberField(opts: {
   let value = opts.value;
   const dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
   const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: (opts.width ?? 44) + 'px' } }) as HTMLInputElement;
-  const lg = !!opts.log && opts.min > 0;
+  const lg = !!opts.log && opts.min >= 0;
   /** slider position (0…1000 on the size scale) ↔ value */
   const toPos = (v: number) => (lg ? Math.round(sizeToPos(v, opts.min, opts.max)) : v);
   const fromPos = (p: number) => (lg ? posToSize(p, opts.min, opts.max) : p);
@@ -108,7 +108,8 @@ export function numberField(opts: {
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - sx;
         // on a log scale the drag moves along the same curve as the slider (2 positions per pixel)
-        if (lg) { apply(fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)), false); return; }
+        // (back where it started: the exact value, not the nearest slider position, which a large one is not on)
+        if (lg) { apply(dx ? fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)) : sv, false); return; }
         const per = range > 200 ? 1 : range / 200;
         apply(sv + dx * Math.max(step, per) * (ev.shiftKey ? 10 : 1), false);
       };
@@ -126,6 +127,11 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
   return el('label', { class: 'check', title: title || '' }, input, el('span', { class: 'check-box' }, icon('check', 11)), el('span', {}, label));
 }
 
+/** Controls of the options bar under one label in front of them (as a number field's). */
+export function labelled(text: string, ...controls: (HTMLElement | null)[]): HTMLElement {
+  return el('label', { class: 'opt-labelled' }, el('span', {}, text), ...controls);
+}
+
 export function select<T extends string>(options: { value: T; label: string }[], value: T, onChange: (v: T) => void, cls = ''): HTMLSelectElement {
   const s = el('select', { class: 'select ' + cls }) as HTMLSelectElement;
   for (const o of options) {
@@ -135,7 +141,42 @@ export function select<T extends string>(options: { value: T; label: string }[],
   s.value = value;
   s.addEventListener('change', () => onChange(s.value as T));
   s.addEventListener('keydown', e => e.stopPropagation());
+  if (/\bfit\b/.test(cls)) roomInDropDown(s);
   return s;
+}
+
+/**
+ * A list as wide as its choice: its drop-down, drawn by the browser (and by the Windows app's WebView2), is as wide
+ * as the longest item and sets it 2 px from the right edge, while the left keeps the list's padding; no style
+ * reaches the drop-down. While it is open each item ends in an em space, so the longest has room on the right too.
+ * The list keeps its width meanwhile, and the items are as before once it is closed (a choice, focus leaving,
+ * the next press or key).
+ */
+function roomInDropDown(s: HTMLSelectElement) {
+  const PAD = '\u2003';
+  let open = false;
+  const restore = () => {
+    if (!open) return;
+    open = false;
+    for (const o of s.options) if (o.text.endsWith(PAD)) o.text = o.text.slice(0, -PAD.length);
+    s.style.width = ''; s.style.textOverflow = '';
+    window.removeEventListener('pointerdown', restore, true);
+    window.removeEventListener('keydown', restore, true);
+  };
+  const widen = () => {
+    if (open) return;
+    open = true;
+    s.style.width = s.getBoundingClientRect().width + 'px'; s.style.textOverflow = 'clip';
+    for (const o of s.options) if (!o.disabled) o.text = o.text + PAD;
+    window.addEventListener('pointerdown', restore, true);
+    window.addEventListener('keydown', restore, true);
+  };
+  s.addEventListener('pointerdown', e => { if (e.button === 0) { restore(); widen(); } });
+  s.addEventListener('keydown', e => {
+    if (e.key === 'F4' || e.key === ' ' || e.key === 'Enter' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) widen();
+  });
+  s.addEventListener('change', restore);
+  s.addEventListener('blur', restore);
 }
 
 export function segmented<T extends string>(items: { value: T; icon?: string; label?: string; title: string }[], value: T, onChange: (v: T) => void): HTMLElement & { set(v: T): void } {

@@ -22,9 +22,28 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
 
 export interface PickedFile { file: File; handle?: any }
 
-/** Open dialog; uses the File System Access API when available so files can be saved back in place. */
+/** Open dialog: the system's own in the desktop app, else the File System Access API where there is one (files can be saved back in place). */
 export async function pickFiles(multiple = true): Promise<PickedFile[]> {
   const w = window as any;
+  // The desktop app: the system's own dialog, through Tauri, and the file's path, so that Save writes the picture
+  // back in place with nothing more asked. (The webview's own pickers asked again on Windows, the browser's
+  // "save changes to the file?" after PhotoPane's own question; on macOS their window was in English and opened
+  // nothing on a double click.)
+  if (inTauri()) {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const picked = await open({ multiple, filters: [{ name: t('file.images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'psd'] }] });
+      if (!picked) return [];
+      const fs = await import('@tauri-apps/plugin-fs');
+      const out: PickedFile[] = [];
+      for (const p of Array.isArray(picked) ? picked : [picked]) {
+        const name = p.split(/[\\/]/).pop() || p;
+        try { out.push({ file: new File([await fs.readFile(p)], name), handle: { tauriPath: p, name } }); }
+        catch (e) { console.warn('PhotoPane: cannot open', p, e); }
+      }
+      return out;
+    } catch (e) { console.warn('PhotoPane: open dialog', e); }
+  }
   if (w.showOpenFilePicker) {
     try {
       const handles = await w.showOpenFilePicker({
@@ -89,6 +108,9 @@ export async function handlePaste(e: ClipboardEvent) {
   if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA')) return;
   // a window is open (a correction previews on the current layer): nothing is pasted behind it
   if (dialogOpen()) { if (sideDialogOpen()) nudgeSideDialog(); return; }
+  // a transform under way is applied first, as by Edit → Paste (the pasted layer went under it, and its step
+  // was saved with the transformed layer's mask switched off)
+  if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) { e.preventDefault(); return; } }
   const items = [...(e.clipboardData?.items || [])];
   const imgItem = items.find(i => i.type.startsWith('image/'));
   e.preventDefault();
@@ -204,12 +226,14 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 
 /** Desktop app (Tauri) without the File System Access API (macOS WebView): system save dialog + file write. */
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
-async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }) {
+/** `near`: a file whose folder the save dialog opens in (the picture's own file, when it is saved as another one). */
+async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }, near?: string) {
   const { writeFile } = await import('@tauri-apps/plugin-fs');
   let path = handle?.tauriPath;
   if (!path) {
     const { save } = await import('@tauri-apps/plugin-dialog');
-    const picked = await save({ defaultPath: suggested, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
+    const defaultPath = near ? near.replace(/[^\\/]*$/, '') + suggested : suggested;
+    const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
     if (!picked) return null;
     path = picked;
   }
@@ -217,9 +241,10 @@ async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { ta
   return { tauriPath: path, name: path.split(/[\\/]/).pop() || suggested };
 }
 
-async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any): Promise<any> {
+async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
   const w = window as any;
-  if (handle?.tauriPath || (!handle && !w.showSaveFilePicker && inTauri())) return writeTauri(blob, suggested, fmt, handle);
+  // (the desktop app writes through Tauri: by path, with no question from the webview)
+  if (handle?.tauriPath || (!handle && inTauri())) return writeTauri(blob, suggested, fmt, handle, near);
   if (!handle && w.showSaveFilePicker) {
     try {
       handle = await w.showSaveFilePicker({
@@ -240,23 +265,26 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any):
   return 'download';
 }
 
-/** Ctrl+S: write back to the opened file (PSD keeps layers), otherwise Save As. */
-export async function saveDoc(asNew: boolean) {
+/**
+ * Ctrl+S writes the changes into the picture's own file, whatever its format; without a file, and asNew (Save As,
+ * Save on closing), the save window, where the format is chosen. Resolves true once saved, false if not.
+ */
+export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
-  if (!d) return;
+  if (!d) return false;
   if (!asNew && d.fileHandle && d.fileName) {
     const fmt = fmtOf(d.fileName);
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
-    await writeBlob(blob, d.fileName, fmt, d.fileHandle);
+    if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
     d.dirty = false;
     toast(t('app.saved'));
     app.update('tabs');
-    return;
+    return true;
   }
-  fileDialog(true);
+  return fileDialog(true);
 }
 
-export function exportDialog(_setAsDocFile = false) { fileDialog(false); }
+export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
 
 /**
  * Save As: the file the document is kept in (PSD with layers by default); Ctrl+S then writes there.
@@ -264,9 +292,9 @@ export function exportDialog(_setAsDocFile = false) { fileDialog(false); }
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
  */
-function fileDialog(saveAs: boolean) {
+function fileDialog(saveAs: boolean): Promise<boolean> {
   const d = app.doc;
-  if (!d) return;
+  if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers, text, masks or effects is saved as PSD unless another format is picked here:
   // a remembered JPEG would flatten it and mark it saved (layers lost on closing without a warning)
@@ -346,8 +374,12 @@ function fileDialog(saveAs: boolean) {
     el('p', { class: 'muted sm' }, t(saveAs ? 'dlg.saveHint' : 'dlg.exportHint')));
   renderRows();
   updateSize();
+  // (settled once written, or false once the window is cancelled: closing a picture waits for it)
+  let done!: (ok: boolean) => void;
+  const result = new Promise<boolean>(r => { done = r; });
   openDialog({
     title: saveAs ? t('dlg.save.title') : t('cmd.export'), body, width: 460, okLabel: t(saveAs ? 'cmd.save' : 'dlg.exportOk'),
+    onCancel: () => done(false),
     onOk: async () => {
       if (saveAs) app.settings.saveFmt = fmt; else app.settings.exportFmt = fmt;
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
@@ -355,7 +387,10 @@ function fileDialog(saveAs: boolean) {
       app.saveSettings();
       const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
       const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
-      const h = await writeBlob(blob, name, fmt);
+      // the picture's own file under the same name and format: written over in place, as Save does; another name
+      // or format (a PSD beside the original JPEG): a new file, its folder offered first
+      const own = saveAs && d.fileHandle && d.fileName === name ? d.fileHandle : undefined;
+      const h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
       if (!h) return false;
       if (saveAs) {
         if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); }
@@ -364,6 +399,8 @@ function fileDialog(saveAs: boolean) {
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');
+      done(true);
     },
   });
+  return result;
 }

@@ -51,8 +51,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Сравнение (Просмотр → Дублировать)', 'Compare (View → Duplicate)'],
         d: [
-          'Делит рабочую область на две половины и открывает справа независимую копию документа со всей его историей. Так удобно откатить одну версию на несколько шагов назад или обработать её иначе и сравнить оба варианта рядом.\n\nМасштаб и положение холста синхронизируются между половинами. Даже если одну из копий увеличить в 2× или 4×, обе стороны будут показываться в одном видимом размере — точка в точку.',
-          'Splits the workspace in two and opens an independent copy of your document on the right, complete with its own history. You can step one side back or try a different edit and compare both versions side by side.\n\nZoom and pan stay synced across both panes. Even if you upscale one side by 2× or 4×, PhotoPane matches their on-screen scale so you can compare them point for point.',
+          'Делит рабочую область на две половины и открывает справа независимую копию документа со всей его историей. Так удобно откатить одну версию на несколько шагов назад или обработать её иначе и сравнить оба варианта рядом.\n\nМасштаб и положение холста синхронизируются между половинами. Даже если одну из копий увеличить в 2x или 4x, обе стороны будут показываться в одном видимом размере — точка в точку.',
+          'Splits the workspace in two and opens an independent copy of your document on the right, complete with its own history. You can step one side back or try a different edit and compare both versions side by side.\n\nZoom and pan stay synced across both panes. Even if you upscale one side by 2x or 4x, PhotoPane matches their on-screen scale so you can compare them point for point.',
         ],
       },
       {
@@ -116,8 +116,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Кадрирование', 'Crop'], k: 'C',
         d: [
-          'Обрезает или расширяет изображение с помощью рамки и сетки третей. В списке пропорций можно выбрать свободное кадрирование, исходное соотношение сторон, популярные форматы, точный размер в пикселях (итог автоматически подгонится под него) или сохранить собственные наборы.\n\nРамку можно вытянуть за пределы холста — новое пространство станет прозрачным, зальётся фоновым цветом, заполнится с учётом содержимого прямо на вашем компьютере или дорисуется с помощью ИИ. Если снять галочку «Удалить отсечённые пиксели», обрезанные края слоёв сохранятся за пределами кадра. Enter применяет кадрирование, Esc убирает рамку, а стрелки сдвигают её.',
-          'Trims or expands the canvas using a crop frame with a rule-of-thirds grid. From the ratio menu, choose freeform cropping, the original aspect ratio, standard presets, exact pixel dimensions (which scale the result to match), or save custom presets of your own.\n\nYou can also drag the frame past the canvas edges and fill the new space with transparency, the background color, local content-aware fill, or AI generative fill. Uncheck Delete Cropped Pixels if you want to keep cut-off layer areas intact outside the frame. Press Enter to apply, Esc to clear the frame, and use the arrow keys to nudge it.',
+          'Обрезает или расширяет изображение с помощью рамки и сетки третей. В списке пропорций можно выбрать свободное кадрирование, исходное соотношение сторон, популярные форматы, точный размер в пикселях (итог автоматически подгонится под него) или сохранить собственные наборы.\n\nРамку можно вытянуть за пределы холста — новое пространство станет прозрачным, зальётся фоновым цветом, заполнится с учётом содержимого прямо на вашем компьютере (классическим алгоритмом или локальной нейросетью) или дорисуется облачным ИИ. Если снять галочку «Удалить отсечённые пиксели», обрезанные края слоёв сохранятся за пределами кадра. Enter применяет кадрирование, Esc убирает рамку, а стрелки сдвигают её.',
+          'Trims or expands the canvas using a crop frame with a rule-of-thirds grid. From the ratio menu, choose freeform cropping, the original aspect ratio, standard presets, exact pixel dimensions (which scale the result to match), or save custom presets of your own.\n\nYou can also drag the frame past the canvas edges and fill the new space with transparency, the background color, local content-aware fill (the classic algorithm or a local neural network), or cloud AI generative fill. Uncheck Delete Cropped Pixels if you want to keep cut-off layer areas intact outside the frame. Press Enter to apply, Esc to clear the frame, and use the arrow keys to nudge it.',
         ],
       },
       {
@@ -207,8 +207,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Фигура', 'Shape'], k: 'U',
         d: [
-          'Рисует на новом слое прямоугольник (при желании со скруглёнными углами), эллипс, треугольник или линию с настраиваемой заливкой и обводкой. Во время рисования Shift сохраняет правильные пропорции, а Alt строит фигуру от центра.',
-          'Draws a rectangle (with optional rounded corners), ellipse, triangle, or line on a new layer, complete with customizable fill and stroke. Hold Shift to keep proportions even, and hold Alt to draw from the center.',
+          'Рисует прямоугольник (при желании со скруглёнными углами), эллипс, треугольник или линию с настраиваемой заливкой и обводкой. По умолчанию фигура ложится на текущий слой, так что на одном слое можно собрать несколько фигур; переключатель на панели параметров позволяет рисовать каждую на новом слое. Во время рисования Shift сохраняет правильные пропорции, а Alt строит фигуру от центра.',
+          'Draws a rectangle (with optional rounded corners), ellipse, triangle, or line with customizable fill and stroke. By default the shape goes onto the current layer, so several shapes can share one layer; a switch in the options bar draws each one on a new layer instead. Hold Shift to keep proportions even, and hold Alt to draw from the center.',
         ],
       },
       {
@@ -265,15 +265,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Выполнить заливку и обводку', 'Fill and stroke'], k: 'Shift+F5',
         d: [
-          'Команда «Выполнить заливку» заполняет выделение выбранным цветом, белым, чёрным, 50 % серого или в режиме «С учётом содержимого» — в этом случае редактор сам достраивает область из окружающей текстуры, что позволяет легко убрать лишний объект. Для быстрой заливки без окна есть Alt+Backspace (основным цветом) и Ctrl+Backspace (фоновым).\n\n«Выполнить обводку» обводит контур выделения линией нужной толщины и цвета — внутри, по центру или снаружи границы.',
-          'Fill lets you fill a selection with a color, white, black, 50% gray, or Content-Aware fill — which rebuilds the area from surrounding textures to cleanly remove unwanted objects. For instant fills without opening the dialog, press Alt+Backspace (foreground color) or Ctrl+Backspace (background color).\n\nStroke draws a border along the selection outline at your chosen width and color — inside, centered on, or outside the edge.',
+          'Команда «Выполнить заливку» заполняет выделение выбранным цветом, белым, чёрным, 50 % серого или в режиме «С учётом содержимого» — в этом случае редактор сам достраивает область из окружающей текстуры (классическим алгоритмом или локальной нейросетью), что позволяет легко убрать лишний объект. Для быстрой заливки без окна есть Alt+Backspace (основным цветом) и Ctrl+Backspace (фоновым).\n\n«Выполнить обводку» обводит контур выделения линией нужной толщины и цвета — внутри, по центру или снаружи границы.',
+          'Fill lets you fill a selection with a color, white, black, 50% gray, or Content-Aware fill — which rebuilds the area from surrounding textures (with the classic algorithm or a local neural network) to cleanly remove unwanted objects. For instant fills without opening the dialog, press Alt+Backspace (foreground color) or Ctrl+Backspace (background color).\n\nStroke draws a border along the selection outline at your chosen width and color — inside, centered on, or outside the edge.',
         ],
       },
       {
         t: ['Выделить объект (ИИ)', 'Select Subject (AI)'],
         d: [
-          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Для работы нужен API-ключ Stability AI.',
-          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Requires a Stability AI API key.',
+          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Работает локально или через облачный Stability AI.',
+          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Runs locally or with cloud Stability AI.',
         ],
       },
     ],
@@ -621,22 +621,22 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'ai', t: ['ИИ-функции', 'AI features'],
     intro: [
-      'Увеличение разрешения, удаление фона и выделение объекта работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ, Ctrl+K).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
-      'Upscaling, background removal, and subject selection run locally on your computer without keys or internet access — each model is downloaded once on first use and cached (view or clear cached models in Edit → AI Settings, Ctrl+K).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
+      'Увеличение разрешения, удаление фона, выделение объекта и заливка с учётом содержимого работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз, с вашего согласия, при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ, Ctrl+K).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
+      'Upscaling, background removal, subject selection, and content-aware fill run locally on your computer without keys or internet access — each model is downloaded once, after you agree, on first use and cached (view or clear cached models in Edit → AI Settings, Ctrl+K).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
     ],
     items: [
       {
         t: ['Увеличить разрешение (ИИ)', 'Upscale (AI)'],
         d: [
-          'Увеличивает изображение в 2× или 4×, бережно восстанавливая мелкие детали. Доступны две локальные модели без интернета: быстрая Real-ESRGAN (5 МБ) и RealPLKSR (28 МБ, с отдельными весами для 2× и 4× — бережно сохраняет естественную текстуру на фотографиях). Обе увеличивают растровые слои по отдельности и сохраняют редактируемость текста.\n\nДля облачного увеличения можно выбрать Topaz Labs или Stability AI. Topaz сам подбирает подходящую модель под снимок: деликатную High Fidelity для уже резких фотографий, Standard для мягких и Low Resolution для небольших изображений. Stability AI принимает картинки размером до 1536 px по длинной стороне и до 1 Мп.',
-          'Enlarges an image by 2× or 4× while reconstructing fine detail. Two local offline models are available: fast Real-ESRGAN (5 MB) and RealPLKSR (28 MB, with separate 2× and 4× models that preserve natural photo texture). Both upscale raster layers individually and keep text editable.\n\nFor cloud upscaling, choose Topaz Labs or Stability AI. PhotoPane automatically selects the right Topaz model for your photo — High Fidelity for sharp shots, Standard for softer ones, and Low Resolution for small images. Stability AI accepts images up to 1536 px per side and 1 MP.',
+          'Увеличивает изображение в 2x или 4x, бережно восстанавливая мелкие детали. Доступны две локальные модели без интернета: быстрая Real-ESRGAN (5 МБ) и RealPLKSR (28 МБ, с отдельными весами для 2x и 4x — бережно сохраняет естественную текстуру на фотографиях). Обе увеличивают растровые слои по отдельности и сохраняют редактируемость текста.\n\nДля облачного увеличения можно выбрать Topaz Labs или Stability AI. Topaz сам подбирает подходящую модель под снимок: деликатную High Fidelity для уже резких фотографий, Standard для мягких и Low Resolution для небольших изображений. Stability AI принимает картинки размером до 1536 px по длинной стороне и до 1 Мп.',
+          'Enlarges an image by 2x or 4x while reconstructing fine detail. Two local offline models are available: fast Real-ESRGAN (5 MB) and RealPLKSR (28 MB, with separate 2x and 4x models that preserve natural photo texture). Both upscale raster layers individually and keep text editable.\n\nFor cloud upscaling, choose Topaz Labs or Stability AI. PhotoPane automatically selects the right Topaz model for your photo — High Fidelity for sharp shots, Standard for softer ones, and Low Resolution for small images. Stability AI accepts images up to 1536 px per side and 1 MP.',
         ],
       },
       {
         t: ['Удалить фон (ИИ)', 'Remove Background (AI)'],
         d: [
-          'Определяет главный объект на слое и прячет фон с помощью маски слоя. Исходные пиксели при этом не удаляются, поэтому края всегда можно аккуратно подправить кистью по маске.\n\nВ окне можно выбрать локальную BiRefNet Lite (118 МБ — точнее выделяет волосы и мелкие детали, оптимальна с WebGPU), локальную IS-Net (42 МБ — легче и быстрее, особенно на процессоре) или облачный Stability AI. Последний выбор запоминается.',
-          'Detects the main subject on the active layer and hides the background using a layer mask. Because no pixels are erased, you can always refine the edges afterward with a brush on the mask.\n\nChoose Local BiRefNet Lite (118 MB — more accurate on hair and fine edges, best with WebGPU), Local IS-Net (42 MB — lighter and faster, especially on CPU), or cloud Stability AI. Your last choice is remembered.',
+          'Определяет главный объект на слое и прячет фон с помощью маски слоя. Исходные пиксели при этом не удаляются, поэтому края всегда можно аккуратно подправить кистью по маске.\n\nВ окне можно выбрать локальную BiRefNet Lite (118 МБ — точнее выделяет волосы и мелкие детали, оптимальна с WebGPU), локальную IS-Net (84 МБ — легче и быстрее, особенно на процессоре) или облачный Stability AI. Последний выбор запоминается.',
+          'Detects the main subject on the active layer and hides the background using a layer mask. Because no pixels are erased, you can always refine the edges afterward with a brush on the mask.\n\nChoose local BiRefNet Lite (118 MB — more accurate on hair and fine edges, best with WebGPU), local IS-Net (84 MB — lighter and faster, especially on CPU), or cloud Stability AI. Your last choice is remembered.',
         ],
       },
       {
@@ -647,10 +647,17 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
+        t: ['Заливка с учётом содержимого', 'Content-Aware Fill'], k: 'Shift+F5',
+        d: [
+          'В окне «Выполнить заливку» и при расширении холста кадрированием режим «С учётом содержимого» работает одним из трёх способов. Классический алгоритм достраивает область кусочками окружающего изображения и сохраняет его резкость. MI-GAN (28 МБ) — быстрая локальная нейросеть, хорошо убирает небольшие предметы. LaMa (198 МБ, тоже локальная) точнее продолжает линии и крупные формы, но работает медленнее.\n\nНейросети видят область в квадрате 512 × 512 пикселей, поэтому большая область у них получается мягче окружающего снимка. Выбранный способ запоминается и общий для заливки и кадрирования.',
+          'In the Fill dialog and when extending the canvas with the Crop tool, Content-Aware works in one of three ways. The classic algorithm rebuilds the area from pieces of the surrounding image and keeps it sharp. MI-GAN (28 MB) is a fast local neural network, good at removing small objects. LaMa (198 MB, also local) carries on lines and large shapes more faithfully, but runs slower.\n\nThe neural networks see the area in a 512 × 512 pixel square, so a large area comes out softer than the photo around it. Your choice is remembered and shared between Fill and Crop.',
+        ],
+      },
+      {
         t: ['Дорисовка при кадрировании', 'AI fill when cropping'],
         d: [
-          'Вытяните рамку кадрирования за края снимка и выберите «Расширение: дорисовать через ИИ» — недостающие участки сгенерируются на отдельном слое поверх изображения. Чтобы сервис принял запрос, часть снимка внутри рамки не должна быть длиннее соотношения 2,5 : 1. Если нет ключа или интернета, выберите вариант «С учётом содержимого» — он работает локально.',
-          'Drag the crop frame beyond the canvas edges and select Extend: Fill in with AI to generate the missing areas on a new layer above your image. The portion of the photo inside the frame must have an aspect ratio of 2.5 : 1 or less. If you\'re offline or don\'t have an API key, choose Content-Aware to fill the space locally instead.',
+          'Вытяните рамку кадрирования за края снимка и выберите в списке «Расширение» вариант «Дорисовать через ИИ» — недостающие участки сгенерируются на отдельном слое поверх изображения. Чтобы сервис принял запрос, часть снимка внутри рамки не должна быть длиннее соотношения 2,5 : 1. Если нет ключа или интернета, выберите вариант «С учётом содержимого» — он работает локально.',
+          'Drag the crop frame beyond the canvas edges and set Extend to Fill in with AI to generate the missing areas on a new layer above your image. The portion of the photo inside the frame must have an aspect ratio of 2.5 : 1 or less. If you\'re offline or don\'t have an API key, choose Content-Aware to fill the space locally instead.',
         ],
       },
       {

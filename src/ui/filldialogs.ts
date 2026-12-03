@@ -5,9 +5,11 @@ import { compositeStroke } from '../tools/paint';
 import { t } from '../i18n';
 import { openDialog } from './dialog';
 import { numberField, select, colorSwatch } from './controls';
-import { contentAwareFillSelection } from './contentfill';
+import { confirmFillModel, contentAwareFillSelection, fillMethodOptions, selectionFillHasSource, showFillMethodNote } from './contentfill';
+import { aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 
 type FillSource = 'fg' | 'bg' | 'color' | 'content' | 'white' | 'black' | 'gray';
+const SOURCES: FillSource[] = ['fg', 'bg', 'color', 'content', 'white', 'black', 'gray'];
 
 /** Composite a document-sized colored buffer onto the paint target. */
 function applyDocBuffer(buf: HTMLCanvasElement, opacity: number, color: RGB) {
@@ -27,26 +29,52 @@ export function fillDialog() {
   if (!app.paintTarget()) return;
   const d = app.doc;
   if (!d) return;
-  let src: FillSource = app.settings.fillSrc || 'fg';
-  // Content-Aware fills a selected area: offered only with a selection
-  if (src === 'content' && !d.selection) src = 'fg';
+  let src: FillSource = SOURCES.includes(app.settings.fillSrc) ? app.settings.fillSrc : 'fg';
+  // Content-Aware fills a selected area of a layer's pixels: offered only with a selection, not on a mask
+  const contentOk = !!d.selection && !app.paintTarget()?.isMask;
+  if (src === 'content' && !contentOk) src = 'fg';
   let custom: RGB = app.settings.fillColor || { r: 128, g: 128, b: 128 };
   let opacity = 100;
+  // Content-Aware's method (the same as the crop's), with what it does under it: shown only for Content-Aware
+  let method: FillMethod = defaultFillMethod();
+  const note = el('div', { class: 'muted sm' });
+  const methodRow = el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
+    select<FillMethod>(fillMethodOptions(), method, v => { method = v; showFillMethodNote(method, note); }));
+  const sync = () => {
+    methodRow.style.display = note.style.display = src === 'content' ? '' : 'none';
+    showFillMethodNote(method, note);
+  };
+  const sourceSelect = select<FillSource>([
+    { value: 'fg', label: t('dlg.fill.fg') }, { value: 'bg', label: t('dlg.fill.bg') }, { value: 'color', label: t('dlg.fill.color') },
+    ...(contentOk ? [{ value: 'content' as FillSource, label: t('dlg.fill.content') }] : []),
+    { value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }, { value: 'gray', label: t('dlg.fill.gray') },
+  ], src, v => { src = v; sync(); });
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.contents')),
-      select<FillSource>([
-        { value: 'fg', label: t('dlg.fill.fg') }, { value: 'bg', label: t('dlg.fill.bg') }, { value: 'color', label: t('dlg.fill.color') },
-        ...(d.selection ? [{ value: 'content' as FillSource, label: t('dlg.fill.content') }] : []),
-        { value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }, { value: 'gray', label: t('dlg.fill.gray') },
-      ], src, v => (src = v)),
-      colorSwatch(custom, t('dlg.fill.color'), c => { custom = c; src = 'color'; })),
+      sourceSelect,
+      colorSwatch(custom, t('dlg.fill.color'), c => { custom = c; src = 'color'; sourceSelect.value = src; sync(); })),
+    methodRow, note,
     el('div', { class: 'form-row' }, el('label', {}, t('opt.opacity')), numberField({ value: opacity, min: 1, max: 100, unit: '%', onChange: v => (opacity = v) })));
+  sync();
   openDialog({
-    title: t('dlg.fill.title'), body, width: 400,
-    onOk: () => {
-      app.settings.fillSrc = src; app.settings.fillColor = custom; app.saveSettings();
+    title: t('dlg.fill.title'), body, width: 420,
+    onOk: async () => {
+      // a model not downloaded yet: its size is said and agreed to first (declined, this window stays; the method
+      // changed behind the question: asked anew; another picture shown meanwhile: this window's is gone, nothing done).
+      // Nothing next to the selection to take from (all of the picture selected, an empty layer): not asked, the
+      // fill says so at once
+      const asked = method, askedSrc = src;
+      const ok = src !== 'content' || method !== 'patch' && !selectionFillHasSource(method)
+        || await confirmFillModel(method, () => src === askedSrc && method === asked && app.doc === d);
+      if (app.doc !== d) return;
+      if (!ok || method !== asked || src !== askedSrc) return false;
+      app.settings.fillSrc = src; app.settings.fillColor = custom;
+      if (src === 'content') aiSettings().fillMethod = method;
+      app.saveSettings();
+      // (the crop's method list next to its extension shows the same method)
+      if (src === 'content') app.update('options');
       // the window closes at once; the fill runs behind its own progress window
-      if (src === 'content') { void contentAwareFillSelection(opacity / 100); return; }
+      if (src === 'content') { void contentAwareFillSelection(opacity / 100, method); return; }
       const color: RGB = src === 'fg' ? app.fg : src === 'bg' ? app.bg : src === 'color' ? custom
         : src === 'white' ? { r: 255, g: 255, b: 255 } : src === 'black' ? { r: 0, g: 0, b: 0 } : { r: 128, g: 128, b: 128 };
       const buf = createCanvas(d.width, d.height);

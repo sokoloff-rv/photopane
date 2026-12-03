@@ -138,6 +138,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     sides.push({ card, key: o.sideKey, chain: !!o.chain });
     card.addEventListener('pointerdown', () => raise(card), true);
   }
+  // the button that opened it (OK of the window below) keeps no focus behind it: Enter pressed it again there
+  // instead of answering this window (Chrome and the Windows app focus a clicked button)
+  if (!o.floating) { const a = document.activeElement as HTMLElement | null; if (a && a !== document.body && !card.contains(a)) a.blur?.(); }
   document.body.append(overlay);
   // the place the user last dragged this window to
   const posKey = o.posKey ?? o.sideKey ?? o.title;
@@ -188,6 +191,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (tgt && tgt !== document.body && !card.contains(tgt) && tgt.matches?.('input, select, textarea, [contenteditable]')) return;
     // stopImmediatePropagation: the window below, now on top, must not take the same key and close too
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); void doCancel(); }
+    // (an Enter held down from before the window opened, repeating, is not an OK: a crop applied with Enter
+    // would accept the download or the cloud charge it asks about)
+    else if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); }
     // (Enter in a search field searches, on a link opens it: it is not the window's OK)
     else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement) && !(e.target as HTMLElement)?.matches?.('input[type=search]')) {
       e.preventDefault(); e.stopImmediatePropagation();
@@ -219,6 +225,21 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   });
   if (o.autoFocus !== false) setTimeout(() => (card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.(), 30);
   return { close, root: card };
+}
+
+/**
+ * A document with unsaved changes is about to close: Save (the default, on Enter, as in Photoshop: closing with
+ * Enter keeps the work), Don't Save, or Cancel.
+ */
+export function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {
+  return new Promise(res => {
+    const discard = el('button', { class: 'btn' }, t('app.dontSave'));
+    const dlg = openDialog({
+      title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, t('app.saveBeforeClose', name)), okLabel: t('cmd.save'), width: 420,
+      extraButtons: [discard], onOk: () => res('save'), onCancel: () => res('cancel'),
+    });
+    discard.addEventListener('click', () => { res('discard'); dlg.close(); });
+  });
 }
 
 export function confirmDialog(text: string, okLabel?: string): Promise<boolean> {

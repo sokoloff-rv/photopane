@@ -1,0 +1,3 @@
+/* The app speaks Russian: macOS then shows its own windows (open and save dialogs, the app menu) in Russian on a Russian Mac */
+CFBundleDisplayName = "PhotoPane";
+CFBundleName = "PhotoPane";

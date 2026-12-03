@@ -204,10 +204,12 @@ export function compositeStroke(g: CanvasRenderingContext2D, buf: HTMLCanvasElem
     g.globalCompositeOperation = 'destination-out';
     g.drawImage(buf, dx, dy);
     if (v > 0) {
-      // buffer may be colored: use it as alpha only by drawing white through a temp
+      // buffer may be colored: use it as alpha only by drawing white through a temp. Added ('lighter'), not laid
+      // over: the mask becomes m(1 − c) + v·c. Laid over, a soft edge darkened a mask already of that grey
+      // (white over white left a grey rim along every stroke).
       const tmp = whiteFrom(buf);
       g.globalAlpha = opacity * v;
-      g.globalCompositeOperation = 'source-over';
+      g.globalCompositeOperation = 'lighter';
       g.drawImage(tmp, dx, dy);
     }
   } else if (mode === 'erase') {

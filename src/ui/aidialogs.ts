@@ -20,9 +20,10 @@ import {
 } from '../ai/cloud';
 import { spentOver } from '../ai/usage';
 import {
-  ALL_MODEL_IDS, LOCAL_MODELS, MODEL_GROUPS, ModelId, fetchModelBytes, hasWebGpu, isModelCached, listCachedModels, modelSizeMb,
+  ALL_MODEL_IDS, LOCAL_MODELS, MODEL_GROUPS, ModelId, allowDownload, fetchModelBytes, hasWebGpu, isModelCached, listCachedModels, modelSizeMb,
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
+import { confirmModelDownload } from './modeldownload';
 import type { MattingModel } from '../ai/matting';
 
 /* ---------------- credits ---------------- */
@@ -171,6 +172,8 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
           const get = iconButton('cloudDown', t('ai.cacheDownload'), () => {
             const ac = new AbortController();
             const entry = { ac, pct: 0 };
+            // (the button names the model and its size: pressing it is the yes)
+            allowDownload(id);
             downloads.set(id, entry);
             void renderModels();
             void fetchModelBytes(id, p => {
@@ -441,18 +444,18 @@ export function upscaleDialog() {
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<UpscaleEngine>([
-        { value: 'local', label: t('ai.engine.local') },
-        { value: 'localPhoto', label: t('ai.engine.localPhoto') },
-        { value: 'topaz', label: 'Topaz Labs' },
-        { value: 'stability', label: 'Stability AI' },
+        { value: 'local', label: 'Real-ESRGAN' },
+        { value: 'localPhoto', label: 'RealPLKSR' },
+        { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
+        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
       ], engine, v => { engine = v; refresh(); })),
     el('div', { class: 'form-row' }, el('label', {}, t('ai.scale')),
-      select([{ value: '2', label: '2×' }, { value: '4', label: '4×' }], '2', v => { scale = +v as 2 | 4; refresh(); })),
+      select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], '2', v => { scale = +v as 2 | 4; refresh(); })),
     size, model, problem, cost, short, note);
   refresh();
   const dlg = openDialog({
     title: t('cmd.upscale'), body, width: 400,
-    onOk: () => {
+    onOk: async () => {
       // no key yet: the settings, and this window shows the price once one is given (before OK can send)
       if (!isLocalUpscale(engine) && !hasKey(engine as Service)) {
         toast(t('ai.needKey', NAME[engine as Service]), 'error', 4000);
@@ -469,6 +472,11 @@ export function upscaleDialog() {
       }
       const why = upscaleProblem(engine, d.width, d.height) ?? sizeProblem(d, engine, scale);
       if (why) { toast(why, 'error', 6000); return false; }
+      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
+      // choice changed meanwhile, behind the question, it is asked anew)
+      const asked = engine, askedScale = scale;
+      if (isLocalUpscale(engine) && !(await confirmModelDownload(upscaleModelId(engine, scale)))) return false;
+      if (engine !== asked || scale !== askedScale) return false;
       // the document of this window (another may have been opened from outside meanwhile)
       if (!app.docs.includes(d)) return;
       aiSettings().upscaleEngine = engine;
@@ -636,20 +644,25 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<SubjectEngine>([
-        { value: 'local', label: t('ai.subject.local') },
-        { value: 'localFast', label: t('ai.subject.localFast') },
-        { value: 'stability', label: 'Stability AI' },
+        { value: 'local', label: 'BiRefNet Lite' },
+        { value: 'localFast', label: 'IS-Net' },
+        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
       ], engine, v => { engine = v; refresh(); })),
     cost, short, note, maskWarn);
   refresh();
   openDialog({
     title, body, width: 400,
-    onOk: () => {
+    onOk: async () => {
       if (engine === 'stability' && !hasKey('stability')) {
         toast(t('ai.needKey', NAME.stability), 'error', 4000);
         aiSettingsDialog(refresh, 'cloud');
         return false;
       }
+      // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
+      // choice changed meanwhile, behind the question, it is asked anew)
+      const asked = engine;
+      if (engine !== 'stability' && !(await confirmModelDownload(engine === 'local' ? 'birefnet' : 'isnet'))) return false;
+      if (engine !== asked) return false;
       aiSettings().subjectEngine = engine;
       app.saveSettings();
       onRun(engine);
@@ -710,7 +723,7 @@ async function runSelectSubject(d: Doc, engine: SubjectEngine) {
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     const sel = Selection.fromMask(alpha);
     if (!sel) { toast(t('ai.subjectNotFound')); return; }
-    applySelection(sel, 'new');
+    applySelection(sel, 'new', 0, d);
     if (engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }
 }

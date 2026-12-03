@@ -22,7 +22,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 - **Lightweight and offline:** An installer of about 9 MB on Windows and 18 MB on macOS, starts fast, opens layered `.psd` files, and needs no account or subscription.
 - **Live GPU adjustment chains:** Keep multiple adjustment and filter windows open at the same time — they stack into a live pipeline with a Before / After split and render smoothly on your graphics card.
-- **Local retouching and upscaling:** Content-Aware Fill and a built-in 2×/4× AI upscaler run directly on your machine with no cloud uploads required.
+- **Local retouching and upscaling:** Content-Aware Fill (a classic algorithm or the MI-GAN and LaMa neural networks) and a built-in 2x/4x AI upscaler run directly on your machine with no cloud uploads required.
 - **True side-by-side Compare:** Split the workspace into two independent copies of your document, each with its own full history, synced pan/zoom, and automatic scale matching after upscaling.
 - **Optional, transparent AI:** Bring your own Stability AI or Topaz Labs keys only when you want them — PhotoPane validates limits before uploading, shows account balances and operation costs up front, and tracks local credit usage.
 
@@ -34,7 +34,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 ![Curves and Adjust open together in a live adjustment chain with a Before / After split](docs/screenshots/en/adjust.jpg)
 
-**Retouching.** Remove distractions with the Spot Healing Brush, Clone Stamp, and local Content-Aware Fill — just select what you want gone and PhotoPane rebuilds the area from surrounding textures right on your computer. You also get Blur, Sharpen, Smudge, Dodge, Burn, and Color Replacement brushes.
+**Retouching.** Remove distractions with the Spot Healing Brush, Clone Stamp, and local Content-Aware Fill — just select what you want gone and PhotoPane rebuilds the area from surrounding textures right on your computer, with a classic algorithm or a local neural network (MI-GAN or LaMa). You also get Blur, Sharpen, Smudge, Dodge, Burn, and Color Replacement brushes.
 
 **Filters.** Apply Gaussian, Motion, Radial, and Surface blur, or shape depth of field directly on the photo with Field Blur, Iris Blur, and Tilt-Shift with bokeh highlights. Unsharp Mask, Dehaze, Reduce Noise, Glow, Halftone, Emboss, 3D color LUTs (`.cube`), and more all support a Before / After split, with heavy filters accelerated on your GPU.
 
@@ -48,7 +48,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 **Files & color profiles.** Open PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files. Save PSD with layers, masks, styles, and editable text, or export to JPEG, PNG, WebP, and PDF with a live file-size preview as you choose the quality. Batch-process folders or groups of files in one go, and work accurately across sRGB, Display P3, and Adobe RGB color profiles.
 
-**Optional AI.** Upscale images 2× or 4× offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
+**Optional AI.** Upscale images 2x or 4x offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
 
 **Learn as you go.** Open **Help → Learn PhotoPane** (`F1`) for a searchable, plain-language guide to every tool, adjustment, and filter in a floating window that stays beside your work.
 

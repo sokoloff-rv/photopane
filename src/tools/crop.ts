@@ -1,23 +1,24 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Rect, normRect } from '../core/util';
+import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
-import { snapPoint, snapRect, collectTargets, clearSmart } from '../core/snap';
-import { select, checkbox, iconButton, sep } from '../ui/controls';
-import { span, spacer, textButton } from './transform';
+import { snapPoint, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol } from '../core/snap';
+import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
+import { span, spacer, endGroup, textButton } from './transform';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { resizeDocument } from '../ui/docdialogs';
 import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from '../ui/aidialogs';
-import { hasKey, STABILITY_PRICE } from '../ai/cloud';
+import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
 import { toast } from '../ui/dialog';
-import { extendWithContent } from '../ui/contentfill';
+import { extendWithContent, confirmFillModel, fillMethodOptions } from '../ui/contentfill';
+import { hasWebGpu } from '../ai/models';
 import { cloneCanvas } from '../core/util';
 
 /** A crop preset: an aspect ratio, or an exact size in pixels (the result is resampled to it). */
@@ -217,23 +218,105 @@ export class CropTool extends Tool<CropOpts> {
       this.rect = { ...dr.r, x: Math.round(r0.x + s.dx), y: Math.round(r0.y + s.dy) };
     } else if (dr.mode === 'new') {
       let w = p.x - dr.start.x, h = p.y - dr.start.y;
-      if (ratio) { if (Math.abs(w) / ratio > Math.abs(h)) h = Math.sign(h || 1) * Math.abs(w) / ratio; else w = Math.sign(w || 1) * Math.abs(h) * ratio; }
+      if (ratio) {
+        const byW = Math.abs(w) / ratio > Math.abs(h);
+        if (byW) h = Math.sign(h || 1) * Math.abs(w) / ratio; else w = Math.sign(w || 1) * Math.abs(h) * ratio;
+        // the edge the ratio sets sticks to the picture's edges, middle and guides too, as with a corner handle
+        // (unless the pointer's own edge has stuck to something)
+        if (snapEnabled() && !smartLines.some(s => s[byW ? 'x' : 'y'] !== undefined)) {
+          const T = tol(), tg = collectTargets(null, false);
+          const o = byW ? dr.start.y : dr.start.x, cur = byW ? h : w;
+          let best: { d: number; t: number } | null = null;
+          for (const t of byW ? tg.ys : tg.xs) {
+            const dd = Math.abs(t - (o + cur)), size = t - o;
+            // (the pointer's edge moves with it: by no more than ordinary snapping would move an edge, about)
+            const moves = byW ? Math.abs(size - cur) * ratio : Math.abs(size - cur) / ratio;
+            if (dd <= T && moves <= 2 * T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, t };
+          }
+          if (best) {
+            if (byW) { h = best.t - o; w = Math.sign(w || 1) * Math.abs(h) * ratio; smartLines.push({ y: best.t }); }
+            else { w = best.t - o; h = Math.sign(h || 1) * Math.abs(w) / ratio; smartLines.push({ x: best.t }); }
+          }
+        }
+      }
       this.rect = roundRect(normRect(dr.start.x, dr.start.y, dr.start.x + w, dr.start.y + h));
+      this.keepTrueLines();
     } else {
       const [hx, hy] = dr.h!;
       let x0 = dr.r.x, y0 = dr.r.y, x1 = dr.r.x + dr.r.w, y1 = dr.r.y + dr.r.h;
       if (hx < 0) x0 = p.x; if (hx > 0) x1 = p.x;
       if (hy < 0) y0 = p.y; if (hy > 0) y1 = p.y;
+      /** the edges the ratio moves have stuck to something (their lines are shown) */
+      let derived = false;
       if (ratio) {
         let w = x1 - x0, h = y1 - y0;
-        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (Math.abs(w) / ratio > Math.abs(h)) h = w / ratio * Math.sign(h * w || 1); else w = h * ratio * Math.sign(h * w || 1);
-        if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
-        if (hy < 0) y0 = y1 - h; else if (hy > 0) y1 = y0 + h; else { const cy = dr.r.y + dr.r.h / 2; y0 = cy - h / 2; y1 = cy + h / 2; }
-        if (!hx) { const cx = dr.r.x + dr.r.w / 2; x0 = cx - w / 2; x1 = cx + w / 2; }
+        // the dragged edge sets the size; at a corner the longer way does
+        const byW = !hy || (!!hx && Math.abs(w) / ratio > Math.abs(h));
+        // (a corner exactly on the fixed corner's line keeps the frame on its side: the other way's sign was taken as +)
+        if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (byW) h = Math.abs(w) / ratio * (Math.sign(h) || 1); else w = Math.abs(h) * ratio * (Math.sign(w) || 1);
+        const cx = dr.r.x + dr.r.w / 2, cy = dr.r.y + dr.r.h / 2;
+        const place = () => {
+          if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
+          if (hy < 0) y0 = y1 - h; else if (hy > 0) y1 = y0 + h; else { y0 = cy - h / 2; y1 = cy + h / 2; }
+          if (!hx) { x0 = cx - w / 2; x1 = cx + w / 2; }
+        };
+        place();
+        // The edges the ratio moves stick to the picture's edges, middle and guides too (dragging the top, the
+        // sides): unless the dragged edge itself has stuck to one, the size is set so that the nearest of them
+        // lands on its target
+        const dragAxis = byW ? 'x' : 'y';
+        if (snapEnabled() && !smartLines.some(s => s[dragAxis] !== undefined)) {
+          const T = tol(), tg = collectTargets(null, false);
+          let best: { d: number; size: number; line: { x?: number; y?: number } } | null = null;
+          const tryEdge = (edge: number, targets: number[], toSize: (t: number) => number, axis: 'x' | 'y', cur: number) => {
+            for (const t of targets) {
+              const dd = Math.abs(t - edge), size = toSize(t);
+              // the dragged edge moves with it, the more the wider the ratio: no further than ordinary snapping
+              // would move an edge, about (at 16:9 the frame jumped some 25 screen pixels past the pointer)
+              const moves = axis === 'x' ? Math.abs(size - cur) / ratio : Math.abs(size - cur) * ratio;
+              if (dd <= T && moves <= 2 * T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, size, line: axis === 'x' ? { x: t } : { y: t } };
+            }
+          };
+          if (!hx) { tryEdge(x0, tg.xs, t => 2 * (cx - t), 'x', w); tryEdge(x1, tg.xs, t => 2 * (t - cx), 'x', w); }
+          else if (!hy) { tryEdge(y0, tg.ys, t => 2 * (cy - t), 'y', h); tryEdge(y1, tg.ys, t => 2 * (t - cy), 'y', h); }
+          else if (byW) tryEdge(hy < 0 ? y0 : y1, tg.ys, t => (hy < 0 ? y1 - t : t - y0), 'y', h);
+          else tryEdge(hx < 0 ? x0 : x1, tg.xs, t => (hx < 0 ? x1 - t : t - x0), 'x', w);
+          const b = best as { d: number; size: number; line: { x?: number; y?: number } } | null;
+          if (b) {
+            if (b.line.x !== undefined) { w = b.size; h = hx && hy ? Math.abs(w) / ratio * (Math.sign(h) || 1) : w / ratio; }
+            else { h = b.size; w = hx && hy ? Math.abs(h) * ratio * (Math.sign(w) || 1) : h * ratio; }
+            place();
+            derived = true;
+            // the lines shown: the edges the frame now sticks to (both sides of a centred one)
+            smartLines.length = 0;
+            const on = (v: number, ts: number[]) => ts.some(t => Math.abs(t - v) < 0.5);
+            if (b.line.x !== undefined) { for (const v of [x0, x1]) if (on(v, tg.xs)) smartLines.push({ x: v }); }
+            else for (const v of [y0, y1]) if (on(v, tg.ys)) smartLines.push({ y: v });
+          }
+        }
+      }
+      // a side handle moves its own edge only: no line for where the pointer is the other way
+      if ((!hx || !hy) && !derived) {
+        const other = hx ? 'y' : 'x';
+        for (let i = smartLines.length - 1; i >= 0; i--) if (smartLines[i][other] !== undefined) smartLines.splice(i, 1);
       }
       this.rect = roundRect(normRect(x0, y0, x1, y1));
+      this.keepTrueLines();
     }
     app.update('overlay', 'options');
+  }
+
+  /** Only the snapping lines the frame's edges really lie on (a ratio moves one way's edge away from where the pointer stuck). */
+  private keepTrueLines() {
+    const fr = this.rect;
+    if (!fr) return;
+    // (the frame is in whole pixels: a guide at a fraction of one counts where it rounds to)
+    const onX = (v: number) => Math.round(v) === fr.x || Math.round(v) === fr.x + fr.w;
+    const onY = (v: number) => Math.round(v) === fr.y || Math.round(v) === fr.y + fr.h;
+    for (let i = smartLines.length - 1; i >= 0; i--) {
+      const s = smartLines[i];
+      if ((s.x !== undefined && !onX(s.x)) || (s.y !== undefined && !onY(s.y))) smartLines.splice(i, 1);
+    }
   }
 
   up() {
@@ -259,8 +342,18 @@ export class CropTool extends Tool<CropOpts> {
     return false;
   }
 
+  loadOptions(saved: any) {
+    super.loadOptions(saved);
+    // (an extension no longer offered, saved by an earlier build: the default)
+    if (!['transparent', 'bg', 'content', 'ai'].includes(this.o.fill)) this.o.fill = 'transparent';
+  }
+
   /** the AI fill's price has been accepted for this frame: the crop goes ahead */
   private aiConfirmed = false;
+  /** the content-aware fill's model that is downloaded, or whose download was accepted: the crop goes ahead with it */
+  private modelConfirmed: FillMethod | null = null;
+  /** the latest Apply that checks for the model: an earlier one still checking gives way to it */
+  private modelAsk = 0;
 
   apply() {
     if (!this.ensure()) return;
@@ -272,7 +365,28 @@ export class CropTool extends Tool<CropOpts> {
     const W = px ? (this.o.portrait ? px.h : px.w) : d.width, H = px ? (this.o.portrait ? px.w : px.h) : d.height;
     // the frame is the whole image: nothing to cut, but a pixel preset still changes the size (4K → Full HD)
     const whole = r.x === 0 && r.y === 0 && r.w === d.width && r.h === d.height;
-    if (whole && d.width === W && d.height === H) return;
+    // With Delete Cropped Pixels a whole frame still cuts away what layers have beyond the canvas (kept by
+    // Canvas Size or a move), before a pixel preset resizes the picture
+    const beyond = (s: { x: number; y: number; w: number; h: number } | null) => !!s && (s.x < 0 || s.y < 0 || s.x + s.w > d.width || s.y + s.h > d.height);
+    // (only when something shows there: a layer merely reaching past the edge, transparent there, adds no step)
+    const shows = (l: { isGroup: boolean; content: { x: number; y: number; w: number; h: number; canvas: HTMLCanvasElement } }) => {
+      if (l.isGroup || !beyond(l.content)) return false;
+      const ab = alphaBounds(l.content.canvas);
+      return !!ab && beyond({ x: l.content.x + ab.x, y: l.content.y + ab.y, w: ab.w, h: ab.h });
+    };
+    const trim = whole && this.o.deletePixels && d.layers.some(shows);
+    // the same picture comes out: the frame goes as after any crop (as in Photoshop and Affinity), instead of
+    // staying as if Apply had not been pressed
+    if (whole && d.width === W && d.height === H) {
+      if (trim) {
+        const g = d.guides;
+        cropDocument(d, r, true);
+        d.guides = g;
+        app.commit('tool.crop', d);
+      }
+      this.rect = null; this.drag = null; app.update('overlay', 'options');
+      return;
+    }
     const extends_ = r.x < 0 || r.y < 0 || r.x + r.w > d.width || r.y + r.h > d.height;
     // AI outpainting: what Stability would refuse is said before the crop is made, the frame stays to be changed
     if (extends_ && this.o.fill === 'ai' && !px) {
@@ -289,6 +403,22 @@ export class CropTool extends Tool<CropOpts> {
         return;
       }
     }
+    // content-aware by a local model not downloaded yet: the download is accepted before the crop is made (not asked
+    // when the picture is empty: nothing to take the fill from, which the fill says at once)
+    const method = defaultFillMethod();
+    if (extends_ && this.o.fill === 'content' && method !== 'patch' && this.modelConfirmed !== method && alphaBounds(d.composite())) {
+      // (still the latest Apply, the crop still the tool, with the same frame, document and method; otherwise
+      // nothing is asked, or done)
+      const ask = ++this.modelAsk;
+      const same = () => ask === this.modelAsk && app.tool === this && this.rect === r && app.doc === d && this.o.fill === 'content' && defaultFillMethod() === method;
+      // (should the check fail all the same: nothing is done, and the next Apply asks again)
+      void confirmFillModel(method, same).catch(() => false).then(ok => {
+        if (!ok || !same()) return;
+        this.modelConfirmed = method;
+        try { this.apply(); } finally { this.modelConfirmed = null; }
+      });
+      return;
+    }
     const before = extends_ && this.o.fill === 'ai' ? cloneCanvas(d.composite()) : null;
     const rr = { ...r };
     // the view keeps its zoom, and what is left of the picture stays where it was on the screen
@@ -296,6 +426,8 @@ export class CropTool extends Tool<CropOpts> {
     // where the old picture lands in the cropped document (cropDocument rounds the frame the same way)
     const inner = { x: -Math.round(r.x), y: -Math.round(r.y), w: d.width, h: d.height };
     if (!whole) cropDocument(d, r, this.o.deletePixels);
+    // (a whole-frame trim keeps the guides, which the resize to the preset then scales)
+    else if (trim) { const g = d.guides; cropDocument(d, r, true); d.guides = g; }
     if (extends_ && this.o.fill === 'bg') {
       const l = new Layer('raster', t('layers.background'), d.width, d.height);
       const g = l.content.ctx; g.fillStyle = css(app.bg); g.fillRect(0, 0, d.width, d.height);
@@ -315,8 +447,15 @@ export class CropTool extends Tool<CropOpts> {
       if (before && !px) outpaintAfterCrop(before, rr);
     };
     // the new area is filled from the picture before the crop goes into History, in the same step (the
-    // progress window holds the editor meanwhile; cancelled, the area stays transparent)
-    if (extends_ && this.o.fill === 'content') { this.rect = null; void extendWithContent(d, inner).then(finish); return; }
+    // progress window holds the editor meanwhile; cancelled, the area stays transparent). Should the fill fail,
+    // the crop is made already: it still goes into History, its new area transparent, and the error is said
+    if (extends_ && this.o.fill === 'content') {
+      this.rect = null;
+      void extendWithContent(d, inner, method)
+        .catch((e: any) => { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000); })
+        .then(finish);
+      return;
+    }
     finish();
   }
 
@@ -358,6 +497,7 @@ export class CropTool extends Tool<CropOpts> {
   options() {
     const r = this.rect;
     const kind = this.fieldValues().kind;
+    const method = this.methodSelect();
     return [
       this.presetSelect(),
       this.sizeFields(),
@@ -371,14 +511,35 @@ export class CropTool extends Tool<CropOpts> {
       r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
-      select([
-        { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
-        { value: 'content', label: t('opt.extendContent') }, { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
-      ], this.o.fill, v => this.set('fill', v as any)),
-      spacer(),
-      textButton(t('dlg.cancel'), () => this.clear()),
-      textButton(t('opt.apply'), () => this.apply(), true),
+      labelled(t('opt.extend'), this.extendSelect(method), method),
+      endGroup(textButton(t('dlg.cancel'), () => this.clear()), textButton(t('opt.apply'), () => this.apply(), true)),
     ];
+  }
+
+  /**
+   * What the area the crop adds is filled with. The method list next to it is there only for the content-aware
+   * extension: shown and hidden in place, so that a list changed from the keyboard keeps the focus (a redrawn bar
+   * would drop it, and the next arrow key would move the frame).
+   */
+  private extendSelect(method: HTMLElement) {
+    const showMethod = (v: CropOpts['fill']) => { method.style.display = v === 'content' ? '' : 'none'; };
+    showMethod(this.o.fill);
+    return select<CropOpts['fill']>([
+      { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
+      { value: 'content', label: t('opt.extendContent') },
+      { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
+    ], this.o.fill, v => { this.set('fill', v); showMethod(v); }, 'fit');
+  }
+
+  /**
+   * The content-aware extension's method, next to it: the same setting as Edit → Fill's. Each list is as wide as
+   * its choice, so that the bar keeps to one row on a common screen.
+   */
+  private methodSelect() {
+    const tip = (m: FillMethod) => t('fill.method.' + m + 'Desc') + (m === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '');
+    const s = select<FillMethod>(fillMethodOptions(), defaultFillMethod(), v => { aiSettings().fillMethod = v; app.saveSettings(); s.title = tip(v); }, 'fit');
+    s.title = tip(defaultFillMethod());
+    return s;
   }
 
   /** Ratios, sizes in pixels, the user's own presets and "New preset…". */
@@ -398,7 +559,7 @@ export class CropTool extends Tool<CropOpts> {
     const s = select(opts, this.o.ratio, v => {
       if (v === '__new') { s.value = this.o.ratio; this.newPresetDialog(); return; }
       this.set('ratio', v); this.fitRatio();
-    }, 'crop-preset');
+    }, 'crop-preset fit');
     return s;
   }
 

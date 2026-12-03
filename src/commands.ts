@@ -19,6 +19,7 @@ import { metadataDialog } from './ui/metadialog';
 import { colorProfileDialog } from './ui/profiledialog';
 import { applyImageDialog } from './ui/applyimagedialog';
 import { associatePsd, openSourcePage, inTauri } from './io/desktop';
+import { checkForUpdates, autoUpdateOn, setAutoUpdate } from './io/updater';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
 import { aiSettingsDialog, upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
 import {
@@ -121,8 +122,14 @@ export function registerCommands(app: App) {
     g.fillRect(0, 0, d.width, d.height);
     if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
     const sg = s.ctx;
-    if (target.isMask) { sg.globalCompositeOperation = 'destination-out'; sg.drawImage(d.selection ? d.selection.mask : buf, -s.x, -s.y); }
-    sg.globalCompositeOperation = target.layer.lockAlpha && !target.isMask ? 'source-atop' : 'source-over';
+    // a mask: what is taken away (the selection, or all of it) is given back in the colour's grey, added (a
+    // feathered edge keeps its grey)
+    if (target.isMask) {
+      sg.globalCompositeOperation = 'destination-out';
+      if (d.selection) sg.drawImage(d.selection.mask, -s.x, -s.y);
+      else { sg.fillStyle = '#000'; sg.fillRect(-s.x, -s.y, d.width, d.height); }
+    }
+    sg.globalCompositeOperation = target.isMask ? 'lighter' : target.layer.lockAlpha ? 'source-atop' : 'source-over';
     sg.drawImage(buf, -s.x, -s.y);
     sg.globalCompositeOperation = 'source-over';
     s.markDirtyDoc({ x: 0, y: 0, w: d.width, h: d.height });
@@ -155,7 +162,7 @@ export function registerCommands(app: App) {
 
   /* ---------- Image ---------- */
   const docXform = (id: string, kind: Parameters<typeof transformDocument>[1]) =>
-    R(id, () => { transformDocument(D(), kind); done('cmd.' + id); app.viewport.fit(false); }, undefined, hasDoc);
+    R(id, () => { const w = D().width, h = D().height, m = transformDocument(D(), kind); done('cmd.' + id); app.viewport.afterTurn(m, w, h); }, undefined, hasDoc);
   docXform('rot180', '180');
   docXform('rotCW', 'cw');
   docXform('rotCCW', 'ccw');
@@ -207,7 +214,13 @@ export function registerCommands(app: App) {
   R('applyImage', () => applyImageDialog(), [], hasPixelLayer);
   R('canvasSize', () => canvasSizeDialog(), ['Ctrl+Alt+C'], hasDoc);
   R('rotArbitrary', () => rotateArbitraryDialog(), [], hasDoc);
-  R('cropToSel', () => { cropDocument(D(), D().selection!.bounds); D().selection = null; done('cmd.cropToSel'); app.viewport.fit(false); }, undefined, hasSel);
+  R('cropToSel', () => {
+    const d = D(), b = d.selection!.bounds;
+    // the zoom stays and what is left stays where it was on the screen (as after the Crop tool)
+    const z = d.zoom, sx = d.panX + b.x * z, sy = d.panY + b.y * z;
+    cropDocument(d, b); d.selection = null; done('cmd.cropToSel');
+    app.viewport.place(z, sx, sy);
+  }, undefined, hasSel);
 
   /* ---------- Layer ---------- */
   const nextLayerName = () => `${t('layers.layer')} ${++layerCounter}`;
@@ -405,6 +418,9 @@ export function registerCommands(app: App) {
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);
   R('shortcuts', () => shortcutsDialog(app));
+  // (the desktop app only: the menu shows these there)
+  R('checkUpdates', () => { void checkForUpdates(true); });
+  R('autoUpdate', () => setAutoUpdate(!autoUpdateOn()), undefined, undefined, { checked: autoUpdateOn });
   R('psdAssoc', async () => {
     try { await associatePsd(); toast(t('app.psdAssocDone'), 'info', 6000); }
     catch (e: any) { toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000); }

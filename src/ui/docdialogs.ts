@@ -86,9 +86,11 @@ export function imageSizeDialog() {
     onOk: () => {
       if (w === d.width && h === d.height) return;
       app.settings.resample = method; app.saveSettings();
+      // a picture fitted to the window is fitted again; one zoomed by hand keeps its zoom and what is in the middle
+      const fitted = d.autoFit, ow = d.width, oh = d.height;
       resizeDocument(d, w, h, method);
       app.commit('cmd.imageSize');
-      app.viewport.fit(true);
+      if (fitted) app.viewport.fit(true); else app.viewport.keepView(d.width / ow, d.height / oh);
     },
   });
 }
@@ -127,11 +129,24 @@ export function canvasSizeDialog() {
     onOk: () => {
       const W = Math.max(1, relative ? d.width + w : w), H = Math.max(1, relative ? d.height + h : h);
       if (W === d.width && H === d.height) return;
-      const x = -Math.round((W - d.width) * ax / 2), y = -Math.round((H - d.height) * ay / 2);
-      const oldW = d.width, oldH = d.height;
-      cropDocument(d, { x, y, w: W, h: H }, true);
+      // (toward zero: shrunk and enlarged back by an odd number of pixels, the picture comes back to its place)
+      const x = -Math.trunc((W - d.width) * ax / 2), y = -Math.trunc((H - d.height) * ay / 2);
+      const oldW = d.width, oldH = d.height, fitted = d.autoFit;
+      // as in Photoshop, only the canvas changes: what layers have beyond its edge is kept (hidden, not cut)
+      cropDocument(d, { x, y, w: W, h: H }, false);
       if (fill !== 'transparent' && (W > oldW || H > oldH)) {
         const color = fill === 'bg' ? css(app.bg) : fill;
+        // the bottom layer, under which the colour goes, is the picture's background, as Photoshop's Background
+        // (which Canvas Size does cut): what it kept hidden beyond the old edge does not cover the new border
+        const base = d.root.children[0];
+        if (base && base.kind === 'raster') {
+          const s = base.content, g = s.ctx;
+          g.save();
+          g.beginPath(); g.rect(0, 0, s.w, s.h); g.rect(-x - s.x, -y - s.y, oldW, oldH); g.clip('evenodd');
+          g.clearRect(0, 0, s.w, s.h);
+          g.restore();
+          s.dirty = 'all'; base.touch();
+        }
         const l = new Layer('raster', t('layers.background'), W, H);
         const g = l.content.ctx;
         g.fillStyle = color; g.fillRect(0, 0, W, H);
@@ -140,7 +155,9 @@ export function canvasSizeDialog() {
         if (d.root.children[1]) d.root.children[1].clipped = false;
       }
       app.commit('cmd.canvasSize');
-      app.viewport.fit(true);
+      // a picture fitted to the window is fitted again; zoomed by hand, the zoom stays and the picture stays where it was
+      if (fitted) app.viewport.fit(true);
+      else { d.panX += x * d.zoom; d.panY += y * d.zoom; app.viewport.snapPan(); app.update('view'); }
     },
   });
 }
@@ -159,9 +176,10 @@ export function rotateArbitraryDialog() {
     onOk: () => {
       if (!angle) return;
       app.settings.rotAngle = angle; app.saveSettings();
+      const fitted = d.autoFit;
       rotateDocument(d, (cw ? 1 : -1) * angle);
       app.commit('cmd.rotation');
-      app.viewport.fit(true);
+      if (fitted) app.viewport.fit(true); else app.viewport.centerPicture();
     },
   });
 }

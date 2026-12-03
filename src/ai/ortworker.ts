@@ -6,8 +6,12 @@ import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import mjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import type { ModelId } from './models';
 
+/** The element types the models take and give: most are float32, MI-GAN works on bytes. */
+export type TensorType = 'float32' | 'uint8';
+
 export interface WireTensor {
   name: string;
+  type: TensorType;
   dims: number[];
   data: ArrayBuffer;
 }
@@ -94,7 +98,8 @@ async function handle(req: WorkerReq) {
         const feeds: Record<string, import('onnxruntime-web').Tensor> = {};
         for (let i = 0; i < req.inputs.length; i++) {
           const inp = req.inputs[i];
-          feeds[inp.name || active!.s.inputNames[i]] = new ort.Tensor('float32', new Float32Array(inp.data), inp.dims);
+          const data = inp.type === 'uint8' ? new Uint8Array(inp.data) : new Float32Array(inp.data);
+          feeds[inp.name || active!.s.inputNames[i]] = new ort.Tensor(inp.type, data, inp.dims);
         }
         return feeds;
       };
@@ -117,9 +122,11 @@ async function handle(req: WorkerReq) {
       const transfer: Transferable[] = [];
       for (const name of active.s.outputNames) {
         const tensor = res[name];
-        const copy = new Float32Array(tensor.data as Float32Array);
+        // (copied out of the runtime's memory before the tensor is let go)
+        const type: TensorType = tensor.type === 'uint8' ? 'uint8' : 'float32';
+        const copy = type === 'uint8' ? new Uint8Array(tensor.data as Uint8Array) : new Float32Array(tensor.data as Float32Array);
         tensor.dispose?.();
-        outputs.push({ name, dims: [...tensor.dims], data: copy.buffer });
+        outputs.push({ name, type, dims: [...tensor.dims], data: copy.buffer });
         transfer.push(copy.buffer);
       }
       post({ id: req.id, ok: true, gpu: active.gpu, outputs }, transfer);

@@ -23,6 +23,9 @@ async function openPaths(paths: string[]) {
   if (items.length) await openFiles(items, 'open');
 }
 
+/** Settled once the title bar's maximize button shows the window's state (the window is shown after that). */
+let buttonsReady: Promise<unknown> = Promise.resolve();
+
 /** At start: the files PhotoPane was launched with, and the ones a later launch passes on. */
 export async function initDesktop() {
   if (!inTauri()) return;
@@ -30,15 +33,41 @@ export async function initDesktop() {
   // whole, at its size, without a white frame first
   // (after two frames, or a moment, whichever comes first: a hidden window may get no animation frames, macOS)
   let shown = false;
+  // the interface waits unseen, then comes up softly as the window appears (styles.css)
+  const root = document.documentElement;
+  root.classList.add('intro-wait');
+  const comeUp = () => {
+    root.classList.remove('intro-wait');
+    root.classList.add('intro');
+    setTimeout(() => root.classList.remove('intro'), 400);
+  };
   const show = async () => {
     if (shown) return;
     shown = true;
+    // (a maximized window showed the maximize button's square for a frame or two, then the restore icon: the
+    // window's state is asked asynchronously. A short wait, then a frame for it to be drawn)
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+    await Promise.race([buttonsReady, wait(150)]);
+    await Promise.race([new Promise(r => requestAnimationFrame(r)), wait(50)]);
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      const w = getCurrentWindow();
-      await w.show();
-      await w.setFocus();
-    } catch (e) { console.warn('PhotoPane: show window', e); }
+      // (by the app: on Windows a window that opens maximized is shown without the system's opening animation,
+      // see show_window in main.rs)
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('show_window');
+    } catch (e) {
+      console.warn('PhotoPane: show window', e);
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const w = getCurrentWindow();
+        await w.show();
+        await w.setFocus();
+      } catch (e2) { console.warn('PhotoPane: show window', e2); }
+    }
+    // (in the frame after it is shown; a moment later at most, should no frame come)
+    let up = false;
+    const once = () => { if (!up) { up = true; comeUp(); } };
+    requestAnimationFrame(once);
+    setTimeout(once, 60);
   };
   requestAnimationFrame(() => requestAnimationFrame(() => void show()));
   setTimeout(() => void show(), 120);
@@ -89,7 +118,7 @@ export async function windowControls(): Promise<HTMLElement | null> {
   // close goes through the unsaved-work question (onCloseRequested in app.ts)
   btn('close', ICON.close, () => void win.close());
   const sync = async () => { max.innerHTML = (await win.isMaximized()) ? ICON.restore : ICON.max; };
-  void sync();
+  buttonsReady = sync().catch(() => {});
   void win.onResized(() => void sync());
   return box;
 }

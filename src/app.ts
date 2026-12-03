@@ -19,8 +19,9 @@ import { installPanelResizers } from './ui/panels/panel';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop } from './io/desktop';
-import { dialogOpen, toast, confirmDialog, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
-import { handlePaste, openFiles } from './io/files';
+import { updateCheckAtStart } from './io/updater';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
+import { handlePaste, openFiles, saveDoc } from './io/files';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 
 export interface Command {
@@ -126,8 +127,11 @@ export class App {
     // the browser's own menu (Reload, Save page as, Print the window, Share a link) makes no sense in the editor;
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
-    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty)) { e.preventDefault(); e.returnValue = ''; } });
-    if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); }
+    // (a transform still under way is unsaved work too)
+    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
+    if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
+    // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
+    setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
     window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
     // drag & drop files
     // only files from outside show the drop frame (a layer dragged in the Layers panel is not a file)
@@ -138,6 +142,8 @@ export class App {
       this.root.classList.remove('dropping');
       // a correction window previews on the current layer: finish it first
       if (sideDialogOpen()) { nudgeSideDialog(); return; }
+      // a transform under way is applied first, as for a command (Alt+drop places a layer over it)
+      if (this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
       const files = [...(e.dataTransfer?.files || [])];
       if (files.length) openFiles(files, !!this.doc && e.altKey ? 'place' : 'open');
     });
@@ -153,12 +159,17 @@ export class App {
       const win = getCurrentWindow();
       let asking = false;
       await win.onCloseRequested(async e => {
-        if (!this.docs.some(d => d.dirty)) return;   // nothing to lose: it just closes
+        if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
         e.preventDefault();
         if (asking) return;
         asking = true;
-        try { if (await confirmDialog(t('app.unsaved'), t('dlg.close'))) await win.destroy(); }
-        finally { asking = false; }
+        try {
+          // as Photoshop quits: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
+          this.tool.finish();
+          if (this.tool.busy()) return;
+          for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return;
+          await win.destroy();
+        } finally { asking = false; }
       });
     } catch (err) { console.error(err); }
   }
@@ -244,15 +255,35 @@ export class App {
       this.endCompare();
     }
     if (this.doc === doc) return;
-    this.tool.cancel();
+    // a transform under way is applied (as by Enter), not lost; typed text is kept
+    this.tool.finish();
     this.doc = doc;
     // the pointer's look depends on whether there is a picture (closing the last one shows the welcome screen)
     this.viewport.updateCursor();
     this.update('all');
   }
 
+  /**
+   * A document with unsaved changes, before it closes: shown, and asked about as Photoshop asks, Save being the
+   * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
+   * may close: saved, or not to be saved.
+   */
+  async saveBeforeClosing(doc: Doc): Promise<boolean> {
+    if (this.doc !== doc) this.setDoc(doc);
+    const a = await askSaveChanges(doc.name);
+    if (a === 'cancel') return false;
+    if (a === 'discard') return true;
+    // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
+    // name and format write over its file)
+    try { return (await saveDoc(true)) && !doc.dirty; }
+    catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+  }
+
   async closeDoc(doc: Doc) {
-    if (doc.dirty && !(await confirmDialog(t('app.unsaved')))) return;
+    // what the tool has under way is finished first, so that a transform counts as a change to save; a question
+    // it asks on the way (rasterize the type?) is answered before the picture can close
+    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
+    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
     forgetLayerRead();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();
@@ -272,7 +303,7 @@ export class App {
   startCompare() {
     const a = this.doc;
     if (!a || this.split) return;
-    this.tool.cancel();
+    this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
     this.docs.splice(this.docs.indexOf(a) + 1, 0, b);
@@ -290,7 +321,7 @@ export class App {
   /** Back to one view; both documents stay open as tabs. */
   endCompare() {
     if (!this.split) return;
-    this.tool.cancel();
+    this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const keep = this.viewport.bound;
     this.split = null;
@@ -308,7 +339,7 @@ export class App {
   /** Make a Compare pane the active one (its document becomes the current document). */
   activatePane(vp: Viewport) {
     if (!this.split || vp === this.viewport) return;
-    this.tool.cancel();
+    this.tool.finish();
     this.viewport = vp;
     this.doc = vp.bound;
     this.markActivePane();
@@ -345,11 +376,15 @@ export class App {
   /**
    * Jump in history. When the document size changed: a resample alone (an upscale undone or redone: the size
    * changed exactly as the resample factor did) keeps the zoom and the middle of the view; anything else (a crop,
-   * a canvas size, a crop to an exact size in pixels, several steps at once) refits the view.
+   * a canvas size or rotation, a crop to an exact size in pixels, several steps at once) refits a picture fitted to
+   * the window (never past 100 %) and otherwise keeps the zoom and centres the picture.
    */
   historyGo(fn: (d: Doc) => void) {
     const d = this.doc;
     if (!d) return;
+    // a tool's work under way (a transform, a stroke) is only cancelled, as by Esc: the step before it stays
+    // (it was undone too, and a layer just pasted to be scaled went with the transform)
+    if (this.tool.busy()) { this.tool.cancel(); return; }
     this.tool.cancel();
     const w = d.width, h = d.height, sx = d.scaleX, sy = d.scaleY;
     fn(d);
@@ -358,8 +393,10 @@ export class App {
       const kx = d.scaleX / sx, ky = d.scaleY / sy;
       const resample = Number.isFinite(kx) && Number.isFinite(ky) && kx > 0 && ky > 0 && (kx !== 1 || ky !== 1)
         && Math.abs(d.width - w * kx) <= 1 && Math.abs(d.height - h * ky) <= 1;
-      if (resample) this.viewport.keepView(kx, ky, d);
-      else this.viewport.fit(false);
+      // (a picture fitted to the window is fitted again, a resample too)
+      if (resample && !d.autoFit) this.viewport.keepView(kx, ky, d);
+      else if (d.autoFit) this.viewport.fit(true);
+      else this.viewport.centerPicture();
     }
     this.update('canvas', 'layers', 'history', 'overlay', 'tabs');
   }
@@ -369,6 +406,9 @@ export class App {
     if (!d) return;
     d.history.push(label);
     d.dirty = true;
+    // composited anew when drawn: the current picture would be anyway, and another one (the other side of
+    // Compare, or the one left by Compare's pane switch) must not keep a cached preview
+    d.invalidate();
     this.update('canvas', 'layers', 'history', 'tabs');
   }
 
@@ -453,7 +493,7 @@ export class App {
   register(c: Command) { this.commands.set(c.id, c); }
 
   /** Commands that only change the view: available while correction/filter windows are open. */
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'language', 'metadata']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'language', 'metadata', 'checkUpdates', 'autoUpdate']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',
@@ -474,7 +514,16 @@ export class App {
     if (sideDialogs().some(d => d.key === id)) { nudgeSideDialog(id); return; }
     if (this.commandLocked(id)) { nudgeSideDialog(); return; }
     if (c.enabled && !c.enabled()) return;
-    if (this.tool.busy() && !['undo', 'redo', 'zoomIn', 'zoomOut', 'fit', 'actual'].includes(id)) this.tool.cancel();
+    // a command finishes what the tool has under way (a transform is applied as by Enter); a question asked on
+    // the way (rasterize the type?) holds the command back until it is answered
+    // (what only changes the view or shows something, Help's windows and the update check, leaves the tool's
+    // work as it is; undo cancels it)
+    if (this.tool.busy() && !App.VIEW_COMMANDS.has(id) && !['undo', 'redo', 'guide'].includes(id)) {
+      this.tool.finish();
+      if (this.tool.busy()) return;
+      // (what was finished may have taken away what the command needs: a transform that moved the selection off)
+      if (c.enabled && !c.enabled()) return;
+    }
     this.startingCmd = id;
     let res: unknown;
     try { res = c.run(); }

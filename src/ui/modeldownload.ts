@@ -1,0 +1,24 @@
+import { t } from '../i18n';
+import { el } from '../core/util';
+import { openDialog } from './dialog';
+import { LOCAL_MODELS, ModelId, allowDownload, isModelCached, modelSizeMb } from '../ai/models';
+
+/**
+ * Before anything that needs a local model which is not downloaded yet: which model it is and how large, asked
+ * once. A model is never downloaded without this answer (or the download button in the AI settings). True to go
+ * on; false when declined, or, without asking, when `wanted` says the work is no longer wanted by the time the
+ * cache has been looked in.
+ */
+export async function confirmModelDownload(id: ModelId, wanted: () => boolean = () => true): Promise<boolean> {
+  const cached = await isModelCached(id);
+  if (!wanted()) return false;
+  if (cached) return true;
+  const ok = await new Promise<boolean>(res => openDialog({
+    title: t('ai.modelDownloadTitle'),
+    body: el('p', { class: 'dlg-text' }, t('ai.modelDownloadText', LOCAL_MODELS[id].title, modelSizeMb(id))),
+    width: 400, okLabel: t('ai.modelDownloadOk'),
+    onOk: () => res(true), onCancel: () => res(false),
+  }));
+  if (ok) allowDownload(id);
+  return ok;
+}

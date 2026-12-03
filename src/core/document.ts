@@ -233,7 +233,7 @@ export class Doc {
       g.save();
       g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
       g.clearRect(r.x, r.y, r.w, r.h);
-      compositeDocument(this, g);
+      compositeDocument(this, g, r);
       g.restore();
     }
     return this._composite;

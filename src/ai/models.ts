@@ -1,30 +1,35 @@
 /**
  * Local ONNX models: on-demand download with progress and cancellation, stored in Cache Storage under
- * `photopane-models-v1` (the same cache `esrgan.ts` already uses). Nothing is bundled in the installer.
+ * `photopane-models-v1` (the same cache `esrgan.ts` already uses). Nothing is bundled in the installer, and
+ * nothing is downloaded before the user has agreed to it (ui/modeldownload.ts, or the AI settings' download button).
  */
 import { t } from '../i18n';
 
-export type ModelId = 'esrgan' | 'realplksr2' | 'realplksr4' | 'birefnet' | 'isnet';
+export type ModelId = 'esrgan' | 'realplksr2' | 'realplksr4' | 'birefnet' | 'isnet' | 'migan' | 'lama';
 
-export type ModelGroup = 'upscale' | 'subject';
+export type ModelGroup = 'upscale' | 'subject' | 'fill';
 
 export interface LocalModelInfo {
   id: ModelId;
   url: string;
   /** File size on Hugging Face (bytes), used for UI labels and fallback progress. */
   bytes: number;
-  /** Short model display name («BiRefNet Lite», «RealPLKSR 2×»). */
+  /** Short model display name («BiRefNet Lite», «RealPLKSR 2x»). */
   title: string;
   group: ModelGroup;
   nameKey: string;
+  /** Files of the same model that earlier versions downloaded (another precision): removed from the cache. */
+  others?: string[];
 }
 
 export const MODEL_GROUPS: { id: ModelGroup; labelKey: string }[] = [
   { id: 'upscale', labelKey: 'ai.role.upscale' },
   { id: 'subject', labelKey: 'ai.role.subject' },
+  { id: 'fill', labelKey: 'ai.role.fill' },
 ];
 
 export const MODEL_CACHE = 'photopane-models-v1';
+
 
 export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
   esrgan: {
@@ -39,7 +44,7 @@ export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
     id: 'realplksr2',
     url: 'https://huggingface.co/gumka/realplksr-onnx/resolve/main/model_x2.onnx',
     bytes: 29_627_920,
-    title: 'RealPLKSR 2×',
+    title: 'RealPLKSR 2x',
     group: 'upscale',
     nameKey: 'ai.model.realplksr2',
   },
@@ -47,7 +52,7 @@ export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
     id: 'realplksr4',
     url: 'https://huggingface.co/gumka/realplksr-onnx/resolve/main/model_x4.onnx',
     bytes: 29_711_010,
-    title: 'RealPLKSR 4×',
+    title: 'RealPLKSR 4x',
     group: 'upscale',
     nameKey: 'ai.model.realplksr4',
   },
@@ -61,11 +66,34 @@ export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
   },
   isnet: {
     id: 'isnet',
-    url: 'https://huggingface.co/onnx-community/ISNet-ONNX/resolve/main/onnx/model_int8.onnx',
-    bytes: 44_313_923,
+    // half precision (float32 in and out): the 8-bit file (model_int8.onnx) runs neither on WebGPU, which has no
+    // 8-bit operations, nor fast on the processor; 1024 × 1024 took 66 s with it either way, 0.06 s on WebGPU
+    // and 11 s on the processor (one thread) in half precision
+    url: 'https://huggingface.co/onnx-community/ISNet-ONNX/resolve/3fe6e3db3e32c69aadde61fe388ddb1a0574440c/onnx/model_fp16.onnx',
+    bytes: 88_116_798,
+    others: ['https://huggingface.co/onnx-community/ISNet-ONNX/resolve/main/onnx/model_int8.onnx'],
     title: 'IS-Net',
     group: 'subject',
     nameKey: 'ai.model.isnet',
+  },
+  // the content-aware fill's neural methods (pinned to a revision: the files are not taken on trust as they change)
+  migan: {
+    id: 'migan',
+    // (published by MI-GAN's first author, Picsart AI Research, MIT)
+    url: 'https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan.onnx',
+    bytes: 29_546_882,
+    title: 'MI-GAN',
+    group: 'fill',
+    nameKey: 'ai.model.migan',
+  },
+  lama: {
+    id: 'lama',
+    // (big-lama exported to ONNX by Carve, Apache-2.0)
+    url: 'https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx',
+    bytes: 208_044_816,
+    title: 'LaMa',
+    group: 'fill',
+    nameKey: 'ai.model.lama',
   },
 };
 
@@ -76,7 +104,8 @@ export const modelSizeMb = (id: ModelId) => Math.max(1, Math.round(LOCAL_MODELS[
 
 async function openCache(): Promise<Cache | null> {
   if (typeof caches === 'undefined') return null;
-  return caches.open(MODEL_CACHE).catch(() => null);
+  // (the storage can refuse even to be reached, a SecurityError thrown at once: then there is no cache)
+  try { return await caches.open(MODEL_CACHE); } catch { return null; }
 }
 
 export async function isModelCached(id: ModelId): Promise<boolean> {
@@ -87,12 +116,21 @@ export async function isModelCached(id: ModelId): Promise<boolean> {
 
 export interface CachedModelEntry { id: ModelId; bytes: number }
 
+/** Files of models that nothing uses any more (IS-Net's 8-bit one), removed from the cache: a while after start. */
+export async function dropUnusedModelFiles() {
+  const cache = await openCache();
+  if (!cache) return;
+  for (const id of ALL_MODEL_IDS) for (const url of LOCAL_MODELS[id].others ?? []) await cache.delete(url).catch(() => {});
+}
+
 export async function listCachedModels(): Promise<CachedModelEntry[]> {
   const cache = await openCache();
   if (!cache) return [];
   const out: CachedModelEntry[] = [];
   for (const id of ALL_MODEL_IDS) {
     const m = LOCAL_MODELS[id];
+    // a file of the model that nothing uses any more (IS-Net's 8-bit one): not kept, nor counted
+    for (const url of m.others ?? []) await cache.delete(url).catch(() => {});
     const hit = await cache.match(m.url).catch(() => undefined);
     if (!hit) continue;
     const len = +(hit.headers.get('content-length') || 0);
@@ -103,8 +141,12 @@ export async function listCachedModels(): Promise<CachedModelEntry[]> {
 
 export async function deleteCachedModel(id: ModelId): Promise<void> {
   const cache = await openCache();
-  if (cache) await cache.delete(LOCAL_MODELS[id].url).catch(() => {});
+  if (cache) for (const url of [LOCAL_MODELS[id].url, ...(LOCAL_MODELS[id].others ?? [])]) await cache.delete(url).catch(() => {});
 }
+
+/** Models the user has agreed to download (asked with the model's size before anything is fetched). */
+const agreed = new Set<ModelId>();
+export function allowDownload(id: ModelId) { agreed.add(id); }
 
 export async function clearModelCache(): Promise<void> {
   if (typeof caches !== 'undefined') await caches.delete(MODEL_CACHE).catch(() => {});
@@ -124,6 +166,8 @@ export async function fetchModelBytes(
   const cache = await openCache();
   const hit = cache ? await cache.match(info.url).catch(() => undefined) : undefined;
   if (hit) return hit.arrayBuffer();
+  // never without the user's yes: a way in that forgot to ask fails instead of downloading unasked
+  if (!agreed.has(id)) throw new Error(t('ai.err.modelNotAgreed'));
 
   let r: Response;
   try {
@@ -167,6 +211,8 @@ export async function fetchModelBytes(
         headers: { 'content-type': 'application/octet-stream', 'content-length': String(got) },
       }),
     ).catch(() => {});
+    // the same model in another precision, downloaded earlier, is not needed any more
+    for (const url of info.others ?? []) await cache.delete(url).catch(() => {});
   }
   return buf.buffer;
 }

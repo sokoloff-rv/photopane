@@ -1,4 +1,5 @@
 import { alphaBounds, createCanvas, ctx2d, Rect } from './util';
+import { blurChannel, canvasBlurWorks } from './blur';
 
 export type SelMode = 'new' | 'add' | 'subtract' | 'intersect';
 
@@ -12,6 +13,12 @@ export class Selection {
   private _contours: Int32Array[] | null = null;
   private _alpha: Uint8Array | null = null;
   private _rle: Uint32Array | null = null;
+  /**
+   * The selection as it reaches past the document's edges, when it has been moved there (with its pixels or by
+   * itself): its mask over its own bounds and where that lies. The mask above holds only the part inside;
+   * moving the selection again starts from this, so a part moved out and back comes back whole.
+   */
+  private outside: { mask: HTMLCanvasElement; x: number; y: number } | null = null;
 
   private constructor(mask: HTMLCanvasElement, bounds: Rect) {
     this.mask = mask;
@@ -77,15 +84,51 @@ export class Selection {
     return s;
   }
 
-  /** The same selection moved by dx, dy pixels (arrow keys with a selection tool); what leaves the document is cut. */
+  /**
+   * The same selection moved by dx, dy pixels (its pixels with the Move tool, or the outline by arrow keys with a
+   * selection tool). What leaves the document is out of the selection but kept, to come back when moved back;
+   * null when nothing of it is left inside.
+   */
   translate(dx: number, dy: number): Selection | null {
-    const w = this.width, h = this.height, b = this.bounds;
-    const x0 = Math.max(0, b.x + dx), y0 = Math.max(0, b.y + dy);
-    const x1 = Math.min(w, b.x + b.w + dx), y1 = Math.min(h, b.y + b.h + dy);
+    const w = this.width, h = this.height, p = this.piece();
+    const x = p.x + dx, y = p.y + dy, pw = p.mask.width, ph = p.mask.height;
+    const x0 = Math.max(0, x), y0 = Math.max(0, y);
+    const x1 = Math.min(w, x + pw), y1 = Math.min(h, y + ph);
     if (x1 <= x0 || y1 <= y0) return null;
     const c = createCanvas(w, h);
-    ctx2d(c).drawImage(this.mask, dx, dy);
-    return new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    ctx2d(c).drawImage(p.mask, x, y);
+    const cut = x < 0 || y < 0 || x + pw > w || y + ph > h;
+    if (!cut) return new Selection(c, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    // partly outside: the bounds of what is left inside are found (Crop to Selection crops to them)
+    const s = Selection.fromMask(c);
+    if (s) s.outside = { mask: p.mask, x, y };
+    return s;
+  }
+
+  /** The part beyond the document's edges as History stores it (its mask run-length coded, and where it lies), or null. */
+  outsideRle(): { rle: Uint32Array; w: number; h: number; x: number; y: number } | null {
+    const o = this.outside;
+    if (!o) return null;
+    if (this._outRle) return this._outRle;
+    const s = Selection.fromMask(o.mask);
+    return (this._outRle = s ? { rle: s.rle(), w: o.mask.width, h: o.mask.height, x: o.x, y: o.y } : null);
+  }
+  private _outRle: { rle: Uint32Array; w: number; h: number; x: number; y: number } | null = null;
+
+  /** This selection (just made from History) with the part beyond the edges History stored for it. */
+  withOutside(o: { rle: Uint32Array; w: number; h: number; x: number; y: number }): Selection {
+    const s = Selection.fromRle(o.rle, o.w, o.h);
+    if (s) { this.outside = { mask: s.mask, x: o.x, y: o.y }; this._outRle = o; }
+    return this;
+  }
+
+  /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */
+  piece(): { mask: HTMLCanvasElement; x: number; y: number } {
+    if (this.outside) return this.outside;
+    const b = this.bounds;
+    const c = createCanvas(b.w, b.h);
+    ctx2d(c).drawImage(this.mask, -b.x, -b.y);
+    return { mask: c, x: b.x, y: b.y };
   }
 
   /** Combine current selection with a new shape mask according to the mode. */
@@ -153,11 +196,27 @@ export class Selection {
 
   feather(radius: number): Selection | null {
     if (radius <= 0) return this;
-    const c = createCanvas(this.width, this.height);
-    const g = ctx2d(c);
-    g.filter = `blur(${radius / 2}px)`;
-    g.drawImage(this.mask, 0, 0);
-    return Selection.fromMask(c);
+    const w = this.width, h = this.height;
+    if (canvasBlurWorks()) {
+      const c = createCanvas(w, h);
+      const g = ctx2d(c);
+      g.filter = `blur(${radius / 2}px)`;
+      g.drawImage(this.mask, 0, 0);
+      return Selection.fromMask(c);
+    }
+    // WebKit ignores ctx.filter: blur the selected part's strengths here, as the filter would
+    const b = this.bounds, a = this.alpha();
+    const part = new Uint8Array(b.w * b.h);
+    for (let y = 0; y < b.h; y++) part.set(a.subarray((b.y + y) * w + b.x, (b.y + y) * w + b.x + b.w), y * b.w);
+    const bl = blurChannel(part, b.w, b.h, radius / 2);
+    const out = new Uint8Array(w * h);
+    const x0 = Math.max(0, b.x - bl.pad), y0 = Math.max(0, b.y - bl.pad);
+    const x1 = Math.min(w, b.x - bl.pad + bl.w), y1 = Math.min(h, b.y - bl.pad + bl.h);
+    for (let y = y0; y < y1; y++) {
+      const o = (y - b.y + bl.pad) * bl.w - b.x + bl.pad;
+      for (let x = x0; x < x1; x++) out[y * w + x] = Math.round(bl.data[o + x]);
+    }
+    return Selection.fromAlphaArray(out, w, h, { x0, y0, x1, y1 });
   }
 
   /** Grow (r > 0) or shrink (r < 0) by r pixels using a euclidean distance transform. */
@@ -270,6 +329,19 @@ export class Selection {
     return (this._complexity = n * 4);
   }
   private _complexity = -1;
+
+  /**
+   * The outline the marching ants show: the whole selection's, the part moved beyond the document's edges
+   * included (drawn over the area around the picture, as in Photoshop), not only what is left inside.
+   */
+  get outline(): Int32Array[] {
+    if (!this.outside) return this.contours;
+    if (this._outline) return this._outline;
+    const p = this.outside;
+    const s = Selection.fromMask(p.mask);
+    return (this._outline = s ? s.contours.map(l => { const o = Int32Array.from(l); for (let i = 0; i < o.length; i += 2) { o[i] += p.x; o[i + 1] += p.y; } return o; }) : []);
+  }
+  private _outline: Int32Array[] | null = null;
 
   /** Number of corner points of all contours (a measure of how costly the marching ants are to draw). */
   get contourPoints(): number { void this.contours; return this._contourPoints; }

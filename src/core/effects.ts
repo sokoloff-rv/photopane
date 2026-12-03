@@ -3,6 +3,7 @@ import { createCanvas, ctx2d, Rect, rectIntersect, alphaBounds } from './util';
 import { css } from './color';
 import { distanceTransform } from './selection';
 import { hooks, previews } from './render';
+import { blurChannel, canvasBlurWorks, drawBlurred } from './blur';
 
 /* Layer style rendering: drop shadow, stroke, bevel & emboss, color overlay, gradient overlay. */
 
@@ -61,8 +62,7 @@ export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, 
     if (ds.spread > 0 && ds.size > 0) sil = dilate(sil, A, R.w, R.h, (ds.spread / 100) * ds.size, css(ds.color));
     og.save();
     og.globalAlpha = ds.opacity;
-    if (ds.size > 0) og.filter = `blur(${ds.size / 2}px)`;
-    og.drawImage(sil, dx, dy);
+    drawBlurred(og, sil, dx, dy, ds.size / 2);
     og.restore();
   }
 
@@ -170,10 +170,21 @@ function strokeMaps(A: Uint8Array, w: number, h: number, fx: LayerEffects) {
 function bevelMaps(src: HTMLCanvasElement, A: Uint8Array, w: number, h: number, fx: LayerEffects) {
   const b = fx.bevel;
   // height map: blurred alpha
-  const hc = createCanvas(w, h), hg = ctx2d(hc);
-  hg.filter = `blur(${Math.max(0.5, b.size / 2)}px)`;
-  hg.drawImage(src, 0, 0);
-  const Hm = alphaOf(hc);
+  const sigma = Math.max(0.5, b.size / 2);
+  let Hm: Uint8Array;
+  if (canvasBlurWorks()) {
+    const hc = createCanvas(w, h), hg = ctx2d(hc);
+    hg.filter = `blur(${sigma}px)`;
+    hg.drawImage(src, 0, 0);
+    Hm = alphaOf(hc);
+  } else {
+    const bl = blurChannel(A, w, h, sigma);
+    Hm = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const o = (y + bl.pad) * bl.w + bl.pad;
+      for (let x = 0; x < w; x++) Hm[y * w + x] = Math.round(bl.data[o + x]);
+    }
+  }
   const a = (b.angle * Math.PI) / 180, alt = (b.altitude * Math.PI) / 180;
   const Lx = Math.cos(a) * Math.cos(alt), Ly = -Math.sin(a) * Math.cos(alt), Lz = Math.sin(alt);
   const k = (b.depth / 100) * Math.max(1, b.size) * 1.25 * (b.direction === 'down' ? -1 : 1);
@@ -217,8 +228,7 @@ function drawBevel(g: CanvasRenderingContext2D, hl: Float32Array, sh: Float32Arr
     g.save();
     g.globalAlpha = opacity;
     g.globalCompositeOperation = op;
-    if (b.soften > 0) g.filter = `blur(${b.soften / 2}px)`;
-    g.drawImage(c, 0, 0);
+    drawBlurred(g, c, 0, 0, b.soften / 2);
     g.restore();
   };
   draw(hl, css(b.highlightColor), b.highlightOpacity);

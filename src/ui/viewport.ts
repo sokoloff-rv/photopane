@@ -16,6 +16,24 @@ const RB = 18; // ruler band size
 
 const ZOOM_STEPS = [0.01, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64];
 
+/*
+ * A mouse button or pen is held anywhere in the window: a brush stroke on the canvas, a slider in a correction or
+ * filter window, the opacity field. Work that redoes the whole picture (the sharp reduced view, the navigator's
+ * and the Layers panel's thumbnails) waits until it is let go: on a large picture on a laptop each took a good
+ * part of the time of every stroke and slider drag.
+ */
+let held = false;
+const letGo = () => { held = false; };
+window.addEventListener('pointerdown', () => { held = true; }, true);
+window.addEventListener('pointerup', letGo, true);
+window.addEventListener('pointercancel', letGo, true);
+window.addEventListener('blur', letGo);
+// (a native list chosen in one press-drag-release, the blend mode: its release never reaches the page, its change does)
+window.addEventListener('change', letGo, true);
+// (let go outside the window, where no pointerup comes)
+window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
+export const pointerHeld = () => held;
+
 export class Viewport {
   main: HTMLCanvasElement;
   overlay: HTMLCanvasElement;
@@ -53,7 +71,9 @@ export class Viewport {
     const ro = new ResizeObserver(entries => {
       const dp = entries[0]?.devicePixelContentBoxSize?.[0];
       this.devSize = dp ? { w: dp.inlineSize, h: dp.blockSize } : null;
-      requestAnimationFrame(() => this.resize());
+      // at once, before the frame is drawn: put off to the next frame, the canvas showed the picture stretched
+      // from its old size for a frame (the desktop app opening maximized)
+      this.resize();
     });
     try { ro.observe(this.main, { box: 'device-pixel-content-box' }); } catch { ro.observe(this.main); }
     this.resize();
@@ -219,6 +239,38 @@ export class Viewport {
   }
 
   /**
+   * After the canvas was rotated or flipped by `m` (old document coordinates to new; w, h: the size before): a
+   * picture fitted to the window is fitted again, never past 100 %; one that was wholly in view stays so, centred,
+   * zoomed out only as far as it must be; otherwise the zoom stays, and the point in the middle of the view stays
+   * there, turned with the picture. Fitting it to the window instead blew a small picture up to 350 %.
+   */
+  afterTurn(m: DOMMatrix, w: number, h: number) {
+    const d = this.doc;
+    if (!d) return;
+    if (d.autoFit) { this.fit(true); return; }
+    const a = this.area();
+    // (wholly in view: its place on the screen within the view, not only its size)
+    if (d.panX >= a.x - 0.5 && d.panY >= a.y - 0.5 && d.panX + w * d.zoom <= a.x + a.w + 0.5 && d.panY + h * d.zoom <= a.y + a.h + 0.5) {
+      const pad = 48;
+      const z = Math.min(d.zoom, Math.max(0.01, Math.min((a.w - pad) / d.width, (a.h - pad) / d.height)));
+      const z1 = d.width * d.zoom <= a.w + 0.5 && d.height * d.zoom <= a.h + 0.5 ? d.zoom : z;
+      this.place(z1, a.x + (a.w - d.width * z1) / 2, a.y + (a.h - d.height * z1) / 2);
+      return;
+    }
+    const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+    const p = new DOMPoint((cx - d.panX) / d.zoom, (cy - d.panY) / d.zoom).matrixTransform(m);
+    this.place(d.zoom, cx - p.x * d.zoom, cy - p.y * d.zoom);
+  }
+
+  /** The zoom stays and the picture is centred in the view (kept within reach when it is larger). */
+  centerPicture() {
+    const d = this.doc;
+    if (!d) return;
+    const a = this.area();
+    this.place(d.zoom, a.x + (a.w - d.width * d.zoom) / 2, a.y + (a.h - d.height * d.zoom) / 2);
+  }
+
+  /**
    * After the picture was resampled by kx, ky (upscaled, or such a step undone): the zoom stays as it was, and
    * the point that was in the middle of the view stays there. Fitting it to the window instead blew a small
    * picture up to 347 %, where its pixels showed.
@@ -276,7 +328,9 @@ export class Viewport {
    */
   renderPaint(r: { x: number; y: number; w: number; h: number }) {
     const d = this.doc, s = this.drawn;
-    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr > 1) {
+    // (above 100 % only the changed part is drawn as well, as drawPicture draws it; from 1200 % on, where the
+    // pixel grid is drawn over the picture, the whole view is)
+    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr >= 12) {
       this.render();
       return;
     }
@@ -284,7 +338,9 @@ export class Viewport {
     const comp = d.displayComposite();
     const k = this.dpr, dz = d.zoom * k;
     const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
+    // the picture's size on the screen as drawPicture draws it: rounded below 100 %, exact above
+    const up = dz > 1 + 1e-6;
+    const dw = up ? d.width * dz : Math.max(1, Math.round(d.width * dz)), dh = up ? d.height * dz : Math.max(1, Math.round(d.height * dz));
     const sc = dw / d.width, sv = dh / d.height;
     // the changed area in device pixels (whole pixels, a little margin for the filter), inside the picture
     const x0 = Math.max(dx, Math.floor(dx + r.x * sc) - 2), y0 = Math.max(dy, Math.floor(dy + r.y * sv) - 2);
@@ -298,7 +354,8 @@ export class Viewport {
     g.fillStyle = this.checker!;
     g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    // (pixels are drawn square from 200 % on, as in drawPicture)
+    g.imageSmoothingEnabled = !up || dz < 2; g.imageSmoothingQuality = 'high';
     // The same mapping as the full draw (picture at dx, dy, dw × dh), only the changed part of it. The part is
     // first copied 1:1 into a small canvas: scaling the large picture itself makes the browser rebuild its
     // reduced copies of the whole picture (about 12 ms on 11 MP) on every change.
@@ -312,12 +369,23 @@ export class Viewport {
     const pg = part.getContext('2d')!;
     pg.globalCompositeOperation = 'copy';
     pg.drawImage(comp, rx, ry, rw, rh, 0, 0, rw, rh);
-    g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
+    // above 100 % the whole part at the full draw's own mapping (the clip keeps it to the changed area): a cut-out
+    // drawn at its own place picked the neighbouring picture pixel where a screen pixel's centre fell on the edge
+    // between two, so the swath was a screen pixel off from the rest until the stroke ended (and Safari showed
+    // seams at 110–175 %). From 200 % on both draws are nudged by 1/64 px, off those edges, alike.
+    if (up) { const e = dz >= 2 ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
+    else g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
     g.restore();
     // the sharp resampling of the whole picture follows once painting pauses
     this.lastChange = performance.now();
     clearTimeout(this.sharpTimer);
-    if (dz < 1) this.sharpTimer = window.setTimeout(() => this.render(), 260);
+    if (dz < 1) this.sharpLater();
+  }
+
+  /** The sharp reduced picture a moment after the last change, once no stroke is under way any more. */
+  private sharpLater() {
+    clearTimeout(this.sharpTimer);
+    this.sharpTimer = window.setTimeout(() => { if (pointerHeld()) this.sharpLater(); else this.render(); }, 260);
   }
 
   render() {
@@ -387,11 +455,12 @@ export class Viewport {
         // whole image (tens of ms on a large photo) waits: the browser's quick filter is drawn meanwhile,
         // and the sharp version follows a moment after the last change
         const now = performance.now();
-        const burst = s && s.doc === d && s.w === dw && s.h === dh && now - this.lastChange < 250;
+        // (a mouse button held counts too: where each step was slow, more than 250 ms apart, every step of a
+        // slider drag made the sharp version, which made each step slower still)
+        const burst = s && s.doc === d && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
         this.lastChange = now;
         if (burst) {
-          clearTimeout(this.sharpTimer);
-          this.sharpTimer = window.setTimeout(() => this.render(), 260);
+          this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
           g.restore();
@@ -405,7 +474,9 @@ export class Viewport {
     } else {
       g.imageSmoothingEnabled = dz < 2;
       g.imageSmoothingQuality = 'high';
-      g.drawImage(comp, dx, dy, d.width * dz, d.height * dz);
+      // (from 200 % on nudged by 1/64 px, as renderPaint draws a changed part)
+      const e = dz >= 2 ? 1 / 64 : 0;
+      g.drawImage(comp, dx + e, dy + e, d.width * dz, d.height * dz);
     }
     g.restore();
   }
@@ -434,7 +505,7 @@ export class Viewport {
         if (!raster) {
           // the outline path is built once per selection and view, not on every mouse move and animation step
           const path = new Path2D();
-          for (const loop of sel.contours) {
+          for (const loop of sel.outline) {
             for (let i = 0; i < loop.length; i += 2) {
               const x = Math.round(loop[i] * z + ox) + 0.5, y = Math.round(loop[i + 1] * z + oy) + 0.5;
               if (i) path.lineTo(x, y); else path.moveTo(x, y);
@@ -595,6 +666,9 @@ export class Viewport {
   private onDown(e: PointerEvent) {
     if (!this.doc) return;
     if (!this.active) { if (this.bound && !nudgeIfLocked()) app.activatePane(this); return; }
+    // another button while a drag is under way (the wheel pressed to pan) waits: the drag was left unfinished,
+    // and the next press began a new one over it (the Move tool's lifted pixels were lost)
+    if (this.dragging) return;
     (document.activeElement as HTMLElement)?.blur?.();
     this.overlay.setPointerCapture(e.pointerId);
     if (this.isPanTool() || e.button === 1) {
@@ -634,10 +708,12 @@ export class Viewport {
     app.statusbar.setCursor({ x: pe.x, y: pe.y });
     if (this.dragging === 'pan') {
       const d = this.doc;
-      d.autoFit = false;
+      const px = d.panX, py = d.panY;
       d.panX = this.panStart.px + (e.clientX - this.panStart.x);
       d.panY = this.panStart.py + (e.clientY - this.panStart.y);
       this.snapPan();
+      // (no longer fitted only if the picture moved: one that fits in the window does not)
+      if (d.panX !== px || d.panY !== py) d.autoFit = false;
       app.update('view');
       return;
     }
@@ -652,6 +728,8 @@ export class Viewport {
       const gh = this.guideAt(pe);
       this.overlay.style.cursor = gh ? (gh.axis === 'h' ? 'ns-resize' : 'ew-resize') : app.tool.cursor;
     }
+    // the button was let go where no pointerup came (outside the window): the drag ends here
+    if (this.dragging && e.pointerType === 'mouse' && !e.buttons) { this.onUp(e); return; }
     if (this.dragging === 'tool') {
       const evs = (e.getCoalescedEvents?.() || []) as PointerEvent[];
       if (evs.length > 1) for (const ce of evs) app.tool.move(this.ev(ce));
@@ -691,10 +769,11 @@ export class Viewport {
       this.setZoom(d.zoom * f, sx, sy);
     } else {
       const k = e.deltaMode === 1 ? 20 : 1;
-      d.autoFit = false;
+      const px = d.panX, py = d.panY;
       if (e.shiftKey) d.panX -= (e.deltaY || e.deltaX) * k;
       else { d.panX -= e.deltaX * k; d.panY -= e.deltaY * k; }
       this.snapPan();
+      if (d.panX !== px || d.panY !== py) d.autoFit = false;
       app.update('view');
     }
   }

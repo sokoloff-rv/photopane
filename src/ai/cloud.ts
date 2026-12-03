@@ -32,12 +32,16 @@ export class NeedKeyError extends Error {
 export type UpscaleEngine = 'local' | 'localPhoto' | 'topaz' | 'stability';
 /** Background removal & Select Subject: accurate local model (BiRefNet), faster local (IS-Net), or Stability AI. */
 export type SubjectEngine = 'local' | 'localFast' | 'stability';
+/** Content-aware fill (Edit → Fill and the crop's new area): pieces of the picture, or a local model. */
+export type FillMethod = 'patch' | 'migan' | 'lama';
 
 export interface AiSettings {
   stabilityKey?: string;
   topazKey?: string;
   upscaleEngine?: UpscaleEngine;
   subjectEngine?: SubjectEngine;
+  /** one method for both places the content-aware fill is chosen in */
+  fillMethod?: FillMethod;
   /** the period the settings show PhotoPane's spending for: days, or 'all' */
   usagePeriod?: '7' | '30' | 'all';
 }
@@ -45,6 +49,10 @@ export const aiSettings = (): AiSettings => (app.settings.ai ||= {});
 export const defaultUpscaleEngine = (): UpscaleEngine => aiSettings().upscaleEngine || 'local';
 /** Default to BiRefNet where WebGPU is available, otherwise lighter IS-Net for CPU. */
 export const defaultSubjectEngine = (): SubjectEngine => aiSettings().subjectEngine || (hasWebGpu() ? 'local' : 'localFast');
+export const defaultFillMethod = (): FillMethod => {
+  const m = aiSettings().fillMethod;
+  return m === 'migan' || m === 'lama' ? m : 'patch';
+};
 export const keyOf = (s: Service) => (s === 'stability' ? aiSettings().stabilityKey : aiSettings().topazKey);
 export const hasKey = (s: Service) => !!keyOf(s);
 

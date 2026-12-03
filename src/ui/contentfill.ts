@@ -1,7 +1,8 @@
 /**
  * Content-aware fill in the editor: Edit → Fill with «Content-Aware» (the selection on the active layer) and the
- * crop's «Extend: content-aware» (the new area around the picture). The fill itself (core/inpaint.ts) runs in a
- * worker behind a progress window that can be cancelled.
+ * crop's «Extend: content-aware» (the new area around the picture), by one of its methods: pieces of the picture
+ * (core/inpaint.ts, in a worker) or a local neural network (ai/neuralfill.ts, the model in the ONNX worker). Either
+ * runs behind a progress window that can be cancelled.
  */
 import { app } from '../app';
 import { t } from '../i18n';
@@ -9,6 +10,11 @@ import { createCanvas, ctx2d, Rect } from '../core/util';
 import { Layer } from '../core/layer';
 import type { Doc } from '../core/document';
 import { busy, toast } from './dialog';
+import type { FillMethod } from '../ai/cloud';
+import { LOCAL_MODELS, hasWebGpu, isModelCached, modelSizeMb } from '../ai/models';
+import { ensureModelLoaded, isAbortError } from '../ai/ortclient';
+import { confirmModelDownload } from './modeldownload';
+import type { NeuralLayout, NeuralModel } from '../ai/neuralfill';
 
 /**
  * The picture with the area filled; `hole`: still 1 where a pixel could not be filled (nothing to take from),
@@ -52,6 +58,69 @@ function fillInWorker(img: Uint8ClampedArray, w: number, h: number, hole: Uint8A
   });
 }
 
+/** The fill by a local model, behind its own progress window (the model downloaded first, once); null when cancelled or failed. */
+async function fillNeural(img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, model: NeuralModel, layout: NeuralLayout): Promise<FillResult | null> {
+  // (no picture at all to go on, everything selected: said at once, without downloading a model for it)
+  if (!hole.includes(0)) {
+    let left = 0;
+    for (const v of hole) if (v === 1) left++;
+    return { img, ok: false, hole, left };
+  }
+  const ac = new AbortController();
+  const text = t('fill.contentBusy');
+  const ui = busy(t('ai.preparing'), () => ac.abort());
+  ui.note(t(LOCAL_MODELS[model].nameKey));
+  try {
+    const mb = modelSizeMb(model);
+    await ensureModelLoaded(model, p => ui.set(t('ai.downloadingMb', mb), p), ac.signal);
+    ui.set(text, 0);
+    const { neuralFill } = await import('../ai/neuralfill');
+    await neuralFill(img, w, h, hole, model, layout, p => ui.set(text, p), ac.signal);
+    let left = 0;
+    for (const v of hole) if (v === 1) left++;
+    return { img, ok: !left, hole, left };
+  } catch (e: any) {
+    if (!isAbortError(e)) { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000); }
+    return null;
+  } finally { ui.close(); }
+}
+
+/** The fill by the chosen method. */
+function runFill(img: Uint8ClampedArray, w: number, h: number, hole: Uint8Array, method: FillMethod, layout: NeuralLayout) {
+  return method === 'patch' ? fillInWorker(img, w, h, hole) : fillNeural(img, w, h, hole, method, layout);
+}
+
+/** The content-aware fill's methods, for a select. */
+export const fillMethodOptions = (): { value: FillMethod; label: string }[] => [
+  { value: 'patch', label: t('fill.method.patch') },
+  { value: 'migan', label: t('fill.method.migan') },
+  { value: 'lama', label: t('fill.method.lama') },
+];
+
+/** What a method does and, for a model, what it downloads (or that it is downloaded already), into `out`. */
+export function showFillMethodNote(method: FillMethod, out: HTMLElement) {
+  const desc = t('fill.method.' + method + 'Desc');
+  const my = String(+(out.dataset.seq ?? 0) + 1);
+  out.dataset.seq = my;
+  if (method === 'patch') { out.textContent = desc; return; }
+  // (LaMa on the processor: some 20 s for each 512 × 512 window, against a fifth of a second on WebGPU)
+  const cpu = method === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '';
+  out.textContent = `${desc} ${t('ai.subjectLocalNote', modelSizeMb(method))}${cpu}`;
+  void isModelCached(method).then(hit => {
+    if (hit && out.dataset.seq === my) out.textContent = `${desc} ${t('ai.subjectLocalCached')}${cpu}`;
+  });
+}
+
+/**
+ * Before a fill by a local model that is not downloaded yet: which model and how large, asked once. True to go on;
+ * false when declined, or, without asking, when `wanted` says the fill is no longer wanted by the time the cache
+ * has been looked in.
+ */
+export async function confirmFillModel(method: FillMethod, wanted: () => boolean = () => true): Promise<boolean> {
+  if (method === 'patch') return wanted();
+  return confirmModelDownload(method, wanted);
+}
+
 function readRegion(src: CanvasImageSource, sx: number, sy: number, w: number, h: number): Uint8ClampedArray {
   const c = createCanvas(w, h);
   const g = c.getContext('2d', { willReadFrequently: true })!;
@@ -60,36 +129,58 @@ function readRegion(src: CanvasImageSource, sx: number, sy: number, w: number, h
 }
 
 /**
- * Edit → Fill → Content-Aware: the selected area of the active layer is rebuilt from the layer's own pixels
- * around it. A soft selection blends the fill in by its strength, and `opacity` over that.
+ * What Edit → Fill → Content-Aware works on: the neighbourhood the fill can take from (the selection's box with
+ * room around it; each separate part of the selection takes from its own, smaller neighbourhood inside this), the
+ * active layer's pixels there, the selection's, and the hole (1 to fill, 2 never taken from), with `n` pixels to fill
+ * and `source` whether any pixel there can be taken from. Null when there is nothing to fill it on.
  */
-export async function contentAwareFillSelection(opacity: number) {
+function selectionFill(method: FillMethod) {
   const d = app.doc;
-  if (!d) return;
-  const sel = d.selection;
-  if (!sel) { toast(t('fill.needSel'), 'error'); return; }
+  const sel = d?.selection;
   const target = app.paintTarget();
-  if (!target) return;
-  if (target.isMask) { toast(t('ai.needRaster'), 'error'); return; }
-  const l = target.layer, s = target.surface;
-  // the neighbourhood the fill can take from: the selection's box with room around it (each separate part
-  // of the selection takes from its own, smaller neighbourhood inside this)
+  if (!d || !sel || !target || target.isMask) return null;
+  const s = target.surface;
   const b = sel.bounds;
-  const m = Math.max(48, b.w, b.h);
+  // (a model sees a window of at least 512 px around a part: a small selection needs more room around it)
+  const m = Math.max(method === 'patch' ? 48 : 256, b.w, b.h);
   const x0 = Math.max(0, b.x - m), y0 = Math.max(0, b.y - m);
   const R: Rect = { x: x0, y: y0, w: Math.min(d.width, b.x + b.w + m) - x0, h: Math.min(d.height, b.y + b.h + m) - y0 };
   // the layer's pixels in document coordinates (outside its canvas: transparent)
   const img = readRegion(s.canvas, R.x - s.x, R.y - s.y, R.w, R.h);
   const sa = readRegion(sel.mask, R.x, R.y, R.w, R.h);
   const hole = new Uint8Array(R.w * R.h);
-  let n = 0;
+  let n = 0, source = false;
   // the faintest edge of a soft selection would hardly change: left out (less to compute). Fully transparent
   // pixels (beyond the layer, around a cut-out) are never taken from: the fill would come out transparent
   for (let i = 0; i < hole.length; i++) {
-    if (sa[i * 4 + 3] > 3) { hole[i] = 1; n++; } else if (!img[i * 4 + 3]) hole[i] = 2;
+    if (sa[i * 4 + 3] > 3) { hole[i] = 1; n++; } else if (!img[i * 4 + 3]) hole[i] = 2; else source = true;
   }
+  return { d, sel, target, b, R, img, sa, hole, n, source };
+}
+
+/**
+ * Whether Edit → Fill → Content-Aware has anything to take its fill from (picture next to the selection, on the
+ * layer): without, there is no use asking to download a model first, only to say so after.
+ */
+export function selectionFillHasSource(method: FillMethod): boolean {
+  return !!selectionFill(method)?.source;
+}
+
+/**
+ * Edit → Fill → Content-Aware: the selected area of the active layer is rebuilt from the layer's own pixels
+ * around it. A soft selection blends the fill in by its strength, and `opacity` over that.
+ */
+export async function contentAwareFillSelection(opacity: number, method: FillMethod) {
+  const d0 = app.doc;
+  if (!d0) return;
+  if (!d0.selection) { toast(t('fill.needSel'), 'error'); return; }
+  if (app.paintTarget()?.isMask) { toast(t('ai.needRaster'), 'error'); return; }
+  const f = selectionFill(method);
+  if (!f) return;
+  const { d, sel, target, b, R, img, sa, hole, n } = f;
+  const l = target.layer, s = target.surface;
   if (!n) return;
-  const res = await fillInWorker(img, R.w, R.h, hole);
+  const res = await runFill(img, R.w, R.h, hole, method, { kind: 'areas' });
   // (the progress window holds the editor, but a file opened from outside can still arrive meanwhile)
   if (!res || !app.docs.includes(d) || !d.find(l.id)) return;
   if (!res.ok) toast(t('fill.nothingToTake'), 'error');
@@ -134,7 +225,7 @@ export async function contentAwareFillSelection(opacity: number) {
  * new layer under the others (as «Extend: background color» puts its colour there). `inner` is where the old
  * picture is in the cropped document.
  */
-export async function extendWithContent(d: Doc, inner: Rect) {
+export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod) {
   const W = d.width, H = d.height;
   const img = readRegion(d.composite(), 0, 0, W, H);
   // the new area: what is transparent outside the old picture (pixels kept there from an earlier crop with
@@ -152,7 +243,9 @@ export async function extendWithContent(d: Doc, inner: Rect) {
   }
   if (!n) return;
   const wanted = hole.slice();
-  const res = await fillInWorker(img, W, H, hole);
+  // (how far the area reaches out from the picture along each edge: the size of a model's tiles, and how its
+  // windows reach past the edges)
+  const res = await runFill(img, W, H, hole, method, { kind: 'border', inner });
   if (!res) return;
   // a side with nothing to take from (only transparency next to it) stays transparent; the others are kept
   if (!res.ok) toast(t('fill.nothingToTake'), 'error');

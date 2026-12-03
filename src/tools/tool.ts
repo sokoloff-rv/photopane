@@ -53,6 +53,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   viewChanged() {}
   deactivate() { this.cancel(); }
   cancel() {}
+  /**
+   * The work moves elsewhere (another picture, a command from the menu, the document closes): what is under way
+   * is finished as Enter would finish it where the tool has such a step (a transform is applied), else dropped.
+   */
+  finish() { this.cancel(); }
   /** Is an operation in progress that blocks switching documents etc. */
   busy() { return false; }
 }

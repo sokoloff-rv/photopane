@@ -10,6 +10,7 @@ import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParal
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
+import type { Doc } from '../core/document';
 
 interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' }
 interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
@@ -32,6 +33,10 @@ export class TransformTool extends Tool {
   private maskStates: { s: Layer; enabled: boolean }[] = [];
   /** Type layer being transformed: its text is transformed (stays editable) instead of its pixels */
   private textLayer: Layer | null = null;
+  /** the document being transformed (a question asked on applying may be answered after another one is shown) */
+  private doc: Doc | null = null;
+  /** the rasterize question is open: applying again (leaving Compare and then the tab) does not ask twice */
+  private asking = false;
   private drag: { kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean } | null = null;
 
   constructor() { super({}); }
@@ -41,6 +46,7 @@ export class TransformTool extends Tool {
     const d = app.doc;
     const l = d?.active;
     if (!d || (!l && !selOnly)) return false;
+    this.doc = d;
     this.items = [];
     this.floatInfo = null;
     this.maskStates = [];
@@ -153,14 +159,20 @@ export class TransformTool extends Tool {
   }
 
   apply(pop = true) {
-    if (!this.active) return;
+    if (!this.active || this.asking) return;
+    const d = this.doc ?? app.doc!;
     const tl = this.textLayer;
     if (tl && tl.kind === 'text') {
       const M = this.affineMatrix();
       if (!M) {
         // distort / perspective cannot be expressed by type: ask, like a pixel operation would
+        this.asking = true;
         confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
-          if (!ok || !this.active) return;
+          this.asking = false;
+          if (!this.active) return;
+          // declined after another picture or tool was chosen (the transform was being applied on leaving it):
+          // as Escape, rather than left half done with nothing to finish it
+          if (!ok) { if (app.doc !== d || app.tool !== this) this.cancel(); return; }
           tl.kind = 'raster'; tl.text = null;
           this.textLayer = null;
           this.apply(pop);
@@ -173,20 +185,19 @@ export class TransformTool extends Tool {
       // the layer mask (if any) is transformed as pixels
       for (const it of this.items) {
         if (it.kind !== 'mask' || !it.surface) continue;
-        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, app.doc!);
+        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, d);
         it.surface.replace(r.c, r.x, r.y);
         it.layer.touch();
       }
       this.items = [];
       this.textLayer = null;
       app.hideSelection = false;
-      app.commit('cmd.freeTransform');
+      app.commit('cmd.freeTransform', d);
       if (pop) app.popTool();
       return;
     }
     this.active = false;
     this.removePreview();
-    const d = app.doc!;
     const affine = !!this.aff;
     const M = affine ? this.matrix() : null;
     const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
@@ -242,20 +253,26 @@ export class TransformTool extends Tool {
     }
     this.items = [];
     app.hideSelection = false;
-    app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform');
+    app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
+    // (a closed picture is not kept in memory by the tool)
+    this.doc = null; this.floatInfo = null;
     if (pop) app.popTool();
   }
 
   cancel() {
     if (!this.active) return;
     this.active = false;
+    this.asking = false;
     this.removePreview();
+    // (a picture not shown any more, the Compare partner: drawn anew when it is)
+    if (this.doc && this.doc !== app.doc) this.doc.invalidate();
     if (this.floatInfo) {
       const fi = this.floatInfo;
       fi.layer.content.replace(fi.backup, fi.bx, fi.by);
       fi.layer.content.dirty = 'all';
       fi.layer.touch();
     }
+    this.doc = null; this.floatInfo = null;
     this.items = [];
     app.hideSelection = false;
     app.update('canvas', 'overlay');
@@ -263,6 +280,8 @@ export class TransformTool extends Tool {
   }
 
   deactivate() { if (this.active) this.apply(false); }
+  /** leaving the picture or running a command applies the transform, as Enter does */
+  finish() { if (this.active) this.apply(); }
   busy() { return this.active; }
 
   /* ---------------- interaction ---------------- */
@@ -423,7 +442,7 @@ export class TransformTool extends Tool {
   }
 
   overlay(g: CanvasRenderingContext2D) {
-    if (!this.active) return;
+    if (!this.active || app.doc !== this.doc) return;
     const v = app.viewport;
     const q = this.quad.map(p => v.toScreen(p.x, p.y));
     g.save();
@@ -494,6 +513,8 @@ function unionRect(a: Rect, b: Rect): Rect {
 
 export function span(text: string) { const s = document.createElement('span'); s.className = 'muted sm'; s.textContent = text; return s; }
 export function spacer() { const s = document.createElement('div'); s.style.flex = '1'; return s; }
+/** Buttons at the right end of the options bar, kept together: should the bar wrap, they go to the next row as one. */
+export function endGroup(...els: HTMLElement[]) { const s = document.createElement('div'); s.className = 'opt-end'; s.append(...els); return s; }
 export function textButton(text: string, onClick: () => void, primary = false) {
   const b = document.createElement('button');
   b.className = 'btn sm' + (primary ? ' primary' : '');

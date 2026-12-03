@@ -64,7 +64,13 @@ export function snapRect(r: Rect, t: Targets): { dx: number; dy: number } {
 export function snapPoint(x: number, y: number, withLayers = false): { x: number; y: number } {
   smartLines.length = 0;
   if (!snapEnabled() || !app.doc) return { x, y };
-  const t = collectTargets(null, withLayers);
+  return snapPointTo(x, y, collectTargets(null, withLayers));
+}
+
+/** Snap a single point to the given targets (each way on its own) and record the lines. */
+export function snapPointTo(x: number, y: number, t: Targets): { x: number; y: number } {
+  smartLines.length = 0;
+  if (!snapEnabled()) return { x, y };
   const T = tol();
   let sx = x, sy = y;
   let dx = T + 1, dy = T + 1;

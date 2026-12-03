@@ -29,7 +29,7 @@ const D: Record<string, [string, string]> = {
 
   // stage 2
   'tool.transform': ['Свободное трансформирование', 'Free Transform'],
-  'hint.transform': ['Углы масштабируют (Shift — свободно, Alt — от центра), снаружи — поворот, Ctrl+угол — искажение, Ctrl+Alt+Shift+угол — перспектива. Enter — применить, Esc — отмена', 'Drag corners to scale (Shift: free, Alt: from center), outside to rotate, Ctrl+corner to distort, Ctrl+Alt+Shift+corner for perspective. Enter to apply, Esc to cancel'],
+  'hint.transform': ['Углы масштабируют (Shift — свободно, Alt — от центра, цепочка — пропорционально и за стороны), снаружи — поворот, Ctrl+угол — искажение, Ctrl+Alt+Shift+угол — перспектива. Enter — применить, Esc — отмена', 'Drag corners to scale (Shift: free, Alt: from center, chain link: sides in proportion too), outside to rotate, Ctrl+corner to distort, Ctrl+Alt+Shift+corner for perspective. Enter to apply, Esc to cancel'],
   'hint.transformKeys': ['Ctrl — искажение, Ctrl+Alt+Shift — перспектива', 'Ctrl: distort, Ctrl+Alt+Shift: perspective'],
   'opt.distortMode': ['Режим искажения', 'Distort mode'],
   'opt.angle': ['Угол', 'Angle'],

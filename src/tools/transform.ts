@@ -10,6 +10,7 @@ import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParal
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
+import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import type { Doc } from '../core/document';
 
 interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' }
@@ -43,7 +44,11 @@ export class TransformTool extends Tool {
   private doc: Doc | null = null;
   /** the rasterize question is open: applying again (leaving Compare and then the tab) does not ask twice */
   private asking = false;
-  private drag: { kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean } | null = null;
+  private drag: {
+    kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean;
+    /** what the box sticks to while moved or scaled (View → Snap): null while turned, or with snapping off */
+    targets: Targets | null;
+  } | null = null;
 
   constructor() { super({}); }
 
@@ -150,6 +155,7 @@ export class TransformTool extends Tool {
   }
 
   private removePreview() {
+    clearSmart();
     for (const it of this.items) previews.delete(it.layer.id);
     for (const m of this.maskStates) if (m.s.mask) m.s.mask.enabled = m.enabled;
   }
@@ -319,7 +325,7 @@ export class TransformTool extends Tool {
       const p = hp[h.h];
       const ang = ((Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI + 360) % 180;
       c = ang < 22.5 || ang >= 157.5 ? 'ew-resize' : ang < 67.5 ? 'nwse-resize' : ang < 112.5 ? 'ns-resize' : 'nesw-resize';
-      // type cannot be distorted (as in Photoshop): Ctrl on a corner keeps scaling
+      // type is not distorted (it would stop being type): Ctrl on a corner of a type layer still scales
       if (e.ctrl && !(this.textLayer && h.h % 2 === 0)) c = 'crosshair';
     }
     if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
@@ -334,14 +340,21 @@ export class TransformTool extends Tool {
       kind: h.kind, h: h.kind === 'handle' ? h.h : undefined, start: { x: e.x, y: e.y },
       quad: this.quad.map(p => ({ ...p })) as Quad, aff: this.aff ? { ...this.aff } : null,
       ctrl: e.ctrl && !noDistort, perspective: e.ctrl && e.alt && e.shift && !noDistort,
+      // the edges and centres of the other layers, the picture's and the guides (the layers being transformed are
+      // not among them; a selection being transformed sticks to every layer)
+      targets: h.kind !== 'rotate' && snapEnabled() ? collectTargets(this.selOnly ? null : new Set(this.items.map(it => it.layer)), true) : null,
     };
   }
 
   move(e: PEvent) {
     const dr = this.drag;
     if (!dr) return;
-    const dx = e.x - dr.start.x, dy = e.y - dr.start.y;
+    let dx = e.x - dr.start.x, dy = e.y - dr.start.y;
+    // the box sticks to the targets as a layer dragged with the Move tool does; Ctrl moves or scales it freely
+    const snap = dr.targets && !e.ctrl ? dr.targets : null;
+    clearSmart();
     if (dr.kind === 'move') {
+      if (snap) { const s = snapRect(exactBounds(dr.quad, dx, dy), snap); dx += s.dx; dy += s.dy; }
       this.quad = dr.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff && dr.aff) { this.aff.cx = dr.aff.cx + dx; this.aff.cy = dr.aff.cy + dy; }
     } else if (dr.kind === 'rotate') {
@@ -387,21 +400,28 @@ export class TransformTool extends Tool {
             const nb = horiz ? [1, 0, 3, 2][qi] : [3, 2, 1, 0][qi];
             q[qi] = { x: q[qi].x + (horiz ? dx : 0), y: q[qi].y + (horiz ? 0 : dy) };
             q[nb] = { x: q[nb].x - (horiz ? dx : 0), y: q[nb].y - (horiz ? 0 : dy) };
-          } else q[qi] = { x: q[qi].x + dx, y: q[qi].y + dy };
+          } else {
+            // a corner dragged on its own sticks each way (a distort is begun with Ctrl: it sticks once Ctrl is let go)
+            const c = { x: q[qi].x + dx, y: q[qi].y + dy };
+            q[qi] = snap ? snapPointTo(c.x, c.y, snap) : c;
+          }
         } else {
           const edge = [[0, 1], [1, 2], [2, 3], [3, 0]][(hi - 1) / 2];
           for (const k of edge) q[k] = { x: q[k].x + dx, y: q[k].y + dy };
         }
         this.quad = q;
       } else {
-        this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, (corner || keepRatio()) && !e.shift, e.alt);
+        const proportional = (corner || keepRatio()) && !e.shift;
+        const anchor = this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, proportional, e.alt);
         this.quad = this.quadFromAffine(this.aff);
+        if (snap) this.snapScale(snap, hi, anchor, proportional, e.alt);
       }
     }
     app.update('canvas', 'options');
   }
 
-  private scaleAffine(a0: Affine, [hx, hy]: [number, number], p: P, proportional: boolean, fromCenter: boolean) {
+  /** Scale from a handle dragged to p; returns the point that stays (the opposite handle, or the centre). */
+  private scaleAffine(a0: Affine, [hx, hy]: [number, number], p: P, proportional: boolean, fromCenter: boolean): P {
     const ex = { x: Math.cos(a0.rot), y: Math.sin(a0.rot) }, ey = { x: -Math.sin(a0.rot), y: Math.cos(a0.rot) };
     const W = this.B.w * a0.sx, Hh = this.B.h * a0.sy;
     const anchor = fromCenter ? { x: a0.cx, y: a0.cy }
@@ -422,11 +442,58 @@ export class TransformTool extends Tool {
     if (Math.abs(H2) < 1) H2 = Math.sign(H2 || 1);
     const c = fromCenter ? anchor : { x: anchor.x + ex.x * hx * W2 / 2 + ey.x * hy * H2 / 2, y: anchor.y + ex.y * hx * W2 / 2 + ey.y * hy * H2 / 2 };
     this.aff = { cx: c.x, cy: c.y, sx: W2 / this.B.w, sy: H2 / this.B.h, rot: a0.rot };
+    return anchor;
+  }
+
+  /**
+   * A handle dragged on a box that is square to the picture (not turned, or by quarter turns): the edges it moves
+   * stick to the targets, as a moved layer's edges do (a corner's both ways, a side's one way, both opposite edges
+   * with Alt). In proportion the nearer one sets the size and the other way follows. The lines shown are the
+   * targets the moved edges then lie on.
+   */
+  private snapScale(t: Targets, hi: number, A: P, proportional: boolean, fromCenter: boolean) {
+    const f = this.aff;
+    if (!f) return;
+    const cs = Math.cos(f.rot), sn = Math.sin(f.rot);
+    if (Math.abs(cs * sn) > 1e-6) return;
+    /** the edges the handle moves, each way */
+    const moved = () => {
+      const h = this.handlePoints()[hi];
+      const xs: number[] = [], ys: number[] = [];
+      if (Math.abs(h.x - A.x) > 1e-6) { xs.push(h.x); if (fromCenter) xs.push(2 * A.x - h.x); }
+      if (Math.abs(h.y - A.y) > 1e-6) { ys.push(h.y); if (fromCenter) ys.push(2 * A.y - h.y); }
+      return { xs, ys };
+    };
+    const T = tol();
+    /** the nearest target within reach: d, how far the edge goes; m, by how much the size changes for it */
+    const nearest = (vals: number[], targets: number[], a: number) => {
+      let b: { d: number; m: number } | null = null;
+      for (const v of vals) for (const tt of targets) {
+        const d = tt - v, m = (tt - a) / (v - a);
+        if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
+      }
+      return b;
+    };
+    const e0 = moved();
+    const bx = nearest(e0.xs, t.xs, A.x), by = nearest(e0.ys, t.ys, A.y);
+    if (!bx && !by) return;
+    let mx = bx?.m ?? 1, my = by?.m ?? 1;
+    if (proportional) mx = my = bx && (!by || Math.abs(bx.d) <= Math.abs(by.d)) ? bx.m : by!.m;
+    // (turned a quarter, the box's width runs along the picture's height)
+    const quarter = Math.abs(sn) > 0.5;
+    f.sx *= quarter ? my : mx; f.sy *= quarter ? mx : my;
+    f.cx = A.x + (f.cx - A.x) * mx; f.cy = A.y + (f.cy - A.y) * my;
+    this.quad = this.quadFromAffine(f);
+    const e1 = moved();
+    for (const v of e1.xs) { const x = t.xs.find(tt => Math.abs(tt - v) < 1e-3); if (x !== undefined) smartLines.push({ x }); }
+    for (const v of e1.ys) { const y = t.ys.find(tt => Math.abs(tt - v) < 1e-3); if (y !== undefined) smartLines.push({ y }); }
   }
 
   up() {
     if (!this.drag) return;
     this.drag = null;
+    clearSmart();
+    app.update('overlay');
     // a free quad that is still a parallelogram can go back to affine mode — keep free for simplicity
     if (!this.aff && isParallelogram(this.quad)) { /* stays free */ }
   }
@@ -535,6 +602,13 @@ function transformPixels(src: HTMLCanvasElement, sx: number, sy: number, M: DOMM
   g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M).translate(sx, sy));
   g.drawImage(src, 0, 0);
   return { c, x: r.x, y: r.y };
+}
+
+/** The quad's bounds moved by (dx, dy), exact (quadBounds rounds them out to whole pixels). */
+function exactBounds(q: Quad, dx: number, dy: number): Rect {
+  const xs = q.map(p => p.x + dx), ys = q.map(p => p.y + dy);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 
 function unionRect(a: Rect, b: Rect): Rect {

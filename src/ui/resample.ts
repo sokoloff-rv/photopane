@@ -3,6 +3,7 @@
  * imageSmoothingQuality, which visibly softens the picture at zooms like 97% or 66%. Photoshop shows
  * such zooms crisply, so the view is resampled here with a Catmull-Rom (bicubic) kernel on the GPU.
  */
+import { gpuAllowed } from '../core/util';
 
 const VS = `#version 300 es
 in vec2 p;
@@ -103,6 +104,7 @@ function prehalve(src: HTMLCanvasElement, dw: number, dh: number): HTMLCanvasEle
  * Returns false when the GPU path is unavailable; the caller then draws with the browser's filter.
  */
 export function resampleSharp(src: HTMLCanvasElement, dw: number, dh: number, out: HTMLCanvasElement): boolean {
+  if (!gpuAllowed()) return false;
   if (state === undefined) state = init();
   const st = state;
   if (!st || st.gl.isContextLost() || dw < 1 || dh < 1) return false;

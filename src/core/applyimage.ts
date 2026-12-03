@@ -5,6 +5,7 @@
  * the result. Computed on the GPU (instant while the settings change); `applyImageCpu` is the same maths for
  * machines without WebGL2.
  */
+import { gpuAllowed } from './util';
 
 export type ApplyChannel = 'rgb' | 'r' | 'g' | 'b' | 'a';
 export const APPLY_MODES = [
@@ -151,6 +152,7 @@ export class ApplyImageGpu {
   private hasSel = false;
 
   static create(w: number, h: number): ApplyImageGpu | null {
+    if (!gpuAllowed()) return null;
     try {
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;

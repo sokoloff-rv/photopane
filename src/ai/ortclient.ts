@@ -3,6 +3,7 @@
  * operations, and aborts downloads or terminates the worker immediately when the user cancels.
  */
 import { ModelId, fetchModelBytes, deleteCachedModel, clearModelCache } from './models';
+import { gpuAllowed } from '../core/util';
 import type { WireTensor, WorkerReq, WorkerRes } from './ortworker';
 
 /** A model's input: float32 values, or bytes (Uint8Array, for a model that takes uint8). */
@@ -11,6 +12,8 @@ export interface TensorOutput { name: string; dims: number[]; data: Float32Array
 
 let worker: Worker | null = null;
 let loadedModel: ModelId | null = null;
+/** whether the loaded model was let use the graphics card (the settings may have changed since) */
+let loadedGpu = true;
 let nextId = 1;
 const pending = new Map<number, { resolve: (r: WorkerRes) => void; reject: (e: Error) => void }>();
 
@@ -60,10 +63,12 @@ export async function ensureModelLoaded(
   onDownload?: (p: number) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (worker && loadedModel === modelId) return;
+  const gpu = gpuAllowed();
+  if (worker && loadedModel === modelId && loadedGpu === gpu) return;
   const bytes = await fetchModelBytes(modelId, onDownload, signal);
-  await callWorker({ kind: 'load', modelId, bytes } as any, [bytes], signal);
+  await callWorker({ kind: 'load', modelId, bytes, gpu } as any, [bytes], signal);
   loadedModel = modelId;
+  loadedGpu = gpu;
 }
 
 export async function runModel(

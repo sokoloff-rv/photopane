@@ -11,6 +11,7 @@
  */
 import type { Surface } from './layer';
 import type { Selection } from './selection';
+import { gpuAllowed } from './util';
 
 export type RetouchKind = 'blur' | 'smudge' | 'tone' | 'sharpen' | 'replace';
 
@@ -228,6 +229,7 @@ export class GpuRetouch {
    * (no WebGL2, the layer is too large, or the context was lost).
    */
   static begin(surface: Surface, docW: number, docH: number, selection: Selection | null, kind: RetouchKind): GpuRetouch | null {
+    if (!gpuAllowed()) return null;
     const g = GpuRetouch.get();
     if (!g || g.gl.isContextLost()) return null;
     if (surface.w > g.maxSize || surface.h > g.maxSize || docW > g.maxSize || docH > g.maxSize) return null;

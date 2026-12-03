@@ -1,6 +1,6 @@
 import { Layer, Surface, TILE, LayerKind, BlendMode, LayerEffects, TextData } from './layer';
 import { Selection } from './selection';
-import { createCanvas, ctx2d, uid, readPixels } from './util';
+import { createCanvas, ctx2d, uid, readPixels, clamp } from './util';
 import type { Doc } from './document';
 
 type Tile = ImageData | null;
@@ -28,7 +28,10 @@ interface DocSnap {
 
 export interface HistoryEntry { label: string; snap: DocSnap; bytes: number }
 
-const MAX_STEPS = 100;
+/** How many steps a picture keeps: Edit → Settings → Performance (fewer save memory on large pictures). */
+export const HISTORY_STEPS = { def: 100, min: 10, max: 200 };
+let maxSteps = HISTORY_STEPS.def;
+export function setHistoryLimit(n: number) { maxSteps = clamp(Math.round(n) || HISTORY_STEPS.def, HISTORY_STEPS.min, HISTORY_STEPS.max); }
 const MAX_BYTES = 1.5 * 1024 * 1024 * 1024;
 
 export class History {
@@ -65,8 +68,17 @@ export class History {
     if (label) e.label = label;
   }
 
+  /**
+   * No more steps than the settings allow (lowered there, or a new step pushed): the oldest go first. The current
+   * state always stays; only if it is the first one left do the furthest undone steps go too.
+   */
+  limit() {
+    while (this.entries.length > maxSteps && this.index > 0) { this.entries.shift(); this.index--; }
+    if (this.entries.length > maxSteps) this.entries.splice(maxSteps);
+  }
+
   private trim() {
-    while (this.entries.length > MAX_STEPS) { this.entries.shift(); this.index--; }
+    this.limit();
     let total = this.entries.reduce((s, e) => s + e.bytes, 0);
     while (total > MAX_BYTES && this.entries.length > 5) {
       total -= this.entries[0].bytes;

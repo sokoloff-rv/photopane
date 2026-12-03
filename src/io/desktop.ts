@@ -80,7 +80,7 @@ export async function initDesktop() {
   } catch (e) { console.warn('PhotoPane: desktop start', e); }
 }
 
-/** Help → Open PSD files in PhotoPane (Windows): registers PhotoPane for .psd for this user. */
+/** Edit → Settings → Open PSD Files in PhotoPane (Windows): registers PhotoPane for .psd for this user. */
 export async function associatePsd(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('associate_psd');

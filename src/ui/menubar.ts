@@ -1,21 +1,20 @@
 import { app } from '../app';
 import { windowsDesktop, windowControls, inTauri } from '../io/desktop';
 import { el } from '../core/util';
-import { t, getLang } from '../i18n';
+import { t } from '../i18n';
 import { icon } from './icons';
 
 type Item = string | { sub: string; items: Item[] };
 
 // One obvious path per action: selection commands live in the canvas context menu, layer commands in the
-// Layers panel (buttons and right-click menu), language in the corner switch. Shortcuts keep working.
-/** Items only the Windows desktop app shows. */
-const DESKTOP_ONLY = new Set(['psdAssoc']);
+// Layers panel (buttons and right-click menu), the language and the app's options in Edit → Settings. Shortcuts
+// keep working.
 /** Items of the desktop app on every system (updates come only to it). */
-const APP_ONLY = new Set(['checkUpdates', 'autoUpdate']);
+const APP_ONLY = new Set(['checkUpdates']);
 
 const MENUS: { key: string; items: Item[] }[] = [
-  { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'psdAssoc', '-', 'close'] },
-  { key: 'menu.edit', items: ['undo', 'redo', '-', 'cut', 'copy', 'copyMerged', 'paste', 'clear', '-', 'settings'] },
+  { key: 'menu.file', items: ['new', 'newFromClipboard', 'open', '-', 'place', '-', 'save', 'saveAs', 'export', '-', 'print', '-', 'batch', '-', 'close'] },
+  { key: 'menu.edit', items: ['undo', 'redo', '-', 'cut', 'copy', 'copyMerged', 'paste', 'clear', '-', 'aiSettings', 'settings'] },
   { key: 'menu.image', items: [
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', '-',
     'imageSize', 'canvasSize',
@@ -30,7 +29,7 @@ const MENUS: { key: string; items: Item[] }[] = [
     'desaturate', 'sepia', 'invert', 'posterize', 'threshold', 'gradientMap', 'lut',
   ] },
   { key: 'menu.view', items: ['zoomIn', 'zoomOut', 'fit', 'actual', '-', 'compare', '-', 'rulers', 'showGuides', 'snap', 'clearGuides', '-', 'resetLayout'] },
-  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'reportProblem', '-', 'checkUpdates', 'autoUpdate', '-', 'about'] },
+  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'reportProblem', '-', 'checkUpdates', '-', 'about'] },
 ];
 
 export function prettyKey(k: string) {
@@ -68,10 +67,8 @@ export class MenuBar {
       btn.addEventListener('pointerenter', () => { if (this.open && this.open !== wrap) this.show(wrap, m.items, m.key === 'menu.filter'); });
       menus.append(wrap);
     }
-    const lang = el('button', { class: 'chip', title: t('cmd.language') }, icon('languages', 14), el('span', {}, getLang().toUpperCase()));
-    lang.addEventListener('click', () => app.run('language'));
     const gap = el('div', { style: { flex: '1' } });
-    this.el.append(logo, menus, gap, lang);
+    this.el.append(logo, menus, gap);
     if (windowsDesktop()) {
       // the Windows app has no system frame: the menu bar is the title bar (drag to move, double click to
       // maximize) with the window buttons at its right
@@ -95,11 +92,10 @@ export class MenuBar {
 
   private buildList(items: Item[], noKeys = false): HTMLElement {
     const list = el('div', { class: 'menu-drop' });
-    // the items this app has (Open PSD Files in PhotoPane only in the Windows app), and a separator only between
-    // two groups: one left alone by a missing item would draw a double line
+    // the items this app has (Check for Updates only in the desktop app), and a separator only between two groups:
+    // one left alone by a missing item would draw a double line
     const shown: Item[] = [];
     for (const it of items) {
-      if (typeof it === 'string' && DESKTOP_ONLY.has(it) && !windowsDesktop()) continue;
       if (typeof it === 'string' && APP_ONLY.has(it) && !inTauri()) continue;
       if (it === '-' && (!shown.length || shown[shown.length - 1] === '-')) continue;
       shown.push(it);

@@ -3,6 +3,7 @@
  * Document pixels stay in the document's colour space; the screen shows them converted to sRGB
  * (WebGL shader), and flattened exports are converted exactly.
  */
+import { gpuAllowed } from './util';
 
 export interface RgbProfile {
   name: string;
@@ -176,8 +177,8 @@ function initGL(): GLState | null {
 /** Draw `src` (document colour space) into `dst` converted to sRGB for the screen. */
 export function drawForDisplay(src: HTMLCanvasElement, dst: HTMLCanvasElement, p: RgbProfile) {
   const g = dst.getContext('2d')!;
-  if (glState === undefined) glState = initGL();
-  const st = glState;
+  if (glState === undefined && gpuAllowed()) glState = initGL();
+  const st = gpuAllowed() ? glState : null;
   const maxTex = st ? st.gl.getParameter(st.gl.MAX_TEXTURE_SIZE) as number : 0;
   if (!st || src.width > maxTex || src.height > maxTex || st.gl.isContextLost()) {
     // exact CPU fallback

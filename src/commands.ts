@@ -4,7 +4,7 @@ import { Layer, newRasterLayer } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas, ctx2d, el } from './core/util';
 import { css } from './core/color';
-import { t, setLang, getLang } from './i18n';
+import { t } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
@@ -18,11 +18,12 @@ import { printDoc } from './io/print';
 import { metadataDialog } from './ui/metadialog';
 import { colorProfileDialog } from './ui/profiledialog';
 import { applyImageDialog } from './ui/applyimagedialog';
-import { associatePsd, openSourcePage, inTauri } from './io/desktop';
-import { checkForUpdates, autoUpdateOn, setAutoUpdate } from './io/updater';
+import { openSourcePage, inTauri } from './io/desktop';
+import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
-import { aiSettingsDialog, upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
+import { upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
+import { settingsDialog } from './ui/settings';
 import {
   motionBlurDialog, radialBlurDialog, surfaceBlurDialog, highPassDialog, dehazeDialog, denoiseDialog, glowDialog,
   chromaticDialog, pixelateDialog, halftoneDialog, gradientMapDialog, lutDialog,
@@ -144,6 +145,9 @@ export function registerCommands(app: App) {
   R('transformSel', () => { if (transformTool.begin(true)) app.pushTool(transformTool); }, [], hasSel);
   R('fillDialog', () => fillDialog(), ['Shift+F5'], hasPixelLayer);
   R('strokeSel', () => strokeDialog(), [], () => hasPixelLayer() && hasSel());
+  // (as Photoshop's Preferences, Ctrl+K; AI Settings opens the same window on its AI section)
+  R('settings', () => settingsDialog(), ['Ctrl+K']);
+  R('aiSettings', () => settingsDialog({ section: 'ai' }));
 
   const layerXform = (id: string, mk: (b: { x: number; y: number; w: number; h: number }) => DOMMatrix) => {
     R(id, () => {
@@ -171,7 +175,6 @@ export function registerCommands(app: App) {
   docXform('flipCanvasV', 'flipV');
   // adjustments & filters
   R('enhance', () => enhanceDialog(false), ['Ctrl+U'], hasPixelLayer);
-  R('settings', () => aiSettingsDialog(), ['Ctrl+K']);
   R('upscale', () => upscaleDialog(), [], hasDoc);
   R('removeBg', () => removeBackground(), [], hasPixelLayer);
   R('selectSubject', () => selectSubject(), [], hasDoc);
@@ -414,19 +417,12 @@ export function registerCommands(app: App) {
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); app.update('all'); });
   R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
-  R('language', () => { setLang(getLang() === 'ru' ? 'en' : 'ru'); app.relocalize(); });
-
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);
   R('shortcuts', () => shortcutsDialog(app));
   R('reportProblem', () => openReportPage());
-  // (the desktop app only: the menu shows these there)
+  // (the desktop app only: the menu shows it there; checking at start and PSD files are in the settings)
   R('checkUpdates', () => { void checkForUpdates(true); });
-  R('autoUpdate', () => setAutoUpdate(!autoUpdateOn()), undefined, undefined, { checked: autoUpdateOn });
-  R('psdAssoc', async () => {
-    try { await associatePsd(); toast(t('app.psdAssocDone'), 'info', 6000); }
-    catch (e: any) { toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000); }
-  });
   R('about', () => {
     const SOURCE = 'https://github.com/sokoloff-rv/photopane';
     const link = el('a', { href: SOURCE, target: '_blank', rel: 'noopener' }, 'GitHub') as HTMLAnchorElement;
@@ -491,8 +487,9 @@ function newDocDialog(app: App) {
 function shortcutsDialog(app: App) {
   const rows: HTMLElement[] = [];
   for (const tl of app.tools) if (tl.key) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t(tl.nameKey)), el('kbd', {}, tl.key)));
-  const cmds = ['undo', 'redo', 'copy', 'copyMerged', 'paste', 'freeTransform', 'newLayer', 'layerViaCopy', 'groupLayers', 'mergeDown', 'stampVisible', 'selectAll', 'deselect', 'inverse', 'save', 'saveAs'];
-  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id)), el('kbd', {}, c.keys[0]))); }
+  const cmds = ['undo', 'redo', 'copy', 'copyMerged', 'paste', 'freeTransform', 'newLayer', 'layerViaCopy', 'groupLayers', 'mergeDown', 'stampVisible', 'selectAll', 'deselect', 'inverse', 'save', 'saveAs', 'settings'];
+  // (without the menu's «…»: Settings…)
+  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id).replace(/…$/, '')), el('kbd', {}, c.keys[0]))); }
   const body = el('div', {}, el('p', { class: 'muted sm' }, t('sc.space')), el('p', { class: 'muted sm' }, t('sc.zoom')), el('p', { class: 'muted sm' }, t('sc.colors')), el('div', { class: 'sc-grid' }, ...rows));
   openDialog({ title: t('sc.title'), body, okLabel: null, cancelLabel: null, width: 560 });
 }

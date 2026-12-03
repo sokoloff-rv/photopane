@@ -15,7 +15,7 @@ fn startup_files() -> Vec<String> {
     files_in(std::env::args())
 }
 
-/// Windows: PhotoPane as the program for .psd files of this user (Help → Open PSD files in PhotoPane).
+/// Windows: PhotoPane as the program for .psd files of this user (Edit → Settings → Open PSD Files in PhotoPane).
 #[tauri::command]
 fn associate_psd() -> Result<(), String> {
     #[cfg(windows)]

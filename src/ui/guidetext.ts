@@ -37,15 +37,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Масштаб и перемещение', 'Zoom and navigation'], k: 'Ctrl+0, Ctrl+1, Space',
         d: [
-          'Приближать и отдалять изображение под курсором удобнее всего колесом мыши с зажатым Ctrl или Alt. Для пошагового масштабирования есть Ctrl+= и Ctrl+−, Ctrl+0 вписывает документ целиком в окно, а Ctrl+1 показывает его в масштабе 100 %.\n\nЕсли зажать пробел, любой инструмент на время превратится в «Руку», чтобы свободно подвинуть холст. Ориентироваться на крупных снимках помогает и панель «Навигатор»: перетаскивайте в ней рамку видимой области или двигайте ползунок масштаба.',
-          'Zoom in and out around the cursor by holding Ctrl or Alt while scrolling the mouse wheel. You can also step through zoom levels with Ctrl+= and Ctrl+−, fit the whole image on screen with Ctrl+0, or view it at 100% with Ctrl+1.\n\nHold Space to temporarily switch any tool to the Hand so you can pan around the canvas. On large images, you can also drag the visible frame or adjust the zoom slider in the Navigator panel.',
+          'Приближать и отдалять изображение под курсором удобнее всего колесом мыши с зажатым Ctrl или Alt (а если в настройках выбрать, что колесо меняет масштаб, — и без клавиш). Для пошагового масштабирования есть Ctrl+= и Ctrl+−, Ctrl+0 вписывает документ целиком в окно, а Ctrl+1 показывает его в масштабе 100 %.\n\nЕсли зажать пробел, любой инструмент на время превратится в «Руку», чтобы свободно подвинуть холст. Ориентироваться на крупных снимках помогает и панель «Навигатор»: перетаскивайте в ней рамку видимой области или двигайте ползунок масштаба.',
+          'Zoom in and out around the cursor by holding Ctrl or Alt while scrolling the mouse wheel (or with no key at all if you set the wheel to zoom in Settings). You can also step through zoom levels with Ctrl+= and Ctrl+−, fit the whole image on screen with Ctrl+0, or view it at 100% with Ctrl+1.\n\nHold Space to temporarily switch any tool to the Hand so you can pan around the canvas. On large images, you can also drag the visible frame or adjust the zoom slider in the Navigator panel.',
         ],
       },
       {
         t: ['История', 'History'], k: 'Ctrl+Z, Ctrl+Shift+Z',
         d: [
-          'Каждое изменение записывается отдельным шагом в панели «История». Отменить действие можно нажатием Ctrl+Z, вернуть обратно — Ctrl+Shift+Z, а клик по любому шагу в списке сразу перенесёт документ в это состояние. Учтите, что если после отката внести новую правку, все последующие шаги из истории удалятся.',
-          'Every edit is recorded as a step in the History panel. Press Ctrl+Z to undo, Ctrl+Shift+Z to redo, or click any step in the list to jump straight back to it. Keep in mind that making a new edit after stepping back discards all the later steps.',
+          'Каждое изменение записывается отдельным шагом в панели «История». Отменить действие можно нажатием Ctrl+Z, вернуть обратно — Ctrl+Shift+Z, а клик по любому шагу в списке сразу перенесёт документ в это состояние. Учтите, что если после отката внести новую правку, все последующие шаги из истории удалятся.\n\nИстория хранит до 100 последних шагов; это число можно изменить в настройках.',
+          'Every edit is recorded as a step in the History panel. Press Ctrl+Z to undo, Ctrl+Shift+Z to redo, or click any step in the list to jump straight back to it. Keep in mind that making a new edit after stepping back discards all the later steps.\n\nHistory keeps up to 100 recent steps; you can change that number in Settings.',
         ],
       },
       {
@@ -72,8 +72,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Окна и панели', 'Windows and panels'],
         d: [
-          'Окна коррекций и фильтров открываются рядом с изображением и сразу показывают изменения на холсте. Их можно свободно перетаскивать по экрану — редактор запомнит удобное для вас место. Панели справа сворачиваются по клику на заголовок, а ширину самой колонки можно подтянуть за границу.\n\nЕсли окна разъехались, команда «Просмотр → Сбросить расположение окон и панелей» вернёт всё в исходный вид. Язык интерфейса переключается кнопкой RU/EN в правом верхнем углу.',
-          'Adjustment and filter windows open beside the canvas and preview changes live. Drag them wherever they feel most comfortable — PhotoPane remembers where you put them. You can collapse panels on the right by clicking their titles and resize the sidebar by dragging its edge.\n\nIf things get cluttered, choose View → Reset Window and Panel Layout to restore the defaults. Use the RU/EN button in the top-right corner to switch the interface language.',
+          'Окна коррекций и фильтров открываются рядом с изображением и сразу показывают изменения на холсте. Их можно свободно перетаскивать по экрану — редактор запомнит удобное для вас место. Панели справа сворачиваются по клику на заголовок, а ширину самой колонки можно подтянуть за границу.\n\nЕсли окна разъехались, команда «Просмотр → Сбросить расположение окон и панелей» вернёт всё в исходный вид. Язык интерфейса выбирается в настройках (Редактирование → Настройки, Ctrl+K).',
+          'Adjustment and filter windows open beside the canvas and preview changes live. Drag them wherever they feel most comfortable — PhotoPane remembers where you put them. You can collapse panels on the right by clicking their titles and resize the sidebar by dragging its edge.\n\nIf things get cluttered, choose View → Reset Window and Panel Layout to restore the defaults. Choose the interface language in Edit → Settings (Ctrl+K).',
+        ],
+      },
+      {
+        t: ['Настройки', 'Settings'], k: 'Ctrl+K',
+        d: [
+          'В окне «Редактирование → Настройки» собраны параметры самого редактора, и каждый применяется сразу. В разделе «Основные» выбирается язык интерфейса, а в десктопной версии — проверка обновлений при запуске и открытие файлов PSD в PhotoPane (в Windows).\n\nВ «Рабочей области» можно включить прокрутку за края изображения: тогда «Рука» сдвигает даже небольшой снимок, и его край или угол можно вывести в центр экрана. Там же выбирается, что делает колесо мыши, — прокручивает изображение или меняет масштаб. В «Производительности» задаётся, сколько шагов хранит история (от 10 до 200: чем меньше, тем меньше памяти уходит на больших снимках), и включается или выключается видеокарта. Раздел «ИИ» — это настройки локальных моделей и облачных сервисов.\n\nКнопка «Сбросить все настройки» возвращает всё к исходному виду, но оставляет загруженные модели ИИ, ключи облачных сервисов и сохранённые пресеты.',
+          'Edit → Settings gathers the editor\'s own options, and each one applies right away. In General, choose the interface language and, in the desktop app, whether to check for updates at startup and whether PSD files open in PhotoPane (on Windows).\n\nIn Workspace, turn on Scroll past image edges so the Hand can move even a small image and bring its edge or corner to the center of the screen, and choose what the mouse wheel does: scroll the image or zoom. In Performance, set how many steps History keeps (10 to 200; fewer steps use less memory on large images) and turn the graphics card on or off. The AI section holds the settings for local models and cloud services.\n\nReset All Settings returns everything to its defaults but keeps downloaded AI models, cloud service API keys, and saved presets.',
         ],
       },
     ],
@@ -214,8 +221,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Рука', 'Hand'], k: 'H',
         d: [
-          'Позволяет свободно перетаскивать холст по окну, когда изображение увеличено. Двойной клик по холсту этим инструментом вписывает картинку целиком в экран. В любой момент «Руку» можно временно включить, просто зажав пробел.',
-          'Pans around a zoomed-in canvas. Double-click the canvas with the Hand tool to fit the entire image on screen. You can also access it temporarily from any tool by holding Space.',
+          'Позволяет свободно перетаскивать холст по окну, когда изображение увеличено. Двойной клик по холсту этим инструментом вписывает картинку целиком в экран. В любой момент «Руку» можно временно включить, просто зажав пробел.\n\nЕсли в настройках включить прокрутку за края изображения, «Рука» сдвигает и снимок, который целиком помещается в окне.',
+          'Pans around a zoomed-in canvas. Double-click the canvas with the Hand tool to fit the entire image on screen. You can also access it temporarily from any tool by holding Space.\n\nWith Scroll past image edges turned on in Settings, the Hand also moves an image that fits entirely in the window.',
         ],
       },
     ],
@@ -621,8 +628,8 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'ai', t: ['ИИ-функции', 'AI features'],
     intro: [
-      'Увеличение разрешения, удаление фона, выделение объекта и заливка с учётом содержимого работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз, с вашего согласия, при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ, Ctrl+K).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
-      'Upscaling, background removal, subject selection, and content-aware fill run locally on your computer without keys or internet access — each model is downloaded once, after you agree, on first use and cached (view or clear cached models in Edit → AI Settings, Ctrl+K).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
+      'Увеличение разрешения, удаление фона, выделение объекта и заливка с учётом содержимого работают локально на вашем компьютере без ключей и интернета — каждая модель скачивается один раз, с вашего согласия, при первом запуске и хранится в кэше (посмотреть занятое место и очистить кэш можно в Редактирование → Настройки ИИ).\n\nОблачные сервисы Stability AI и Topaz Labs подключаются по желанию через ваши собственные API-ключи и списывают кредиты аккаунта. Ключи хранятся только на вашем компьютере, а изображение отправляется в сервис исключительно по вашей команде.',
+      'Upscaling, background removal, subject selection, and content-aware fill run locally on your computer without keys or internet access — each model is downloaded once, after you agree, on first use and cached (view or clear cached models in Edit → AI Settings).\n\nCloud services (Stability AI and Topaz Labs) are optional and run on your own API keys. Your keys never leave your computer, and images are only sent when you explicitly start a cloud operation.',
     ],
     items: [
       {
@@ -661,7 +668,7 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
-        t: ['Кредиты: остаток и расход', 'Credits: balance and spending'], k: 'Ctrl+K',
+        t: ['Кредиты: остаток и расход', 'Credits: balance and spending'],
         d: [
           'В «Настройках ИИ» под каждым ключом показывается текущий остаток на аккаунте — заодно это сразу проверяет, что ключ рабочий. Ниже ведётся локальный учёт того, сколько кредитов и запросов потратил сам PhotoPane за 7 дней, 30 дней или всё время; траты других программ с тем же ключом сюда не попадают.\n\nСтоимость видна прямо там, где вы запускаете операцию: в окне увеличения разрешения, удаления фона и выделения объекта, а перед дорисовкой при кадрировании PhotoPane показывает окно подтверждения с названием сервиса, ценой и остатком. После каждого облачного запроса появляется уведомление о том, сколько кредитов списано и сколько осталось.',
           'In AI Settings, each API key displays your current account balance — which also confirms the key is valid. Below that, PhotoPane tracks how many credits and requests the app itself has used over the last 7 days, 30 days, or all time, counted locally without mixing in activity from other apps.\n\nYou always see the price before running an operation: right inside the Upscale, Remove Background, and Select Subject dialogs, and in a confirmation prompt before generative crop fill — showing which service receives the image, the cost, and your balance. Once a cloud request finishes, a toast shows how many credits were spent and how many remain.',
@@ -696,8 +703,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Открывать файлы PSD в PhotoPane', 'Open PSD files in PhotoPane'],
         d: [
-          'Команда из меню «Файл» в десктопной версии для Windows — регистрирует PhotoPane как программу по умолчанию для файлов .psd.',
-          'Available in the File menu of the Windows desktop app — registers PhotoPane as your default editor for .psd files.',
+          'Кнопка в настройках десктопной версии для Windows (Редактирование → Настройки, раздел «Основные») — регистрирует PhotoPane как программу по умолчанию для файлов .psd.',
+          'A button in the settings of the Windows desktop app (Edit → Settings, General) — registers PhotoPane as your default editor for .psd files.',
         ],
       },
     ],

@@ -24,6 +24,7 @@ import {
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
 import { confirmModelDownload } from './modeldownload';
+import { settingsDialog } from './settings';
 import type { MattingModel } from '../ai/matting';
 
 /* ---------------- credits ---------------- */
@@ -87,23 +88,34 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
 }
 
 /* ---------------- settings ---------------- */
-type SettingsTab = 'local' | 'cloud';
+export type AiSettingsTab = 'local' | 'cloud';
 
 /**
- * AI Settings (`Ctrl+K`): two compact tabs — Local models (cache & pre-download) and Cloud services
- * (API keys, balances, spending). `initialTab`: pass `'cloud'` when opened due to a missing API key.
+ * AI Settings: the window of Edit → Settings (Ctrl+K) on its AI section. `initialTab`: `'cloud'` when opened for a
+ * missing API key (its field takes the focus); `onClosed`: the window that asked shows what changed.
  */
-export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab = 'local') {
-  const s = aiSettings();
-  let tab: SettingsTab = initialTab;
-  const keyInput = (v: string | undefined, ph: string) => {
+export function aiSettingsDialog(onClosed?: () => void, initialTab: AiSettingsTab = 'local') {
+  settingsDialog({ section: 'ai', aiTab: initialTab, onClose: onClosed });
+}
+
+/**
+ * The AI section of the settings: two compact tabs — Local models (cache & pre-download) and Cloud services
+ * (API keys, balances, spending). The keys are kept as they are typed. `refresh` draws anew what depends on
+ * the language or the settings (the list of models, the spending, the balances); `close` stops the downloads.
+ */
+export function aiSettingsPane(initialTab: AiSettingsTab = 'local') {
+  let tab: AiSettingsTab = initialTab;
+  const keyInput = (v: string | undefined, ph: string, save: (v: string | undefined) => void) => {
     const i = el('input', { class: 'text-input', type: 'password', value: v || '', placeholder: ph, autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
     i.addEventListener('keydown', e => e.stopPropagation());
+    i.addEventListener('input', () => { save(i.value.trim() || undefined); app.saveSettings(); });
     const eye = el('button', { class: 'btn sm', type: 'button' }, t('ai.show'));
     eye.addEventListener('click', () => { i.type = i.type === 'password' ? 'text' : 'password'; eye.textContent = i.type === 'password' ? t('ai.show') : t('ai.hide'); });
     return { i, row: el('div', { class: 'ai-key' }, i, eye) };
   };
-  const st = keyInput(s.stabilityKey, 'sk-…'), tz = keyInput(s.topazKey, '');
+  // (the settings object asked anew each time: Reset All Settings may have replaced it)
+  const st = keyInput(aiSettings().stabilityKey, 'sk-…', v => { aiSettings().stabilityKey = v; });
+  const tz = keyInput(aiSettings().topazKey, '', v => { aiSettings().topazKey = v; });
 
   // live balance under each key
   const balanceLine = (svc: Service, input: HTMLInputElement) => {
@@ -130,8 +142,9 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
     });
     input.addEventListener('change', () => { clearTimeout(wait); load(); });
     load();
-    return line;
+    return { line, load };
   };
+  const stBalance = balanceLine('stability', st.i), tzBalance = balanceLine('topaz', tz.i);
 
   // --- Local models tab: grouped by task, with cached state, pre-download and delete ---
   const downloads = new Map<ModelId, { ac: AbortController; pct: number }>();
@@ -223,7 +236,7 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
     cacheFoot);
 
   // --- Cloud services tab: keys, balances, spending ---
-  let period = s.usagePeriod ?? '30';
+  let period = aiSettings().usagePeriod ?? '30';
   const usage = el('div', { class: 'ai-usage sm' });
   const showUsage = () => {
     usage.innerHTML = '';
@@ -242,47 +255,50 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
         el('span', { class: 'ai-svc-name' }, name),
         el('span', { class: 'ai-svc-info' }, icon('info', 14))));
 
+  const periodSelect = select([{ value: '7', label: t('ai.period.7') }, { value: '30', label: t('ai.period.30') }, { value: 'all', label: t('ai.period.all') }], period, v => {
+    period = v as typeof period;
+    aiSettings().usagePeriod = period;
+    app.saveSettings();
+    showUsage();
+  });
   const cloudPane = el('div', { class: 'ai-pane' },
     el('div', { class: 'muted sm ai-pane-note' }, t('ai.cloudIntro')),
-    el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, balanceLine('stability', st.i)),
-    el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, balanceLine('topaz', tz.i)),
+    el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, stBalance.line),
+    el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, tzBalance.line),
     el('div', { class: 'ai-usage-head' },
       el('div', { class: 'adj-section' }, t('ai.usage')),
-      select([{ value: '7', label: t('ai.period.7') }, { value: '30', label: t('ai.period.30') }, { value: 'all', label: t('ai.period.all') }], period, v => { period = v as typeof period; showUsage(); })),
+      periodSelect),
     usage);
 
   const syncTabs = () => {
     localPane.style.display = tab === 'local' ? '' : 'none';
     cloudPane.style.display = tab === 'cloud' ? '' : 'none';
   };
-  const tabs = segmented<SettingsTab>([
+  const tabs = segmented<AiSettingsTab>([
     { value: 'local', label: t('ai.localModels'), title: t('ai.localModels') },
     { value: 'cloud', label: t('ai.cloudServices'), title: t('ai.cloudServices') },
   ], tab, v => { tab = v; syncTabs(); });
   tabs.classList.add('ai-tabs');
   syncTabs();
 
-  const cleanup = () => {
-    closed = true;
-    usageView = null;
-    for (const dl of downloads.values()) dl.ac.abort();
-    downloads.clear();
-  };
-
-  const body = el('div', { class: 'form ai-settings' }, tabs, localPane, cloudPane);
-  openDialog({
-    title: t('cmd.settings'), body, width: 430, autoFocus: initialTab === 'cloud',
-    onOk: () => {
-      s.stabilityKey = st.i.value.trim() || undefined;
-      s.topazKey = tz.i.value.trim() || undefined;
-      s.usagePeriod = period;
-      app.saveSettings();
-      app.update('all');
-      cleanup();
-      onSaved?.();
+  return {
+    el: el('div', { class: 'form ai-settings' }, tabs, localPane, cloudPane) as HTMLElement,
+    /** the field of the first key (opened for a missing one) */
+    keyField: st.i,
+    refresh(balances = false) {
+      period = aiSettings().usagePeriod ?? '30';
+      periodSelect.value = period;
+      showUsage();
+      void renderModels();
+      if (balances) { stBalance.load(); tzBalance.load(); }
     },
-    onCancel: cleanup,
-  });
+    close() {
+      closed = true;
+      usageView = null;
+      for (const dl of downloads.values()) dl.ac.abort();
+      downloads.clear();
+    },
+  };
 }
 
 /* ---------------- upscale ---------------- */

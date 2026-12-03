@@ -60,7 +60,7 @@ export async function openGuide() {
     let found = 0;
     const matches = (text: string) => { const s2 = text.toLowerCase().replace(/ё/g, 'е'); return words.every(w => s2.includes(w)); };
     for (const s of GUIDE) {
-      // a section's introduction counts as an entry of its own (Ctrl+K is said in the AI one)
+      // a section's introduction counts as an entry of its own (the AI one says where the models are kept)
       const intro = s.intro && matches(s.t[L] + ' ' + s.intro[L]) ? [{ t: s.t, d: s.intro }] : [];
       const hits = [...intro, ...s.items.filter(it => matches(it.t[L] + ' ' + it.d[L] + ' ' + (it.k ?? '')))];
       if (!hits.length) continue;

@@ -6,6 +6,8 @@
  * recomputing the levels on the CPU.
  * create() returns null where WebGL2 is missing or the image is too large; the tool then uses the CPU.
  */
+import { gpuAllowed } from './util';
+
 export interface BlurShape {
   mode: 'field' | 'iris' | 'tilt';
   pins: { x: number; y: number; blur: number }[];
@@ -120,6 +122,7 @@ export class GpuBlur {
 
   /** `source`: the pixels (straight RGBA) at the size the result is wanted; ox/oy and scale map them to the document. */
   static create(source: ImageData): GpuBlur | null {
+    if (!gpuAllowed()) return null;
     try {
       const canvas = document.createElement('canvas');
       const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false, alpha: true, depth: false, stencil: false });

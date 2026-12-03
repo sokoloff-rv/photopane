@@ -4,6 +4,7 @@
  * nothing is downloaded before the user has agreed to it (ui/modeldownload.ts, or the AI settings' download button).
  */
 import { t } from '../i18n';
+import { gpuAllowed } from '../core/util';
 
 export type ModelId = 'esrgan' | 'realplksr2' | 'realplksr4' | 'birefnet' | 'isnet' | 'migan' | 'lama';
 
@@ -99,7 +100,8 @@ export const LOCAL_MODELS: Record<ModelId, LocalModelInfo> = {
 
 export const ALL_MODEL_IDS = Object.keys(LOCAL_MODELS) as ModelId[];
 
-export const hasWebGpu = () => typeof navigator !== 'undefined' && 'gpu' in navigator;
+/** The models run on the graphics card (WebGPU): the browser has it, and it is not turned off in the settings. */
+export const hasWebGpu = () => gpuAllowed() && typeof navigator !== 'undefined' && 'gpu' in navigator;
 export const modelSizeMb = (id: ModelId) => Math.max(1, Math.round(LOCAL_MODELS[id].bytes / 1_048_576));
 
 async function openCache(): Promise<Cache | null> {

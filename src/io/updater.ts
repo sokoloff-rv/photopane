@@ -1,9 +1,9 @@
 /**
  * Desktop app only: updates from the GitHub releases (Tauri's updater plugin). PhotoPane looks for one a few seconds
- * after it starts (unless Help → Check for Updates at Start is turned off) and on Help → Check for Updates. An update
- * found is offered with its version; accepted, it is downloaded, checked against the signature in tauri.conf.json,
- * installed, and PhotoPane starts again. A release is seen only once it is published (latest.json of the newest
- * published release), so a draft reaches no one.
+ * after it starts (unless Check for updates at start is turned off in Edit → Settings) and on Help → Check for
+ * Updates. An update found is offered with its version; accepted, it is downloaded, checked against the signature in
+ * tauri.conf.json, installed, and PhotoPane starts again. A release is seen only once it is published (latest.json of
+ * the newest published release), so a draft reaches no one.
  */
 import { app } from '../app';
 import { t } from '../i18n';

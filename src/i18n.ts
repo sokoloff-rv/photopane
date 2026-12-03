@@ -386,7 +386,29 @@ const D: Record<string, [string, string]> = {
   'cmd.rotateLayerCCW': ['Поворот на 90° против часовой', 'Rotate 90° Counter Clockwise'],
   'cmd.flipLayerH': ['Отразить по горизонтали', 'Flip Horizontal'],
   'cmd.flipLayerV': ['Отразить по вертикали', 'Flip Vertical'],
-  'cmd.settings': ['Настройки ИИ', 'AI Settings'],
+  'cmd.settings': ['Настройки…', 'Settings…'],
+  'cmd.aiSettings': ['Настройки ИИ', 'AI Settings'],
+  'prefs.title': ['Настройки', 'Settings'],
+  'prefs.general': ['Основные', 'General'],
+  'prefs.workspace': ['Рабочая область', 'Workspace'],
+  'prefs.performance': ['Производительность', 'Performance'],
+  'prefs.ai': ['ИИ', 'AI'],
+  'prefs.language': ['Язык', 'Language'],
+  'prefs.autoUpdateHint': ['Через несколько секунд после запуска PhotoPane проверяет, не вышла ли новая версия. Проверить вручную можно в любой момент: «Справка → Проверить обновления».', 'A few seconds after it starts, PhotoPane checks whether a new version is out. You can also check at any time with Help → Check for Updates.'],
+  'prefs.psdHint': ['PhotoPane станет программой по умолчанию для файлов .psd в вашей учётной записи Windows.', 'Makes PhotoPane the default app for .psd files in your Windows account.'],
+  'prefs.overscroll': ['Прокрутка за края изображения', 'Scroll past image edges'],
+  'prefs.overscrollHint': ['«Рука», пробел и колесо мыши сдвигают изображение, даже когда оно целиком помещается в окне: край или угол снимка можно вывести в центр экрана. Если выключено, изображение сдвигается, только когда не помещается в окно.', 'The Hand, Space, and the mouse wheel move the image even when it fits in the window, so you can bring an edge or a corner to the center of the screen. When this is off, the image moves only when it doesn\'t fit.'],
+  'prefs.wheel': ['Колесо мыши', 'Mouse wheel'],
+  'prefs.wheelScroll': ['Прокручивает изображение', 'Scrolls the image'],
+  'prefs.wheelZoom': ['Меняет масштаб', 'Zooms'],
+  'prefs.wheelHint': ['С Ctrl или Alt колесо меняет масштаб при любом выборе, а с Shift — прокручивает по горизонтали.', 'With Ctrl or Alt, the wheel zooms either way; with Shift, it scrolls sideways.'],
+  'prefs.history': ['Шагов в истории', 'History steps'],
+  'prefs.historyHint': ['Сколько шагов хранит панель «История», от 10 до 200. Чем меньше шагов, тем меньше памяти уходит на больших снимках. Если уменьшить число, в открытых документах уберутся самые старые шаги.', 'How many steps the History panel keeps, from 10 to 200. Fewer steps use less memory on large images. Lowering the number removes the oldest steps from open documents.'],
+  'prefs.gpu': ['Использовать видеокарту', 'Use graphics card (GPU)'],
+  'prefs.gpuHint': ['Ускоряет коррекции, фильтры, ретушь и модели ИИ. Если изображение показывается с искажениями или программа работает нестабильно, выключите: всё это будет считаться на процессоре, хотя и медленнее.', 'Speeds up adjustments, filters, retouching, and AI models. If the image looks wrong or the app is unstable, turn it off: all of these then run on the processor, only more slowly.'],
+  'prefs.reset': ['Сбросить все настройки', 'Reset All Settings'],
+  'prefs.resetAsk': ['Вернуть все настройки к исходным? Сбросятся параметры инструментов, основной и фоновый цвета, язык, расположение окон и панелей и значения, которые запоминают окна. Загруженные модели ИИ, ключи облачных сервисов и сохранённые пресеты останутся.', 'Reset all settings to their defaults? Tool options, foreground and background colors, the language, the window and panel layout, and the values dialogs remember are reset. Downloaded AI models, cloud service API keys, and saved presets are kept.'],
+  'prefs.resetDone': ['Настройки сброшены', 'Settings have been reset'],
 
   'cmd.enhance': ['Коррекция', 'Adjust'],
   'cmd.levels': ['Уровни', 'Levels'],
@@ -707,7 +729,6 @@ const D: Record<string, [string, string]> = {
   'cmd.snap': ['Привязка', 'Snap'],
   'cmd.showGuides': ['Направляющие', 'Guides'],
   'cmd.clearGuides': ['Удалить направляющие', 'Clear Guides'],
-  'cmd.language': ['Язык: English', 'Language: Русский'],
   'cmd.guide': ['Обучение', 'Learn PhotoPane'],
   'guide.title': ['Обучение', 'Learn PhotoPane'],
   'guide.search': ['Поиск по справке', 'Search the guide'],
@@ -716,7 +737,7 @@ const D: Record<string, [string, string]> = {
   'cmd.about': ['О программе', 'About PhotoPane'],
   'cmd.reportProblem': ['Сообщить о проблеме…', 'Report a Problem…'],
   'cmd.checkUpdates': ['Проверить обновления…', 'Check for Updates…'],
-  'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for Updates at Start'],
+  'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for updates at start'],
   'upd.title': ['Обновление PhotoPane', 'PhotoPane Update'],
   'upd.text': ['Вышла версия {0}, у вас {1}. Обновление скачается и установится, а PhotoPane перезапустится.', 'Version {0} is out; you have {1}. The update is downloaded and installed, and PhotoPane starts again.'],
   'upd.whatsNew': ['Что нового в этой версии', 'What\'s new in this version'],
@@ -863,7 +884,6 @@ const D: Record<string, [string, string]> = {
   'dlg.ok': ['OK', 'OK'],
   'dlg.cancel': ['Отмена', 'Cancel'],
   'dlg.create': ['Создать', 'Create'],
-  'dlg.close': ['Закрыть', 'Close'],
   'dlg.new.title': ['Новый документ', 'New Document'],
   'dlg.name': ['Имя', 'Name'],
   'dlg.width': ['Ширина', 'Width'],
@@ -919,7 +939,9 @@ const D: Record<string, [string, string]> = {
   'about.thirdPartyTitle': ['Лицензии сторонних библиотек', 'Third-Party Licenses'],
 };
 
-let lang: Lang = (localStorage.getItem('pp.lang') as Lang) || (navigator.language.startsWith('ru') ? 'ru' : 'en');
+/** The language PhotoPane starts in until one is chosen: the system's. */
+const systemLang = (): Lang => (navigator.language.startsWith('ru') ? 'ru' : 'en');
+let lang: Lang = (localStorage.getItem('pp.lang') as Lang) || systemLang();
 
 export function getLang(): Lang { return lang; }
 
@@ -948,6 +970,12 @@ export function setLang(l: Lang) {
   const from = lang;
   lang = l; try { localStorage.setItem('pp.lang', l); } catch {} document.documentElement.lang = l;
   if (from !== l) retranslateOpen(from, l);
+}
+
+/** Settings → Reset All Settings: the system's language, as none had been chosen. */
+export function resetLang() {
+  setLang(systemLang());
+  try { localStorage.removeItem('pp.lang'); } catch {}
 }
 
 /**

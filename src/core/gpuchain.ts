@@ -9,6 +9,7 @@ import type { EnhanceParams } from './adjust';
 import { HslParams, ToneParams, tintChroma } from './colorgrade';
 import type { FxJob } from './fxjobs';
 import type { Lut3D } from './fx';
+import { gpuAllowed } from './util';
 
 /** One step of the chain as the GPU sees it. */
 export type GpuStageDesc =
@@ -755,6 +756,7 @@ export class GpuChain {
   }
 
   static create(w: number, h: number, ox: number, oy: number, sel: Uint8Array | null): GpuChain | null {
+    if (!gpuAllowed()) return null;
     if (shared === undefined) shared = init();
     const st = shared;
     if (!st || st.gl.isContextLost() || w > st.maxSize || h > st.maxSize) return null;
@@ -770,7 +772,8 @@ export class GpuChain {
     if (gl.getError() === gl.OUT_OF_MEMORY) throw new Error('out of GPU memory');
   }
 
-  get ok() { return !this.disposed && !this.st.gl.isContextLost() && shared === this.st; }
+  /** (false too once the graphics card is turned off in the settings: an open chain goes on with the CPU) */
+  get ok() { return !this.disposed && gpuAllowed() && !this.st.gl.isContextLost() && shared === this.st; }
 
   private texture(internal: number, w: number, h: number, format: number, type: number, data: ArrayBufferView | null, filter: number): WebGLTexture {
     const gl = this.st.gl;

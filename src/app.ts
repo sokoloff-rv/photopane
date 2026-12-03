@@ -2,7 +2,8 @@ import { Doc, cloneDoc, forgetLayerRead } from './core/document';
 import { RGB, BLACK, WHITE } from './core/color';
 import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
-import { el } from './core/util';
+import { el, setGpuAllowed } from './core/util';
+import { HISTORY_STEPS, setHistoryLimit } from './core/history';
 import { t, setLang, getLang } from './i18n';
 import { Tool } from './tools/tool';
 import { createTools } from './tools';
@@ -85,6 +86,9 @@ export class App {
     try { this.settings = JSON.parse(localStorage.getItem('pp.settings') || '{}'); } catch { this.settings = {}; }
     if (this.settings.fg) this.fg = this.settings.fg;
     if (this.settings.bg) this.bg = this.settings.bg;
+    // Edit → Settings → Performance
+    setGpuAllowed(this.settings.gpu !== false);
+    setHistoryLimit(this.settings.historySteps ?? HISTORY_STEPS.def);
   }
 
   init() {
@@ -482,7 +486,8 @@ export class App {
   register(c: Command) { this.commands.set(c.id, c); }
 
   /** Commands that only change the view: available while correction/filter windows are open. */
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'language', 'metadata', 'checkUpdates', 'autoUpdate']);
+  // (the settings too: the language changes with correction windows open, and a transform under way waits)
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'aiSettings', 'metadata', 'checkUpdates']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',

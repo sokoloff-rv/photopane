@@ -584,8 +584,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Размер холста', 'Canvas Size'], k: 'Ctrl+Alt+C',
         d: [
-          'Добавляет поля вокруг изображения или обрезает его без масштабирования самих пикселей. «Расположение» задаёт, от какого края расширять холст, галочка «Относительно» позволяет указать величину прибавки, а «Цвет расширения» выбирает заливку новых полей: прозрачность, фоновый, белый или чёрный цвет.',
-          'Adds space around the image or trims the edges without scaling your pixels. Use Anchor to choose which direction the canvas grows, check Relative to enter the amount to add, and pick transparent, background, white, or black for the new border.',
+          'Добавляет поля вокруг изображения или обрезает его без масштабирования самих пикселей. Ширину и высоту можно задать в пикселях или в процентах от текущего размера. «Расположение» задаёт, от какого края расширять холст, галочка «Относительно» позволяет указать величину прибавки, а «Цвет расширения» выбирает заливку новых полей: прозрачность, фоновый, белый или чёрный цвет.',
+          'Adds space around the image or trims the edges without scaling your pixels. Set the width and height in pixels or as a percentage of the current size. Use Anchor to choose which direction the canvas grows, check Relative to enter the amount to add, and pick transparent, background, white, or black for the new border.',
         ],
       },
       {

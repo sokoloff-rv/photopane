@@ -68,8 +68,11 @@ export function imageSizeDialog() {
   const ratio = d.width / d.height;
   const pct = el('span', { class: 'muted sm mono' });
   const updPct = () => { pct.textContent = `${Math.round(w / d.width * 1000) / 10}% × ${Math.round(h / d.height * 1000) / 10}%  ·  ${(w * h / 1e6).toFixed(1)} MP`; };
-  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { w = v; if (linked) { h = Math.max(1, Math.round(v / ratio)); hf.set(h); } updPct(); } });
-  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { h = v; if (linked) { w = Math.max(1, Math.round(v * ratio)); wf.set(w); } updPct(); } });
+  // the scale shows the width's percentage (within its range) once the width or height is set (the line under
+  // them shows both)
+  const sizeSet = () => { pctField.set(Math.min(1000, Math.max(1, Math.round(w / d.width * 1000) / 10))); updPct(); };
+  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { w = v; if (linked) { h = Math.max(1, Math.round(v / ratio)); hf.set(h); } sizeSet(); } });
+  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { h = v; if (linked) { w = Math.max(1, Math.round(v * ratio)); wf.set(w); } sizeSet(); } });
   const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', width: 52, onChange: v => { w = Math.max(1, Math.round(d.width * v / 100)); h = Math.max(1, Math.round(d.height * v / 100)); wf.set(w); hf.set(h); updPct(); } });
   updPct();
   const body = el('div', { class: 'form' },
@@ -98,11 +101,36 @@ export function imageSizeDialog() {
 export function canvasSizeDialog() {
   const d = app.doc;
   if (!d) return;
-  let w = d.width, h = d.height, relative = false;
+  /** width and height in pixels or in percent of the current size (the last unit chosen is kept) */
+  let unit: 'px' | 'pct' = app.settings.canvasUnit === 'pct' ? 'pct' : 'px';
+  let relative = false;
+  let w = unit === 'px' ? d.width : 100, h = unit === 'px' ? d.height : 100;
   let ax = 1, ay = 1;
   let fill: 'transparent' | 'bg' | 'white' | 'black' = 'transparent';
-  const wf = numberField({ value: w, min: -30000, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (w = v) });
-  const hf = numberField({ value: h, min: -30000, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (h = v) });
+  const px = (v: number, now: number) => (unit === 'px' ? v : Math.round(now * v / 100));
+  /** a side of the new canvas in whole pixels (up to 30000, as everywhere), from a field's value in pixels */
+  const side = (v: number, now: number) => Math.max(1, Math.min(30000, relative ? now + v : v));
+  const newSize = () => [d.width, d.height].map((now, i) => side(px(i ? h : w, now), now));
+  const result = el('span', { class: 'muted sm mono' });
+  const updResult = () => {
+    const [W, H] = newSize();
+    result.textContent = `${W} × ${H} ${t('dlg.px')}  ·  ${Math.round(W / d.width * 1000) / 10}% × ${Math.round(H / d.height * 1000) / 10}%`;
+  };
+  const field = (v: number, set: (v: number) => void) => unit === 'px'
+    ? numberField({ value: v, min: -30000, max: 30000, unit: t('dlg.px'), width: 64, onChange: x => { set(x); updResult(); } })
+    : numberField({ value: v, min: -100, max: 1000, step: 0.1, unit: '%', width: 64, onChange: x => { set(x); updResult(); } });
+  let wf = field(w, v => (w = v)), hf = field(h, v => (h = v));
+  const unitSel = select<'px' | 'pct'>([{ value: 'px', label: t('dlg.unitPx') }, { value: 'pct', label: t('dlg.unitPct') }], unit, u => {
+    if (u === unit) return;
+    // the same size in the other unit: the canvas it gives (within the limits), the percentage not rounded, so
+    // switching back gives the same pixels
+    const r = (v: number, now: number) => { const s = side(px(v, now), now) - (relative ? now : 0); return u === 'px' ? s : s / now * 100; };
+    w = r(w, d.width); h = r(h, d.height); unit = u;
+    const nw = field(w, v => (w = v)), nh = field(h, v => (h = v));
+    wf.replaceWith(nw); hf.replaceWith(nh); wf = nw; hf = nh;
+    updResult();
+  });
+  updResult();
   const grid = el('div', { class: 'align-grid' });
   const renderGrid = () => {
     grid.innerHTML = '';
@@ -115,19 +143,23 @@ export function canvasSizeDialog() {
   renderGrid();
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.current')), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
+    el('div', { class: 'form-row' }, el('label', {}, t('dlg.units')), unitSel),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.width')), wf),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.height')), hf),
     el('div', { class: 'form-row' }, el('label', {}, ''), checkbox(t('dlg.relative'), relative, v => {
       relative = v;
-      w = v ? 0 : d.width; h = v ? 0 : d.height; wf.set(w); hf.set(h);
+      w = v ? 0 : unit === 'px' ? d.width : 100; h = v ? 0 : unit === 'px' ? d.height : 100; wf.set(w); hf.set(h);
+      updResult();
     })),
+    el('div', { class: 'form-row' }, el('label', {}, ''), result),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.anchor')), grid),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.extension')),
       select([{ value: 'transparent', label: t('dlg.bg.transparent') }, { value: 'bg', label: t('dlg.bg.bgColor') }, { value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }], fill, v => (fill = v as any))));
   openDialog({
     title: t('cmd.canvasSize'), body, width: 420,
     onOk: () => {
-      const W = Math.max(1, relative ? d.width + w : w), H = Math.max(1, relative ? d.height + h : h);
+      app.settings.canvasUnit = unit; app.saveSettings();
+      const [W, H] = newSize();
       if (W === d.width && H === d.height) return;
       // (toward zero: shrunk and enlarged back by an odd number of pixels, the picture comes back to its place)
       const x = -Math.trunc((W - d.width) * ax / 2), y = -Math.trunc((H - d.height) * ay / 2);

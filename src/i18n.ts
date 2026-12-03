@@ -102,6 +102,9 @@ const D: Record<string, [string, string]> = {
   'dlg.relative': ['Относительно', 'Relative'],
   'dlg.anchor': ['Расположение', 'Anchor'],
   'dlg.extension': ['Цвет расширения', 'Extension color'],
+  'dlg.units': ['Единицы', 'Units'],
+  'dlg.unitPx': ['пиксели', 'pixels'],
+  'dlg.unitPct': ['проценты', 'percent'],
   'dlg.cw': ['По часовой стрелке', 'Clockwise'],
   'dlg.ccw': ['Против часовой стрелки', 'Counter clockwise'],
 

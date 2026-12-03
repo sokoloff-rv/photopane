@@ -30,7 +30,7 @@ import {
   chromaticDialog, pixelateDialog, halftoneDialog, gradientMapDialog, lutDialog,
   sepiaDialog, posterizeDialog, thresholdDialog, embossDialog, desaturateDialog, invertDialog, findEdgesDialog,
 } from './ui/filterdialogs';
-import { enhanceDialog, levelsDialog, curvesDialog, gaussianDialog, unsharpDialog, noiseDialog } from './ui/adjustdialogs';
+import { enhanceDialog, levelsDialog, curvesDialog, gaussianDialog, unsharpDialog, noiseDialog, unfoldAdjustBlocks } from './ui/adjustdialogs';
 import { instantAdjust, invert, desaturate, autoTone, autoContrast, autoColor } from './core/adjust';
 import { blurGalleryTool } from './tools/blurgallery';
 import { layerStyleDialog, clearLayerStyle } from './ui/layerstyle';
@@ -417,7 +417,7 @@ export function registerCommands(app: App) {
   toggleSetting('showGuides', 'showGuides', true, ['Ctrl+;']);
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
-  R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); delete app.settings.enhanceFolded; app.saveSettings(); app.update('all'); });
+  R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });
   R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */

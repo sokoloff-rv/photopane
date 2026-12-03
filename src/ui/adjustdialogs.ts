@@ -113,6 +113,19 @@ const COLOR_TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
   hue: 'linear-gradient(90deg, hsl(180,50%,50%), hsl(240,50%,58%) 16.7%, hsl(300,50%,52%) 33.3%, hsl(0,55%,52%) 50%, hsl(60,50%,48%) 66.7%, hsl(120,45%,45%) 83.3%, hsl(180,50%,50%))',
 };
 
+/** The blocks of the Adjust window the user folded (Light, Color…), kept in the settings. */
+const foldedBlocks = () => new Set<string>(Array.isArray(app.settings.enhanceFolded) ? app.settings.enhanceFolded : []);
+
+/** View → Reset layout: every block of the Adjust window unfolded, in the open window too. */
+export function unfoldAdjustBlocks() {
+  delete app.settings.enhanceFolded;
+  app.saveSettings();
+  document.querySelectorAll('.adj-group.collapsed').forEach(g => {
+    g.classList.remove('collapsed');
+    g.querySelector('.adj-group-head')?.setAttribute('aria-expanded', 'true');
+  });
+}
+
 export function enhanceDialog(vignetteOnly = false) {
   const p: EnhanceParams = { ...ENHANCE_DEFAULTS };
   if (vignetteOnly) p.vignette = 40;
@@ -125,7 +138,6 @@ export function enhanceDialog(vignetteOnly = false) {
   // the blocks fold with a click on their title (or Enter / Space on it), remembered for the next time; the
   // sliders of a folded block keep their values and keep working, and a dot by its title tells that some of them
   // were moved
-  const folded = new Set<string>(Array.isArray(app.settings.enhanceFolded) ? app.settings.enhanceFolded : []);
   const groups: { box: HTMLElement; specs: SliderSpec[] }[] = [];
   const markChanged = () => { for (const g of groups) g.box.classList.toggle('changed', g.specs.some(s => (p as any)[s.key] !== s.def)); };
   /** The sliders show the settings after Reset, Auto or a preset. */
@@ -150,14 +162,19 @@ export function enhanceDialog(vignetteOnly = false) {
     const head = el('button', { type: 'button', class: 'adj-section adj-group-head' }, el('span', {}, title), el('span', { class: 'adj-group-dot' }), icon('chevronDown', 14));
     const box = el('div', { class: 'adj-group' }, head, el('div', { class: 'adj-group-body' }, ...made));
     const fold = (on: boolean) => { box.classList.toggle('collapsed', on); head.setAttribute('aria-expanded', String(!on)); };
-    fold(folded.has(id));
-    head.addEventListener('click', () => {
+    fold(foldedBlocks().has(id));
+    head.addEventListener('click', e => {
       const on = !box.classList.contains('collapsed');
       fold(on);
+      // (read again: Reset layout may have unfolded them all since the window opened)
+      const folded = foldedBlocks();
       if (on) folded.add(id); else folded.delete(id);
       app.settings.enhanceFolded = [...folded];
       app.saveSettings();
       if (!on) reveal(box);
+      // a mouse click leaves no focus on the title (Chrome and the Windows app focus a clicked button): Enter
+      // afterwards is the window's OK, not another fold; Enter or Space on the title keeps it focused
+      if (e.detail) head.blur();
     });
     groups.push({ box, specs });
     body.append(box);

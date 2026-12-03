@@ -30,7 +30,7 @@ const MENUS: { key: string; items: Item[] }[] = [
     'desaturate', 'sepia', 'invert', 'posterize', 'threshold', 'gradientMap', 'lut',
   ] },
   { key: 'menu.view', items: ['zoomIn', 'zoomOut', 'fit', 'actual', '-', 'compare', '-', 'rulers', 'showGuides', 'snap', 'clearGuides', '-', 'resetLayout'] },
-  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'checkUpdates', 'autoUpdate', '-', 'about'] },
+  { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'reportProblem', '-', 'checkUpdates', 'autoUpdate', '-', 'about'] },
 ];
 
 export function prettyKey(k: string) {

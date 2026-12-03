@@ -113,6 +113,17 @@ fn open_release_page(version: String) -> Result<(), String> {
     open_in_browser(&format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))
 }
 
+/// Help → Report a Problem: the site's report page in the system's browser, with the query the page made (the
+/// version, the system, the language: letters, digits and . - _ = & only, so the address stays this page).
+#[tauri::command]
+fn open_report_page(query: String) -> Result<(), String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_=&".contains(c);
+    if query.is_empty() || query.len() > 200 || !query.chars().all(allowed) {
+        return Err("bad query".into());
+    }
+    open_in_browser(&format!("https://photopane.net/report?{query}"))
+}
+
 fn main() {
     tauri::Builder::default()
         // a second launch (a file opened from Explorer while PhotoPane runs) brings this window forward and
@@ -152,7 +163,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, show_window, open_source_page, open_release_page])
+        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, show_window, open_source_page, open_release_page, open_report_page])
         .build(tauri::generate_context!())
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

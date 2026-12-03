@@ -20,6 +20,7 @@ import { colorProfileDialog } from './ui/profiledialog';
 import { applyImageDialog } from './ui/applyimagedialog';
 import { associatePsd, openSourcePage, inTauri } from './io/desktop';
 import { checkForUpdates, autoUpdateOn, setAutoUpdate } from './io/updater';
+import { openReportPage } from './io/report';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
 import { aiSettingsDialog, upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
 import {
@@ -418,6 +419,7 @@ export function registerCommands(app: App) {
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);
   R('shortcuts', () => shortcutsDialog(app));
+  R('reportProblem', () => openReportPage());
   // (the desktop app only: the menu shows these there)
   R('checkUpdates', () => { void checkForUpdates(true); });
   R('autoUpdate', () => setAutoUpdate(!autoUpdateOn()), undefined, undefined, { checked: autoUpdateOn });

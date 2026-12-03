@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { checkbox, select, segmented } from './controls';
 import { busy } from './aidialogs';
+import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
 import { BATCH_DEFAULTS, BatchOps, BatchSource, BatchFormat, pickSource, runBatch } from '../io/batch';
 
@@ -34,8 +35,8 @@ export function batchDialog() {
 
   /* ----- actions ----- */
   const num = (v: number, on: (n: number) => void) => {
-    const i = el('input', { class: 'text-input sm batch-num', type: 'number', min: 16, max: 30000, value: v }) as HTMLInputElement;
-    i.addEventListener('change', () => { const n = Math.round(+i.value); if (n >= 16) on(n); else i.value = String(v); });
+    const i = numberInput(el('input', { class: 'text-input sm batch-num', value: v }) as HTMLInputElement, 16, 30000);
+    i.addEventListener('change', () => { const n = Math.round(evalNumber(i.value) ?? NaN); if (n >= 16) on(v = n); i.value = String(v); });
     return i;
   };
   const resizeRow = el('div', { class: 'batch-row' },
@@ -45,8 +46,12 @@ export function batchDialog() {
   const adjustRow = el('div', { class: 'batch-row' },
     el('span', { class: 'batch-label' }, t('batch.adjust')),
     el('div', { class: 'batch-opts' }, select(adjOpts, ops.adjust, v => { ops.adjust = v; })));
-  const quality = el('input', { class: 'text-input sm batch-num', type: 'number', min: 10, max: 100, value: ops.quality }) as HTMLInputElement;
-  quality.addEventListener('change', () => { ops.quality = Math.max(10, Math.min(100, Math.round(+quality.value) || 90)); quality.value = String(ops.quality); });
+  const quality = numberInput(el('input', { class: 'text-input sm batch-num', value: ops.quality }) as HTMLInputElement, 10, 100);
+  quality.addEventListener('change', () => {
+    const n = evalNumber(quality.value);
+    if (n !== null) ops.quality = Math.max(10, Math.min(100, Math.round(n)));
+    quality.value = String(ops.quality);
+  });
   const fmtSel = select<BatchFormat>([
     { value: 'same', label: t('batch.sameFormat') }, { value: 'jpeg', label: 'JPEG' }, { value: 'png', label: 'PNG' }, { value: 'webp', label: 'WebP' },
   ], ops.format, v => { ops.format = v; updateFormat(); });

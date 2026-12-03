@@ -2,6 +2,7 @@ import { RGB, rgbToHsv, hsvToRgb, rgbToHex, hexToRgb, css } from '../core/color'
 import { el, clamp } from '../core/util';
 import { t } from '../i18n';
 import { openDialog } from './dialog';
+import { numberInput } from './numexpr';
 import { app } from '../app';
 
 const RECENT_KEY = 'pp.recentColors';
@@ -17,9 +18,11 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   oldSw.addEventListener('click', () => setRgb(initial));
   const inputs: Record<string, HTMLInputElement> = {};
   const field = (k: string, label: string, max: number, unit = '') => {
-    const i = el('input', { class: 'text-input sm', type: 'number', min: 0, max }) as HTMLInputElement;
+    const i = numberInput(el('input', { class: 'text-input sm' }) as HTMLInputElement, 0, max);
     inputs[k] = i;
     i.addEventListener('input', () => fromInputs(k));
+    // once typed, the field shows the value taken (a whole number, within its range)
+    i.addEventListener('change', () => sync());
     return el('label', { class: 'cp-field' }, el('span', {}, label), i, el('span', { class: 'muted' }, unit));
   };
   const hex = el('input', { class: 'text-input', maxLength: 7, style: { width: '84px' } }) as HTMLInputElement;

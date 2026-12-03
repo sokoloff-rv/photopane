@@ -1,6 +1,7 @@
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
+import { evalNumber } from './numexpr';
 
 export class StatusBar {
   private zoom: HTMLInputElement;
@@ -13,8 +14,8 @@ export class StatusBar {
     this.zoom = document.createElement('input');
     this.zoom.className = 'zoom-input';
     this.zoom.addEventListener('change', () => {
-      const v = parseFloat(this.zoom.value);
-      if (!isNaN(v) && app.doc) app.viewport.setDeviceZoom(v / 100);
+      const v = evalNumber(this.zoom.value);
+      if (v !== null && app.doc) app.viewport.setDeviceZoom(v / 100);
       this.render();
     });
     this.zoom.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') this.zoom.blur(); });

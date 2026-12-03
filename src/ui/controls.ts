@@ -3,6 +3,7 @@ import { icon } from './icons';
 import { RGB, css } from '../core/color';
 import { openColorPicker } from './colorpicker';
 import { sizeToPos, posToSize } from './sizecurve';
+import { evalNumber } from './numexpr';
 
 /** Compact numeric field with a scrubbable label and a popup slider (Photoshop-style). */
 export function numberField(opts: {
@@ -70,7 +71,8 @@ export function numberField(opts: {
     (root as any)._fill = fill;
   }
 
-  input.addEventListener('change', () => { const v = parseFloat(input.value.replace(',', '.')); if (!isNaN(v)) apply(v, true); else input.value = value.toFixed(dec); });
+  // a number or arithmetic on numbers («1920*2»); anything else puts the value back
+  input.addEventListener('change', () => { const v = evalNumber(input.value); if (v !== null) apply(v, true); else input.value = value.toFixed(dec); });
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {

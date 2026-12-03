@@ -12,6 +12,7 @@ import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
+import { evalNumber, numberInput } from '../ui/numexpr';
 import { resizeDocument } from '../ui/docdialogs';
 import { outpaintAfterCrop, outpaintPlan, aiSettingsDialog, confirmCloud } from '../ui/aidialogs';
 import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
@@ -145,8 +146,8 @@ export class CropTool extends Tool<CropOpts> {
       const i = el('input', { class: 'num-input', type: 'text', value: String(+value.toFixed(2)), style: { width: '40px' } }) as HTMLInputElement;
       const box = el('div', { class: 'num-box crop-num', title: tip }, i);
       const commit = () => {
-        const n = parseFloat(i.value.replace(',', '.'));
-        if (!(n > 0)) { i.value = String(+value.toFixed(2)); return; }
+        const n = evalNumber(i.value);
+        if (n === null || !(n > 0)) { i.value = String(+value.toFixed(2)); return; }
         const val = kindSel.value === 'px' ? Math.round(n) : n;
         if (isW) this.setCustom(kindSel.value as 'ratio' | 'px', val, other()); else this.setCustom(kindSel.value as 'ratio' | 'px', other(), val);
       };
@@ -566,8 +567,8 @@ export class CropTool extends Tool<CropOpts> {
   private newPresetDialog() {
     let kind: 'ratio' | 'px' = 'ratio';
     const name = el('input', { class: 'text-input', type: 'text', placeholder: t('opt.cropName') }) as HTMLInputElement;
-    const w = el('input', { class: 'text-input', type: 'number', min: 1, value: 3 }) as HTMLInputElement;
-    const h = el('input', { class: 'text-input', type: 'number', min: 1, value: 2 }) as HTMLInputElement;
+    const w = numberInput(el('input', { class: 'text-input', value: 3 }) as HTMLInputElement, 1);
+    const h = numberInput(el('input', { class: 'text-input', value: 2 }) as HTMLInputElement, 1);
     const kindSel = select([{ value: 'ratio', label: t('opt.cropKindRatio') }, { value: 'px', label: t('opt.cropKindPx') }], kind, v => {
       kind = v as any;
       if (kind === 'px' && +w.value < 50) { w.value = '1920'; h.value = '1080'; }
@@ -581,7 +582,7 @@ export class CropTool extends Tool<CropOpts> {
     openDialog({
       title: t('opt.cropNewTitle'), body, width: 360,
       onOk: () => {
-        const W = Math.round(+w.value), H = Math.round(+h.value);
+        const W = Math.round(evalNumber(w.value) ?? NaN), H = Math.round(evalNumber(h.value) ?? NaN);
         if (!(W > 0 && H > 0)) return false;
         const list = app.settings.cropPresets || [];
         list.push({ kind, w: W, h: H, name: name.value.trim() || undefined });

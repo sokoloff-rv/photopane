@@ -6,6 +6,7 @@ import { showPopup, closeContextMenu } from './contextmenu';
 import { icon } from './icons';
 import { adjustPresets, saveAdjustPreset, deleteAdjustPreset } from '../core/presets';
 import { checkbox, select } from './controls';
+import { evalNumber } from './numexpr';
 import {
   DetailCache, enhance, EnhanceParams, ENHANCE_DEFAULTS, autoEnhanceParams, applyLUTs,
 } from '../core/adjust';
@@ -21,14 +22,21 @@ export function sliderRow(spec: SliderSpec, value: number, onInput: (v: number) 
   const range = el('input', { type: 'range', class: 'range' + (spec.min < 0 ? ' bipolar' : ''), min: spec.min, max: spec.max, step: spec.step ?? 1, value }) as HTMLInputElement;
   const val = el('input', { class: 'slider-val', value: String(value) + (spec.unit || '') }) as HTMLInputElement;
   const label = el('label', { title: t('adj.resetHint') }, spec.label);
-  const set = (v: number) => { v = clamp(v, spec.min, spec.max); range.value = String(v); val.value = String(v) + (spec.unit || ''); onInput(v); };
+  let cur = value;
+  const show = (v: number) => { cur = v; range.value = String(v); val.value = String(v) + (spec.unit || ''); };
+  const set = (v: number) => { v = clamp(v, spec.min, spec.max); show(v); onInput(v); };
   range.addEventListener('input', () => set(parseFloat(range.value)));
-  val.addEventListener('change', () => { const v = parseFloat(val.value); if (!isNaN(v)) set(v); });
+  // a typed number or arithmetic («4*2»), to the slider's step (whole numbers stay whole); anything else is put back
+  const step = spec.step ?? 1, dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
+  val.addEventListener('change', () => {
+    const v = evalNumber(val.value);
+    if (v === null) show(cur); else set(+(Math.round(v / step) * step).toFixed(dec));
+  });
   val.addEventListener('keydown', e => e.stopPropagation());
   label.addEventListener('dblclick', () => set(spec.def));
   range.addEventListener('dblclick', () => set(spec.def));
   const row = el('div', { class: 'slider-row' }, label, val, range) as unknown as HTMLElement & { set(v: number): void };
-  row.set = (v: number) => { range.value = String(v); val.value = String(v) + (spec.unit || ''); };
+  row.set = show;
   return row;
 }
 

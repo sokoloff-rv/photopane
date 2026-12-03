@@ -1,6 +1,7 @@
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { icon } from './icons';
+import { evalNumber, numberInput } from './numexpr';
 
 export interface DialogOptions {
   title: string;
@@ -205,7 +206,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
       e.preventDefault(); e.stopImmediatePropagation();
       (document.activeElement as HTMLElement)?.blur?.();
       setTimeout(doOk, 0);
-    } else e.stopPropagation();
+    }
+    // (↑ ↓ in a field are its own: they step a number field's value)
+    else if (!(inField && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) e.stopPropagation();
   };
   window.addEventListener('keydown', onKey, true);
   ok?.addEventListener('click', doOk);
@@ -269,11 +272,11 @@ export function promptText(title: string, label: string, value: string, okLabel?
 
 export function promptNumber(title: string, label: string, value: number, min: number, max: number, unit = ''): Promise<number | null> {
   return new Promise(res => {
-    const input = el('input', { class: 'text-input', type: 'number', value, min, max, step: 'any' }) as HTMLInputElement;
+    const input = numberInput(el('input', { class: 'text-input', value }) as HTMLInputElement, min, max);
     const body = el('div', { class: 'form-row' }, el('label', {}, label), input, unit ? el('span', { class: 'muted' }, unit) : null);
     openDialog({
       title, body, width: 340,
-      onOk: () => { const v = parseFloat(input.value); res(isNaN(v) ? null : Math.max(min, Math.min(max, v))); },
+      onOk: () => { const v = evalNumber(input.value); res(v === null ? null : Math.max(min, Math.min(max, v))); },
       onCancel: () => res(null),
     });
   });

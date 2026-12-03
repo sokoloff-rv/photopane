@@ -5,6 +5,7 @@ import { Panel } from './panel';
 import { iconButton } from '../controls';
 import { pointerHeld } from '../viewport';
 import { t } from '../../i18n';
+import { evalNumber } from '../numexpr';
 
 export class NavigatorPanel extends Panel {
   private canvas: HTMLCanvasElement;
@@ -24,8 +25,8 @@ export class NavigatorPanel extends Panel {
       if (e.key === 'Escape') { this.pct.value = ''; this.pct.blur(); }
     });
     this.pct.addEventListener('change', () => {
-      const v = parseFloat(this.pct.value.replace(',', '.'));
-      if (!isNaN(v) && v > 0 && app.doc) app.viewport.setDeviceZoom(v / 100);
+      const v = evalNumber(this.pct.value);
+      if (v !== null && v > 0 && app.doc) app.viewport.setDeviceZoom(v / 100);
       this.render();
     });
     this.pct.addEventListener('blur', () => setTimeout(() => this.render(), 0));

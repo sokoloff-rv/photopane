@@ -577,8 +577,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Размер изображения', 'Image Size'], k: 'Ctrl+Alt+I',
         d: [
-          'Изменяет разрешение документа в пикселях или процентах, с сохранением пропорций или без него. В поле «Ресамплинг» выбирается алгоритм пересчёта: режим «Автоматически» сам подбирает оптимальный вариант для уменьшения или увеличения.',
-          'Resizes the entire document by pixel dimensions or percentage, with or without locked proportions. Under Resample, choose how pixels are recalculated — Automatic picks the best method depending on whether you\'re shrinking or enlarging.',
+          'Изменяет размер документа в пикселях или процентах, с сохранением пропорций или без него. В поле «Ресамплинг» выбирается алгоритм пересчёта: режим «Автоматически» сам подбирает оптимальный вариант для уменьшения или увеличения. «Разрешение» в пикселях на дюйм — это только плотность для печати: она сохраняется в файле и задаёт размер отпечатка, а пиксели при её изменении не пересчитываются.',
+          'Resizes the entire document by pixel dimensions or percentage, with or without locked proportions. Under Resample, choose how pixels are recalculated — Automatic picks the best method depending on whether you\'re shrinking or enlarging. Resolution, in pixels per inch, is only the print density: it is saved with the file and sets the printed size, and changing it leaves the pixels as they are.',
         ],
       },
       {
@@ -696,8 +696,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Печать', 'Print'], k: 'Ctrl+P',
         d: [
-          'Отправляет текущий документ на печать через стандартный системный диалог.',
-          'Sends the active document to your printer using the system print dialog.',
+          'Отправляет текущий документ на печать через стандартный системный диалог. Изображение печатается в размере по своему разрешению (Изображение → Размер изображения), а если не помещается на лист, уменьшается.',
+          'Sends the active document to your printer using the system print dialog. The picture prints at the size its resolution gives (Image → Image Size), made smaller if it doesn\'t fit the paper.',
         ],
       },
       {

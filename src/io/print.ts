@@ -1,7 +1,7 @@
 /**
  * Printing: the image, not the editor window. Before the browser prints (File → Print, Ctrl+P, or the system
- * print shortcut while a window is open) the page is replaced by the flattened image, fitted to the paper
- * in the orientation that suits it; afterwards everything is as it was.
+ * print shortcut while a window is open) the page is replaced by the flattened image, at its resolution and no
+ * larger than the paper, in the orientation that suits it; afterwards everything is as it was.
  */
 import { app } from '../app';
 import { createCanvas, ctx2d } from '../core/util';
@@ -19,6 +19,8 @@ function prepare() {
     const c = createCanvas(d.width, d.height);
     // converted to sRGB like the screen and the flattened exports (an Adobe RGB picture printed raw looked dull)
     ctx2d(c).drawImage(d.displayComposite(), 0, 0);
+    // printed at the picture's resolution (3000 px at 300 ppi: 10 inches across), made smaller to fit the paper
+    c.style.width = `${d.width / d.ppi}in`; c.style.height = `${d.height / d.ppi}in`;
     host.append(c);
   }
   document.body.append(host);

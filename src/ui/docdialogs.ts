@@ -63,7 +63,7 @@ export function resizeDocument(d: Doc, W: number, H: number, method: Method) {
 export function imageSizeDialog() {
   const d = app.doc;
   if (!d) return;
-  let w = d.width, h = d.height, linked = true;
+  let w = d.width, h = d.height, linked = true, ppi = d.ppi;
   let method: Method = (app.settings.resample as Method) || 'auto';
   const ratio = d.width / d.height;
   const pct = el('span', { class: 'muted sm mono' });
@@ -74,6 +74,8 @@ export function imageSizeDialog() {
   const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { w = v; if (linked) { h = Math.max(1, Math.round(v / ratio)); hf.set(h); } sizeSet(); } });
   const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { h = v; if (linked) { w = Math.max(1, Math.round(v * ratio)); wf.set(w); } sizeSet(); } });
   const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', width: 52, onChange: v => { w = Math.max(1, Math.round(d.width * v / 100)); h = Math.max(1, Math.round(d.height * v / 100)); wf.set(w); hf.set(h); updPct(); } });
+  // the print density kept with the file: it changes no pixel, and the pixel size does not change it
+  const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), width: 64, onChange: v => (ppi = v) });
   updPct();
   const body = el('div', { class: 'form' },
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.current')), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
@@ -83,11 +85,17 @@ export function imageSizeDialog() {
     el('div', { class: 'form-row' }, el('label', {}, ''), checkbox(t('dlg.constrain'), linked, v => (linked = v))),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.resample')),
       select<Method>([{ value: 'auto', label: t('dlg.rs.auto') }, { value: 'bicubic', label: t('dlg.rs.bicubic') }, { value: 'bilinear', label: t('dlg.rs.bilinear') }, { value: 'nearest', label: t('dlg.rs.nearest') }], method, v => (method = v))),
-    el('div', { class: 'form-row' }, el('label', {}, ''), pct));
+    el('div', { class: 'form-row' }, el('label', {}, ''), pct),
+    // (below Resample, which has nothing to do with it)
+    el('div', { class: 'form-row' }, el('label', { title: t('dlg.resolutionTip') }, t('dlg.resolution')), ppiField));
   openDialog({
     title: t('cmd.imageSize'), body, width: 420,
     onOk: () => {
-      if (w === d.width && h === d.height) return;
+      const sized = w !== d.width || h !== d.height;
+      if (!sized && ppi === d.ppi) return;
+      // the resolution alone: a step of its own, no pixel touched
+      d.ppi = ppi;
+      if (!sized) { app.commit('cmd.imageSize'); return; }
       app.settings.resample = method; app.saveSettings();
       // a picture fitted to the window is fitted again; one zoomed by hand keeps its zoom and what is in the middle
       const fitted = d.autoFit, ow = d.width, oh = d.height;

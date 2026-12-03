@@ -7,6 +7,7 @@ import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '
 import { numberField, select, checkbox } from '../ui/controls';
 import { psdToDoc, psdComposite, docToPsd } from './psd';
 import { extractExif, insertExif } from './exif';
+import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
@@ -94,6 +95,8 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.fileName = f.name;
         d.fileHandle = handle || null;
         if (/\.jpe?g$/i.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
+        // (what a JPEG or PNG states comes in its first segments)
+        d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
         app.addDoc(d);
         rememberRecent(recent);
       }
@@ -139,7 +142,7 @@ export async function handlePaste(e: ClipboardEvent) {
     const file = imgItem.getAsFile();
     if (!file) return;
     const bmp = await decodeImage(file);
-    if (!app.doc) { const d = Doc.fromImage(t('app.untitled'), bmp); d.root.children[0].name = t('layers.layer') + ' 1'; app.addDoc(d, 'h.new'); return; }
+    if (!app.doc) { newDocFromPaste(bmp); return; }
     // prefer internal clipboard position if it is the same image
     const ic = app.clipboard;
     if (ic && ic.canvas.width === bmp.width && ic.canvas.height === bmp.height && ic.docW === app.doc.width && ic.docH === app.doc.height) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
@@ -151,6 +154,15 @@ export async function handlePaste(e: ClipboardEvent) {
     const same = ic.docW === app.doc.width && ic.docH === app.doc.height;
     placeImage(ic.canvas, t('layers.layer'), 'h.paste', same ? ic.x : undefined, same ? ic.y : undefined);
   }
+}
+
+/** A new document of a pasted picture; one copied in PhotoPane keeps the resolution of the document it came from. */
+export function newDocFromPaste(img: CanvasImageSource & { width: number; height: number }) {
+  const d = Doc.fromImage(t('app.untitled'), img);
+  d.root.children[0].name = t('layers.layer') + ' 1';
+  const ic = app.clipboard;
+  if (ic && ic.canvas.width === img.width && ic.canvas.height === img.height) d.ppi = ic.ppi;
+  app.addDoc(d, 'h.new');
 }
 
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
@@ -216,7 +228,7 @@ export async function encode(d: Doc, fmt: Fmt, quality: number, keepExif: boolea
   if (fmt === 'pdf') return jpegToPdf(await canvasToBlob(c, 'image/jpeg', quality / 100), c.width, c.height);
   let blob = await canvasToBlob(c, MIME[fmt], quality / 100);
   if (fmt === 'jpeg' && keepExif && d.exif) blob = await insertExif(blob, d.exif);
-  return blob;
+  return withPpi(blob, d.ppi);
 }
 
 /** A one-page PDF with the picture as a JPEG image, the page sized for printing at 300 dpi. */

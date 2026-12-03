@@ -48,6 +48,11 @@ export class Doc {
   iccProfile: Uint8Array | null = null;
   /** Parsed profile when it differs from sRGB; pixels stay in this space, the screen converts */
   colorProfile: RgbProfile | null = null;
+  /**
+   * Resolution in pixels per inch: the print density kept with the file (read from it, written on saving; set in
+   * Image Size), never a resampling. 72, the usual default, when the file states none.
+   */
+  ppi = 72;
 
   constructor(name: string, width: number, height: number) {
     this.name = name;
@@ -273,6 +278,7 @@ export function cloneDoc(src: Doc, name: string): Doc {
   d.history.adopt(src.history);
   d.zoom = src.zoom; d.panX = src.panX; d.panY = src.panY; d.fitted = src.fitted; d.autoFit = src.autoFit;
   d.scaleX = src.scaleX; d.scaleY = src.scaleY;
+  d.ppi = src.ppi;
   d.viewW = src.viewW; d.viewH = src.viewH;
   d.exif = src.exif;
   d.missingFonts = src.missingFonts.map(f => ({ ...f }));

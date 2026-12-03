@@ -9,7 +9,7 @@ import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dial
 import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
 import { cloneLayer, transformLayer, transformDocument, cropDocument, mergeDown, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
-import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage } from './io/files';
+import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
 import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog } from './ui/docdialogs';
@@ -57,9 +57,7 @@ export function registerCommands(app: App) {
   R('newFromClipboard', async () => {
     const img = await readClipboardImage();
     if (!img) { toast(t('app.noSelection')); return; }
-    const d = Doc.fromImage(t('app.untitled'), img);
-    d.root.children[0].name = t('layers.layer') + ' 1';
-    app.addDoc(d, 'h.new');
+    newDocFromPaste(img);
   }, ['Ctrl+Alt+N']);
   R('open', async () => openFiles(await pickFiles(), 'open'), ['Ctrl+O']);
   // (File → Open Recent's last item; the files themselves are in its submenu, ui/menubar.ts)
@@ -89,7 +87,7 @@ export function registerCommands(app: App) {
       res = { canvas: out, x: r.x, y: r.y };
     } else res = copySelected(A(), d.selection, d.width, d.height);
     if (!res) return false;
-    app.clipboard = { ...res, docW: d.width, docH: d.height };
+    app.clipboard = { ...res, docW: d.width, docH: d.height, ppi: d.ppi };
     writeClipboard(res.canvas);
     toast(t('app.copied'), 'info', 1200);
     return true;
@@ -100,7 +98,7 @@ export function registerCommands(app: App) {
   R('paste', async () => {
     const img = await readClipboardImage();
     if (!img) return;
-    if (!app.doc) { const d = Doc.fromImage(t('app.untitled'), img); d.root.children[0].name = t('layers.layer') + ' 1'; app.addDoc(d, 'h.new'); return; }
+    if (!app.doc) { newDocFromPaste(img); return; }
     const ic = app.clipboard;
     const same = ic && ic.docW === D().width && ic.docH === D().height && ic.canvas.width === img.width && ic.canvas.height === img.height;
     placeImage(img, t('layers.layer'), 'h.paste', same ? ic!.x : undefined, same ? ic!.y : undefined);
@@ -461,8 +459,9 @@ function newDocDialog(app: App) {
   const name = el('input', { class: 'text-input', value: t('app.untitled') }) as HTMLInputElement;
   const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (w = v) });
   const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (h = v) });
-  const presets: [string, number, number][] = [['Full HD 1920×1080', 1920, 1080], ['4K 3840×2160', 3840, 2160], ['Instagram 1080×1080', 1080, 1080],
-    ['Instagram Story 1080×1920', 1080, 1920], ['YouTube 1280×720', 1280, 720], ['A4 300 dpi 2480×3508', 2480, 3508], ['800×600', 800, 600]];
+  // (a size for print comes with its resolution: a document of that size gets it, the others 72)
+  const presets: [string, number, number, number?][] = [['Full HD 1920×1080', 1920, 1080], ['4K 3840×2160', 3840, 2160], ['Instagram 1080×1080', 1080, 1080],
+    ['Instagram Story 1080×1920', 1080, 1920], ['YouTube 1280×720', 1280, 720], ['A4 300 dpi 2480×3508', 2480, 3508, 300], ['800×600', 800, 600]];
   const presetRow = el('div', { class: 'preset-row' }, ...presets.map(([label, pw, ph]) => {
     const b = el('button', { class: 'chip' }, label);
     b.addEventListener('click', () => { w = pw; h = ph; wf.set(pw); hf.set(ph); });
@@ -482,6 +481,7 @@ function newDocDialog(app: App) {
       const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : bg === 'bgcolor' ? css(app.bg) : null;
       const d = Doc.blank(name.value || t('app.untitled'), w, h, color);
       d.root.children[0].name = color ? t('layers.background') : t('layers.layer') + ' 1';
+      d.ppi = presets.find(p => p[1] === w && p[2] === h)?.[3] ?? d.ppi;
       app.addDoc(d, 'h.new');
     },
   });

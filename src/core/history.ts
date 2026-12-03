@@ -24,6 +24,8 @@ interface DocSnap {
   icc?: Uint8Array | null;
   /** Doc.scaleX, scaleY */
   scale?: [number, number];
+  /** Doc.ppi */
+  ppi?: number;
 }
 
 export interface HistoryEntry { label: string; snap: DocSnap; bytes: number }
@@ -184,7 +186,7 @@ export class History {
     }
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
-      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY],
+      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
     };
   }
 
@@ -244,6 +246,7 @@ export class History {
     for (const l of d.root.descendants()) existing.set(l.id, l);
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
+    d.ppi = snap.ppi ?? d.ppi;
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;

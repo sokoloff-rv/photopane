@@ -52,7 +52,8 @@ export class App {
   tools!: Tool[];
   tool!: Tool;
   commands = new Map<string, Command>();
-  clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number } | null = null;
+  /** what was copied, where, from a document of what size and resolution */
+  clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number; ppi: number } | null = null;
   lastSelection: Selection | null = null;
   /** Offset applied when drawing selection ants (move tool preview). */
   selOffset = { x: 0, y: 0 };

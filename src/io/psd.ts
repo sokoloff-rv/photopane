@@ -6,6 +6,7 @@ import { RGB } from '../core/color';
 import { createCanvas, ctx2d } from '../core/util';
 import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
+import { validPpi } from './resolution';
 
 /* ---------------- blend modes ---------------- */
 const FROM_PSD: Partial<Record<PsdBlend, BlendMode>> = {
@@ -329,6 +330,9 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   const top = d.root.children[d.root.children.length - 1];
   d.setActive(top || null);
   d.setIccProfile(psd.imageResources?.iccProfile);
+  // (stored in pixels per inch whichever unit Photoshop shows it in)
+  const res = validPpi(Math.round((psd.imageResources?.resolutionInfo?.horizontalResolution ?? 0) * 100) / 100);
+  if (res) d.ppi = res;
   d.missingFonts = importNeeds;
   importNeeds = [];
   return d;
@@ -366,7 +370,13 @@ export function docToPsd(d: Doc): ArrayBuffer {
     width: d.width, height: d.height,
     children: d.root.children.map(layerTo),
     canvas: d.composite(),
-    ...(d.iccProfile ? { imageResources: { iccProfile: d.iccProfile } } : {}),
+    imageResources: {
+      ...(d.iccProfile ? { iccProfile: d.iccProfile } : {}),
+      resolutionInfo: {
+        horizontalResolution: d.ppi, horizontalResolutionUnit: 'PPI', widthUnit: 'Inches',
+        verticalResolution: d.ppi, verticalResolutionUnit: 'PPI', heightUnit: 'Inches',
+      },
+    },
   };
   return writePsd(psd, { generateThumbnail: true, noBackground: true, invalidateTextLayers: true });
 }

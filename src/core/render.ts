@@ -23,7 +23,33 @@ function acquire(W: number, H: number): CanvasRenderingContext2D {
   g.clearRect(0, 0, W, H);
   return g;
 }
-function release(g: CanvasRenderingContext2D) { if (pool.length < 8) pool.push(g.canvas); }
+function release(g: CanvasRenderingContext2D) {
+  if (clipped.delete(g)) g.restore();
+  if (pool.length < 8) pool.push(g.canvas);
+}
+
+/**
+ * The part of the picture being composited again (a brush's or a dragged piece's area), or null for all of it.
+ * A layer drawn through a temporary canvas (a preview, as the Move tool's lifted piece) is drawn there only
+ * within it: drawn whole, a large picture cost a full-size draw on every mouse move of a small change.
+ */
+let partial: { x: number; y: number; w: number; h: number } | null = null;
+const clipped = new WeakSet<CanvasRenderingContext2D>();
+/** A temporary canvas cleared and clipped to `r` only (what lies outside is never used: the target is clipped too). */
+function acquireIn(W: number, H: number, r: { x: number; y: number; w: number; h: number }): CanvasRenderingContext2D {
+  let c = pool.pop();
+  if (!c || c.width !== W || c.height !== H) c = createCanvas(W, H);
+  const g = ctx2d(c);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  g.filter = 'none';
+  g.save();
+  g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
+  g.clearRect(r.x, r.y, r.w, r.h);
+  clipped.add(g);
+  return g;
+}
 
 function blit(g: CanvasRenderingContext2D, src: CanvasImageSource, x: number, y: number, alpha: number, op: GlobalCompositeOperation) {
   g.globalAlpha = alpha;
@@ -52,8 +78,11 @@ export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: n
   g.globalCompositeOperation = 'source-over';
 }
 
-export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D) {
-  renderChildren(doc.root.children, g, doc.width, doc.height);
+/** `part`: only this area is being composited again (g is clipped to it). */
+export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D, part: { x: number; y: number; w: number; h: number } | null = null) {
+  partial = part;
+  try { renderChildren(doc.root.children, g, doc.width, doc.height); }
+  finally { partial = null; }
 }
 
 export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
@@ -104,7 +133,11 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
     blit(g, l.canvas, l.x, l.y, opacity, op);
     return;
   }
-  const t = acquire(W, H);
+  // (within the part being composited again, unless effects need the rest: the layer's own, or a group's above
+  // it, which are made from what it holds)
+  let inPart = !!partial && !fx;
+  for (let p = l.parent; inPart && p; p = p.parent) if (hasEffects(p.effects)) inPart = false;
+  const t = inPart ? acquireIn(W, H, partial!) : acquire(W, H);
   if (preview) preview(t); else t.drawImage(l.canvas, l.x, l.y);
   if (masked) applyMask(t, l, W, H);
   if (fx) hooks.effects!(l, t, W, H);

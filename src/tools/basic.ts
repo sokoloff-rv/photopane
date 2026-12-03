@@ -1,7 +1,7 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer } from '../core/layer';
+import { Layer, hasEffects } from '../core/layer';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
@@ -48,14 +48,25 @@ type Put = { layerId: number; canvas: HTMLCanvasElement; x: number; y: number; u
 /** What a move keeps with its History step: the pieces it put down, still floating, and the selection it left. */
 type FloatSnap = { puts: Put[]; sel: Selection };
 
-/** The layer still is as the move left it there: the piece over what it covered (an edit since would be lost). */
+/**
+ * The layer still is as the move left it there: the piece over what it covered (an edit since would be lost).
+ * Compared at a reduced size: reading a large piece back whole took a good part of a second on a laptop, and a
+ * step's pieces only go with that step, so what is checked is that nothing has been drawn over them since.
+ */
 function liesThere(l: Layer, u: Put): boolean {
   const w = u.canvas.width, h = u.canvas.height, lx = u.x - l.x, ly = u.y - l.y;
   if (lx < 0 || ly < 0 || lx + w > l.canvas.width || ly + h > l.canvas.height) return false;
+  const k = Math.min(1, 256 / Math.max(w, h)), sw = Math.max(1, Math.round(w * k)), sh = Math.max(1, Math.round(h * k));
   const exp = createCanvas(w, h), eg = ctx2d(exp);
   eg.drawImage(u.under, 0, 0); eg.drawImage(u.canvas, 0, 0);
-  const a = readPixels(exp, 0, 0, w, h).data, b = readPixels(l.canvas, lx, ly, w, h).data;
-  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 2) return false;
+  const small = (src: HTMLCanvasElement, x: number, y: number) => {
+    const c = createCanvas(sw, sh), g = ctx2d(c);
+    g.imageSmoothingQuality = 'low';
+    g.drawImage(src, x, y, w, h, 0, 0, sw, sh);
+    return readPixels(c, 0, 0, sw, sh).data;
+  };
+  const a = small(exp, 0, 0), b = small(l.canvas, lx, ly);
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 3) return false;
   return true;
 }
 
@@ -98,6 +109,8 @@ export class MoveTool extends Tool<MoveOpts> {
   private floats: Float[] = [];
   /** the selection they were lifted with */
   private fsel: Selection | null = null;
+  /** where the pieces were last shown (the area composited again on the next step of the drag) */
+  private shown: Rect | null = null;
 
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
@@ -146,12 +159,15 @@ export class MoveTool extends Tool<MoveOpts> {
         && (fl!.sel === sel || sameMask(u.mask, p.mask)) && liesThere(x, u);
       this.floats = rasters.map(x => this.lift(x, p.mask, b, e.alt, fl?.puts.find(u => fits(u, x)) ?? null));
       this.fsel = sel;
+      this.shown = null;
       const texts = chosen.filter(x => x.kind === 'text');
       this.items = texts.flatMap(movable);
       this.layers = [...rasters, ...texts];
+      // what snaps: the pieces' opaque part, or for a large piece (whose pixels it took long to read back) the
+      // selection's own bounds
       let sb: Rect | null = null;
       for (const f of this.floats) {
-        const ab = alphaBounds(f.canvas);
+        const ab = b.w * b.h <= 4e6 ? alphaBounds(f.canvas) : { x: 0, y: 0, w: b.w, h: b.h };
         if (ab) sb = unionRect(sb, { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h });
       }
       for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
@@ -197,7 +213,17 @@ export class MoveTool extends Tool<MoveOpts> {
         g.drawImage(f.canvas, f.x + dx, f.y + dy);
       });
     }
-    if (this.floats.length) { app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy }; }
+    if (this.floats.length) {
+      app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy };
+      // Only where the pieces were and where they are now is composited and drawn again, as under a brush: the
+      // whole picture on every mouse move made the drag lag on a large one. (All of it with a layer moved whole
+      // alongside, or effects, which reach past the pieces.)
+      const f0 = this.floats[0];
+      const now = { x: f0.x + dx, y: f0.y + dy, w: f0.canvas.width, h: f0.canvas.height };
+      const was = this.shown ?? { x: f0.x, y: f0.y, w: now.w, h: now.h };
+      this.shown = now;
+      if (!this.items.length && !this.floats.some(f => hasEffects(f.layer.effects))) { app.paintDirty(unionRect(was, now)); return; }
+    }
     if (this.items.length) {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
       // (every layer in a moved group too: its effects and thumbnail are cached by its own version)

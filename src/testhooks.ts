@@ -13,7 +13,7 @@
  */
 import type { App } from './app';
 import { Doc } from './core/document';
-import { Layer, LayerEffects, BlendMode, newRasterLayer, defaultEffect, defaultEffects } from './core/layer';
+import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
@@ -38,6 +38,8 @@ export interface DocInfo {
 export interface LayerInfo {
   id: number; name: string; kind: 'raster' | 'text' | 'group'; parent: number | null; depth: number; active: boolean;
   visible: boolean; opacity: number; fillOpacity: number; blend: BlendMode; clipped: boolean; lockAlpha: boolean;
+  /** the colour label in the Layers panel */
+  color: LayerColor;
   x: number; y: number; width: number; height: number;
   mask: { x: number; y: number; width: number; height: number; enabled: boolean } | null;
   /** the layer style, as the document keeps it (a copy) */
@@ -47,7 +49,7 @@ export interface LayerInfo {
 
 export interface LayerProps {
   name?: string; visible?: boolean; opacity?: number; fillOpacity?: number; blend?: BlendMode; clipped?: boolean;
-  lockAlpha?: boolean; x?: number; y?: number;
+  lockAlpha?: boolean; color?: LayerColor; x?: number; y?: number;
   /** merged into the layer's style kind by kind: `{ stroke: [{ enabled: true, size: 4 }] }` */
   effects?: { [K in keyof LayerEffects]?: LayerEffects[K] extends (infer T)[] ? Partial<T>[] : Partial<LayerEffects[K]> };
 }
@@ -113,7 +115,7 @@ export function installTestHooks(app: App) {
     return {
       id: l.id, name: l.name, kind: l.kind, parent: l.parent && l.parent !== d.root ? l.parent.id : null, depth, active: l.id === d.activeId,
       visible: l.visible, opacity: l.opacity, fillOpacity: l.fillOpacity, blend: l.blend, clipped: l.clipped, lockAlpha: l.lockAlpha,
-      x: l.x, y: l.y, width: l.content.w, height: l.content.h,
+      color: l.color, x: l.x, y: l.y, width: l.content.w, height: l.content.h,
       mask: l.mask ? { x: l.mask.x, y: l.mask.y, width: l.mask.w, height: l.mask.h, enabled: l.mask.enabled } : null,
       effects: JSON.parse(JSON.stringify(l.effects)),
       text: l.text ? l.text.text : null,
@@ -386,6 +388,7 @@ export function installTestHooks(app: App) {
     if (p.blend !== undefined) l.blend = p.blend;
     if (p.clipped !== undefined) l.clipped = p.clipped;
     if (p.lockAlpha !== undefined) l.lockAlpha = p.lockAlpha;
+    if (p.color !== undefined) l.color = p.color;
     if (p.x !== undefined) l.x = p.x;
     if (p.y !== undefined) l.y = p.y;
     if (p.effects) {

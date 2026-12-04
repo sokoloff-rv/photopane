@@ -1,7 +1,7 @@
 import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor } from 'ag-psd';
 import { Doc } from '../core/document';
-import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle } from '../core/layer';
+import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
 import { createCanvas, ctx2d } from '../core/util';
@@ -450,6 +450,8 @@ function layerFrom(p: PsdLayer): Layer {
   if (!isGroup && l.blend === 'pass-through') l.blend = 'normal';
   l.clipped = !!p.clipping;
   l.lockAlpha = !!p.transparencyProtected;
+  // (every colour the file can have is kept, those the menu does not offer too)
+  if (p.layerColor && LAYER_COLORS.includes(p.layerColor)) l.color = p.layerColor;
   l.effects = effectsFrom(p.effects);
   if (isGroup) {
     l.expanded = p.opened !== false;
@@ -520,6 +522,7 @@ function layerTo(l: Layer): PsdLayer {
     clipping: l.clipped, transparencyProtected: l.lockAlpha,
   };
   if (!l.isGroup && l.fillOpacity !== 1) p.fillOpacity = l.fillOpacity;
+  if (l.color !== 'none') p.layerColor = l.color;
   const fx = effectsTo(l.effects);
   if (fx) p.effects = fx;
   if (l.mask) p.mask = maskTo(l.mask);

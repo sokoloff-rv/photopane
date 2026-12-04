@@ -204,6 +204,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const out: { src: Layer; copy: Layer }[] = this.floats.map(f => {
       const n = newRasterLayer(f.layer.name, f.canvas.width, f.canvas.height, f.x, f.y);
       n.content.ctx.drawImage(f.canvas, 0, 0);
+      // (under the layer's name, with its colour label)
+      n.color = f.layer.color;
       return { src: f.layer, copy: n };
     });
     const pieces = out.length;

@@ -907,6 +907,16 @@ const D: Record<string, [string, string]> = {
   'layers.maskThumb': ['Клик — рисовать на маске, Shift+клик — временно отключить', 'Click to edit mask, Shift+click to toggle it off'],
   'layers.thumb': ['Ctrl+клик выделяет непрозрачные пиксели слоя', 'Ctrl+click to select the layer\'s pixels'],
   'layers.clipped': ['Обтравочная маска', 'Clipping mask'],
+  // a layer's colour label (the context menu's Color submenu)
+  'layers.color': ['Цвет', 'Color'],
+  'layers.color.none': ['Без цвета', 'None'],
+  'layers.color.red': ['Красный', 'Red'],
+  'layers.color.orange': ['Оранжевый', 'Orange'],
+  'layers.color.yellow': ['Жёлтый', 'Yellow'],
+  'layers.color.green': ['Зелёный', 'Green'],
+  'layers.color.blue': ['Синий', 'Blue'],
+  'layers.color.violet': ['Фиолетовый', 'Violet'],
+  'layers.color.gray': ['Серый', 'Gray'],
 
   // history labels
   'h.open': ['Открыть', 'Open'],
@@ -922,6 +932,7 @@ const D: Record<string, [string, string]> = {
   'h.rename': ['Переименовать слой', 'Rename Layer'],
   'h.reorder': ['Порядок слоёв', 'Layer Order'],
   'h.visibility': ['Видимость слоя', 'Layer Visibility'],
+  'h.layerColor': ['Цвет слоя', 'Layer Color'],
   'h.paste': ['Вставить', 'Paste'],
   'h.place': ['Поместить', 'Place'],
 

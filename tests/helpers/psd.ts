@@ -1,9 +1,9 @@
 /**
  * Synthetic PSD files for the tests, written with the same library the app reads them with (ag-psd), from plain
- * pixel arrays: files with what PhotoPane does not keep (an adjustment layer), and with layer styles as other
- * programs write them.
+ * pixel arrays: files with what PhotoPane does not keep (an adjustment layer), with layer styles as other
+ * programs write them, and with colour labels on layers; and the labels a PSD has, read with it too.
  */
-import { writePsd, type Layer, type Psd } from 'ag-psd';
+import { writePsd, readPsd, type Layer, type LayerColor, type Psd } from 'ag-psd';
 
 const flat = (w: number, h: number, c: [number, number, number, number]) => {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -40,6 +40,34 @@ export function psdFile(o: PsdOptions = {}): Uint8Array {
   if (o.adjustment) children.push({ name: 'Brightness', adjustment: { type: 'brightness/contrast', brightness: 20, contrast: 10, useLegacy: false } });
   const psd: Psd = { width: 40, height: 30, imageData: flat(40, 30, [200, 200, 200, 255]), children };
   return new Uint8Array(writePsd(psd, { generateThumbnail: false }));
+}
+
+/**
+ * A 40 × 30 PSD whose layers have colour labels: a layer of each colour the menu offers (named after it, "None"
+ * without one), and on top a group labelled seafoam (a colour the menu does not offer) holding a layer labelled
+ * indigo and one without a label. Bottom to top.
+ */
+export function labelledPsdFile(): Uint8Array {
+  const layer = (name: string, layerColor: LayerColor, i: number): Layer => ({
+    name, layerColor, left: i, top: i, right: i + 10, bottom: i + 10, imageData: flat(10, 10, [20 * i, 100, 200, 255]),
+  });
+  const children: Layer[] = LABELS.map(([name, c], i) => layer(name, c, i));
+  children.push({ name: 'Folder', layerColor: 'seafoam', opened: true, children: [layer('Inside', 'indigo', 2), layer('Plain', 'none', 3)] });
+  const psd: Psd = { width: 40, height: 30, imageData: flat(40, 30, [200, 200, 200, 255]), children };
+  return new Uint8Array(writePsd(psd, { generateThumbnail: false }));
+}
+/** The layers of labelledPsdFile outside the group, bottom to top: their names and labels. */
+export const LABELS: [string, LayerColor][] = [
+  ['None', 'none'], ['Red', 'red'], ['Orange', 'orange'], ['Yellow', 'yellow'], ['Green', 'green'], ['Blue', 'blue'], ['Violet', 'violet'], ['Gray', 'gray'],
+];
+
+/** The colour labels a PSD has, layer by layer as the app lists them (bottom to top, a group before its layers). */
+export function psdLabels(bytes: Uint8Array): [string, string][] {
+  const psd = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+  const out: [string, string][] = [];
+  const walk = (ls: Layer[] = []) => { for (const l of ls) { out.push([l.name ?? '', l.layerColor ?? 'none']); walk(l.children); } };
+  walk(psd.children);
+  return out;
 }
 
 /** A 2 × 2 BMP (24 bits): red, green on top, blue, white below. */

@@ -190,6 +190,12 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 /* long menus (Filter) scroll on short windows; menus with submenus never get that tall */
 .menu-drop:not(.sub):not(:has(.has-sub)) { max-height: calc(100vh - 48px); overflow-y: auto; }
 .menu-item.has-sub:hover > .menu-drop.sub { display: block; }
+/* (a context menu's submenu where the window has no room on the right, contextmenu.ts) */
+.menu-drop.sub.left { left: auto; right: calc(100% + 1px); }
+/* a strip of the row over the gap between it and its submenu, as high as the row: the pointer moved slowly across
+   the gap closed the submenu */
+.menu-item.has-sub::after { content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 2px; }
+.menu-item.has-sub:has(> .menu-drop.sub.left)::after { left: auto; right: 100%; }
 .menu-item { position: relative; display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 5px; white-space: nowrap; color: var(--text); }
 .menu-item:hover:not(.disabled) { background: var(--accent); color: #fff; }
 .menu-item:hover:not(.disabled) .mi-key, .menu-item:hover:not(.disabled) .ico { color: rgba(255, 255, 255, 0.85); }
@@ -351,6 +357,25 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .lrow-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .lrow-fx { font-style: italic; font-weight: 600; color: var(--text2); font-size: 11px; }
 .lrow-lock { color: var(--text3); display: flex; }
+/* colour labels of layers and groups (data-lc): a backing under the row's eye, a dot beside each choice of the menu */
+[data-lc="red"] { --lc: #e5484d; }
+[data-lc="orange"] { --lc: #f0862c; }
+[data-lc="yellow"] { --lc: #e2bd22; }
+[data-lc="green"] { --lc: #3caf58; }
+[data-lc="blue"] { --lc: #3a7ff2; }
+[data-lc="violet"] { --lc: #9a68ee; }
+[data-lc="gray"] { --lc: #8e8e93; }
+/* (the menu does not offer these: they come from files, and are shown and kept) */
+[data-lc="seafoam"] { --lc: #36bba6; }
+[data-lc="indigo"] { --lc: #5b61e2; }
+[data-lc="magenta"] { --lc: #c947c4; }
+[data-lc="fuchsia"] { --lc: #ec4f8e; }
+.lrow[data-lc] .lrow-eye { position: relative; }
+.lrow[data-lc] .lrow-eye::before { content: ''; position: absolute; inset: -4px 1px; border-radius: 5px; background: var(--lc); opacity: 0.5; }
+.lrow[data-lc] .lrow-eye > .ico { position: relative; }
+.lc-dot { width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; flex: none; background: var(--lc); }
+.lc-dot[data-lc="none"] { background: none; box-shadow: inset 0 0 0 1px var(--text3); }
+.menu-item:hover:not(.disabled) .lc-dot { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9); }
 .layers-bottom { display: flex; justify-content: flex-end; gap: 0; padding: 4px 2px 0; border-top: 1px solid var(--sep); }
 
 /* ---------- status bar ---------- */

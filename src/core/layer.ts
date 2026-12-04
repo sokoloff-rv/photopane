@@ -256,6 +256,14 @@ export class Surface {
 /* ---------------- Layer ---------------- */
 export type LayerKind = 'raster' | 'text' | 'group';
 
+/**
+ * A colour label of a layer or group in the Layers panel, kept in PSD files. The menu offers LABEL_COLORS; the rest
+ * come from files that have them and are kept as they are.
+ */
+export type LayerColor = 'none' | 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'violet' | 'gray' | 'seafoam' | 'indigo' | 'magenta' | 'fuchsia';
+export const LABEL_COLORS: readonly LayerColor[] = ['none', 'red', 'orange', 'yellow', 'green', 'blue', 'violet', 'gray'];
+export const LAYER_COLORS: readonly LayerColor[] = [...LABEL_COLORS, 'seafoam', 'indigo', 'magenta', 'fuchsia'];
+
 export interface LayerMask extends Surface { enabled: boolean }
 
 export class Layer {
@@ -279,6 +287,8 @@ export class Layer {
   children: Layer[] = [];
   parent: Layer | null = null;
   expanded = true;
+  /** The colour label in the Layers panel (it changes nothing in the picture). */
+  color: LayerColor = 'none';
   /** Incremented on any visual change (for thumbnails and render caches). */
   version = 0;
 

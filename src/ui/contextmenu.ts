@@ -5,8 +5,13 @@ import { t } from '../i18n';
 import { PEvent } from '../tools/tool';
 import { ctx2d, readPixels } from '../core/util';
 import { prettyKey } from './menubar';
+import { icon } from './icons';
 
-export type CtxItem = '-' | { cmd: string; label?: string } | { label: string; run: () => void; checked?: boolean };
+/**
+ * A context menu's item: a command, an action (`dot`: a layer colour label's name, shown as a dot in its colour
+ * before the label), a submenu, or a separator.
+ */
+export type CtxItem = '-' | { cmd: string; label?: string } | { label: string; run: () => void; checked?: boolean; dot?: string } | { label: string; sub: CtxItem[] };
 
 let current: HTMLElement | null = null;
 /** The button that opened the popup: clicking it again closes the popup (instead of reopening it). */
@@ -61,10 +66,26 @@ export function showPopup(node: HTMLElement, x: number, y: number, from?: HTMLEl
 
 export function showContextMenu(x: number, y: number, items: CtxItem[]) {
   closeContextMenu();
-  const list = el('div', { class: 'menu-drop ctx-menu' });
+  const list = menuList(items, 'menu-drop ctx-menu');
+  if (!list.children.length) return;
+  place(list, x, y);
+}
+
+function menuList(items: CtxItem[], cls: string): HTMLElement {
+  const list = el('div', { class: cls });
   for (const it of items) {
     if (it === '-') { if (list.lastElementChild && !list.lastElementChild.classList.contains('menu-sep')) list.append(el('div', { class: 'menu-sep' })); continue; }
-    let label: string, run: () => void, enabled = true, key = '', checked = false;
+    if ('sub' in it) {
+      const child = menuList(it.sub, 'menu-drop sub');
+      if (!child.children.length) continue;
+      const row = el('div', { class: 'menu-item has-sub' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, it.label), icon('chevronRight', 14));
+      row.append(child);
+      // (to the left of the menu and higher up where the window has no room for it: the Layers panel is at its edge)
+      row.addEventListener('mouseenter', () => fitSubmenu(row, child));
+      list.append(row);
+      continue;
+    }
+    let label: string, run: () => void, enabled = true, key = '', checked = false, dot: string | undefined;
     if ('cmd' in it) {
       const c = app.commands.get(it.cmd);
       if (!c) continue;
@@ -72,15 +93,26 @@ export function showContextMenu(x: number, y: number, items: CtxItem[]) {
       enabled = !c.enabled || c.enabled();
       key = c.keys?.[0] ? prettyKey(c.keys[0]) : '';
       run = () => app.run(it.cmd);
-    } else { label = it.label; run = it.run; checked = !!it.checked; }
+    } else { label = it.label; run = it.run; checked = !!it.checked; dot = it.dot; }
     const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },
-      el('span', { class: 'mi-check' }, checked ? '✓' : ''), el('span', { class: 'mi-label' }, label), el('span', { class: 'mi-key' }, key));
+      el('span', { class: 'mi-check' }, checked ? '✓' : ''),
+      dot !== undefined ? el('span', { class: 'lc-dot', 'data-lc': dot }) : null,
+      el('span', { class: 'mi-label' }, label), el('span', { class: 'mi-key' }, key));
     row.addEventListener('click', () => { if (!enabled) return; closeContextMenu(); run(); });
     list.append(row);
   }
   while (list.lastElementChild?.classList.contains('menu-sep')) list.lastElementChild.remove();
-  if (!list.children.length) return;
-  place(list, x, y);
+  return list;
+}
+
+/** A submenu just shown: beside its row on the side with room for it, within the window's height. */
+function fitSubmenu(row: HTMLElement, sub: HTMLElement) {
+  sub.classList.remove('left');
+  sub.style.marginTop = '';
+  const r = row.getBoundingClientRect(), s = sub.getBoundingClientRect();
+  if (s.right > window.innerWidth - 4 && r.left - s.width >= 4) sub.classList.add('left');
+  const over = s.bottom - (window.innerHeight - 4);
+  if (over > 0) sub.style.marginTop = -Math.min(over, s.top - 4) + 'px';
 }
 
 /** Brush size / hardness popover (Photoshop shows a brush picker on right click). */

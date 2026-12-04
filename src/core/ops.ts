@@ -21,6 +21,7 @@ export function cloneLayer(l: Layer, suffix = ''): Layer {
   n.effects = JSON.parse(JSON.stringify(l.effects));
   n.text = l.text ? JSON.parse(JSON.stringify(l.text)) : null;
   n.expanded = l.expanded;
+  n.color = l.color;
   n.children = l.children.map(c => { const cc = cloneLayer(c); cc.parent = n; return cc; });
   return n;
 }

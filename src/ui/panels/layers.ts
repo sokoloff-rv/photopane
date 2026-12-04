@@ -1,7 +1,7 @@
 import { app } from '../../app';
 import { el } from '../../core/util';
 import { t } from '../../i18n';
-import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects } from '../../core/layer';
+import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, LayerColor, LABEL_COLORS } from '../../core/layer';
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
@@ -138,6 +138,8 @@ export class LayersPanel extends Panel {
       draggable: true,
     });
     r.dataset.id = String(l.id);
+    // the colour label: a backing under the eye (styles.css)
+    if (l.color !== 'none') r.dataset.lc = l.color;
     const eye = el('button', { class: 'lrow-eye', title: t('layers.visibility') }, icon(l.visible ? 'eye' : 'eyeOff', 15));
     eye.addEventListener('click', e => {
       e.stopPropagation();
@@ -271,7 +273,18 @@ export class LayersPanel extends Panel {
 
   /** Right-click menu on a layer row. */
   private layerMenu(d: Doc, l: Layer, e: MouseEvent) {
-    if (d.activeId !== l.id) { d.setActive(l); this.clearMulti(); app.update('layers', 'options'); }
+    if (d.activeId !== l.id) {
+      // (on one of the selected layers it becomes the active one and all of them stay selected: the menu is for them;
+      // on another one, that layer alone)
+      const ids = this.multi.get(d);
+      if (ids?.has(l.id)) ids.add(d.activeId); else this.clearMulti();
+      d.setActive(l);
+      app.update('layers', 'options');
+    }
+    // the colour label of the selected layers: the one they all have is ticked
+    const chosen = this.chosen(d);
+    const same = chosen.every(x => x.color === chosen[0]?.color) ? chosen[0]?.color : undefined;
+    const colors: CtxItem[] = LABEL_COLORS.map(c => ({ label: t('layers.color.' + c), dot: c, checked: c === same, run: () => this.setColor(d, c) }));
     // everything the old Layer menu had, in one place
     const mask: CtxItem[] = l.mask
       ? [{ cmd: 'maskToggle' }, { cmd: 'maskApply' }, { cmd: 'maskDelete' }]
@@ -283,6 +296,7 @@ export class LayersPanel extends Panel {
       '-',
       { cmd: 'duplicate' }, { cmd: 'deleteLayer' },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
+      { label: t('layers.color'), sub: colors },
       '-',
       { cmd: 'selectLayerPixels', label: 'ctx.selectPixels' },
       { cmd: 'rasterize' },
@@ -293,6 +307,22 @@ export class LayersPanel extends Panel {
       { cmd: 'mergeDown' }, { cmd: 'mergeVisible' }, { cmd: 'stampVisible' }, { cmd: 'flatten' },
     ];
     showContextMenu(e.clientX, e.clientY, items);
+  }
+
+  /** Every layer and group selected in the panel (those inside a selected group too), in stack order. */
+  private chosen(d: Doc): Layer[] {
+    const ids = this.multi.get(d) || new Set<number>();
+    return d.layers.filter(l => ids.has(l.id) || l.id === d.activeId);
+  }
+
+  /** The colour label of the selected layers and groups, as one History step (none when they all have it). */
+  private setColor(d: Doc, c: LayerColor) {
+    if (app.doc !== d) return;
+    const ls = this.chosen(d);
+    if (!ls.length || ls.every(l => l.color === c) || !this.finishTool(ls[0])) return;
+    for (const l of ls) l.color = c;
+    // (the picture is as it was: not put together and drawn again, which takes a while on a large one)
+    app.commit('h.layerColor', d, true);
   }
 
   private activate(d: Doc, l: Layer, e: MouseEvent, mask: boolean) {
@@ -339,7 +369,8 @@ export class LayersPanel extends Panel {
     nameEl.replaceWith(input);
     input.focus(); input.select();
     const done = (ok: boolean) => {
-      if (ok && input.value.trim() && input.value !== l.name && this.finishTool(l)) { l.name = input.value.trim(); app.commit('h.rename'); }
+      // (a new name leaves the picture as it was: not drawn again)
+      if (ok && input.value.trim() && input.value !== l.name && this.finishTool(l)) { l.name = input.value.trim(); app.commit('h.rename', app.doc, true); }
       else app.update('layers');
     };
     input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = l.name; input.blur(); } });

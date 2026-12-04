@@ -1,0 +1,74 @@
+import { test, expect } from './helpers';
+import type { Locator, Page } from '@playwright/test';
+
+/**
+ * The pointer moved from a row across the gap into its submenu a quarter of a pixel at a time (as a mouse moves on a
+ * screen of 125 or 150 %): the submenu stays open all the way.
+ */
+async function crossGap(app: Page, row: Locator, sub: Locator) {
+  const r = (await row.boundingBox())!;
+  const y = r.y + r.height / 2;
+  await app.mouse.move(r.x + r.width / 2, y);
+  await expect(sub).toBeVisible();
+  const s = (await sub.boundingBox())!;
+  const right = s.x >= r.x + r.width - 2;
+  const [from, to] = right ? [r.x + r.width - 2, s.x + 3] : [r.x + 2, s.x + s.width - 3];
+  for (let x = from; right ? x <= to : x >= to; x += right ? 0.25 : -0.25) {
+    await app.mouse.move(x, y);
+    expect(await sub.isVisible(), `the submenu with the pointer at x = ${x}`).toBe(true);
+  }
+}
+
+const row = (app: Page, name: string) => app.locator('.lrow', { has: app.locator('.lrow-name', { hasText: new RegExp(`^${name}$`) }) });
+
+test.describe('submenus', () => {
+  test('the Color submenu of a layer, on the left of its menu, stays open on the way to it', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 60, height: 40 });
+      await pp.addLayer({ name: 'One' });
+    });
+    await row(app, 'One').click({ button: 'right' });
+    const color = app.locator('.ctx-menu > .menu-item.has-sub', { hasText: 'Color' });
+    const sub = color.locator('.menu-drop.sub');
+    await crossGap(app, color, sub);
+    // (the Layers panel is at the window's right edge: it opened on the left)
+    expect((await sub.boundingBox())!.x).toBeLessThan((await color.boundingBox())!.x);
+    await sub.locator('.menu-item', { hasText: 'Blue' }).click();
+    expect((await app.evaluate(() => window.__photopane.layers().map(l => l.color)))).toEqual(['none', 'blue']);
+  });
+
+  test('Image → Image Rotation stays open on the way to it', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 60, height: 40 }));
+    await app.locator('.menu-btn', { hasText: 'Image' }).click();
+    const rotation = app.locator('.menu.open .menu-item.has-sub', { hasText: 'Image Rotation' });
+    await crossGap(app, rotation, rotation.locator('.menu-drop.sub'));
+  });
+
+  test('File → Open Recent stays open on the way to it', async ({ app }) => {
+    await app.locator('.menu-btn', { hasText: 'File' }).click();
+    const recent = app.locator('.menu.open .menu-item.has-sub', { hasText: 'Open Recent' });
+    // (offered only where a file can be opened again: not in Safari)
+    test.skip(!(await recent.count()), 'no Open Recent in this browser');
+    await crossGap(app, recent, recent.locator('.menu-drop.sub'));
+    await expect(recent.locator('.menu-drop.sub')).toContainText('No recent files');
+  });
+
+  test('a click on the row below a submenu\'s row, beside the submenu, reaches that row', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 60, height: 40, background: null });
+      await pp.addLayer({ name: 'One', x: 10, y: 10, width: 20, height: 10, fill: '#c00' });
+    });
+    await row(app, 'One').click({ button: 'right' });
+    const color = app.locator('.ctx-menu > .menu-item.has-sub', { hasText: 'Color' });
+    const c = (await color.boundingBox())!;
+    await app.mouse.move(c.x + c.width / 2, c.y + c.height / 2);
+    await expect(color.locator('.menu-drop.sub')).toBeVisible();
+    // its left edge, next to the submenu that opened on the left
+    const below = (await app.locator('.ctx-menu > .menu-item', { hasText: 'Select layer pixels' }).boundingBox())!;
+    await app.mouse.click(below.x + 2, below.y + below.height / 2);
+    await expect(app.locator('.ctx-menu')).toHaveCount(0);
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 10, y: 10, w: 20, h: 10 });
+  });
+});

@@ -161,6 +161,25 @@ describe('History', () => {
     expect(d.active).toBe(l);
   });
 
+  it('brings back the colour labels of layers and groups, in a copy of the document too', () => {
+    const { d, l } = setup();
+    const g = d.add(new Layer('group', 'Group'));
+    l.color = 'red'; g.color = 'seafoam';
+    d.history.push('label');
+    l.color = 'none'; g.color = 'blue';
+    d.history.push('relabel');
+
+    d.history.undo();
+    expect(d.layers.map(x => [x.name, x.color])).toEqual([['Layer 1', 'red'], ['Group', 'seafoam']]);
+    d.history.redo();
+    expect(d.layers.map(x => [x.name, x.color])).toEqual([['Layer 1', 'none'], ['Group', 'blue']]);
+    const c = cloneDoc(d, 'Copy');
+    expect(c.layers.map(x => x.color)).toEqual(['none', 'blue']);
+    c.history.undo();
+    expect(c.layers.map(x => x.color)).toEqual(['red', 'seafoam']);
+    expect(d.layers.map(x => x.color)).toEqual(['none', 'blue']);
+  });
+
   it('brings back the size, the resolution and the guides of a step that changed them', () => {
     const { d, l } = setup();
     d.guides = { h: [100], v: [50, 200] };

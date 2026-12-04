@@ -22,6 +22,18 @@ const popup = (page: Page) => page.evaluate(() => {
   };
 });
 const row = (page: Page, title: string, label: string) => dialog(page, title).locator('.form-row', { has: page.locator('label', { hasText: new RegExp(`^${label}$`) }) });
+/**
+ * The window (by its title) standing still: its opening animation over (a pop-up opened before the animation has
+ * started is closed again when it starts) and, where the window gives one of its fields the focus a moment after it
+ * opens, that field focused (the focus coming to it scrolls the window's body back to it).
+ */
+async function opened(page: Page, title: string, focus = true) {
+  const dlg = dialog(page, title);
+  await expect(dlg).toBeVisible();
+  await dlg.evaluate(card => Promise.all([card, card.parentElement!].flatMap(e => e.getAnimations()).map(a => a.finished)));
+  if (focus) await expect(dlg.locator('input:focus')).toHaveCount(1);
+  return dlg;
+}
 
 test.describe('numeric fields', () => {
   test('a pop-up opened at the bottom of a scrolled window is seen whole, above the field; a scroll closes it', async ({ app }) => {
@@ -29,34 +41,41 @@ test.describe('numeric fields', () => {
     await app.setViewportSize({ width: 1200, height: 320 });
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 100 }));
     await app.evaluate(() => window.__photopane.run('imageSize'));
-    const body = dialog(app, 'Image Size').locator('.dlg-body');
+    const body = (await opened(app, 'Image Size')).locator('.dlg-body');
     expect(await body.evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
-    await body.evaluate(e => { e.scrollTop = e.scrollHeight; });
-    // (its scroll event comes with the next frame)
-    await app.evaluate(() => window.__photopane.settle());
+    /** The window's body scrolled to its end or back to the top, once its scroll event (which comes with the next frame) is in. */
+    const scroll = (to: 'end' | 'top') => body.evaluate((e, to) => new Promise<void>(res => {
+      e.addEventListener('scroll', () => res(), { once: true });
+      e.scrollTop = to === 'end' ? e.scrollHeight : 0;
+    }), to);
+    await scroll('end');
     const res = row(app, 'Image Size', 'Resolution');
     await res.locator('.num-arrow').click();
     await expect(res.locator('.num-pop')).toBeVisible();
     expect(await popup(app)).toEqual({ inside: true, seen: true, above: true, below: false });
     expect(await body.evaluate(e => e.scrollTop + e.clientHeight >= e.scrollHeight - 1), 'the window body is still scrolled to its end').toBe(true);
 
-    // the window body scrolled with the wheel: the pop-up, placed in the page, would stay behind, so it closes
-    const b = (await body.boundingBox())!;
-    await app.mouse.move(b.x + 20, b.y + 20);
-    await app.mouse.wheel(0, -400);
+    // the window body scrolled: the pop-up, placed in the page, would stay behind, so it closes
+    // (scrolled by the page rather than the wheel, whose smooth scrolling sends scroll events for a while yet, one of
+    // which would close the next pop-up)
+    await scroll('top');
     await expect(app.locator('.num-field.open')).toHaveCount(0);
-    await expect.poll(() => body.evaluate(e => e.scrollTop)).toBe(0);
+    expect(await body.evaluate(e => e.scrollTop)).toBe(0);
 
     // a field at the top: its slider opens under it
-    await row(app, 'Image Size', 'Scale').locator('.num-arrow').click();
+    const scale = row(app, 'Image Size', 'Scale');
+    await scale.locator('.num-arrow').click();
+    await expect(scale.locator('.num-pop')).toBeVisible();
     expect(await popup(app)).toEqual({ inside: true, seen: true, above: false, below: true });
   });
 
   test('a list is scrolled without closing, and a value picked from it closes it', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 100 }));
     await app.evaluate(() => window.__photopane.run('imageSize'));
+    await opened(app, 'Image Size');
     const res = row(app, 'Image Size', 'Resolution');
     await res.locator('.num-arrow').click();
+    await expect(res.locator('.num-pop')).toBeVisible();
     await res.locator('.num-presets').evaluate(e => { e.style.maxHeight = '40px'; });
     const list = (await res.locator('.num-presets').boundingBox())!;
     await app.mouse.move(list.x + list.width / 2, list.y + 10);
@@ -117,10 +136,17 @@ test.describe('numeric fields', () => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 100 }));
     // (the window's opening animation held at its start: the window is drawn a little smaller, as it comes up)
     await app.evaluate(async () => {
+      // (a held animation still sends its start, with the next frame: waited for, as it would close a pop-up opened
+      // before it)
+      const names = new Set<string>();
+      const started = new Promise<void>(res => {
+        const on = (e: AnimationEvent) => { names.add(e.animationName); if (names.has('dlg') && names.has('fade')) { document.removeEventListener('animationstart', on, true); res(); } };
+        document.addEventListener('animationstart', on, true);
+      });
       const opened = window.__photopane.run('imageSize');
       const card = document.querySelector('.dlg')!;
       for (const a of [card, card.parentElement!].flatMap(e => e.getAnimations())) { a.pause(); a.currentTime = 0; }
-      await opened;
+      await Promise.all([opened, started]);
     });
     const scale = row(app, 'Image Size', 'Scale');
     await scale.locator('.num-arrow').click();
@@ -141,7 +167,7 @@ test.describe('numeric fields', () => {
       await window.__photopane.addLayer({ name: 'Mark', fill: '#3366cc' });
       await window.__photopane.run('layerStyle');
     });
-    const dlg = dialog(app, 'Layer Style');
+    const dlg = await opened(app, 'Layer Style', false);
     await dlg.locator('.ls-item', { hasText: 'Gradient Overlay' }).click();
     const location = dlg.locator('.num-field', { has: app.locator('.num-label', { hasText: /^Location$/ }) });
     await location.locator('.num-arrow').click();

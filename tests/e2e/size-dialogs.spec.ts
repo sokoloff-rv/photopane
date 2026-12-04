@@ -16,11 +16,21 @@ async function picture(page: Page) {
   });
 }
 const size = (page: Page) => page.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; });
+/**
+ * The window (by its title) open and standing still: its opening animation over and its field focused, both of which
+ * the window does a moment after it opens. Before that, a pop-up opened under a field is closed again when the
+ * animation starts late, and text typed into a field can go to Width when the focus comes to it.
+ */
+async function opened(page: Page, title: string) {
+  const dlg = dialog(page, title);
+  await expect(dlg).toBeVisible();
+  await dlg.evaluate(card => Promise.all([card, card.parentElement!].flatMap(e => e.getAnimations()).map(a => a.finished)));
+  await expect(dlg.locator('input:focus')).toHaveCount(1);
+  return dlg;
+}
 const canvasSize = async (page: Page) => {
   await page.evaluate(() => window.__photopane.run('canvasSize'));
-  const dlg = dialog(page, 'Canvas Size');
-  await expect(dlg).toBeVisible();
-  return dlg;
+  return opened(page, 'Canvas Size');
 };
 /** A field of the window by the label of its row, its value typed as the user does (Tab to the next one). */
 const field = (page: Page, label: string, title = 'Canvas Size') => dialog(page, title).locator('.form-row', { has: page.locator('label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num-input');
@@ -155,6 +165,7 @@ test.describe('Canvas Size', () => {
 
     // (Image Size has the same fields)
     await app.evaluate(() => window.__photopane.run('imageSize'));
+    await opened(app, 'Image Size');
     await type(app, 'Width', '30200', 'Image Size');
     await expect(field(app, 'Width', 'Image Size')).toHaveValue('30200');
     await ok(app, 'Image Size');
@@ -166,8 +177,7 @@ test.describe('Image Size', () => {
   test('keeps proportions at first; Scale and a typed side resize the picture', async ({ app }) => {
     await picture(app);
     await app.evaluate(() => window.__photopane.run('imageSize'));
-    const dlg = dialog(app, 'Image Size');
-    await expect(dlg).toBeVisible();
+    const dlg = await opened(app, 'Image Size');
     expect((await dlg.locator('.form-row > label').allTextContents()).slice(0, 4)).toEqual(['Current', 'Scale', 'Width', 'Height']);
     await expect(dlg.locator('label.check', { hasText: 'Constrain proportions' }).locator('input')).toBeChecked();
     await type(app, 'Scale', '50', 'Image Size');
@@ -188,8 +198,9 @@ test.describe('Image Size', () => {
   test('Resolution offers the usual densities in a list, and any other can be typed; the pixels stay as they are', async ({ app }) => {
     await picture(app);
     await app.evaluate(() => window.__photopane.run('imageSize'));
-    const res = dialog(app, 'Image Size').locator('.form-row', { has: app.locator('label', { hasText: /^Resolution$/ }) });
+    const res = (await opened(app, 'Image Size')).locator('.form-row', { has: app.locator('label', { hasText: /^Resolution$/ }) });
     await res.locator('.num-arrow').click();
+    await expect(res.locator('.num-pop')).toBeVisible();
     await expect(res.locator('.num-preset')).toHaveText(['72 px/in', '96 px/in', '150 px/in', '300 px/in']);
     await expect(res.locator('input[type=range]')).toHaveCount(0);
     await res.locator('.num-preset', { hasText: /^300 / }).click();
@@ -201,6 +212,7 @@ test.describe('Image Size', () => {
     expect((await app.evaluate(() => window.__photopane.history().steps)).at(-1)).toBe('cmd.imageSize');
 
     await app.evaluate(() => window.__photopane.run('imageSize'));
+    await opened(app, 'Image Size');
     await type(app, 'Resolution', '240', 'Image Size');
     await ok(app, 'Image Size');
     await expect.poll(() => app.evaluate(() => window.__photopane.document().ppi)).toBe(240);
@@ -230,7 +242,7 @@ test.describe('Image Size and Canvas Size', () => {
     // (Image Size keeps the proportions: 333 × 200 px; Canvas Size does not: 333 × 600 px)
     for (const [id, title, after] of [['imageSize', 'Размер изображения', '33,3% × 33,3% · 0,1 Мп'], ['canvasSize', 'Размер холста', '33,3% × 100% · 0,2 Мп']]) {
       await app.evaluate(id => window.__photopane.run(id), id);
-      const line = dialog(app, title).locator('.form-row .muted.mono');
+      const line = (await opened(app, title)).locator('.form-row .muted.mono');
       await expect(line).toHaveText('100% × 100% · 0,6 Мп');
       await type(app, 'Ширина', '333', title);
       await expect(line).toHaveText(after);

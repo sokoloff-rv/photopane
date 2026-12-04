@@ -175,6 +175,10 @@ export class Surface {
   }
 
   replace(canvas: HTMLCanvasElement, x: number, y: number) {
+    // A canvas drawn through a transform (Free Transform, a flip or turn) keeps it on its context: whatever draws
+    // on the layer later works in its plain pixels (History clearing a tile cleared the mirrored one, leaving a
+    // ghost copy after an undo)
+    canvas.getContext('2d')?.setTransform(1, 0, 0, 1, 0, 0);
     this.canvas = canvas; this.x = x; this.y = y; this.dirty = 'all';
   }
 }

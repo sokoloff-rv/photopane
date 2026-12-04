@@ -57,8 +57,11 @@ export class App {
   commands = new Map<string, Command>();
   /** what was copied, where, from a document of what size and resolution */
   clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number; ppi: number } | null = null;
-  /** The selection last dropped in each picture (Select → Reselect brings it back there only). */
-  private lastSelections = new WeakMap<Doc, Selection>();
+  /**
+   * The selection last dropped in each picture (Select → Reselect brings it back there only); lastSelection: the
+   * current picture's.
+   */
+  readonly lastSelections = new WeakMap<Doc, Selection>();
   get lastSelection(): Selection | null { return (this.doc && this.lastSelections.get(this.doc)) ?? null; }
   set lastSelection(s: Selection | null) { if (this.doc) { if (s) this.lastSelections.set(this.doc, s); else this.lastSelections.delete(this.doc); } }
   /** Offset applied when drawing selection ants (move tool preview). */

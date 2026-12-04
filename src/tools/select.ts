@@ -52,7 +52,8 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
   const before = d.selection;
   d.selection = Selection.combine(d.selection, shape, mode, d.width, d.height);
   if (d.selection !== before) {
-    if (!d.selection) app.lastSelection = before;
+    // (Reselect brings it back in this picture, which may not be the one shown now)
+    if (!d.selection && before) app.lastSelections.set(d, before);
     app.commit(d.selection ? 'h.select' : 'h.deselect', d);
   }
   app.update('overlay');

@@ -49,6 +49,8 @@ export class Viewport {
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
   private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
+  /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
+  get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
   private checker: CanvasPattern | null = null;
   /** Exact canvas size in physical pixels reported by the browser (avoids a resampled, soft canvas) */
@@ -832,6 +834,7 @@ export class Viewport {
       const pos = d.guides[g.axis][g.index];
       const outside = g.axis === 'h' ? pe.sy < RB || pos < 0 || pos > d.height : pe.sx < RB || pos < 0 || pos > d.width;
       if (outside) d.guides[g.axis].splice(g.index, 1);
+      d.history.guidesChanged();
       this.guideDrag = null;
       this.renderOverlay();
     }

@@ -257,7 +257,7 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
     return;
   }
   const k = Math.sqrt(sp.sx * sp.sy);
-  const fx = scaled(l.effects, k);
+  const fx = scaledEffects(l.effects, k);
   const ext = extent(fx);
   // the area in the canvas's pixels: the layer's (or, for a preview, its pixels') with the effects around, in the document
   let base: Rect;
@@ -320,8 +320,8 @@ function groupExtent(g: Layer): Rect | null {
 /** Whether some effect lays a gradient over the content's bounds. */
 const usesBounds = (fx: LayerEffects) => fx.gradientOverlay.some(f => f.enabled) || fx.stroke.some(f => f.enabled && f.fill === 'gradient');
 
-/** Effects with their sizes in pixels scaled by k (the preview's scale). */
-function scaled(fx: LayerEffects, k: number): LayerEffects {
+/** Effects with their sizes in pixels scaled by k (the preview's scale, or a picture's when it is resampled). */
+export function scaledEffects(fx: LayerEffects, k: number): LayerEffects {
   if (k === 1) return fx;
   return {
     ...fx,

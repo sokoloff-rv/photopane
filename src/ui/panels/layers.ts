@@ -77,12 +77,12 @@ export class LayersPanel extends Panel {
     const modes = BLEND_MODES.filter(m => m !== '-' || true).map(m => ({ value: m as BlendMode, label: m === '-' ? '-' : t('blend.' + m) }));
     if (l?.isGroup) modes.unshift({ value: 'pass-through', label: t('blend.pass-through') });
     const blend = select(modes, (l?.blend || 'normal') as BlendMode, v => {
-      if (!l) return; l.blend = v; l.touch(); app.commit('h.layerProps');
+      if (!l || !this.finishTool(l)) return; l.blend = v; l.touch(); app.commit('h.layerProps');
     }, 'blend-select');
     blend.disabled = !l;
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
-      onChange: (v, final) => { if (!l) return; l.opacity = v / 100; l.touch(); app.update('canvas'); if (final) app.commit('h.layerProps'); },
+      onChange: (v, final) => { if (!l || !this.finishTool(l)) return; l.opacity = v / 100; l.touch(); app.update('canvas'); if (final) app.commit('h.layerProps'); },
     });
     const lock = el('button', { class: 'icon-btn toggle' + (l?.lockAlpha ? ' on' : ''), title: t('layers.lockAlpha') }, icon('lock', 15));
     lock.addEventListener('click', () => app.run('lockAlpha'));
@@ -115,13 +115,16 @@ export class LayersPanel extends Panel {
       }
       return b;
     };
+    // (unavailable, as in the menu, when no layer would be left)
+    const bin = btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true);
+    bin.disabled = !!app.doc && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
     this.bottom.append(
       btn('fx', t('layers.fx'), () => app.run('layerStyle'), 'layerStyle'),
       btn('mask', t('layers.mask'), () => app.run(app.doc?.active?.mask ? 'maskDelete' : 'maskReveal'), 'maskReveal'),
       btn('folderPlus', t('layers.group'), () => app.run('newGroup'), 'groupLayers'),
       btn('newLayer', t('layers.new'), () => app.run('newLayer'), 'duplicate'),
       btn('copy', t('layers.duplicate'), () => app.run('duplicate'), 'duplicate', true),
-      btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true),
+      bin,
     );
   }
 
@@ -137,6 +140,7 @@ export class LayersPanel extends Panel {
     const eye = el('button', { class: 'lrow-eye', title: t('layers.visibility') }, icon(l.visible ? 'eye' : 'eyeOff', 15));
     eye.addEventListener('click', e => {
       e.stopPropagation();
+      if (!this.finishTool(l)) return;
       l.visible = !l.visible; l.touch();
       app.commit('h.visibility');
     });
@@ -168,7 +172,7 @@ export class LayersPanel extends Panel {
       (mt as any)._mask = l;
       mt.addEventListener('click', e => {
         e.stopPropagation();
-        if (e.shiftKey) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); return; }
+        if (e.shiftKey) { if (this.finishTool(l)) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); } return; }
         this.activate(d, l, e, true);
       });
       r.append(mt);
@@ -196,7 +200,7 @@ export class LayersPanel extends Panel {
       if (e.altKey) {
         // toggle clipping mask
         const p = l.parent!;
-        if (p.children.indexOf(l) === 0) return;
+        if (p.children.indexOf(l) === 0 || !this.finishTool(l)) return;
         l.clipped = !l.clipped; l.touch();
         app.commit('h.layerProps');
         return;
@@ -231,6 +235,7 @@ export class LayersPanel extends Panel {
         const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
         eye.addEventListener('click', e => {
           e.stopPropagation();
+          if (!this.finishTool(l)) return;
           // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
           // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
           if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
@@ -242,6 +247,17 @@ export class LayersPanel extends Panel {
         this.list.append(row);
       });
     }
+  }
+
+  /**
+   * Before a change made here to layer l: a transform under way is applied first, as before a command (it turns the
+   * layer masks off while it is shown, and a step made in the middle of it kept them off). What other tools have
+   * under way (a lasso's outline, typed text) stays. False: the transform is still under way, or l is gone.
+   */
+  private finishTool(l: Layer): boolean {
+    const t = app.tool;
+    if (t.id === 'transform' && t.busy()) { t.finish(); if (t.busy()) return false; }
+    return !!app.doc?.find(l.id);
   }
 
   /** Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first. */
@@ -322,7 +338,7 @@ export class LayersPanel extends Panel {
     nameEl.replaceWith(input);
     input.focus(); input.select();
     const done = (ok: boolean) => {
-      if (ok && input.value.trim() && input.value !== l.name) { l.name = input.value.trim(); app.commit('h.rename'); }
+      if (ok && input.value.trim() && input.value !== l.name && this.finishTool(l)) { l.name = input.value.trim(); app.commit('h.rename'); }
       else app.update('layers');
     };
     input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = l.name; input.blur(); } });
@@ -360,7 +376,7 @@ export class LayersPanel extends Panel {
     this.clearDrop();
     if (!d || !info) return;
     const layer = d.find(this.dragId);
-    if (!layer) return;
+    if (!layer || !this.finishTool(layer)) return;
     const { target, where } = info;
     if (where === 'into') d.move(layer, target, target.children.length);
     else {

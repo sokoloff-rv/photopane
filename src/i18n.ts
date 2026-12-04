@@ -24,6 +24,7 @@ const D: Record<string, [string, string]> = {
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
   'app.groupSelected': ['Действие недоступно для группы', 'Not available for a group'],
+  'app.mergeHidden': ['Объединить можно только видимые слои', 'Only visible layers can be merged'],
   'app.emptyArea': ['Выделенная область пуста', 'Selected area is empty'],
   'app.rasterizeAsk': ['Чтобы продолжить, текстовый слой нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слой?', 'This text layer needs to be rasterized first, and it won\'t be editable as text afterward. Rasterize it?'],
 

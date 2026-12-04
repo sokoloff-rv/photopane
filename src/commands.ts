@@ -95,7 +95,11 @@ export function registerCommands(app: App) {
   };
   R('copy', () => { copy(false); }, ['Ctrl+C'], hasPixelLayer);
   R('copyMerged', () => { copy(true); }, ['Ctrl+Shift+C'], hasDoc);
-  R('cut', () => { if (copy(false) && D().selection) { clearSelected(A(), D().selection!); done('cmd.cut'); } }, ['Ctrl+X'], () => hasPixelLayer() && hasSel());
+  // (a type layer's pixels change only once it is rasterized: asked first, as by the brush)
+  R('cut', () => {
+    if (A().kind === 'text') { app.askRasterize(); return; }
+    if (copy(false) && D().selection) { clearSelected(A(), D().selection!); done('cmd.cut'); }
+  }, ['Ctrl+X'], () => hasPixelLayer() && hasSel());
   R('paste', async () => {
     const img = await readClipboardImage();
     if (!img) return;
@@ -111,7 +115,10 @@ export function registerCommands(app: App) {
       const g = l.mask.ctx;
       g.globalCompositeOperation = 'destination-out'; g.drawImage(d.selection.mask, -l.mask.x, -l.mask.y); g.globalCompositeOperation = 'source-over';
       l.mask.markDirtyDoc(d.selection.bounds); l.touch();
-    } else clearSelected(l, d.selection);
+    } else {
+      if (l.kind === 'text') { app.askRasterize(); return; }
+      clearSelected(l, d.selection);
+    }
     done('cmd.clear');
   }, ['Delete', 'Backspace'], hasPixelLayer);
   const fillWith = (bg: boolean) => {
@@ -241,6 +248,7 @@ export function registerCommands(app: App) {
     const d = D();
     const g = new Layer('group', `${t('layers.groupName')} ${groupCounter++}`);
     d.add(g, d.active, false);
+    app.layersPanel.clearMulti();
     done('cmd.newGroup');
   }, [], hasDoc);
   R('groupLayers', () => {
@@ -276,6 +284,7 @@ export function registerCommands(app: App) {
     const src = A();
     const c = cloneLayer(src, ' ' + t('layers.copy'));
     d.add(c, src, false);
+    app.layersPanel.clearMulti();
     done('cmd.duplicate');
   }, [], hasLayer);
   R('layerViaCopy', () => {
@@ -286,26 +295,31 @@ export function registerCommands(app: App) {
     n.content.ctx.drawImage(res.canvas, 0, 0);
     d.add(n, l, false);
     d.selection = null;
+    app.layersPanel.clearMulti();
     done('cmd.layerViaCopy');
   }, ['Ctrl+J'], hasLayer);
   R('layerViaCut', () => {
     const d = D(), l = A();
     if (!d.selection || l.isGroup) return;
+    if (l.kind === 'text') { app.askRasterize(); return; }
     const res = copySelected(l, d.selection, d.width, d.height)!;
     clearSelected(l, d.selection);
     const n = newRasterLayer(nextLayerName(), res.canvas.width, res.canvas.height, res.x, res.y);
     n.content.ctx.drawImage(res.canvas, 0, 0);
     d.add(n, l, false);
     d.selection = null;
+    app.layersPanel.clearMulti();
     done('cmd.layerViaCut');
   }, ['Ctrl+Shift+J'], () => hasPixelLayer() && hasSel());
+  // (a picture keeps at least one layer: not when every one of them would go)
+  const leavesALayer = () => { const sel = app.layersPanel.selected(); return D().root.children.some(l => !sel.includes(l)); };
   R('deleteLayer', () => {
     const d = D();
     const sel = app.layersPanel.selected();
     for (const l of sel) d.remove(l);
     app.layersPanel.clearMulti();
     done('cmd.deleteLayer');
-  }, [], hasLayer);
+  }, [], () => hasLayer() && leavesALayer());
   R('layerStyle', () => layerStyleDialog(), [], hasLayer);
   R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && (hasEffects(app.doc.active.effects) || app.doc.active.fillOpacity !== 1));
   R('rasterize', () => { const l = A(); if (l.kind === 'text') { l.kind = 'raster'; l.text = null; } done('cmd.rasterize'); }, [], () => app.doc?.active?.kind === 'text');
@@ -335,6 +349,7 @@ export function registerCommands(app: App) {
   R('maskApply', () => {
     const d = D(), l = A();
     if (l.isGroup || !l.mask) return;
+    if (l.kind === 'text') { app.askRasterize(); return; }
     const m = l.mask;
     if (m.fill === 255) m.ensureCovers(l.content.bounds());
     const g = l.content.ctx;
@@ -357,9 +372,14 @@ export function registerCommands(app: App) {
   arrange('sendBackward', l => D().shift(l, -1), ['Ctrl+[']);
   arrange('sendBack', l => D().shift(l, -1e6), ['Ctrl+Shift+[']);
   R('lockAlpha', () => { const l = A(); l.lockAlpha = !l.lockAlpha; done('h.layerProps'); }, ['/'], hasPixelLayer, { checked: () => !!app.doc?.active?.lockAlpha });
-  R('mergeDown', () => { if (mergeDown(D(), A())) done('cmd.mergeDown'); }, ['Ctrl+E'], hasLayer);
-  R('mergeVisible', () => { mergeVisible(D(), nextLayerName()); done('cmd.mergeVisible'); }, ['Ctrl+Shift+E'], hasDoc);
-  R('stampVisible', () => { const d = D(); const l = stampVisible(d, nextLayerName()); d.add(l); done('cmd.stampVisible'); }, ['Ctrl+Alt+Shift+E'], hasDoc);
+  R('mergeDown', () => {
+    // (a hidden layer would take the visible one with it out of sight: both have to be shown)
+    const l = A(), lower = l.parent!.children[l.parent!.children.indexOf(l) - 1];
+    if (lower && !lower.isGroup && (!l.visible || !lower.visible)) { toast(t('app.mergeHidden')); return; }
+    if (mergeDown(D(), l)) done('cmd.mergeDown');
+  }, ['Ctrl+E'], hasLayer);
+  R('mergeVisible', () => { mergeVisible(D(), nextLayerName()); app.layersPanel.clearMulti(); done('cmd.mergeVisible'); }, ['Ctrl+Shift+E'], hasDoc);
+  R('stampVisible', () => { const d = D(); const l = stampVisible(d, nextLayerName()); d.add(l); app.layersPanel.clearMulti(); done('cmd.stampVisible'); }, ['Ctrl+Alt+Shift+E'], hasDoc);
   R('flatten', () => { flatten(D(), t('layers.background')); done('cmd.flatten'); }, [], hasDoc);
 
   /* ---------- Select ---------- */
@@ -418,7 +438,7 @@ export function registerCommands(app: App) {
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });
-  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
+  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; d.history.guidesChanged(); app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);

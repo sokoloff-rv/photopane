@@ -6,6 +6,7 @@ import { createCanvas, ctx2d, el } from '../core/util';
 import { css } from '../core/color';
 import { transformText } from '../core/text';
 import { cropDocument, transformLayer } from '../core/ops';
+import { scaledEffects } from '../core/effects';
 import { t, fmtNum } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { numberField, select, checkbox } from './controls';
@@ -58,10 +59,13 @@ export function resizeDocument(d: Doc, W: number, H: number, method: Method) {
     const nw = Math.max(1, Math.round((s.x + s.w) * sx) - nx), nh = Math.max(1, Math.round((s.y + s.h) * sy) - ny);
     s.replace(resample(s.canvas, nw, nh, method), nx, ny);
   };
+  // the layer styles keep their size in the picture (stretched unevenly: by the average of the two directions)
+  const k = Math.sqrt(sx * sy);
   const walk = (l: Layer) => {
     if (l.kind === 'text' && l.text) transformText(l, new DOMMatrix().scale(sx, sy));
     else if (!l.isGroup) scaleSurface(l.content);
     if (l.mask) scaleSurface(l.mask);
+    l.effects = scaledEffects(l.effects, k);
     l.children.forEach(walk);
     l.touch();
   };

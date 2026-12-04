@@ -26,7 +26,12 @@ interface DocSnap {
   scale?: [number, number];
   /** Doc.ppi */
   ppi?: number;
+  /** Doc.guides (a copy) */
+  guides?: { h: number[]; v: number[] };
 }
+
+/** (copied both ways: the guides of the document are changed in place as they are dragged) */
+const copyGuides = (g: { h: number[]; v: number[] }) => ({ h: [...g.h], v: [...g.v] });
 
 export interface HistoryEntry { label: string; snap: DocSnap; bytes: number }
 
@@ -102,6 +107,19 @@ export class History {
     }));
     this.index = src.index;
     if (this.index >= 0) this.restore(this.entries[this.index].snap);
+  }
+
+  /**
+   * The guides were changed by hand (no step of their own): the current step and the ones next to it with the same
+   * guides take the new ones, so that undoing or redoing a step that left the guides as they were keeps them as they
+   * are now; a step that changed them (a crop, Image Size) still gives back its own.
+   */
+  guidesChanged() {
+    const e = this.entries, i = this.index;
+    if (i < 0) return;
+    const was = JSON.stringify(e[i].snap.guides), now = copyGuides(this.doc.guides);
+    for (let k = i; k >= 0 && JSON.stringify(e[k].snap.guides) === was; k--) e[k].snap.guides = now;
+    for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
   }
 
   undo() { if (this.canUndo) this.goto(this.index - 1); }
@@ -187,6 +205,7 @@ export class History {
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
       activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
+      guides: copyGuides(d.guides),
     };
   }
 
@@ -248,6 +267,7 @@ export class History {
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
+    if (snap.guides) d.guides = copyGuides(snap.guides);
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;

@@ -143,11 +143,21 @@ export function mergeDown(d: Doc, upper: Layer): Layer | null {
   const p = upper.parent!;
   const i = p.children.indexOf(upper);
   const lower = p.children[i - 1];
-  if (!lower || lower.isGroup || !upper.visible) return null;
-  const c = bakeLayer(d, lower);
-  const g = ctx2d(c);
-  // upper plus its clipped layers, blended with its own opacity/blend
-  renderChildren([upper], g, d.width, d.height);
+  if (!lower || lower.isGroup || !upper.visible || !lower.visible) return null;
+  let c: HTMLCanvasElement;
+  if (upper.clipped && !lower.clipped) {
+    // clipped to the lower layer: only where its pixels are, drawn as the two are drawn together (the lower one at
+    // full opacity in normal mode, as bakeLayer draws it: the merged layer keeps its opacity and mode)
+    c = createCanvas(d.width, d.height);
+    const { opacity, blend } = lower;
+    lower.opacity = 1; lower.blend = 'normal';
+    try { renderChildren([lower, upper], ctx2d(c), d.width, d.height); }
+    finally { lower.opacity = opacity; lower.blend = blend; }
+  } else {
+    c = bakeLayer(d, lower);
+    // upper blended with its own opacity/blend
+    renderChildren([upper], ctx2d(c), d.width, d.height);
+  }
   lower.content.replace(c, 0, 0);
   lower.mask = null;
   lower.effects = JSON.parse(JSON.stringify(new Layer('raster', '').effects));

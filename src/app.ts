@@ -57,7 +57,10 @@ export class App {
   commands = new Map<string, Command>();
   /** what was copied, where, from a document of what size and resolution */
   clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number; ppi: number } | null = null;
-  lastSelection: Selection | null = null;
+  /** The selection last dropped in each picture (Select → Reselect brings it back there only). */
+  private lastSelections = new WeakMap<Doc, Selection>();
+  get lastSelection(): Selection | null { return (this.doc && this.lastSelections.get(this.doc)) ?? null; }
+  set lastSelection(s: Selection | null) { if (this.doc) { if (s) this.lastSelections.set(this.doc, s); else this.lastSelections.delete(this.doc); } }
   /** Offset applied when drawing selection ants (move tool preview). */
   selOffset = { x: 0, y: 0 };
   /** Hide marching ants (selection is being transformed). */
@@ -356,8 +359,11 @@ export class App {
   async closeDoc(doc: Doc) {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
+    if (!this.docs.includes(doc)) return;
     if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
     if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
+    // (closed meanwhile, while the question was open: nothing more to close)
+    if (!this.docs.includes(doc)) return;
     forgetLayerRead();
     forgetSharp();
     emptyPool();
@@ -638,6 +644,7 @@ export class App {
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
+    if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }

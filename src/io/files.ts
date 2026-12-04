@@ -226,6 +226,7 @@ export async function writeClipboard(canvas: HTMLCanvasElement) {
 type Fmt = 'psd' | 'png' | 'jpeg' | 'webp' | 'pdf';
 const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf' };
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
+const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
 /**
  * The quality last used for each format (JPEG at 80 %, WebP at 75 % … as the user likes them); a format
  * not used yet starts from the one quality kept before (or 92 %).
@@ -346,15 +347,52 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, 
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
 
 /**
+ * Whether the document has layers a flat file (JPEG, PNG, WebP, PDF) would lose: anything but one visible pixel
+ * layer drawn as it is (a type layer, a mask, a layer style, a blend mode or a lowered opacity is lost when flattened).
+ */
+function hasLayers(d: Doc): boolean {
+  const ls = d.layers;
+  if (ls.length !== 1) return true;
+  const l = ls[0];
+  return l.kind !== 'raster' || !l.visible || !!l.mask || hasEffects(l.effects) || l.blend !== 'normal' || l.opacity < 1 || l.fillOpacity < 1;
+}
+
+/** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
+const flattenAgreed = new WeakSet<Doc>();
+
+/**
+ * Ctrl+S into a flat file of a document with layers: they are flattened in the file (the document keeps them).
+ * Flatten and Save (Enter), Save As (the save window, where PSD keeps the layers), or Cancel (Esc).
+ */
+function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> {
+  return new Promise(res => {
+    const other = el('button', { class: 'btn' }, t('dlg.flatten.saveAs'));
+    const dlg = openDialog({
+      title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, t('dlg.flatten.text', d.fileName || d.name, LABEL[fmt])),
+      okLabel: t('dlg.flatten.ok'), width: 440, extraButtons: [other],
+      onOk: () => res('flatten'), onCancel: () => res('cancel'),
+    });
+    other.addEventListener('click', () => { res('saveAs'); dlg.close(); });
+  });
+}
+
+/**
  * Ctrl+S writes the changes into the picture's own file, in its format; without a file, for a format PhotoPane does
  * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
- * Resolves true once saved, false if not.
+ * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
+ * PSD for it anyway). Resolves true once saved, false if not.
  */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
   if (!asNew && d.fileHandle && d.fileName && fmt) {
+    if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
+      const a = await askFlatten(d, fmt);
+      if (a === 'cancel') return false;
+      if (a === 'saveAs') return fileDialog(true);
+      flattenAgreed.add(d);
+    }
     // (the picture is read as the encoding starts; it is marked saved once written only if it is still at that
     // step: a change made, or undone, while the file is being written is one more to save)
     const step = savedStep(d);
@@ -382,10 +420,9 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
-  // a document with layers, text, masks or effects is saved as PSD unless another format is picked here:
-  // a remembered JPEG would flatten it and mark it saved (layers lost on closing without a warning)
-  const layered = d.layers.length > 1 || d.layers.some(l => l.kind === 'text' || !!l.mask || hasEffects(l.effects));
-  let fmt: Fmt = saveAs ? (layered ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
+  // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered
+  // JPEG would flatten it and mark it saved (layers lost on closing without a warning)
+  let fmt: Fmt = saveAs ? (hasLayers(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
   if (!formats.includes(fmt)) fmt = formats[0];
   let quality = qualityFor(fmt);
   // the qualities set in this window, kept per format once it is confirmed (not on Cancel)
@@ -417,10 +454,9 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     sizeEl.textContent = b.size > 1048576 ? (b.size / 1048576).toFixed(2) + ' MB' : Math.round(b.size / 1024) + ' KB';
   }, 200);
   const segBtns: HTMLButtonElement[] = [];
-  const labels: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
   const seg = el('div', { class: 'seg save-formats' });
   for (const f of formats) {
-    const b = el('button', { class: 'seg-btn' }, labels[f]) as HTMLButtonElement;
+    const b = el('button', { class: 'seg-btn' }, LABEL[f]) as HTMLButtonElement;
     b.addEventListener('click', () => { fmt = f; quality = picked[f] ?? qualityFor(f); renderRows(); updateSize(); });
     segBtns.push(b); seg.append(b);
   }

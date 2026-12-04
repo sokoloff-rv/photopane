@@ -967,6 +967,10 @@ const D: Record<string, [string, string]> = {
   'dlg.exportOk': ['Экспортировать', 'Export'],
   'dlg.saveHint': ['Документ останется связан с этим файлом — Ctrl+S будет сохранять изменения прямо в него.', 'The document stays linked to this file, so Ctrl+S will save right back into it.'],
   'dlg.exportHint': ['Сохраняет отдельную копию для публикации или отправки, не меняя исходный документ.', 'Saves a separate copy for sharing or publishing without changing your open document.'],
+  // Ctrl+S into a JPEG, PNG, WebP or PDF of a document with layers
+  'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],
+  'dlg.flatten.ok': ['Свести и сохранить', 'Flatten and Save'],
+  'dlg.flatten.saveAs': ['Сохранить как…', 'Save As…'],
   'app.exported': ['Экспортировано', 'Exported'],
   'fmt.hint.psd': ['Сохраняет все слои, маски, стили и редактируемый текст — лучший вариант, чтобы продолжить работу позже.', 'Keeps all layers, masks, styles, and editable text — best when you plan to keep editing later.'],
   'fmt.hint.jpeg': ['Подходит для фотографий: небольшой размер файла, без прозрачности.', 'Best for photos: compact file size, no transparency.'],

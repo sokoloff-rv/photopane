@@ -2,7 +2,7 @@ import { App } from './app';
 import { Doc } from './core/document';
 import { Layer, newRasterLayer } from './core/layer';
 import { Selection } from './core/selection';
-import { createCanvas, ctx2d, el } from './core/util';
+import { createCanvas, ctx2d, el, rectUnion, Rect } from './core/util';
 import { css } from './core/color';
 import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
@@ -36,6 +36,7 @@ import { instantAdjust, invert, desaturate, autoTone, autoContrast, autoColor } 
 import { blurGalleryTool } from './tools/blurgallery';
 import { layerStyleDialog, clearLayerStyle } from './ui/layerstyle';
 import { hasEffects } from './core/layer';
+import { linkAction, toggleLinks, withLinked, ungroupLinks } from './core/links';
 
 export const transformTool = new TransformTool();
 
@@ -174,12 +175,15 @@ export function registerCommands(app: App) {
   // (the editor's own settings, the AI ones among them, in one window)
   R('settings', () => settingsDialog(), ['Ctrl+K']);
 
+  // (the layers linked with it turn with it, about the middle of them all)
   const layerXform = (id: string, mk: (b: { x: number; y: number; w: number; h: number }) => DOMMatrix) => {
     R(id, () => {
-      const l = A();
-      const b = layerBounds(l);
+      const ls = withLinked([A()], D().layers);
+      let b: Rect | null = null;
+      for (const l of ls) b = rectUnion(b, layerBounds(l));
       if (!b) return;
-      transformLayer(l, mk(b));
+      const m = mk(b);
+      for (const l of ls) transformLayer(l, m);
       done('cmd.' + id);
     }, undefined, hasLayer);
   };
@@ -289,6 +293,8 @@ export function registerCommands(app: App) {
     const p = g.parent!;
     const idx = p.children.indexOf(g);
     const kids = [...g.children];
+    // (its layers stay linked with the layers it was linked with)
+    ungroupLinks(g, d.layers);
     p.children.splice(idx, 1, ...kids);
     kids.forEach(k => (k.parent = p));
     d.setActive(kids[kids.length - 1] || null);
@@ -334,6 +340,17 @@ export function registerCommands(app: App) {
     app.layersPanel.clearMulti();
     done('cmd.deleteLayer');
   }, [], canDeleteLayers);
+  // the layers selected in the panel linked (moved and transformed together), or unlinked when they are all linked
+  // with each other already (core/links.ts); the picture is as it was
+  app.register({
+    id: 'linkLayers',
+    get label() { return app.doc && linkAction(app.layersPanel.selected(), D().layers) === 'unlink' ? 'cmd.unlinkLayers' : 'cmd.linkLayers'; },
+    enabled: () => hasLayer() && !!linkAction(app.layersPanel.selected(), D().layers),
+    run: () => {
+      const d = D(), what = toggleLinks(app.layersPanel.selected(), d.layers);
+      if (what) app.commit(what === 'unlink' ? 'cmd.unlinkLayers' : 'cmd.linkLayers', d, true);
+    },
+  });
   R('layerStyle', () => layerStyleDialog(), [], hasLayer);
   R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && (hasEffects(app.doc.active.effects) || app.doc.active.fillOpacity !== 1));
   R('rasterize', () => { const l = A(); if (l.kind === 'text') { l.kind = 'raster'; l.text = null; } done('cmd.rasterize'); }, [], () => app.doc?.active?.kind === 'text');

@@ -4,6 +4,7 @@ import { Selection } from './selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds } from './util';
 import { drawNode, renderChildren } from './render';
 import { transformText } from './text';
+import { relinkCopies } from './links';
 
 export function cloneSurface<T extends Surface>(s: T): T {
   const n = new Surface(1, 1, s.x, s.y, s.fill) as T;
@@ -12,7 +13,17 @@ export function cloneSurface<T extends Surface>(s: T): T {
   return n;
 }
 
+/**
+ * A copy of a layer or group. The links of a copied group's layers among themselves are kept, in a link group of
+ * their own; a link with a layer outside it, the copied layer's own link too, is dropped (see relinkCopies).
+ */
 export function cloneLayer(l: Layer, suffix = ''): Layer {
+  const n = copyLayer(l, suffix);
+  relinkCopies([[l, n]]);
+  return n;
+}
+
+function copyLayer(l: Layer, suffix = ''): Layer {
   const n = new Layer(l.kind, l.name + suffix);
   n.content = cloneSurface(l.content);
   n.visible = l.visible; n.opacity = l.opacity; n.blend = l.blend; n.clipped = l.clipped; n.lockAlpha = l.lockAlpha;
@@ -22,7 +33,8 @@ export function cloneLayer(l: Layer, suffix = ''): Layer {
   n.text = l.text ? JSON.parse(JSON.stringify(l.text)) : null;
   n.expanded = l.expanded;
   n.color = l.color;
-  n.children = l.children.map(c => { const cc = cloneLayer(c); cc.parent = n; return cc; });
+  n.link = l.link;
+  n.children = l.children.map(c => { const cc = copyLayer(c); cc.parent = n; return cc; });
   return n;
 }
 
@@ -164,6 +176,7 @@ export function mergeDown(d: Doc, upper: Layer): Layer | null {
   lower.effects = JSON.parse(JSON.stringify(new Layer('raster', '').effects));
   lower.fillOpacity = 1;
   if (lower.kind === 'text') { lower.kind = 'raster'; lower.text = null; }
+  // (the merged layer is the lower one, its link kept; the upper one's ends with it)
   lower.touch();
   d.remove(upper);
   d.setActive(lower);

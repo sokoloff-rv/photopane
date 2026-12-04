@@ -9,7 +9,7 @@ interface SurfSnap { x: number; y: number; w: number; h: number; fill: 0 | 255; 
 
 interface LayerSnap {
   id: number; kind: LayerKind; name: string; visible: boolean; opacity: number; blend: BlendMode;
-  clipped: boolean; lockAlpha: boolean; expanded: boolean; color: LayerColor; effects: string; fillOpacity: number; text: string | null;
+  clipped: boolean; lockAlpha: boolean; expanded: boolean; color: LayerColor; link: number; effects: string; fillOpacity: number; text: string | null;
   content: SurfSnap; mask: SurfSnap | null; children: LayerSnap[];
 }
 
@@ -184,7 +184,7 @@ export class History {
     if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; }
     return {
       id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend,
-      clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded, color: l.color,
+      clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded, color: l.color, link: l.link,
       effects: JSON.stringify(l.effects), fillOpacity: l.fillOpacity, text: l.text ? JSON.stringify(l.text) : null,
       content: this.snapSurface(l.content), mask,
       children: l.children.map(c => this.snapLayer(c)),
@@ -245,6 +245,7 @@ export class History {
     if (!l) { l = new Layer(snap.kind, snap.name); l.id = snap.id; }
     l.kind = snap.kind; l.name = snap.name; l.visible = snap.visible; l.opacity = snap.opacity;
     l.blend = snap.blend; l.clipped = snap.clipped; l.lockAlpha = snap.lockAlpha; l.expanded = snap.expanded; l.color = snap.color;
+    l.link = snap.link;
     l.effects = JSON.parse(snap.effects) as LayerEffects;
     l.fillOpacity = snap.fillOpacity;
     l.text = snap.text ? (JSON.parse(snap.text) as TextData) : null;

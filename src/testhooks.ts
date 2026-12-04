@@ -40,6 +40,8 @@ export interface LayerInfo {
   visible: boolean; opacity: number; fillOpacity: number; blend: BlendMode; clipped: boolean; lockAlpha: boolean;
   /** the colour label in the Layers panel */
   color: LayerColor;
+  /** the link group the layer is in (0: none; see core/links.ts), and whether it is linked with another layer now */
+  link: number; linked: boolean;
   x: number; y: number; width: number; height: number;
   mask: { x: number; y: number; width: number; height: number; enabled: boolean } | null;
   /** the layer style, as the document keeps it (a copy) */
@@ -120,7 +122,8 @@ export function installTestHooks(app: App) {
     return {
       id: l.id, name: l.name, kind: l.kind, parent: l.parent && l.parent !== d.root ? l.parent.id : null, depth, active: l.id === d.activeId,
       visible: l.visible, opacity: l.opacity, fillOpacity: l.fillOpacity, blend: l.blend, clipped: l.clipped, lockAlpha: l.lockAlpha,
-      color: l.color, x: l.x, y: l.y, width: l.content.w, height: l.content.h,
+      color: l.color, link: l.link, linked: !!l.link && d.layers.some(o => o !== l && o.link === l.link),
+      x: l.x, y: l.y, width: l.content.w, height: l.content.h,
       mask: l.mask ? { x: l.mask.x, y: l.mask.y, width: l.mask.w, height: l.mask.h, enabled: l.mask.enabled } : null,
       effects: JSON.parse(JSON.stringify(l.effects)),
       text: l.text ? l.text.text : null,

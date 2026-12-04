@@ -1,7 +1,8 @@
 /**
  * Synthetic PSD files for the tests, written with the same library the app reads them with (ag-psd), from plain
  * pixel arrays: files with what PhotoPane does not keep (an adjustment layer), with layer styles as other
- * programs write them, and with colour labels on layers; and the labels a PSD has, read with it too.
+ * programs write them, with colour labels on layers and with linked layers; and the labels and links a PSD has, read
+ * with it too.
  */
 import { writePsd, readPsd, type Layer, type LayerColor, type Psd } from 'ag-psd';
 
@@ -87,6 +88,40 @@ export function psdLabels(bytes: Uint8Array): [string, string][] {
   const psd = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
   const out: [string, string][] = [];
   const walk = (ls: Layer[] = []) => { for (const l of ls) { out.push([l.name ?? '', l.layerColor ?? 'none']); walk(l.children); } };
+  walk(psd.children);
+  return out;
+}
+
+/**
+ * A 60 × 40 PSD with linked layers, bottom to top: a grey Background; Left and Right (red and blue 10 × 10 squares
+ * in a row at y 5), linked; Free (green), not linked; a group Folder holding Inside (yellow), the group linked with
+ * Partner (magenta) above it; and Alone (cyan, below at y 25), the only layer of its link group. `off`: the link of
+ * Left and Right is turned off in the file (`linkGroupEnabled` false).
+ */
+export function linkedPsdFile(o: { off?: boolean } = {}): Uint8Array {
+  const sq = (name: string, x: number, c: [number, number, number, number], link = 0, y = 5): Layer => ({
+    name, left: x, top: y, right: x + 10, bottom: y + 10, imageData: flat(10, 10, c),
+    ...(link ? { linkGroup: link, linkGroupEnabled: !(o.off && link === 3) } : {}),
+  });
+  const children: Layer[] = [
+    { name: 'Background', left: 0, top: 0, right: 60, bottom: 40, imageData: flat(60, 40, [200, 200, 200, 255]) },
+    sq('Left', 2, [220, 30, 30, 255], 3), sq('Right', 14, [30, 30, 220, 255], 3), sq('Free', 26, [30, 200, 30, 255]),
+    { name: 'Folder', opened: true, linkGroup: 9, children: [sq('Inside', 38, [230, 210, 30, 255])] },
+    sq('Partner', 48, [220, 30, 220, 255], 9),
+    sq('Alone', 2, [30, 200, 200, 255], 4, 25),
+  ];
+  const psd: Psd = { width: 60, height: 40, imageData: flat(60, 40, [200, 200, 200, 255]), children };
+  return new Uint8Array(writePsd(psd, { generateThumbnail: false }));
+}
+
+/**
+ * The link groups a PSD has, layer by layer as the app lists them: the name, `linkGroup` (0: none) and whether the
+ * link is on.
+ */
+export function psdLinks(bytes: Uint8Array): [string, number, boolean][] {
+  const psd = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+  const out: [string, number, boolean][] = [];
+  const walk = (ls: Layer[] = []) => { for (const l of ls) { out.push([l.name ?? '', l.linkGroup ?? 0, l.linkGroupEnabled !== false]); walk(l.children); } };
   walk(psd.children);
   return out;
 }

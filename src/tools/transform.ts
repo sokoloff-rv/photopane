@@ -3,7 +3,7 @@ import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { Layer, Surface } from '../core/layer';
 import { Selection } from '../core/selection';
-import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds } from '../core/util';
+import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion } from '../core/util';
 import { previews } from '../core/render';
 import { layerBounds } from '../core/ops';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, drawMesh, H } from '../core/geom';
@@ -13,6 +13,7 @@ import { transformText } from '../core/text';
 import { docSizeProblem } from '../ui/docdialogs';
 import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import type { Doc } from '../core/document';
+import { withLinked } from '../core/links';
 
 interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' }
 interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
@@ -98,17 +99,22 @@ export class TransformTool extends Tool {
       this.items.push({ layer: l!, surface: m, src: m.canvas, sx: m.x, sy: m.y, kind: 'mask' });
       this.B = layerBounds(l!) || m.bounds();
     } else {
-      const L = l!;
-      const b = layerBounds(L);
+      // the layer and the layers linked with it, in one box around them all (type among several is transformed as in
+      // a group: a distortion asks to rasterize it)
+      const tops = withLinked([l!], d.layers);
+      let b: Rect | null = null;
+      for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
-      if (L.kind === 'text') this.textLayer = L;
-      const layers = L.isGroup ? [...L.descendants()] : [L];
-      for (const x of layers) {
-        if (!x.isGroup) this.items.push({ layer: x, surface: x.content, src: x.canvas, sx: x.x, sy: x.y, kind: 'content' });
-        if (x.mask) this.items.push({ layer: x, surface: x.mask, src: x.mask.canvas, sx: x.mask.x, sy: x.mask.y, kind: 'mask' });
+      if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
+      for (const L of tops) {
+        const layers = L.isGroup ? [...L.descendants()] : [L];
+        for (const x of layers) {
+          if (!x.isGroup) this.items.push({ layer: x, surface: x.content, src: x.canvas, sx: x.x, sy: x.y, kind: 'content' });
+          if (x.mask) this.items.push({ layer: x, surface: x.mask, src: x.mask.canvas, sx: x.mask.x, sy: x.mask.y, kind: 'mask' });
+        }
+        if (L.isGroup && L.mask) this.items.push({ layer: L, surface: L.mask, src: L.mask.canvas, sx: L.mask.x, sy: L.mask.y, kind: 'mask' });
       }
-      if (L.isGroup && L.mask) this.items.push({ layer: L, surface: L.mask, src: L.mask.canvas, sx: L.mask.x, sy: L.mask.y, kind: 'mask' });
     }
     // masks are hidden while the preview is shown
     for (const it of this.items) if (it.kind === 'mask' && it.layer.mask) { this.maskStates.push({ s: it.layer, enabled: it.layer.mask.enabled }); it.layer.mask.enabled = false; }

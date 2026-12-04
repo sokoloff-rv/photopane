@@ -357,6 +357,8 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .lrow-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .lrow-fx { font-style: italic; font-weight: 600; color: var(--text2); font-size: 11px; }
 .lrow-lock { color: var(--text3); display: flex; }
+/* the chain of a layer linked with others (as the lock beside it) */
+.lrow-link { color: var(--text3); display: flex; }
 /* colour labels of layers and groups (data-lc): a backing under the row's eye, a dot beside each choice of the menu */
 [data-lc="red"] { --lc: #e5484d; }
 [data-lc="orange"] { --lc: #f0862c; }

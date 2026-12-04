@@ -289,6 +289,11 @@ export class Layer {
   expanded = true;
   /** The colour label in the Layers panel (it changes nothing in the picture). */
   color: LayerColor = 'none';
+  /**
+   * The link group the layer or group is in (0: none): linked layers move and transform together. In force only
+   * while another layer of the document has it too (see core/links.ts). Kept in PSD files.
+   */
+  link = 0;
   /** Incremented on any visual change (for thumbnails and render caches). */
   version = 0;
 

@@ -4,7 +4,8 @@ import { Doc } from '../core/document';
 import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
-import { createCanvas, ctx2d } from '../core/util';
+import { createCanvas, ctx2d, uid } from '../core/util';
+import { linkGroups } from '../core/links';
 import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
 import { validPpi } from './resolution';
@@ -38,7 +39,7 @@ const blendFrom = (b?: string): BlendMode => {
  * over the file: the keys of their names (psd.loss.*), in the order they are listed.
  */
 const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'glowGradient', 'textWarp',
-  'textVertical', 'maskEdge', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
+  'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
@@ -440,6 +441,14 @@ function maskTo(m: Surface & { enabled: boolean }): PsdLayer['mask'] {
 }
 
 /* ---------------- import ---------------- */
+/**
+ * The link groups of the document being imported: the file's ids (`linkGroup`) and the ids they are given here (new
+ * ones, never those of other documents' links). A link turned off in the file (`linkGroupEnabled` false) is not
+ * read: those layers are not linked, which is noted as lost when it linked layers.
+ */
+let linkIds = new Map<number, number>();
+let linksOff = new Set<number>();
+
 function layerFrom(p: PsdLayer): Layer {
   noteLayerLosses(p);
   const isGroup = !!p.children;
@@ -453,6 +462,12 @@ function layerFrom(p: PsdLayer): Layer {
   l.lockAlpha = !!p.transparencyProtected;
   // (every colour the file can have is kept, those the menu does not offer too)
   if (p.layerColor && LAYER_COLORS.includes(p.layerColor)) l.color = p.layerColor;
+  if (p.linkGroup && p.linkGroupEnabled === false) linksOff.add(p.linkGroup);
+  else if (p.linkGroup) {
+    let id = linkIds.get(p.linkGroup);
+    if (id === undefined) { id = uid(); linkIds.set(p.linkGroup, id); }
+    l.link = id;
+  }
   l.effects = effectsFrom(p.effects);
   if (isGroup) {
     l.expanded = p.opened !== false;
@@ -470,6 +485,7 @@ function layerFrom(p: PsdLayer): Layer {
 export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   importNeeds = [];
   losses = new Set();
+  linkIds = new Map(); linksOff = new Set();
   const psd = readPsd(buffer, { skipThumbnail: true });
   globalLight = { angle: psd.imageResources?.globalAngle ?? 120, altitude: psd.imageResources?.globalAltitude ?? 30 };
   const d = new Doc(name, psd.width, psd.height);
@@ -497,6 +513,14 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   if (mode) lose(mode);
   // (a file may list its merged transparency as the first, named "Transparency")
   if (psd.imageResources?.alphaChannelNames?.some(n => n !== 'Transparency')) lose('alpha');
+  // a link turned off that linked two layers or more
+  if (linksOff.size) {
+    const n = new Map<number, number>();
+    const count = (ls: PsdLayer[] = []) => { for (const p of ls) { if (p.linkGroup) n.set(p.linkGroup, (n.get(p.linkGroup) ?? 0) + 1); count(p.children); } };
+    count(psd.children);
+    if ([...linksOff].some(id => n.get(id)! >= 2)) lose('linkOff');
+  }
+  linkIds = new Map(); linksOff = new Set();
   d.psdLosses = LOSSES.filter(k => losses.has(k));
   losses = new Set();
   return d;
@@ -517,19 +541,22 @@ export function psdComposite(buffer: ArrayBuffer): HTMLCanvasElement {
 }
 
 /* ---------------- export ---------------- */
-function layerTo(l: Layer): PsdLayer {
+/** `link`: the layer's link group as the file numbers them (0: not linked). */
+function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
   const p: PsdLayer = {
     name: l.name, hidden: !l.visible, opacity: l.opacity, blendMode: TO_PSD[l.blend] || 'normal',
     clipping: l.clipped, transparencyProtected: l.lockAlpha,
   };
   if (!l.isGroup && l.fillOpacity !== 1) p.fillOpacity = l.fillOpacity;
   if (l.color !== 'none') p.layerColor = l.color;
+  const g = link(l);
+  if (g) { p.linkGroup = g; p.linkGroupEnabled = true; }
   const fx = effectsTo(l.effects);
   if (fx) p.effects = fx;
   if (l.mask) p.mask = maskTo(l.mask);
   if (l.isGroup) {
     p.opened = l.expanded;
-    p.children = l.children.map(layerTo);
+    p.children = l.children.map(c => layerTo(c, link));
     if (l.blend === 'normal') p.blendMode = 'normal';
   } else {
     p.left = l.x; p.top = l.y;
@@ -540,9 +567,13 @@ function layerTo(l: Layer): PsdLayer {
 }
 
 export function docToPsd(d: Doc): ArrayBuffer {
+  // the link groups in force, numbered from 1 (the file keeps them in 16 bits; a layer left alone in one is not linked)
+  const ids = new Map<number, number>();
+  for (const id of linkGroups(d.layers).keys()) ids.set(id, ids.size + 1);
+  const link = (l: Layer) => ids.get(l.link) ?? 0;
   const psd: Psd = {
     width: d.width, height: d.height,
-    children: d.root.children.map(layerTo),
+    children: d.root.children.map(l => layerTo(l, link)),
     canvas: d.composite(),
     imageResources: {
       ...(d.iccProfile ? { iccProfile: d.iccProfile } : {}),

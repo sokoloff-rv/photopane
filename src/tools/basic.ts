@@ -15,6 +15,7 @@ import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { collectTargets, snapRect, clearSmart, Targets, snapEnabled } from '../core/snap';
 import { layerBounds, cloneLayer } from '../core/ops';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
+import { withLinked, relinkCopies } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect } from '../core/util';
 
@@ -174,10 +175,11 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
       this.startBounds = sb;
     } else {
-      // every layer selected in the panel moves together (Ctrl/Shift+click there), as in Photoshop
-      // (a selected group stands for its layers, the active one among them)
+      // every layer selected in the panel moves together (Ctrl/Shift+click there), and so do the layers linked with
+      // them (a selected group stands for its layers, the active one among them); selected pixels, above, move on the
+      // selected layers only
       const sel = app.layersPanel.selected();
-      this.layers = sel.length ? sel : [l];
+      this.layers = withLinked(sel.length ? sel : [l], d.layers);
       this.items = this.layers.flatMap(movable);
       let b: Rect | null = null;
       if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
@@ -212,6 +214,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const whole = this.wholeLayers();
     this.cancel();
     for (const l of whole) out.push({ src: l, copy: cloneLayer(l) });
+    // (layers linked with each other stay linked there, in a link group of their own)
+    relinkCopies(out.slice(pieces).map(o => [o.src, o.copy]));
     const order = d.layers;
     out.sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
     // a clipped layer stays clipped only when the layer its clipping rests on (the nearest unclipped one below it)

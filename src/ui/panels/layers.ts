@@ -11,6 +11,7 @@ import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
 import { checkerPattern } from '../checker';
+import { linkAction, linkGroups } from '../../core/links';
 
 const TW = 40, TH = 30;
 
@@ -69,10 +70,11 @@ export class LayersPanel extends Panel {
       const d = app.doc;
       if (d) {
         const ids = this.multi.get(d) || new Set<number>();
+        const links = linkGroups(d.layers);
         const addRows = (children: Layer[], depth: number) => {
           for (let i = children.length - 1; i >= 0; i--) {
             const l = children[i];
-            this.list.append(this.row(d, l, depth, ids));
+            this.list.append(this.row(d, l, depth, ids, links.has(l.link)));
             if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
             if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
           }
@@ -135,7 +137,14 @@ export class LayersPanel extends Panel {
     // (unavailable, as in the menu, when no layer would be left)
     const bin = btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true);
     bin.disabled = !!app.doc && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
+    // links the selected layers, or unlinks them when they are all linked with each other (unavailable for one layer
+    // that is not linked, and with no picture)
+    const d = app.doc, linking = d ? linkAction(this.selected(), d.layers) : null;
+    const link = btn('chain', t(linking === 'unlink' ? 'layers.unlink' : 'layers.link'), () => app.run('linkLayers'), null);
+    link.classList.add('layers-link');
+    link.disabled = !linking;
     this.bottom.append(
+      link,
       btn('fx', t('layers.fx'), () => app.run('layerStyle'), 'layerStyle'),
       btn('mask', t('layers.mask'), () => app.run(app.doc?.active?.mask ? 'maskDelete' : 'maskReveal'), 'maskReveal'),
       btn('folderPlus', t('layers.group'), () => app.run('newGroup'), 'groupLayers'),
@@ -145,7 +154,8 @@ export class LayersPanel extends Panel {
     );
   }
 
-  private row(d: Doc, l: Layer, depth: number, ids: Set<number>): HTMLElement {
+  /** `linked`: the layer is linked with others (a chain is shown at the end of its row). */
+  private row(d: Doc, l: Layer, depth: number, ids: Set<number>, linked: boolean): HTMLElement {
     const active = l.id === d.activeId;
     // (a layer left at the bottom of its stack has nothing to clip to: drawn unclipped, so shown so)
     const clipped = l.clipped && !!l.parent && l.parent.children.indexOf(l) > 0;
@@ -214,6 +224,7 @@ export class LayersPanel extends Panel {
       r.append(fx);
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
+    if (linked) r.append(el('span', { class: 'lrow-link', title: t('layers.linked') }, icon('chain', 12)));
     if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
     r.addEventListener('click', e => {
       // (a click in the name being typed places the cursor there)
@@ -315,6 +326,7 @@ export class LayersPanel extends Panel {
       // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
       { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: d.selection ? undefined : 'Delete' },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
+      { cmd: 'linkLayers' },
       { label: t('layers.color'), sub: colors },
       '-',
       { cmd: 'selectLayerPixels', label: 'ctx.selectPixels' },

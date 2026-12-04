@@ -13,7 +13,7 @@ import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { evalNumber, numberInput } from '../ui/numexpr';
-import { resizeDocument } from '../ui/docdialogs';
+import { resizeDocument, docSizeProblem } from '../ui/docdialogs';
 import { outpaintAfterCrop, outpaintPlan, keySettings, confirmCloud } from '../ui/aidialogs';
 import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 import { tn } from '../i18n';
@@ -434,6 +434,9 @@ export class CropTool extends Tool<CropOpts> {
       this.rect = null; this.drag = null; app.update('overlay', 'options');
       return;
     }
+    // a frame dragged or typed beyond what a picture can be (or a pixel preset that large): said, the frame stays
+    const why = docSizeProblem(Math.round(r.w), Math.round(r.h), d) ?? (px ? docSizeProblem(W, H, d) : null);
+    if (why) { toast(why, 'error', 6000); return; }
     const extends_ = r.x < 0 || r.y < 0 || r.x + r.w > d.width || r.y + r.h > d.height;
     // AI outpainting: what Stability would refuse is said before the crop is made, the frame stays to be changed
     if (extends_ && this.o.fill === 'ai' && !px) {
@@ -807,6 +810,9 @@ export class PerspCropTool extends Tool {
     const len = (a: P, b: P) => Math.hypot(b.x - a.x, b.y - a.y);
     const W = Math.max(1, Math.round((len(q[0], q[1]) + len(q[3], q[2])) / 2));
     const H = Math.max(1, Math.round((len(q[0], q[3]) + len(q[1], q[2])) / 2));
+    // a frame dragged out beyond what a picture can be: said, the frame stays
+    const why = docSizeProblem(W, H, d);
+    if (why) { toast(why, 'error', 6000); return; }
     // the view keeps its zoom; the straightened result is centred where the frame's centre was
     const z = d.zoom;
     const c = app.viewport.toScreen((q[0].x + q[1].x + q[2].x + q[3].x) / 4, (q[0].y + q[1].y + q[2].y + q[3].y) / 4);

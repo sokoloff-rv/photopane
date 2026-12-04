@@ -116,6 +116,7 @@ const D: Record<string, [string, string]> = {
   'dlg.units': ['Единицы', 'Units'],
   'dlg.unitPx': ['пиксели', 'pixels'],
   'dlg.unitPct': ['проценты', 'percent'],
+  'dlg.tooBig': ['Слишком большое изображение: {0} пикс. ({1} Мп). Можно не больше {2} пикс. по стороне и {3} Мп по площади.', 'The image would be too large: {0} px ({1} MP). The maximum is {2} px per side and {3} MP in total.'],
   'dlg.cw': ['По часовой стрелке', 'Clockwise'],
   'dlg.ccw': ['Против часовой стрелки', 'Counter clockwise'],
 

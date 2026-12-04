@@ -6,11 +6,28 @@ import { createCanvas, ctx2d, el } from '../core/util';
 import { css } from '../core/color';
 import { transformText } from '../core/text';
 import { cropDocument, transformLayer } from '../core/ops';
-import { t } from '../i18n';
-import { openDialog } from './dialog';
+import { t, fmtNum } from '../i18n';
+import { openDialog, toast } from './dialog';
 import { numberField, select, checkbox } from './controls';
 
 type Method = 'auto' | 'bicubic' | 'bilinear' | 'nearest';
+
+/**
+ * The largest picture: 30000 pixels a side (what the size fields allow) and 16384 × 16384 pixels in all, the most a
+ * canvas holds in Chromium and WebKit alike (a larger one is made empty: nothing can be drawn into it or read).
+ */
+export const MAX_DOC_SIDE = 30000, MAX_DOC_AREA = 16384 * 16384;
+/**
+ * Why a picture of w × h pixels cannot be made (said to the user), or null when it can. `now`: the picture it is
+ * made from, when a side of it is already over 30000 (opened from a file): a side may then be as long as its
+ * longest one, so that it can still be made smaller.
+ */
+export function docSizeProblem(w: number, h: number, now?: { width: number; height: number }): string | null {
+  const side = Math.max(MAX_DOC_SIDE, now?.width ?? 0, now?.height ?? 0);
+  if (w <= side && h <= side && w * h <= MAX_DOC_AREA) return null;
+  // (megapixels rounded up, the limit down: just over it never reads as the limit itself)
+  return t('dlg.tooBig', `${fmtNum(w)} × ${fmtNum(h)}`, fmtNum(Math.ceil(w * h / 1e5) / 10, 1), fmtNum(side), fmtNum(Math.floor(MAX_DOC_AREA / 1e5) / 10, 1));
+}
 
 /** High quality resampling (stepwise halving for strong downscales). */
 export function resample(src: HTMLCanvasElement, w: number, h: number, method: Method): HTMLCanvasElement {
@@ -93,6 +110,9 @@ export function imageSizeDialog() {
     onOk: () => {
       const sized = w !== d.width || h !== d.height;
       if (!sized && ppi === d.ppi) return;
+      // (a scale or a linked side can give more than the fields allow; the window stays open with the values)
+      const why = sized ? docSizeProblem(w, h, d) : null;
+      if (why) { toast(why, 'error', 6000); return false; }
       // the resolution alone: a step of its own, no pixel touched
       d.ppi = ppi;
       if (!sized) { app.commit('cmd.imageSize'); return; }
@@ -169,6 +189,8 @@ export function canvasSizeDialog() {
       app.settings.canvasUnit = unit; app.saveSettings();
       const [W, H] = newSize();
       if (W === d.width && H === d.height) return;
+      const why = docSizeProblem(W, H);
+      if (why) { toast(why, 'error', 6000); return false; }
       // (toward zero: shrunk and enlarged back by an odd number of pixels, the picture comes back to its place)
       const x = -Math.trunc((W - d.width) * ax / 2), y = -Math.trunc((H - d.height) * ay / 2);
       const oldW = d.width, oldH = d.height, fitted = d.autoFit;

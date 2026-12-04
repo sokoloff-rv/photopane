@@ -12,7 +12,7 @@ import { cloneLayer, transformLayer, transformDocument, cropDocument, mergeDown,
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
-import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog } from './ui/docdialogs';
+import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, docSizeProblem } from './ui/docdialogs';
 import { fillDialog, strokeDialog } from './ui/filldialogs';
 import { batchDialog } from './ui/batchdialog';
 import { printDoc } from './io/print';
@@ -479,6 +479,8 @@ function newDocDialog(app: App) {
   openDialog({
     title: t('dlg.new.title'), body, width: 460, okLabel: t('dlg.create'),
     onOk: () => {
+      const why = docSizeProblem(w, h);
+      if (why) { toast(why, 'error', 6000); return false; }
       app.settings.newDoc = { w, h, bg }; app.saveSettings();
       const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : bg === 'bgcolor' ? css(app.bg) : null;
       const d = Doc.blank(name.value || t('app.untitled'), w, h, color);

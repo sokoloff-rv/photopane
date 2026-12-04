@@ -70,6 +70,12 @@ const MIME: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: 'image/jpeg',
 const EXT: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: '.jpg', png: '.png', webp: '.webp' };
 
 export interface BatchItem { name: string; read(): Promise<Uint8Array>; write(data: Uint8Array, name: string): Promise<void> }
+/** The separate folder the results go into. */
+export interface BatchOutput {
+  /** a file (or folder) of this name is there already, e.g. from an earlier run */
+  taken(name: string): Promise<boolean>;
+  write(data: Uint8Array, name: string): Promise<void>;
+}
 export interface BatchSource {
   /** a whole folder, or some files of a folder */
   kind: 'folder' | 'files';
@@ -78,8 +84,8 @@ export interface BatchSource {
   items: BatchItem[];
   /** Where a separate output folder goes (for the summary line). */
   outLabel: string;
-  /** Prepare the separate output folder; returns a writer into it. */
-  openOutput(): Promise<(data: Uint8Array, name: string) => Promise<void>>;
+  /** Prepare the separate output folder. */
+  openOutput(): Promise<BatchOutput>;
 }
 
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
@@ -98,6 +104,8 @@ async function pickTauri(kind: 'folder' | 'files', processed: string): Promise<B
   const { open } = await import('@tauri-apps/plugin-dialog');
   const fs = await import('@tauri-apps/plugin-fs');
   const path = await import('@tauri-apps/api/path');
+  // (a failed write leaves an original as it was, and no broken file in the separate folder)
+  const { writeFileSafely } = await import('./safewrite');
   let dir: string;
   let files: string[];
   if (kind === 'folder') {
@@ -120,14 +128,17 @@ async function pickTauri(kind: 'folder' | 'files', processed: string): Promise<B
     return {
       name,
       read: () => fs.readFile(p),
-      write: async (data: Uint8Array, outName: string) => fs.writeFile(await path.join(await path.dirname(p), outName), data),
+      write: async (data: Uint8Array, outName: string) => writeFileSafely(await path.join(await path.dirname(p), outName), data),
     };
   }));
   return {
     kind, folder, items, outLabel: outDir,
     openOutput: async () => {
       await fs.mkdir(outDir, { recursive: true });
-      return async (data, name) => fs.writeFile(await path.join(outDir, name), data);
+      return {
+        taken: async name => fs.exists(await path.join(outDir, name)),
+        write: async (data, name) => writeFileSafely(await path.join(outDir, name), data),
+      };
     },
   };
 }
@@ -148,10 +159,7 @@ async function pickBrowser(kind: 'folder' | 'files', processed: string): Promise
       const outName = processed;
       return {
         kind, folder: dir.name, items, outLabel: `${dir.name}/${outName}`,
-        openOutput: async () => {
-          const out = await dir.getDirectoryHandle(outName, { create: true });
-          return async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data);
-        },
+        openOutput: async () => dirOutput(await dir.getDirectoryHandle(outName, { create: true })),
       };
     }
     if (!w.showOpenFilePicker) return null;
@@ -163,8 +171,7 @@ async function pickBrowser(kind: 'folder' | 'files', processed: string): Promise
       // picked files give no access to their folder: ask where the separate folder may go
       openOutput: async () => {
         const dir = await w.showDirectoryPicker({ mode: 'readwrite' });
-        const out = await dir.getDirectoryHandle(processed, { create: true });
-        return async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data);
+        return dirOutput(await dir.getDirectoryHandle(processed, { create: true }));
       },
     };
   } catch (e: any) {
@@ -181,6 +188,19 @@ function handleItem(name: string, h: any): BatchItem {
       if (outName !== name) throw new Error('rename');
       await writeHandle(h, data);
     },
+  };
+}
+
+/** The separate folder in the browser (a directory handle). */
+function dirOutput(out: any): BatchOutput {
+  return {
+    // (asked without creating: a free name is not found; a folder of that name is taken too)
+    taken: name => out.getFileHandle(name).then(() => true, (e: any) => {
+      if (e?.name === 'NotFoundError') return false;
+      if (e?.name === 'TypeMismatchError') return true;
+      throw e;
+    }),
+    write: async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data),
   };
 }
 
@@ -278,23 +298,26 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
 }
 
 /**
- * Run the batch, writing into `write` (the separate folder, opened by the caller) or over the originals (null);
+ * Run the batch, writing into `out` (the separate folder, opened by the caller) or over the originals (null);
  * `progress(index, total, name)` before each file; `cancelled()` stops between files, and inside an AI step that
  * gives up (that file is left). An error with a file is listed and the next one goes on, unless it is not about
  * the file (a cloud service refusing the key or the account, or out of reach): every other file would fail the
  * same way. `stopped`: files were left.
  */
 export async function runBatch(
-  src: BatchSource, ops: BatchOps, write: ((data: Uint8Array, name: string) => Promise<void>) | null,
+  src: BatchSource, ops: BatchOps, out: BatchOutput | null,
   progress: (index: number, total: number, name: string) => void, cancelled: () => boolean, ai?: BatchAi,
 ): Promise<{ done: number; errors: { name: string; message: string }[]; stopped: boolean }> {
   const errors: { name: string; message: string }[] = [];
-  /** names written into the separate folder (a.jpg and a.png both as JPEG must not overwrite each other) */
+  /**
+   * names written into the separate folder: nothing there is overwritten, neither a file of this run (a.jpg and
+   * a.png both as JPEG) nor one already there (the results of an earlier run): « (2)», « (3)»… added
+   */
   const used = new Set<string>();
-  const unique = (name: string) => {
+  const unique = async (name: string) => {
     const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
     let n = name;
-    for (let k = 2; used.has(n.toLowerCase()); k++) n = `${stem} (${k})${ext}`;
+    for (let k = 2; used.has(n.toLowerCase()) || (await out?.taken(n)); k++) n = `${stem} (${k})${ext}`;
     used.add(n.toLowerCase());
     return n;
   };
@@ -306,11 +329,11 @@ export async function runBatch(
     progress(i, total, it.name);
     try {
       // over the originals a file keeps its name; GIF and BMP are saved as PNG, which would be a new file
-      if (!write && /\.(gif|bmp)$/i.test(it.name)) throw new Error(t('batch.noOverwrite'));
+      if (!out && /\.(gif|bmp)$/i.test(it.name)) throw new Error(t('batch.noOverwrite'));
       const r = await processImage(await it.read(), it.name, ops, ai);
       // (cancelled while it was being made, e.g. a cloud request that came back after: left, not written)
       if (cancelled()) break;
-      if (write) await write(r.data, unique(r.name)); else await it.write(r.data, r.name);
+      if (out) await out.write(r.data, await unique(r.name)); else await it.write(r.data, r.name);
       done++;
     } catch (e: any) {
       // (cancelled while this file was being made: it is left, without an error)

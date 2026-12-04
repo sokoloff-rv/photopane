@@ -267,7 +267,7 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 /** `near`: a file whose folder the save dialog opens in (the picture's own file, when it is saved as another one). */
 async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }, near?: string) {
-  const { writeFile } = await import('@tauri-apps/plugin-fs');
+  const { writeFileSafely } = await import('./safewrite');
   let path = handle?.tauriPath;
   if (!path) {
     const { save } = await import('@tauri-apps/plugin-dialog');
@@ -276,7 +276,8 @@ async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { ta
     if (!picked) return null;
     path = picked;
   }
-  await writeFile(path, new Uint8Array(await blob.arrayBuffer()));
+  // (a failed write leaves the file as it was)
+  await writeFileSafely(path, new Uint8Array(await blob.arrayBuffer()));
   return { tauriPath: path, name: path.split(/[\\/]/).pop() || suggested };
 }
 

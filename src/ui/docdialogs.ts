@@ -14,8 +14,9 @@ import { numberField, select, checkbox } from './controls';
 type Method = 'auto' | 'bicubic' | 'bilinear' | 'nearest';
 
 /**
- * The largest picture: 30000 pixels a side (what the size fields allow) and 16384 × 16384 pixels in all, the most a
- * canvas holds in Chromium and WebKit alike (a larger one is made empty: nothing can be drawn into it or read).
+ * The largest picture: 30000 pixels a side (what the size fields allow for a new size) and 16384 × 16384 pixels in
+ * all, the most a canvas holds in Chromium and WebKit alike (a larger one is made empty: nothing can be drawn into it
+ * or read).
  */
 export const MAX_DOC_SIDE = 30000, MAX_DOC_AREA = 16384 * 16384;
 /**
@@ -81,37 +82,60 @@ export function resizeDocument(d: Doc, W: number, H: number, method: Method) {
   d.invalidate();
 }
 
+const formRow = (label: string, control: HTMLElement) => el('div', { class: 'form-row' }, el('label', {}, label), control);
+
+/**
+ * The size fields Image Size and Canvas Size share: the current size, Scale (both sides by one percentage of the
+ * current size), Width and Height in pixels, and Constrain proportions (on, a side typed sets the other one in the
+ * picture's proportions; `linked`: whether it starts on). `line`: the two sides in percent and the pixels in all,
+ * for the window to put under its other choices. `size`: the size set, in pixels; a scale or a linked side can give
+ * more than the fields allow, so the window checks it (docSizeProblem) before it is used. `focus`: the field that
+ * takes the focus when the window opens, Width (a number typed right away is most likely pixels).
+ */
+function sizeFields(d: Doc, linked: boolean) {
+  const size = { w: d.width, h: d.height };
+  const ratio = d.width / d.height;
+  // (a picture already larger than the limit, opened from a file: a side can be as long as its longest one, as
+  // docSizeProblem allows, so that it can be made a little smaller)
+  const max = Math.max(MAX_DOC_SIDE, d.width, d.height);
+  const line = el('span', { class: 'muted sm mono' });
+  const updLine = () => { line.textContent = `${fmtNum(size.w / d.width * 100, 1)}% × ${fmtNum(size.h / d.height * 100, 1)}%  ·  ${fmtNum(size.w * size.h / 1e6, 1)} ${t('meta.mp')}`; };
+  // the scale shows the width's percentage (within its range) once the width or height is set (the line under
+  // them shows both)
+  const sizeSet = () => { pctField.set(Math.min(1000, Math.max(1, Math.round(size.w / d.width * 1000) / 10))); updLine(); };
+  const wf = numberField({ value: size.w, min: 1, max, unit: t('dlg.px'), width: 64, onChange: v => { size.w = v; if (linked) { size.h = Math.max(1, Math.round(v / ratio)); hf.set(size.h); } sizeSet(); } });
+  const hf = numberField({ value: size.h, min: 1, max, unit: t('dlg.px'), width: 64, onChange: v => { size.h = v; if (linked) { size.w = Math.max(1, Math.round(v * ratio)); wf.set(size.w); } sizeSet(); } });
+  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', width: 52, onChange: v => { size.w = Math.max(1, Math.round(d.width * v / 100)); size.h = Math.max(1, Math.round(d.height * v / 100)); wf.set(size.w); hf.set(size.h); updLine(); } });
+  updLine();
+  const rows = [
+    formRow(t('dlg.current'), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
+    formRow(t('dlg.scale'), pctField),
+    formRow(t('dlg.width'), wf),
+    formRow(t('dlg.height'), hf),
+    formRow('', checkbox(t('dlg.constrain'), linked, v => (linked = v))),
+  ];
+  return { size, rows, line, focus: wf.querySelector<HTMLInputElement>('input.num-input')! };
+}
+
 export function imageSizeDialog() {
   const d = app.doc;
   if (!d) return;
-  let w = d.width, h = d.height, linked = true, ppi = d.ppi;
+  let ppi = d.ppi;
   let method: Method = (app.settings.resample as Method) || 'auto';
-  const ratio = d.width / d.height;
-  const pct = el('span', { class: 'muted sm mono' });
-  const updPct = () => { pct.textContent = `${Math.round(w / d.width * 1000) / 10}% × ${Math.round(h / d.height * 1000) / 10}%  ·  ${(w * h / 1e6).toFixed(1)} MP`; };
-  // the scale shows the width's percentage (within its range) once the width or height is set (the line under
-  // them shows both)
-  const sizeSet = () => { pctField.set(Math.min(1000, Math.max(1, Math.round(w / d.width * 1000) / 10))); updPct(); };
-  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { w = v; if (linked) { h = Math.max(1, Math.round(v / ratio)); hf.set(h); } sizeSet(); } });
-  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => { h = v; if (linked) { w = Math.max(1, Math.round(v * ratio)); wf.set(w); } sizeSet(); } });
-  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', width: 52, onChange: v => { w = Math.max(1, Math.round(d.width * v / 100)); h = Math.max(1, Math.round(d.height * v / 100)); wf.set(w); hf.set(h); updPct(); } });
+  const sf = sizeFields(d, true), size = sf.size;
   // the print density kept with the file: it changes no pixel, and the pixel size does not change it
   const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), width: 64, onChange: v => (ppi = v) });
-  updPct();
   const body = el('div', { class: 'form' },
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.current')), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.scale')), pctField),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.width')), wf),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.height')), hf),
-    el('div', { class: 'form-row' }, el('label', {}, ''), checkbox(t('dlg.constrain'), linked, v => (linked = v))),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.resample')),
+    ...sf.rows,
+    formRow(t('dlg.resample'),
       select<Method>([{ value: 'auto', label: t('dlg.rs.auto') }, { value: 'bicubic', label: t('dlg.rs.bicubic') }, { value: 'bilinear', label: t('dlg.rs.bilinear') }, { value: 'nearest', label: t('dlg.rs.nearest') }], method, v => (method = v))),
-    el('div', { class: 'form-row' }, el('label', {}, ''), pct),
+    formRow('', sf.line),
     // (below Resample, which has nothing to do with it)
     el('div', { class: 'form-row' }, el('label', { title: t('dlg.resolutionTip') }, t('dlg.resolution')), ppiField));
   openDialog({
-    title: t('cmd.imageSize'), body, width: 420,
+    title: t('cmd.imageSize'), body, width: 420, focus: sf.focus,
     onOk: () => {
+      const { w, h } = size;
       const sized = w !== d.width || h !== d.height;
       if (!sized && ppi === d.ppi) return;
       // (a scale or a linked side can give more than the fields allow; the window stays open with the values)
@@ -133,36 +157,11 @@ export function imageSizeDialog() {
 export function canvasSizeDialog() {
   const d = app.doc;
   if (!d) return;
-  /** width and height in pixels or in percent of the current size (the last unit chosen is kept) */
-  let unit: 'px' | 'pct' = app.settings.canvasUnit === 'pct' ? 'pct' : 'px';
-  let relative = false;
-  let w = unit === 'px' ? d.width : 100, h = unit === 'px' ? d.height : 100;
+  // (proportions off at first: a border is as often added to one side as to both; a sum typed in a field, «1072+200»,
+  // adds to a side)
+  const sf = sizeFields(d, false), size = sf.size;
   let ax = 1, ay = 1;
   let fill: 'transparent' | 'bg' | 'white' | 'black' = 'transparent';
-  const px = (v: number, now: number) => (unit === 'px' ? v : Math.round(now * v / 100));
-  /** a side of the new canvas in whole pixels (up to 30000, as everywhere), from a field's value in pixels */
-  const side = (v: number, now: number) => Math.max(1, Math.min(30000, relative ? now + v : v));
-  const newSize = () => [d.width, d.height].map((now, i) => side(px(i ? h : w, now), now));
-  const result = el('span', { class: 'muted sm mono' });
-  const updResult = () => {
-    const [W, H] = newSize();
-    result.textContent = `${W} × ${H} ${t('dlg.px')}  ·  ${Math.round(W / d.width * 1000) / 10}% × ${Math.round(H / d.height * 1000) / 10}%`;
-  };
-  const field = (v: number, set: (v: number) => void) => unit === 'px'
-    ? numberField({ value: v, min: -30000, max: 30000, unit: t('dlg.px'), width: 64, onChange: x => { set(x); updResult(); } })
-    : numberField({ value: v, min: -100, max: 1000, step: 0.1, unit: '%', width: 64, onChange: x => { set(x); updResult(); } });
-  let wf = field(w, v => (w = v)), hf = field(h, v => (h = v));
-  const unitSel = select<'px' | 'pct'>([{ value: 'px', label: t('dlg.unitPx') }, { value: 'pct', label: t('dlg.unitPct') }], unit, u => {
-    if (u === unit) return;
-    // the same size in the other unit: the canvas it gives (within the limits), the percentage not rounded, so
-    // switching back gives the same pixels
-    const r = (v: number, now: number) => { const s = side(px(v, now), now) - (relative ? now : 0); return u === 'px' ? s : s / now * 100; };
-    w = r(w, d.width); h = r(h, d.height); unit = u;
-    const nw = field(w, v => (w = v)), nh = field(h, v => (h = v));
-    wf.replaceWith(nw); hf.replaceWith(nh); wf = nw; hf = nh;
-    updResult();
-  });
-  updResult();
   const grid = el('div', { class: 'align-grid' });
   const renderGrid = () => {
     grid.innerHTML = '';
@@ -174,36 +173,28 @@ export function canvasSizeDialog() {
   };
   renderGrid();
   const body = el('div', { class: 'form' },
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.current')), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.units')), unitSel),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.width')), wf),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.height')), hf),
-    el('div', { class: 'form-row' }, el('label', {}, ''), checkbox(t('dlg.relative'), relative, v => {
-      relative = v;
-      w = v ? 0 : unit === 'px' ? d.width : 100; h = v ? 0 : unit === 'px' ? d.height : 100; wf.set(w); hf.set(h);
-      updResult();
-    })),
-    el('div', { class: 'form-row' }, el('label', {}, ''), result),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.anchor')), grid),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.extension')),
+    ...sf.rows,
+    formRow('', sf.line),
+    formRow(t('dlg.anchor'), grid),
+    formRow(t('dlg.extension'),
       select([{ value: 'transparent', label: t('dlg.bg.transparent') }, { value: 'bg', label: t('dlg.bg.bgColor') }, { value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }], fill, v => (fill = v as any))));
   openDialog({
-    title: t('cmd.canvasSize'), body, width: 420,
+    title: t('cmd.canvasSize'), body, width: 420, focus: sf.focus,
     onOk: () => {
-      app.settings.canvasUnit = unit; app.saveSettings();
-      const [W, H] = newSize();
+      const { w: W, h: H } = size;
       if (W === d.width && H === d.height) return;
-      const why = docSizeProblem(W, H);
+      // (a scale or a linked side can give more than the fields allow; the window stays open with the values)
+      const why = docSizeProblem(W, H, d);
       if (why) { toast(why, 'error', 6000); return false; }
       // (toward zero: shrunk and enlarged back by an odd number of pixels, the picture comes back to its place)
       const x = -Math.trunc((W - d.width) * ax / 2), y = -Math.trunc((H - d.height) * ay / 2);
       const oldW = d.width, oldH = d.height, fitted = d.autoFit;
-      // as in Photoshop, only the canvas changes: what layers have beyond its edge is kept (hidden, not cut)
+      // only the canvas changes: what layers have beyond its edge is kept (hidden, not cut)
       cropDocument(d, { x, y, w: W, h: H }, false);
       if (fill !== 'transparent' && (W > oldW || H > oldH)) {
         const color = fill === 'bg' ? css(app.bg) : fill;
-        // the bottom layer, under which the colour goes, is the picture's background, as Photoshop's Background
-        // (which Canvas Size does cut): what it kept hidden beyond the old edge does not cover the new border
+        // the bottom layer, under which the colour goes, is the picture's background: what it kept hidden beyond
+        // the old edge is cut from it, so that it does not cover the new border
         const base = d.root.children[0];
         if (base && base.kind === 'raster') {
           const s = base.content, g = s.ctx;

@@ -584,8 +584,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Размер холста', 'Canvas Size'], k: 'Ctrl+Alt+C',
         d: [
-          'Добавляет поля вокруг изображения или обрезает его без масштабирования самих пикселей. Ширину и высоту можно задать в пикселях или в процентах от текущего размера. «Расположение» задаёт, от какого края расширять холст, галочка «Относительно» позволяет указать величину прибавки, а «Цвет расширения» выбирает заливку новых полей: прозрачность, фоновый, белый или чёрный цвет.',
-          'Adds space around the image or trims the edges without scaling your pixels. Set the width and height in pixels or as a percentage of the current size. Use Anchor to choose which direction the canvas grows, check Relative to enter the amount to add, and pick transparent, background, white, or black for the new border.',
+          'Добавляет поля вокруг изображения или обрезает его без масштабирования самих пикселей. Ширина и высота задаются в пикселях, а «Масштаб» меняет обе стороны сразу, в процентах от текущего размера. Чтобы прибавить к стороне несколько пикселей, впишите в поле сумму, например «1072+200». С галочкой «Сохранять пропорции» вторая сторона меняется вместе с первой. «Расположение» задаёт, от какого края расширять холст, а «Цвет расширения» выбирает заливку новых полей: прозрачность, фоновый, белый или чёрный цвет.',
+          'Adds space around the image or trims the edges without scaling your pixels. Set the width and height in pixels, or use Scale to change both sides at once by a percentage of the current size. To add a few pixels to a side, type a sum into its field, such as 1072+200. With Constrain proportions on, the other side follows. Use Anchor to choose which direction the canvas grows, and pick transparent, background, white, or black for the new border.',
         ],
       },
       {

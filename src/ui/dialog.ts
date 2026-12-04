@@ -36,6 +36,8 @@ export interface DialogOptions {
   keys?: (e: KeyboardEvent) => boolean;
   /** false: no field takes the focus on opening (the window is mostly buttons, its field is a side option). */
   autoFocus?: boolean;
+  /** The field that takes the focus on opening, its text selected (by default the first one). */
+  focus?: HTMLInputElement;
 }
 
 /* ---------- remembered window positions (kept in this browser / app profile) ---------- */
@@ -314,7 +316,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
-  if (o.autoFocus !== false) setTimeout(() => (card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.(), 30);
+  if (o.autoFocus !== false) setTimeout(() => (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.(), 30);
   return { close, root: card };
 }
 

@@ -15,6 +15,8 @@ import { hasEffects } from '../core/layer';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
+/** The names a JPEG file goes by. */
+const JPEG_NAME = /\.(jpe?g|jpe|jfif)$/i;
 
 function baseName(name: string) { return name.replace(/\.[^.]+$/, ''); }
 
@@ -96,7 +98,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.root.children[0].name = t('layers.background');
         d.fileName = f.name;
         d.fileHandle = handle || null;
-        if (/\.jpe?g$/i.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
+        if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         // (what a JPEG or PNG states comes in its first segments)
         d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
         app.addDoc(d);
@@ -210,10 +212,13 @@ export async function readClipboardImage(): Promise<ImageBitmap | null> {
   return null;
 }
 
+/**
+ * Called straight from the user's action, with nothing awaited before: the write is asked for at once and the
+ * picture handed over as a promise (Safari and the macOS app refuse a write asked for after the PNG is encoded).
+ */
 export async function writeClipboard(canvas: HTMLCanvasElement) {
   try {
-    const blob = await canvasToBlob(canvas, 'image/png');
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': canvasToBlob(canvas, 'image/png') })]);
   } catch (e) { console.warn('clipboard write failed', e); }
 }
 
@@ -234,7 +239,7 @@ function rememberQuality(fmt: Fmt, v: number) {
 }
 /** The format a file of this name is written in; none for a format PhotoPane does not write (GIF, BMP, AVIF). */
 const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp'
-  : /\.pdf$/i.test(name) ? 'pdf' : /\.(jpe?g|jpe|jfif)$/i.test(name) ? 'jpeg' : null);
+  : /\.pdf$/i.test(name) ? 'pdf' : JPEG_NAME.test(name) ? 'jpeg' : null);
 
 function flattenedFor(d: Doc, fmt: Fmt): HTMLCanvasElement {
   const c = createCanvas(d.width, d.height);

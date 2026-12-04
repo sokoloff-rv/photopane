@@ -180,6 +180,17 @@ describe('batch: cancelling', () => {
     }
   });
 
+  it('writes nothing for a file cancelled while a free name for it was looked for in the folder', async () => {
+    let cancelled = false;
+    const s = source(['a.jpg', 'b.jpg'], { existing: ['a.jpg'] });
+    const taken = s.out.taken;
+    // (the folder answers slowly, and Cancel is pressed meanwhile)
+    s.out.taken = async name => { await new Promise(r => setTimeout(r, 20)); cancelled = true; return taken(name); };
+    const r = await runBatch(s.src, OPS, s.out, () => {}, () => cancelled);
+    expect(s.written).toEqual([]);
+    expect(r).toEqual({ done: 0, errors: [], stopped: true });
+  });
+
   it('an error of the file being made when Cancel is pressed is not listed', async () => {
     let cancelled = false;
     const ai: BatchAi = { upscale: async () => { cancelled = true; throw new Error('aborted'); }, matte: async c => c };

@@ -337,7 +337,12 @@ export async function runBatch(
       // (cancelled while it was being made, e.g. a cloud request that came back after: left, not written)
       if (cancelled()) break;
       try {
-        if (out) await out.write(r.data, await unique(r.name)); else await it.write(r.data, r.name);
+        if (out) {
+          const name = await unique(r.name);
+          // (cancelled while a free name was looked for in the folder)
+          if (cancelled()) break;
+          await out.write(r.data, name);
+        } else await it.write(r.data, r.name);
       } catch (e: any) {
         // a result that cannot be written (the disk full, the drive gone, the permission lost) stops a batch that
         // sends the files to a cloud service: every file after it would be paid for and lost the same way

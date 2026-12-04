@@ -75,12 +75,13 @@ test.describe('undo and redo', () => {
       await app.evaluate(c => window.__photopane.run(c), cmd);
       const changed = await pixels(app);
       expect(difference(changed, before).max, 'the command changed the picture').toBeGreaterThan(0);
+      // (a step undone or redone is drawn in the next frame, which may come late on a busy machine)
       await app.evaluate(() => window.__photopane.undo());
-      expect(difference(await pixels(app), before).max, 'after undo').toBe(0);
+      await expect.poll(async () => difference(await pixels(app), before).max, { message: 'after undo' }).toBe(0);
       await app.evaluate(() => window.__photopane.redo());
-      expect(difference(await pixels(app), changed).max, 'after redo').toBe(0);
+      await expect.poll(async () => difference(await pixels(app), changed).max, { message: 'after redo' }).toBe(0);
       await app.evaluate(() => window.__photopane.undo());
-      expect(difference(await pixels(app), before).max, 'after the second undo').toBe(0);
+      await expect.poll(async () => difference(await pixels(app), before).max, { message: 'after the second undo' }).toBe(0);
     });
   }
 

@@ -89,7 +89,8 @@ test.describe('Free Transform', () => {
     expect([after.x, after.y]).toEqual([before.x, before.y]);
     expect(after.rows).toEqual(before.rows.map(r => [...r].reverse()));
     await app.evaluate(() => window.__photopane.undo());
-    expect(difference(await pixels(app), picture).max).toBe(0);
+    // (a step undone is drawn in the next frame, which may come late on a busy machine)
+    await expect.poll(async () => difference(await pixels(app), picture).max).toBe(0);
   });
 
   test('a layer only moved with the mouse stays sharp: the same pixels, moved by whole pixels', async ({ app }) => {
@@ -116,7 +117,8 @@ test.describe('Free Transform', () => {
     expect(await app.evaluate(() => window.__photopane.tool())).toMatchObject({ id: 'transform', busy: true });
     await app.keyboard.press('Escape');
     await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
-    expect(difference(await pixels(app), before).max).toBe(0);
+    // (the picture is put together again in the next frame: until then it still holds the turned preview)
+    await expect.poll(async () => difference(await pixels(app), before).max).toBe(0);
     expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'cmd.newLayer']);
   });
 
@@ -177,7 +179,8 @@ test.describe('Crop', () => {
 
     await app.keyboard.press('Control+z');
     await expect.poll(() => app.evaluate(() => window.__photopane.document().width)).toBe(200);
-    expect(difference(await pixels(app), before).max).toBe(0);
+    // (a step undone is drawn in the next frame)
+    await expect.poll(async () => difference(await pixels(app), before).max).toBe(0);
   });
 
   test('a frame dragged beyond the picture extends it with transparent pixels', async ({ app }) => {

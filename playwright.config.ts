@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 // Browser tests (npm run test:e2e): the editor in Chromium and WebKit. The app is built once with the test access
-// switched on (VITE_TEST_HOOKS=1, see src/testhooks.ts) into node_modules/.cache/pp-test and served from there: a built page starts
+// switched on (VITE_TEST_HOOKS=1, see src/testhooks.ts) into node_modules/.cache/pp-test-<port> and served from there: a built page starts
 // several times faster than the dev server's, and it is the bundled code that is tested. Nothing here uses the
 // network or a video card.
 const port = Number(process.env.PP_TEST_PORT) || 5394;

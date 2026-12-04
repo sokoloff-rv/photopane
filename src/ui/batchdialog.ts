@@ -226,7 +226,7 @@ async function run(src: BatchSource, ops: BatchOps) {
   const spending = collectSpending();
   try {
     // (the separate folder first: the browser asks where it goes only just after a click)
-    const write = ops.overwrite ? null : await src.openOutput();
+    const out = ops.overwrite ? null : await src.openOutput();
     // the models agreed to, downloaded before the first file (a failed download stops here, not at every file)
     for (const id of localModels(ops)) {
       if (await isModelCached(id)) continue;
@@ -242,15 +242,17 @@ async function run(src: BatchSource, ops: BatchOps) {
     const total = src.items.length;
     const show = (p: number) => b.set(label, (at + p) / total);
     const step = { set: (text: string, p?: number) => { b.note(text); if (p !== undefined) show(p); }, note: () => {}, close: () => {} };
+    // (cancelled meanwhile, e.g. while a cloud upscale was out: the next step sends nothing, the file is left)
     const ai: BatchAi = {
       upscale: async c => {
+        if (stop) return null;
         const why = upscaleProblem(ops.upscaleEngine, c.width, c.height) ?? (upscaleTooBig(c.width, c.height, ops.scale) ? t('ai.tooBig') : null);
         if (why) throw new Error(why);
         return upscaleCanvas(c, ops.scale, ops.upscaleEngine, step, () => stop, ac.signal);
       },
-      matte: c => subjectMatte(c, ops.bgEngine, t('ai.removingBg'), step, ac.signal),
+      matte: async c => (stop ? null : subjectMatte(c, ops.bgEngine, t('ai.removingBg'), step, ac.signal)),
     };
-    const r = await runBatch(src, ops, write, (i, n, name) => {
+    const r = await runBatch(src, ops, out, (i, n, name) => {
       at = i;
       label = name ? t('batch.progress', String(i + 1), String(n), name) : t('batch.finishing');
       b.note('');

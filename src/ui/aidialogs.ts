@@ -367,6 +367,8 @@ export async function upscaleCanvas(
   ui.set(t('ai.sending', NAME[engine]));
   // Stability takes at most 10 MiB a request (WebP or JPEG beyond that); Topaz takes no WebP, and no such limit
   const blob = engine === 'stability' ? await sendableBlob(src) : await canvasBlob(src);
+  // (cancelled while the file was being made: nothing is sent)
+  if (cancelled()) return null;
   if (engine === 'stability') {
     const why = upscaleProblem('stability', src.width, src.height);
     if (why) throw new Error(why);
@@ -647,7 +649,10 @@ export async function subjectMatte(
   }
   const { c } = limitSize(src);
   ui.set(t('ai.sending', NAME.stability));
-  const res = await blobCanvas(await stabilityRemoveBg(await sendableBlob(c)));
+  const blob = await sendableBlob(c);
+  // (cancelled while the file was being made: nothing is sent)
+  if (signal?.aborted) return null;
+  const res = await blobCanvas(await stabilityRemoveBg(blob));
   const out = createCanvas(src.width, src.height);
   const g = ctx2d(out); g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, src.width, src.height);
   return out;

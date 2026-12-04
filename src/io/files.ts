@@ -353,7 +353,8 @@ export async function saveDoc(asNew: boolean): Promise<boolean> {
     // (the picture is read as the encoding starts; it is marked saved once written only if it is still at that
     // step: a change made, or undone, while the file is being written is one more to save)
     const step = savedStep(d);
-    const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
+    // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
+    const blob = await encode(d, fmt, qualityFor(fmt), true);
     if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
     if (savedStep(d) === step) d.dirty = false;
     rememberRecent(d.fileHandle);
@@ -467,16 +468,28 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       app.saveSettings();
       // (marked saved only if still at the step it was written from, as by Ctrl+S)
       const step = savedStep(d);
-      const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
       const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
       // the picture's own file under the same name and format: written over in place, as Save does; another name
       // or format (a PSD beside the original JPEG): a new file, its folder offered first
       const own = saveAs && d.fileHandle && d.fileName === name ? d.fileHandle : undefined;
-      const h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
+      let h: any;
+      try {
+        const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
+        h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
+      } catch (err: any) {
+        // (the window stays open: another name, format or folder can be tried, or the window cancelled)
+        console.error(err);
+        toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000);
+        return false;
+      }
       if (!h) return false;
       if (saveAs) {
         if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
-        else d.fileName = name;
+        // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
+        // the picture came from
+        else { d.fileHandle = null; d.fileName = name; }
+        // the picture's metadata is its file's: a JPEG written without it has none for Ctrl+S to keep
+        if (fmt === 'jpeg' && !keepExif) d.exif = null;
         if (savedStep(d) === step) d.dirty = false;
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));

@@ -42,8 +42,8 @@ function readTag(dv: DataView, sig: string): { off: number; size: number } | nul
 function readName(dv: DataView): string {
   const t = readTag(dv, 'desc');
   if (!t) return '';
-  const type = String.fromCharCode(dv.getUint8(t.off), dv.getUint8(t.off + 1), dv.getUint8(t.off + 2), dv.getUint8(t.off + 3));
   try {
+    const type = String.fromCharCode(dv.getUint8(t.off), dv.getUint8(t.off + 1), dv.getUint8(t.off + 2), dv.getUint8(t.off + 3));
     if (type === 'desc') {
       const len = dv.getUint32(t.off + 8);
       let s = '';
@@ -92,12 +92,29 @@ function readTRC(dv: DataView, sig: string): { table: Float32Array } {
   return { table };
 }
 
-/** Parse an ICC profile. Returns null for sRGB, non-RGB or unsupported (LUT-based) profiles. */
+/** The colour space an ICC profile is for, from its header: 'RGB ', 'CMYK', 'GRAY', 'Lab '… */
+const iccSpace = (bytes: Uint8Array) => String.fromCharCode(bytes[16], bytes[17], bytes[18], bytes[19]);
+
+/** Parse an ICC profile. Returns null for sRGB, non-RGB, unsupported (LUT-based) or damaged profiles. */
 export function parseIcc(bytes: Uint8Array | undefined | null): RgbProfile | null {
+  // (damaged: a tag said to lie outside the profile)
+  try { return readIcc(bytes); } catch { return null; }
+}
+
+/**
+ * The profile kept with the RGB pixels of a file opened: none for one of another colour space (the CMYK or Grey
+ * profile of a picture converted to RGB as it opens) or a damaged one, either of which would be written back with
+ * those pixels.
+ */
+export function rgbIcc(bytes: Uint8Array | undefined | null): Uint8Array | null {
+  if (!bytes || bytes.length < 132 || iccSpace(bytes) !== 'RGB ') return null;
+  try { readIcc(bytes); return bytes; } catch { return null; }
+}
+
+function readIcc(bytes: Uint8Array | undefined | null): RgbProfile | null {
   if (!bytes || bytes.length < 132) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const space = String.fromCharCode(dv.getUint8(16), dv.getUint8(17), dv.getUint8(18), dv.getUint8(19));
-  if (space !== 'RGB ') return null;
+  if (iccSpace(bytes) !== 'RGB ') return null;
   const name = readName(dv);
   if (/srgb/i.test(name)) return null;
   const rX = readTag(dv, 'rXYZ'), gX = readTag(dv, 'gXYZ'), bX = readTag(dv, 'bXYZ');

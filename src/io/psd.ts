@@ -8,6 +8,7 @@ import { createCanvas, ctx2d } from '../core/util';
 import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
 import { validPpi } from './resolution';
+import { rgbIcc } from '../core/colormgmt';
 
 /* ---------------- blend modes ---------------- */
 const FROM_PSD: Partial<Record<PsdBlend, BlendMode>> = {
@@ -421,7 +422,8 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   }
   const top = d.root.children[d.root.children.length - 1];
   d.setActive(top || null);
-  d.setIccProfile(psd.imageResources?.iccProfile);
+  // (a CMYK or Grey picture is opened as RGB: its own profile is not kept, nor a damaged one)
+  d.setIccProfile(rgbIcc(psd.imageResources?.iccProfile));
   // (stored in pixels per inch whatever unit the file says it is shown in)
   const res = validPpi(Math.round((psd.imageResources?.resolutionInfo?.horizontalResolution ?? 0) * 100) / 100);
   if (res) d.ppi = res;

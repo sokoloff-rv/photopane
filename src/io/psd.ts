@@ -37,8 +37,8 @@ const blendFrom = (b?: string): BlendMode => {
  * What a PSD being opened has that PhotoPane reads as something else or drops, so that it would be lost by saving
  * over the file: the keys of their names (psd.loss.*), in the order they are listed.
  */
-const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'textWarp', 'textVertical',
-  'maskEdge', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
+const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'glowGradient', 'textWarp',
+  'textVertical', 'maskEdge', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
@@ -92,9 +92,10 @@ const units = (u: { value: number } | undefined, def: number) => (u ? u.value : 
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 const first = <T,>(v: T | T[] | undefined): T | undefined => (Array.isArray(v) ? v[0] : v);
 const pct = (v: number | undefined, def: number) => (v ?? def) * 100;
-/** A glow's color: its own, or the first color of the gradient it is drawn with. */
+/** A glow's color: its own, or the first color of the gradient it is drawn with (the gradient itself is lost). */
 function glowColor(g: { color?: PsdColor; gradient?: any }, def: RGB): RGB {
   if (g.color) return colorFrom(g.color, def);
+  if (g.gradient) lose('glowGradient');
   const stop = g.gradient?.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
   return colorFrom(stop?.color, def);
 }

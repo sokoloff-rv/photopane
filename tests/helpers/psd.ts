@@ -20,6 +20,12 @@ export interface PsdOptions {
    * not in use (as a style lists every kind of effect), 'on' — in use
    */
   shadow?: 'off' | 'on';
+  /**
+   * the second layer has an outer glow (`inner`: an inner glow) drawn with 'gradient' (yellow to transparent) or with a
+   * 'solid' color; 'listed' — a gradient one listed in the style but not in use
+   */
+  glow?: 'gradient' | 'solid' | 'listed';
+  inner?: boolean;
 }
 
 /** A 40 × 30 PSD: a grey background and a blue 20 × 15 layer at (5, 5). */
@@ -36,6 +42,21 @@ export function psdFile(o: PsdOptions = {}): Uint8Array {
         blendMode: 'linear burn', opacity: 0.5, useGlobalLight: false, antialiased: false, layerConceals: true,
       }],
     };
+  }
+  if (o.glow) {
+    const on = o.glow !== 'listed';
+    const glow = {
+      enabled: on, present: on, size: px(8), choke: px(0), opacity: 0.75, blendMode: 'screen' as const, technique: 'softer' as const,
+      range: 0.5, jitter: 0, noise: 0, antialiased: false,
+      ...(o.glow === 'solid' ? { color: { r: 255, g: 230, b: 40 } } : {
+        gradient: {
+          name: 'Custom', type: 'solid' as const, smoothness: 1,
+          colorStops: [{ color: { r: 255, g: 230, b: 40 }, location: 0, midpoint: 0.5 }, { color: { r: 255, g: 230, b: 40 }, location: 1, midpoint: 0.5 }],
+          opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.5 }],
+        },
+      }),
+    };
+    children[1].effects = { scale: 1, ...(o.inner ? { innerGlow: { ...glow, source: 'edge' as const } } : { outerGlow: glow }) };
   }
   if (o.adjustment) children.push({ name: 'Brightness', adjustment: { type: 'brightness/contrast', brightness: 20, contrast: 10, useLegacy: false } });
   const psd: Psd = { width: 40, height: 30, imageData: flat(40, 30, [200, 200, 200, 255]), children };

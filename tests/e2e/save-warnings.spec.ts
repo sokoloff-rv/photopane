@@ -105,6 +105,31 @@ test.describe('Ctrl+S on a PSD with what PhotoPane cannot keep', () => {
     expect(used.psdLosses).toEqual(['blend']);
   });
 
+  test('a glow drawn with a gradient, read in one color, is a loss; a glow of one color, or one not in use, is none', async ({ app }) => {
+    const open = (o: { glow: 'gradient' | 'solid' | 'listed'; inner?: boolean }, name: string) =>
+      app.evaluate(([b, name]) => window.__photopane.openFile(b, name), [b64(psdFile(o)), name] as const);
+    await app.evaluate(() => window.__photopane.savePicker('memory'));
+    expect((await open({ glow: 'gradient', inner: true }, 'inner.psd')).psdLosses).toEqual(['glowGradient']);
+    expect((await open({ glow: 'gradient' }, 'glow.psd')).psdLosses).toEqual(['glowGradient']);
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.warn-text')).toContainText('glow gradients');
+    await expect(save.locator('input.text-input')).toHaveValue('glow (copy)');
+    expect(await writes(app, 'glow.psd')).toBe(0);
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+
+    expect((await open({ glow: 'listed' }, 'listed.psd')).psdLosses).toEqual([]);
+    const solid = await open({ glow: 'solid' }, 'solid.psd');
+    expect(solid.psdLosses).toEqual([]);
+    expect((await app.evaluate(() => window.__photopane.layer())).effects.outerGlow).toMatchObject({ enabled: true, color: { r: 255, g: 230, b: 40 } });
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'solid.psd');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+  });
+
   test('a plain PSD is written in place', async ({ app }) => {
     const d = await app.evaluate(b => window.__photopane.openFile(b, 'plain.psd'), b64(psdFile()));
     expect(d).toMatchObject({ psdLosses: [], layerCount: 2, width: 40, height: 30 });

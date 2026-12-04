@@ -998,6 +998,7 @@ const D: Record<string, [string, string]> = {
   'psd.loss.blend': ['некоторые режимы наложения', 'some blend modes'],
   'psd.loss.blendIf': ['диапазоны наложения', 'blending ranges'],
   'psd.loss.fx': ['некоторые эффекты слоёв', 'some layer effects'],
+  'psd.loss.glowGradient': ['градиент свечения', 'glow gradients'],
   'psd.loss.textWarp': ['деформация текста', 'text warp'],
   'psd.loss.textVertical': ['вертикальный текст', 'vertical text'],
   'psd.loss.maskEdge': ['растушёвка и плотность масок', 'mask feather and density'],

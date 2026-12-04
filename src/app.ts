@@ -137,7 +137,22 @@ export class App {
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
-    window.addEventListener('paste', e => handlePaste(e));
+    // Linux: letting go of the middle button pastes the text last selected anywhere in the system, as a paste event.
+    // Outside a text field (where it still pastes) it is no paste: the wheel pressed to move the picture pasted
+    // PhotoPane's clipboard as a new layer, and finished what the tool had under way (a lasso's points were gone).
+    // The release is cancelled, which stops that paste; a paste that comes with it all the same is ignored.
+    let middleUp = false;
+    const noMiddlePaste = (e: MouseEvent) => {
+      if (e.button !== 1 || (e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      e.preventDefault();
+      middleUp = true;
+      setTimeout(() => { middleUp = false; });
+    };
+    window.addEventListener('pointerup', noMiddlePaste, true);
+    window.addEventListener('mouseup', noMiddlePaste, true);
+    // (a paste from the keyboard comes after its key press, the middle button's never does: a press ends the wait at once)
+    window.addEventListener('keydown', () => { middleUp = false; }, true);
+    window.addEventListener('paste', e => { if (middleUp) e.preventDefault(); else handlePaste(e); });
     // the browser's own menu (Reload, Save page as, Print the window, Share a link) makes no sense in the editor;
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });

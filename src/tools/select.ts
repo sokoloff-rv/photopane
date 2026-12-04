@@ -165,10 +165,11 @@ const LASSO_ICONS: Record<LassoType, string> = { free: 'freeLasso', poly: 'polyL
  * freehand (drag), polygonal (click points) and magnetic (move along an edge: the path follows the
  * strongest contrast between the last anchor and the cursor, anchors are added automatically).
  *
- * With Ctrl (Cmd) held, an open polygonal or magnetic outline waits and its points can be dragged (as the pen's
- * points with Ctrl in Photoshop): a point missed fifteen points back is put right without removing all the
- * later ones. A magnetic outline's two stretches beside the point follow the edge again; a polygon's stay
- * straight. Released, the outline goes on from its last point.
+ * With Ctrl (Cmd) held, an open polygonal or magnetic outline waits and its points can be dragged: a point missed
+ * fifteen points back is put right without removing all the later ones. A magnetic outline's two stretches beside
+ * the point follow the edge again; a polygon's stay straight. Released, the outline goes on from its last point.
+ * The cursor stays the arrow it is while placing points: the points grow while Ctrl is held and the one under the
+ * cursor changes colour (a hand or a four-way arrow covered the small point).
  *
  * Undo right after a polygonal or magnetic outline was closed (by a click on the first point, a double click or
  * Enter: easily done by accident) opens it again as it was, its selection taken back without a trace in History,
@@ -214,7 +215,7 @@ export class LassoTool extends Tool<LassoOpts> {
   busy() { return this.pts.length > 0; }
   cancel() {
     this.pts = []; this.anchors = []; this.wire = []; this.hoverPt = null; this.dragging = false;
-    this.editing = false; this.hot = -1; this.grab = null; this.setEditCursor(false);
+    this.editing = false; this.hot = -1; this.grab = null;
     // (an undo or a jump in History, another picture, another lasso type: the closed outline is not opened again)
     if (this.closed) { this.closed = null; app.update('status'); }
     app.update('overlay');
@@ -326,16 +327,15 @@ export class LassoTool extends Tool<LassoOpts> {
   }
 
   hover(e: PEvent) {
-    if (!this.pts.length) { if (this.editing) { this.editing = false; this.hot = -1; this.setEditCursor(false); } return; }
+    if (!this.pts.length) { if (this.editing) { this.editing = false; this.hot = -1; } return; }
     if (this.o.type !== 'free' && e.ctrl) {
       // the outline waits while Ctrl is held; the point under the cursor is shown
       this.editing = true;
       this.hot = this.handleAt(e.sx, e.sy);
-      this.setEditCursor(this.hot >= 0);
       app.update('overlay');
       return;
     }
-    if (this.editing) { this.editing = false; this.hot = -1; this.setEditCursor(false); }
+    if (this.editing) { this.editing = false; this.hot = -1; }
     if (this.o.type === 'poly') this.hoverPt = e.shift ? snap45(this.pts[this.pts.length - 1], { x: e.x, y: e.y }) : { x: e.x, y: e.y };
     else if (this.o.type === 'magnetic') { this.updateWire({ x: e.x, y: e.y }); app.update('overlay'); }
   }
@@ -385,7 +385,7 @@ export class LassoTool extends Tool<LassoOpts> {
 
   keyup(e: KeyboardEvent) {
     if ((e.key === 'Control' || e.key === 'Meta') && this.editing) {
-      this.editing = false; this.hot = -1; this.setEditCursor(false);
+      this.editing = false; this.hot = -1;
       this.followPointer();
       app.update('overlay');
     }
@@ -403,11 +403,6 @@ export class LassoTool extends Tool<LassoOpts> {
       if (dd < bd) { bd = dd; best = i; }
     });
     return best;
-  }
-
-  private setEditCursor(on: boolean) {
-    const c = on ? 'move' : arrowBadgeCursor(this.typeIcon);
-    if (this.cursor !== c) { this.cursor = c; app.viewport.updateCursor(); }
   }
 
   /**
@@ -442,7 +437,7 @@ export class LassoTool extends Tool<LassoOpts> {
     }
     const pts = this.pts;
     this.pts = []; this.anchors = []; this.wire = []; this.hoverPt = null;
-    this.editing = false; this.hot = -1; this.grab = null; this.setEditCursor(false);
+    this.editing = false; this.hot = -1; this.grab = null;
     if (pts.length < 3) { app.update('overlay'); return; }
     const d = app.doc!;
     const shape = Selection.fromDraw(d.width, d.height, g => {

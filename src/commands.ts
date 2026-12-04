@@ -9,7 +9,7 @@ import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dial
 import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
 import { cloneLayer, transformLayer, transformDocument, cropDocument, mergeDown, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
-import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste } from './io/files';
+import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
 import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, docSizeProblem } from './ui/docdialogs';
@@ -100,8 +100,8 @@ export function registerCommands(app: App) {
     const img = await readClipboardImage();
     if (!img) return;
     if (!app.doc) { newDocFromPaste(img); return; }
-    const ic = app.clipboard;
-    const same = ic && ic.docW === D().width && ic.docH === D().height && ic.canvas.width === img.width && ic.canvas.height === img.height;
+    const ic = internalCopyOf(img);
+    const same = ic && ic.docW === D().width && ic.docH === D().height;
     placeImage(img, t('layers.layer'), 'h.paste', same ? ic!.x : undefined, same ? ic!.y : undefined);
   }, ['Ctrl+V']);
   R('clear', () => {

@@ -150,8 +150,8 @@ export async function handlePaste(e: ClipboardEvent) {
     const bmp = await decodeImage(file);
     if (!app.doc) { newDocFromPaste(bmp); return; }
     // prefer internal clipboard position if it is the same image
-    const ic = app.clipboard;
-    if (ic && ic.canvas.width === bmp.width && ic.canvas.height === bmp.height && ic.docW === app.doc.width && ic.docH === app.doc.height) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
+    const ic = internalCopyOf(bmp);
+    if (ic && ic.docW === app.doc.width && ic.docH === app.doc.height) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
     else placeImage(bmp, t('layers.layer'), 'h.paste');
     return;
   }
@@ -166,9 +166,36 @@ export async function handlePaste(e: ClipboardEvent) {
 export function newDocFromPaste(img: CanvasImageSource & { width: number; height: number }) {
   const d = Doc.fromImage(t('app.untitled'), img);
   d.root.children[0].name = t('layers.layer') + ' 1';
-  const ic = app.clipboard;
-  if (ic && ic.canvas.width === img.width && ic.canvas.height === img.height) d.ppi = ic.ppi;
+  const ic = internalCopyOf(img);
+  if (ic) d.ppi = ic.ppi;
   app.addDoc(d, 'h.new');
+}
+
+const PRINT = 128;
+/**
+ * A picture in brief, to tell what was copied in PhotoPane from another picture of the same size copied after it
+ * (a new screenshot): the colours of 128 × 128 of its pixels, evenly spread, multiplied by their opacity, so that
+ * a nearly transparent colour, rounded on its way through the system clipboard, counts only as much as it shows.
+ * (Single pixels, not averages: a changed line of text keeps about the same average colour.)
+ */
+function clipPrint(img: CanvasImageSource): Uint8ClampedArray {
+  const c = createCanvas(PRINT, PRINT);
+  // (read on the CPU, the copy and the pasted picture alike: the same pixels taken from both)
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(img, 0, 0, PRINT, PRINT);
+  const p = g.getImageData(0, 0, PRINT, PRINT).data;
+  for (let i = 0; i < p.length; i += 4) { const a = p[i + 3] / 255; p[i] *= a; p[i + 1] *= a; p[i + 2] *= a; }
+  return p;
+}
+
+/** What was copied in PhotoPane, when the picture pasted is that one: of its size, and its colours within a few levels. */
+export function internalCopyOf(img: CanvasImageSource & { width: number; height: number }) {
+  const ic = app.clipboard;
+  if (!ic || ic.canvas.width !== img.width || ic.canvas.height !== img.height) return null;
+  const p = clipPrint(img), q = clipPrint(ic.canvas);
+  for (let i = 0; i < p.length; i++) if (Math.abs(p[i] - q[i]) > 6) return null;
+  return ic;
 }
 
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
@@ -205,7 +232,9 @@ function qualityFor(fmt: Fmt): number {
 function rememberQuality(fmt: Fmt, v: number) {
   app.settings.quality = { ...(app.settings.quality || {}), [fmt]: v };
 }
-const fmtOf = (name: string): Fmt => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp' : /\.pdf$/i.test(name) ? 'pdf' : 'jpeg');
+/** The format a file of this name is written in; none for a format PhotoPane does not write (GIF, BMP, AVIF). */
+const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp'
+  : /\.pdf$/i.test(name) ? 'pdf' : /\.(jpe?g|jpe|jfif)$/i.test(name) ? 'jpeg' : null);
 
 function flattenedFor(d: Doc, fmt: Fmt): HTMLCanvasElement {
   const c = createCanvas(d.width, d.height);
@@ -306,17 +335,27 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, 
 }
 
 /**
- * Ctrl+S writes the changes into the picture's own file, whatever its format; without a file, and asNew (Save As,
- * Save on closing), the save window, where the format is chosen. Resolves true once saved, false if not.
+ * The history step the picture is at: every change marking it unsaved is a step made or undone (App.commit,
+ * App.historyGo), so a picture still at the step it was written from has nothing more to save.
+ */
+const savedStep = (d: Doc) => d.history.entries[d.history.index];
+
+/**
+ * Ctrl+S writes the changes into the picture's own file, in its format; without a file, for a format PhotoPane does
+ * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
+ * Resolves true once saved, false if not.
  */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
-  if (!asNew && d.fileHandle && d.fileName) {
-    const fmt = fmtOf(d.fileName);
+  const fmt = d.fileName ? fmtOf(d.fileName) : null;
+  if (!asNew && d.fileHandle && d.fileName && fmt) {
+    // (the picture is read as the encoding starts; it is marked saved once written only if it is still at that
+    // step: a change made, or undone, while the file is being written is one more to save)
+    const step = savedStep(d);
     const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
     if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
-    d.dirty = false;
+    if (savedStep(d) === step) d.dirty = false;
     rememberRecent(d.fileHandle);
     toast(t('app.saved'));
     app.update('tabs');
@@ -426,6 +465,8 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
       app.settings.keepExif = keepExif;
       app.saveSettings();
+      // (marked saved only if still at the step it was written from, as by Ctrl+S)
+      const step = savedStep(d);
       const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
       const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
       // the picture's own file under the same name and format: written over in place, as Save does; another name
@@ -436,7 +477,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       if (saveAs) {
         if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
         else d.fileName = name;
-        d.dirty = false;
+        if (savedStep(d) === step) d.dirty = false;
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');

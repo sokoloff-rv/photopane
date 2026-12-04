@@ -556,7 +556,7 @@ export class CropTool extends Tool<CropOpts> {
     return [
       this.presetSelect(),
       this.sizeFields(),
-      iconButton('updown', t('opt.swapRatio'), () => {
+      iconButton('leftright', t('opt.swapRatio'), () => {
         // typed numbers are swapped themselves; a preset turns
         if (this.o.ratio === 'custom') { this.setCustom(this.o.customKind, this.o.customH, this.o.customW); return; }
         this.set('portrait', !this.o.portrait); this.fitRatio();

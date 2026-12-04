@@ -302,7 +302,8 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
  * `progress(index, total, name)` before each file; `cancelled()` stops between files, and inside an AI step that
  * gives up (that file is left). An error with a file is listed and the next one goes on, unless it is not about
  * the file (a cloud service refusing the key or the account, or out of reach): every other file would fail the
- * same way. `stopped`: files were left.
+ * same way; nor does it go on after a result that could not be written when a cloud service is paid for each file.
+ * `stopped`: files were left.
  */
 export async function runBatch(
   src: BatchSource, ops: BatchOps, out: BatchOutput | null,
@@ -321,6 +322,8 @@ export async function runBatch(
     used.add(n.toLowerCase());
     return n;
   };
+  /** a step sends every file to a cloud service, which charges for it */
+  const paid = (ops.upscale && (ops.upscaleEngine === 'topaz' || ops.upscaleEngine === 'stability')) || (ops.removeBg && ops.bgEngine === 'stability');
   let done = 0, i = 0;
   const total = src.items.length;
   for (; i < total; i++) {
@@ -333,7 +336,14 @@ export async function runBatch(
       const r = await processImage(await it.read(), it.name, ops, ai);
       // (cancelled while it was being made, e.g. a cloud request that came back after: left, not written)
       if (cancelled()) break;
-      if (out) await out.write(r.data, await unique(r.name)); else await it.write(r.data, r.name);
+      try {
+        if (out) await out.write(r.data, await unique(r.name)); else await it.write(r.data, r.name);
+      } catch (e: any) {
+        // a result that cannot be written (the disk full, the drive gone, the permission lost) stops a batch that
+        // sends the files to a cloud service: every file after it would be paid for and lost the same way
+        console.error(e);
+        throw Object.assign(new Error(t('batch.writeFailed', e?.message || String(e))), { everyFile: paid });
+      }
       done++;
     } catch (e: any) {
       // (cancelled while this file was being made: it is left, without an error)

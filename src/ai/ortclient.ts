@@ -4,6 +4,7 @@
  */
 import { ModelId, fetchModelBytes, deleteCachedModel, clearModelCache } from './models';
 import { gpuAllowed } from '../core/util';
+import { t } from '../i18n';
 import type { WireTensor, WorkerReq, WorkerRes } from './ortworker';
 
 /** A model's input: float32 values, or bytes (Uint8Array, for a model that takes uint8). */
@@ -66,7 +67,22 @@ export async function ensureModelLoaded(
   const gpu = gpuAllowed();
   if (worker && loadedModel === modelId && loadedGpu === gpu) return;
   const bytes = await fetchModelBytes(modelId, onDownload, signal);
-  await callWorker({ kind: 'load', modelId, bytes, gpu } as any, [bytes], signal);
+  // (the worker lets the model it has go before it loads this one: should the load fail, none is loaded)
+  loadedModel = null;
+  try {
+    await callWorker({ kind: 'load', modelId, bytes, gpu } as any, [bytes], signal);
+  } catch (e) {
+    // a file the runtime cannot read as a model (a damaged download, a page saved in its place by an earlier
+    // version): removed, so that the next run downloads it again instead of failing the same way for good. Other
+    // failures (no memory, the runtime not loaded) leave the file
+    if (!isAbortError(e) && /ERROR_CODE: (7|10)\b|protobuf/i.test((e as Error)?.message ?? '')) {
+      console.error(e);
+      await deleteCachedModel(modelId);
+      // (batch processing stops at it: every other file needs the same model)
+      throw Object.assign(new Error(t('ai.err.modelBroken')), { everyFile: true });
+    }
+    throw e;
+  }
   loadedModel = modelId;
   loadedGpu = gpu;
 }

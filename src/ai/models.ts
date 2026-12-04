@@ -155,6 +155,14 @@ export async function clearModelCache(): Promise<void> {
 }
 
 /**
+ * A downloaded file of the size the model has: exactly, for a model pinned to a revision (that file never changes);
+ * within half to twice it for one taken from the main branch, which its author may replace with another export.
+ */
+function expectedSize(info: LocalModelInfo, n: number): boolean {
+  return /\/resolve\/[0-9a-f]{40}\//.test(info.url) ? n === info.bytes : n > info.bytes / 2 && n < info.bytes * 2;
+}
+
+/**
  * Return a model's ONNX bytes from Cache Storage, or download and cache them once.
  * Throws AbortError when cancelled via `signal`.
  */
@@ -176,11 +184,20 @@ export async function fetchModelBytes(
     r = await fetch(info.url, { signal });
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
+    console.error(e);
     throw new Error(t('ai.err.modelDownload'));
   }
-  if (!r.ok || !r.body) throw new Error(t('ai.err.modelDownload'));
+  if (!r.ok || !r.body) { console.error(`PhotoPane: ${id} download failed: HTTP ${r.status}`); throw new Error(t('ai.err.modelDownload')); }
+  // a page in place of the file (a Wi-Fi sign-in page, a proxy's notice) is not kept as the model
+  const type = r.headers.get('content-type') ?? '';
+  if (/^text\/|html|json|xml/i.test(type)) {
+    await r.body.cancel().catch(() => {});
+    console.error(`PhotoPane: ${id} download failed: ${type} instead of the model`);
+    throw new Error(t('ai.err.modelDownload'));
+  }
 
-  const total = +(r.headers.get('content-length') || 0) || info.bytes;
+  const declared = +(r.headers.get('content-length') || 0);
+  const total = declared || info.bytes;
   const reader = r.body.getReader();
   const parts: Uint8Array[] = [];
   let got = 0;
@@ -199,9 +216,16 @@ export async function fetchModelBytes(
   } catch (e: any) {
     await reader.cancel().catch(() => {});
     if (e?.name === 'AbortError') throw e;
+    console.error(e);
     throw new Error(t('ai.err.modelDownload'));
   }
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  // a download cut short, or a file that is not the model, is not kept either: less than the server said it sent
+  // (more is a compressed transfer), or not the size the model has
+  if ((declared && got < declared) || !expectedSize(info, got)) {
+    console.error(`PhotoPane: ${id} download failed: ${got} bytes received, ${declared || '?'} sent, ${info.bytes} expected`);
+    throw new Error(t('ai.err.modelDownload'));
+  }
 
   const buf = new Uint8Array(got);
   let off = 0;

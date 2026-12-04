@@ -103,9 +103,25 @@ const everyFile = (e: Error, yes = true) => Object.assign(e, { everyFile: yes })
 /** The request, and a failure to reach the service (no connection) in words. */
 async function send(service: Service, path: string, init: RequestInit): Promise<Response> {
   let r: Response;
-  try { r = await aiFetch(service, path, init); } catch { throw everyFile(new Error(`${NAME[service]}: ${t('ai.err.network')}`)); }
+  try { r = await aiFetch(service, path, init); } catch (e) {
+    // (the cause kept for the console: the message says only that the service was out of reach)
+    console.error(e);
+    throw everyFile(new Error(`${NAME[service]}: ${t('ai.err.network')}`));
+  }
   if (!r.ok) throw await failure(service, r);
   return r;
+}
+
+/**
+ * A paid request's answer is a picture: anything else with a success status (a JSON, a page put in by a proxy) is
+ * not taken for one, nor counted as spent.
+ */
+function expectImage(service: Service, r: Response) {
+  const type = r.headers.get('content-type') ?? '';
+  if (/^image\//i.test(type)) return;
+  console.error(`PhotoPane: ${NAME[service]} answered with ${type || 'no type'} instead of a picture`);
+  // (batch processing stops at it: the service would answer every other file the same way, and charge for it)
+  throw everyFile(new Error(`${NAME[service]}: ${t('ai.err.answer')}`));
 }
 
 export const canvasBlob = (c: HTMLCanvasElement, type = 'image/png', quality?: number) =>
@@ -195,6 +211,7 @@ async function stability(path: string, op: keyof typeof STABILITY_PRICE, fields:
     if (v instanceof Blob) fd.append(k, v, k + (v.type === 'image/webp' ? '.webp' : v.type === 'image/jpeg' ? '.jpg' : '.png')); else fd.append(k, String(v));
   }
   const r = await send('stability', path, { method: 'POST', headers: { Authorization: `Bearer ${key}`, Accept: 'image/*' }, body: fd });
+  expectImage('stability', r);
   // charged once it has answered with a result, whatever is done with it here
   spent('stability', key, STABILITY_PRICE[op]);
   return r.blob();
@@ -292,6 +309,7 @@ export async function topazUpscale(image: Blob, iw: number, ih: number, ow: numb
   fd.append('output_height', String(oh));
   fd.append('output_format', 'png');
   const r = await send('topaz', '/image/v1/enhance', { method: 'POST', headers: { 'X-API-Key': key, Accept: 'image/png' }, body: fd });
+  expectImage('topaz', r);
   spent('topaz', key, price.catch(() => topazEstimate(iw, ih, ow, oh, model, key)));
   return r.blob();
 }

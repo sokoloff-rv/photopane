@@ -854,9 +854,14 @@ export async function outpaintAfterCrop(before: HTMLCanvasElement, r: Frame) {
   if (sw !== iw || sh !== ih) { src = createCanvas(sw, sh); const g = ctx2d(src); g.imageSmoothingQuality = 'high'; g.drawImage(inner, 0, 0, sw, sh); }
   const ui = busy(t('ai.sending', NAME.stability));
   ui.note(costText(STABILITY_PRICE.outpaint));
+  // (the crop's History step: a change made meanwhile adds one)
+  const step0 = d.history.entries[d.history.index];
   try {
     const res = await guarded(async () => blobCanvas(await stabilityOutpaint(await sendableBlob(src), ext)));
     if (!res) return;
+    // (closed, or changed meanwhile: the result, made for the picture as it was cropped, is not put on another)
+    if (!app.docs.includes(d)) return;
+    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     // on top of the others: Stability redraws the whole frame a little, the old picture's edges too, so under
     // the old layers its result showed their hard edge instead of its smooth join
     const l = new Layer('raster', t('ai.outpaintLayer'), d.width, d.height);

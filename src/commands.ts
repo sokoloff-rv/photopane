@@ -113,9 +113,8 @@ export function registerCommands(app: App) {
     const img = await readClipboardImage();
     if (!img) return;
     if (!app.doc) { newDocFromPaste(img); return; }
-    const ic = internalCopyOf(img);
-    const same = ic && ic.docW === D().width && ic.docH === D().height;
-    placeImage(img, t('layers.layer'), 'h.paste', same ? ic!.x : undefined, same ? ic!.y : undefined);
+    const ic = internalCopyOf(img, D());
+    placeImage(img, t('layers.layer'), 'h.paste', ic?.x, ic?.y);
   }, ['Ctrl+V']);
   // Delete / Backspace (Edit → Clear): with a selection, its area is erased on the active layer (or its mask); with
   // none, the layers selected in the Layers panel go, as by the panel's bin (the menu item then reads Delete Layer)

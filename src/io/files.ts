@@ -148,8 +148,8 @@ export async function handlePaste(e: ClipboardEvent) {
     const bmp = await decodeImage(file);
     if (!app.doc) { newDocFromPaste(bmp); return; }
     // prefer internal clipboard position if it is the same image
-    const ic = internalCopyOf(bmp);
-    if (ic && ic.docW === app.doc.width && ic.docH === app.doc.height) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
+    const ic = internalCopyOf(bmp, app.doc);
+    if (ic) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
     else placeImage(bmp, t('layers.layer'), 'h.paste');
     return;
   }
@@ -169,31 +169,53 @@ export function newDocFromPaste(img: CanvasImageSource & { width: number; height
   app.addDoc(d, 'h.new');
 }
 
-const PRINT = 128;
+/** Pixels read at a time when two pictures are compared (a band of rows: a large picture is not held twice over). */
+const BAND = 1 << 21;
 /**
- * A picture in brief, to tell what was copied in PhotoPane from another picture of the same size copied after it
- * (a new screenshot): the colours of 128 × 128 of its pixels, evenly spread, multiplied by their opacity, so that
- * a nearly transparent colour, rounded on its way through the system clipboard, counts only as much as it shows.
- * (Single pixels, not averages: a changed line of text keeps about the same average colour.)
+ * Whether two pictures of one size have the same pixels, every one of them: each colour within three levels once
+ * multiplied by its opacity (a nearly transparent colour, rounded the most on its way through the system clipboard,
+ * counts only as much as it shows), each opacity within three. Stops at the first difference.
  */
-function clipPrint(img: CanvasImageSource): Uint8ClampedArray {
-  const c = createCanvas(PRINT, PRINT);
-  // (read on the CPU, the copy and the pasted picture alike: the same pixels taken from both)
-  const g = c.getContext('2d', { willReadFrequently: true })!;
-  g.imageSmoothingEnabled = false;
-  g.drawImage(img, 0, 0, PRINT, PRINT);
-  const p = g.getImageData(0, 0, PRINT, PRINT).data;
-  for (let i = 0; i < p.length; i += 4) { const a = p[i + 3] / 255; p[i] *= a; p[i + 1] *= a; p[i + 2] *= a; }
-  return p;
+function samePixels(a: CanvasImageSource & { width: number; height: number }, b: CanvasImageSource): boolean {
+  const w = a.width, h = a.height, rows = Math.max(1, Math.min(h, Math.floor(BAND / w)));
+  const ca = createCanvas(w, rows), cb = createCanvas(w, rows);
+  // (read on the CPU, both alike: the same pixels taken from both)
+  const ga = ca.getContext('2d', { willReadFrequently: true })!, gb = cb.getContext('2d', { willReadFrequently: true })!;
+  const TOL = 3, LIM = TOL * 255;
+  try {
+    for (let y = 0; y < h; y += rows) {
+      const n = Math.min(rows, h - y);
+      ga.clearRect(0, 0, w, n); gb.clearRect(0, 0, w, n);
+      ga.drawImage(a, 0, y, w, n, 0, 0, w, n);
+      gb.drawImage(b, 0, y, w, n, 0, 0, w, n);
+      const p = ga.getImageData(0, 0, w, n).data, q = gb.getImageData(0, 0, w, n).data;
+      // (pixels exactly the same, most of them, are passed over four bytes at once)
+      const p32 = new Uint32Array(p.buffer, p.byteOffset, p.length >> 2), q32 = new Uint32Array(q.buffer, q.byteOffset, q.length >> 2);
+      for (let j = 0; j < p32.length; j++) {
+        if (p32[j] === q32[j]) continue;
+        const i = j << 2, pa = p[i + 3], qa = q[i + 3];
+        if (Math.abs(pa - qa) > TOL || Math.abs(p[i] * pa - q[i] * qa) > LIM || Math.abs(p[i + 1] * pa - q[i + 1] * qa) > LIM
+          || Math.abs(p[i + 2] * pa - q[i + 2] * qa) > LIM) return false;
+      }
+    }
+    return true;
+  } finally {
+    // (their memory given back at once: Safari limits what all canvases together may hold)
+    ca.width = ca.height = cb.width = cb.height = 0;
+  }
 }
 
-/** What was copied in PhotoPane, when the picture pasted is that one: of its size, and its colours within a few levels. */
-export function internalCopyOf(img: CanvasImageSource & { width: number; height: number }) {
+/**
+ * What was copied in PhotoPane, when the picture pasted is that one: of its size, and the same pixel for pixel. Another
+ * picture of that size copied after it is not, a new screenshot of the same screen with one line changed included.
+ * `into`: the document it is pasted into, where it goes to its place only when copied from one of that size (the
+ * pictures are not compared for another).
+ */
+export function internalCopyOf(img: CanvasImageSource & { width: number; height: number }, into?: Doc) {
   const ic = app.clipboard;
   if (!ic || ic.canvas.width !== img.width || ic.canvas.height !== img.height) return null;
-  const p = clipPrint(img), q = clipPrint(ic.canvas);
-  for (let i = 0; i < p.length; i++) if (Math.abs(p[i] - q[i]) > 6) return null;
-  return ic;
+  if (into && (ic.docW !== into.width || ic.docH !== into.height)) return null;
+  return samePixels(img, ic.canvas) ? ic : null;
 }
 
 export async function readClipboardImage(): Promise<ImageBitmap | null> {

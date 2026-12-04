@@ -45,7 +45,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     });
     const theme = select<Theme>([
       { value: 'dark', label: t('prefs.theme.dark') }, { value: 'grey', label: t('prefs.theme.grey') },
-      { value: 'light', label: t('prefs.theme.light') }, { value: 'system', label: t('prefs.theme.system') },
+      { value: 'light', label: t('prefs.theme.light') },
     ], getTheme(), setTheme);
     // the desktop app's: updates come only to it, and only the installed Windows app registers itself for PSD files
     // (the portable version registers nothing in the system)

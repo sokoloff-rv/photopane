@@ -1,14 +1,13 @@
 /**
- * The interface's colours (Edit → Settings → General → Theme): dark, grey or light, or the system's light or dark
- * mode. The colours are the CSS variables of styles.css, switched by `data-theme` on <html> (none: dark).
- * index.html sets the attribute from the same key before the first paint, so a light window never starts dark.
+ * The interface's colours (Edit → Settings → General → Theme): dark (the default), grey or light; the system's light
+ * or dark mode does not change them. The colours are the CSS variables of styles.css, switched by `data-theme` on
+ * <html> (none: dark). index.html sets the attribute from the same key before the first paint, so a light window
+ * never starts dark.
  */
-export type Theme = 'dark' | 'grey' | 'light' | 'system';
-/** A theme as shown: the system's resolved to light or dark. */
-export type ShownTheme = Exclude<Theme, 'system'>;
+export type Theme = 'dark' | 'grey' | 'light';
 
 const KEY = 'pp.theme';
-const THEMES: Theme[] = ['dark', 'grey', 'light', 'system'];
+const THEMES: Theme[] = ['dark', 'grey', 'light'];
 
 const read = (): Theme => {
   let v: string | null = null;
@@ -17,23 +16,17 @@ const read = (): Theme => {
 };
 
 let theme: Theme = read();
-const systemLight = window.matchMedia?.('(prefers-color-scheme: light)');
 const listeners = new Set<() => void>();
 /** The variables read for canvases since the theme last changed. */
 let colors: Record<string, string> = {};
 
 export const getTheme = (): Theme => theme;
 
-export function shownTheme(): ShownTheme {
-  return theme === 'system' ? (systemLight?.matches ? 'light' : 'dark') : theme;
-}
-
 function apply() {
   const root = document.documentElement;
-  const shown = shownTheme();
-  if (shown === 'dark') delete root.dataset.theme; else root.dataset.theme = shown;
+  if (theme === 'dark') delete root.dataset.theme; else root.dataset.theme = theme;
   // (the first paint's hint, see index.html; the stylesheet's color-scheme decides from then on)
-  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', shown === 'light' ? 'light' : 'dark');
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'light' ? 'light' : 'dark');
   colors = {};
   for (const f of listeners) f();
 }
@@ -47,7 +40,7 @@ export function setTheme(t: Theme) {
 /** Settings → Reset All Settings: the dark theme. */
 export const resetTheme = () => setTheme('dark');
 
-/** Called each time the colours change (another theme, or the system's mode while the theme follows it). */
+/** Called each time the colours change (another theme is chosen). */
 export function onThemeChange(f: () => void): () => void {
   listeners.add(f);
   return () => listeners.delete(f);
@@ -61,5 +54,4 @@ export function themeColor(name: string): string {
 /** The theme's ink (white on the dark and grey themes, black on the light one) at this opacity. */
 export const ink = (alpha: number) => `rgba(${themeColor('--ink-rgb')}, ${alpha})`;
 
-systemLight?.addEventListener?.('change', () => { if (theme === 'system') apply(); });
 apply();

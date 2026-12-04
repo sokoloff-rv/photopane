@@ -100,7 +100,7 @@ export class App {
 
   init() {
     setLang(getLang());
-    // another theme (Settings, or the system's mode the theme follows): the rulers, drawn in its colours, anew
+    // another theme (Settings): the rulers, drawn in its colours, anew
     onThemeChange(() => this.update('view'));
     installEffects();
     this.tools = createTools();

@@ -455,7 +455,6 @@ const D: Record<string, [string, string]> = {
   'prefs.theme.dark': ['Тёмная', 'Dark'],
   'prefs.theme.grey': ['Серая', 'Gray'],
   'prefs.theme.light': ['Светлая', 'Light'],
-  'prefs.theme.system': ['Как в системе', 'Match System'],
   'prefs.overscroll': ['Прокрутка рабочей области', 'Overscroll'],
   'prefs.wheelZoom': ['Масштабирование колёсиком мыши', 'Zoom with scroll wheel'],
   'prefs.history': ['Шагов в истории', 'History steps'],

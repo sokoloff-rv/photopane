@@ -22,7 +22,7 @@ import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog } from './ui/dialog';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
@@ -187,6 +187,10 @@ export class App {
       const win = getCurrentWindow();
       let asking = false;
       await win.onCloseRequested(async e => {
+        // the busy screen up: the first close asked shakes its card and waits (what it shows, a batch writing files,
+        // a paid cloud request, an update, is not dropped by a slip from Minimize beside ×); asked again, it closes
+        // as usual, the questions coming above the screen (an operation that hangs cannot keep the app open)
+        if (busyHoldsClose()) { e.preventDefault(); return; }
         if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
         e.preventDefault();
         if (asking) return;
@@ -195,7 +199,14 @@ export class App {
           // as Photoshop quits: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
           this.tool.finish();
           if (this.tool.busy()) return;
-          for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return;
+          // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
+          // over it, Image Size say, works on the picture shown)
+          const was = this.doc;
+          const go = await aboveBusy(async () => {
+            for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+            return true;
+          });
+          if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return; }
           await win.destroy();
         } finally { asking = false; }
       });

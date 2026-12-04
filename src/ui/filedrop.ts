@@ -13,7 +13,7 @@ import { t } from '../i18n';
 import { openFiles, type PickedFile } from '../io/files';
 import { recentSupported } from '../io/recent';
 import { inTauri } from '../io/desktop';
-import { sideDialogOpen, nudgeSideDialog } from './dialog';
+import { sideDialogOpen, nudgeSideDialog, editorBlocked } from './dialog';
 import { RULER_BAND, type Viewport } from './viewport';
 
 /** Where dropped files go: opened as documents, or added as layers to the picture of a pane. */
@@ -79,6 +79,8 @@ export function installFileDrop(root: HTMLElement) {
   const over = (e: DragEvent) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
+    // (under a modal window or the busy screen only the Windows app's title bar is live: it takes no files)
+    if (editorBlocked()) { e.dataTransfer!.dropEffect = 'none'; hide(); return; }
     // a correction window open: no frame, the drop only nudges it
     if (sideDialogOpen()) { hide(); return; }
     show(dropZoneAt(e.target as Node), fileCount(e.dataTransfer!));
@@ -101,6 +103,7 @@ export function installFileDrop(root: HTMLElement) {
     if (!hasFiles(e)) return;
     e.preventDefault();
     hide();
+    if (editorBlocked()) return;
     // a correction window previews on the current layer: finish it first
     if (sideDialogOpen()) { nudgeSideDialog(); return; }
     const files = [...e.dataTransfer!.files];

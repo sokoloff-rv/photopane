@@ -46,6 +46,7 @@
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   --dlg-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  --titlebar-h: 34px;      /* the menu bar's row (the Windows app's title bar) */
   color-scheme: dark;
 }
 /* grey: a mid-grey interface with light text (as light as it can be while the text stays readable), and a darker
@@ -150,7 +151,7 @@ button { cursor: default; }
 
 /* (the one column is the window's width: a long line, the status bar's hint, is cut short instead of widening the
    interface past the window) */
-#app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 34px auto 1fr 24px; height: 100vh; }
+#app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--titlebar-h) auto 1fr 24px; height: 100vh; }
 /* Desktop app: the interface comes up softly once the window is shown (the system's opening animation is off for a
    window that opens maximized, see show_window in main.rs: it drew the window a little too high) */
 html.intro-wait #app { opacity: 0; }
@@ -517,7 +518,7 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 /* ---------- stage 3: adjustments ---------- */
 .dlg-overlay.side { background: transparent; justify-content: flex-end; align-items: flex-start; padding: 90px calc(var(--panels-w, 280px) + 16px) 0 0; pointer-events: none; animation: none; }
 .dlg-overlay.side .dlg { pointer-events: auto; max-height: calc(100vh - 120px); }
-.dlg.nudge { animation: nudge 0.32s ease-in-out; }
+.dlg.nudge, .busy-card.nudge { animation: nudge 0.32s ease-in-out; }
 @keyframes nudge { 0%, 100% { transform: none; } 20% { transform: translateX(-6px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
 .adj { display: flex; flex-direction: column; gap: 2px; }
 .adj-section { color: var(--text2); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; margin: 8px 0 1px; }
@@ -759,6 +760,10 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .win-btn { width: 46px; border: 0; background: transparent; color: var(--text2); display: grid; place-items: center; padding: 0; border-radius: 0; }
 .win-btn:hover { background: rgba(var(--ink-rgb), 0.08); color: var(--text); }
 .win-btn.close:hover { background: #c42b1c; color: #fff; }
+/* a modal window's overlay and the busy screen leave the title bar free: the window can still be moved, minimized,
+   maximized and closed under them (only its menus are blocked, dialog.ts) */
+html.app-titlebar .dlg-overlay:not(.side):not(.pass), html.app-titlebar body > .busy { top: var(--titlebar-h); }
+html.app-titlebar .dlg-overlay:not(.side):not(.pass) .dlg { max-height: calc(100vh - var(--titlebar-h) - 32px); }
 
 /* Crop: width and height typed in the options bar */
 .crop-size { display: inline-flex; align-items: center; gap: 5px; }

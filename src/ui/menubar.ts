@@ -65,13 +65,20 @@ export class MenuBar {
     this.open = null;
   }
 
+  /**
+   * The menus, one element for good: made inert under a modal window while the rest of the Windows app's title bar
+   * keeps working (dialog.ts), it stays so when the bar is drawn anew meanwhile.
+   */
+  private readonly menus = el('nav', { class: 'menus' });
+
   render() {
     this.el.innerHTML = '';
     const logo = el('div', { class: 'brand' }, icon('logo', 18), el('span', {}, 'PhotoPane'));
     // a test build («beta 67») and the dev server («dev») say so beside the name; the whole label in its tooltip
     const mark = buildMark();
     if (mark) logo.append(el('span', { class: 'brand-mark', 'data-tip': versionLabel() }, mark));
-    const menus = el('nav', { class: 'menus' });
+    const menus = this.menus;
+    menus.replaceChildren();
     for (const m of MENUS) {
       const btn = el('button', { class: 'menu-btn' }, t(m.key));
       const wrap = el('div', { class: 'menu' }, btn);
@@ -90,6 +97,8 @@ export class MenuBar {
       // maximize) with the window buttons at its right
       for (const n of [this.el, logo, gap]) n.setAttribute('data-tauri-drag-region', '');
       this.el.classList.add('titlebar');
+      // (modal windows and the busy screen leave it free, styles.css)
+      document.documentElement.classList.add('app-titlebar');
       // made once: the bar is drawn again on start right after its first drawing, and each drawing used to make
       // its own set, so two sets showed until the next redraw (appending the same element twice only moves it)
       this.controls ??= windowControls();

@@ -58,14 +58,20 @@ export function resetDialogPositions() {
   });
 }
 
-/** Put a window at x, y, wholly on screen (the app window may be smaller or on another monitor since then). */
+/** The Windows app's own title bar (the menu bar, see menubar.ts); null elsewhere. */
+const titleBar = () => document.querySelector<HTMLElement>('#app > .titlebar');
+
+/**
+ * Put a window at x, y, wholly on screen (the app window may be smaller or on another monitor since then), and below
+ * the Windows app's title bar: over it, it would hide the window buttons.
+ */
 function placeCard(card: HTMLElement, x: number, y: number) {
   // layout size, not the on-screen one (the opening animation scales the window a little)
   const w = card.offsetWidth, h = card.offsetHeight;
   card.style.position = 'fixed';
   card.style.margin = '0';
   card.style.left = Math.max(0, Math.min(x, window.innerWidth - w)) + 'px';
-  card.style.top = Math.max(0, Math.min(y, window.innerHeight - h)) + 'px';
+  card.style.top = Math.max(titleBar()?.getBoundingClientRect().bottom ?? 0, Math.min(y, window.innerHeight - h)) + 'px';
 }
 
 let openCount = 0;
@@ -94,8 +100,23 @@ function raise(card: HTMLElement) {
   const i = stack.indexOf(card);
   if (i >= 0) stack.splice(i, 1);
   stack.push(card);
-  stack.forEach((c, k) => { (c.parentElement as HTMLElement).style.zIndex = String(300 + k); });
+  // (from a window above the busy screen up, the windows over it are above it too)
+  let lift = false;
+  stack.forEach((c, k) => { lift ||= aboveBusyCards.has(c); (c.parentElement as HTMLElement).style.zIndex = String((lift ? 901 : 300) + k); });
   if (blockers.length) syncInert();
+}
+
+/** Windows opened while the busy screen is up within aboveBusy: they come above it (z 900). */
+const aboveBusyCards = new WeakSet<HTMLElement>();
+let aboveBusyDepth = 0;
+/**
+ * Windows opened meanwhile come above the busy screen, if it is up: the questions of a close asked for again while
+ * an operation is under way (Save changes?, the save window). Only these: popups drawn on the page (z 700) would be
+ * hidden under such a window.
+ */
+export async function aboveBusy<T>(fn: () => Promise<T>): Promise<T> {
+  aboveBusyDepth++;
+  try { return await fn(); } finally { aboveBusyDepth--; }
 }
 
 /**
@@ -106,15 +127,30 @@ function raise(card: HTMLElement) {
  */
 const blockers: HTMLElement[] = [];   // overlays of the open modal windows and busy overlays
 let inerted: HTMLElement[] = [];
+/** A modal window or the busy screen is up: the editor under it takes nothing. */
+export const editorBlocked = () => blockers.length > 0;
 function syncInert() {
   for (const e of inerted) e.inert = false;
   inerted = [];
   if (!blockers.length) return;
   const z = (e: HTMLElement) => parseInt(getComputedStyle(e).zIndex) || 0;
   const top = Math.max(...blockers.map(z));
+  // (the busy screen too, under a window opened above it)
+  const under = [...document.querySelectorAll<HTMLElement>('body > .dlg-overlay, body > .busy')].filter(e => z(e) < top);
+  for (const e of [...editorParts(), ...under]) { e.inert = true; inerted.push(e); }
+}
+/**
+ * The editor, made inert under a modal window or the busy screen. The Windows app's own title bar is left working
+ * (the overlays leave it free too, styles.css): the window can still be moved, minimized, maximized, and closed from
+ * under a window (the close request in app.ts); only its menus are blocked.
+ */
+function editorParts(): HTMLElement[] {
   const app = document.getElementById('app');
-  const under = [...document.querySelectorAll<HTMLElement>('body > .dlg-overlay')].filter(e => z(e) < top);
-  for (const e of app ? [app, ...under] : under) { e.inert = true; inerted.push(e); }
+  const bar = titleBar();
+  if (!app || !bar) return app ? [app] : [];
+  const parts = [...app.children].filter((e): e is HTMLElement => e instanceof HTMLElement && e !== bar);
+  const menus = bar.querySelector<HTMLElement>('.menus');
+  return menus ? [...parts, menus] : parts;
 }
 function block(overlay: HTMLElement): () => void {
   blockers.push(overlay);
@@ -191,6 +227,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   const posKey = o.posKey ?? o.sideKey ?? o.title;
   const saved = savedPositions()[posKey];
   if (saved) placeCard(card, saved.x, saved.y);
+  if (!o.floating && aboveBusyDepth && document.querySelector('body > .busy')) aboveBusyCards.add(card);
   if (!o.floating) raise(card);
   const unblock = o.side || o.floating || o.passthrough ? null : block(overlay);
   // (a floating window opened while a modal one is up lies under it, out of reach as well)
@@ -359,4 +396,21 @@ export function busy(text: string, onCancel?: () => void) {
     note(text: string) { sub.textContent = text; sub.style.display = text ? '' : 'none'; },
     close() { root.remove(); release(); unblock(); },
   };
+}
+
+const closeAsked = new WeakSet<HTMLElement>();
+/**
+ * The window is asked to close while the busy screen is up. The first time for that screen, its card shakes and the
+ * answer is true: the close waits (a slip from Minimize must not drop a batch, a paid cloud request, an update).
+ * Asked again, false: it closes as usual, so an operation that hangs cannot keep the app open.
+ */
+export function busyHoldsClose(): boolean {
+  const root = [...document.querySelectorAll<HTMLElement>('body > .busy')].pop();
+  if (!root || closeAsked.has(root)) return false;
+  closeAsked.add(root);
+  const card = root.querySelector<HTMLElement>('.busy-card')!;
+  card.classList.remove('nudge');
+  void card.offsetWidth;
+  card.classList.add('nudge');
+  return true;
 }

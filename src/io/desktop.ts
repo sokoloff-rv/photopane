@@ -136,6 +136,8 @@ export async function windowControls(): Promise<HTMLElement | null> {
   };
   const box = document.createElement('div');
   box.className = 'win-controls';
+  // (they take no focus: a field of an open window keeps it, and Enter does not press the button again)
+  box.addEventListener('mousedown', e => e.preventDefault());
   const btn = (cls: string, html: string, run: () => void) => {
     const b = document.createElement('button');
     b.className = 'win-btn ' + cls; b.innerHTML = html; b.tabIndex = -1;
@@ -145,7 +147,7 @@ export async function windowControls(): Promise<HTMLElement | null> {
   };
   btn('min', ICON.min, () => void win.minimize());
   const max = btn('max', ICON.max, () => void win.toggleMaximize());
-  // close goes through the unsaved-work question (onCloseRequested in app.ts)
+  // close goes through the unsaved-work question (onCloseRequested in app.ts), shown over an open window too
   btn('close', ICON.close, () => void win.close());
   const sync = async () => { max.innerHTML = (await win.isMaximized()) ? ICON.restore : ICON.max; };
   buttonsReady = sync().catch(() => {});

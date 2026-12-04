@@ -508,7 +508,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     extEl.textContent = EXT[fmt];
     hint.textContent = t('fmt.hint.' + fmt);
     qualityRow.innerHTML = '';
-    if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
+    if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
     qualityRow.style.display = qualityRow.childElementCount ? '' : 'none';
     renderExif();
   };
@@ -542,7 +542,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     };
     wf = numberField({ value: d.width, min: 1, max: 30000, width: 48, onChange: (v, fin) => { if (fin) setSize(v, v / ratio, 'w'); } });
     hf = numberField({ value: d.height, min: 1, max: 30000, width: 48, onChange: (v, fin) => { if (fin) setSize(v * ratio, v, 'h'); } });
-    pf = numberField({ value: 100, min: 1, max: Math.max(100, Math.floor(Math.min(400, Math.sqrt(1.6e8 / (d.width * d.height)) * 100))), step: 0.1, unit: '%', width: 40, onChange: (v, fin) => { if (fin) setSize(d.width * v / 100, d.height * v / 100, 'p'); } });
+    pf = numberField({ value: 100, min: 1, max: Math.max(100, Math.floor(Math.min(400, Math.sqrt(1.6e8 / (d.width * d.height)) * 100))), step: 0.1, unit: '%', unitOutside: true, width: 40, onChange: (v, fin) => { if (fin) setSize(d.width * v / 100, d.height * v / 100, 'p'); } });
     sizeRow = el('div', { class: 'form-row' }, el('label', {}, t('dlg.exportSize')),
       el('div', { class: 'save-dims' }, wf, el('span', { class: 'muted' }, '×'), hf, el('span', { class: 'muted' }, t('dlg.px')), pf));
   }

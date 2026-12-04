@@ -103,9 +103,9 @@ function sizeFields(d: Doc, linked: boolean) {
   // the scale shows the width's percentage (within its range) once the width or height is set (the line under
   // them shows both)
   const sizeSet = () => { pctField.set(Math.min(1000, Math.max(1, Math.round(size.w / d.width * 1000) / 10))); updLine(); };
-  const wf = numberField({ value: size.w, min: 1, max, unit: t('dlg.px'), width: 64, onChange: v => { size.w = v; if (linked) { size.h = Math.max(1, Math.round(v / ratio)); hf.set(size.h); } sizeSet(); } });
-  const hf = numberField({ value: size.h, min: 1, max, unit: t('dlg.px'), width: 64, onChange: v => { size.h = v; if (linked) { size.w = Math.max(1, Math.round(v * ratio)); wf.set(size.w); } sizeSet(); } });
-  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', width: 52, onChange: v => { size.w = Math.max(1, Math.round(d.width * v / 100)); size.h = Math.max(1, Math.round(d.height * v / 100)); wf.set(size.w); hf.set(size.h); updLine(); } });
+  const wf = numberField({ value: size.w, min: 1, max, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { size.w = v; if (linked) { size.h = Math.max(1, Math.round(v / ratio)); hf.set(size.h); } sizeSet(); } });
+  const hf = numberField({ value: size.h, min: 1, max, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { size.h = v; if (linked) { size.w = Math.max(1, Math.round(v * ratio)); wf.set(size.w); } sizeSet(); } });
+  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', unitOutside: true, width: 64, onChange: v => { size.w = Math.max(1, Math.round(d.width * v / 100)); size.h = Math.max(1, Math.round(d.height * v / 100)); wf.set(size.w); hf.set(size.h); updLine(); } });
   updLine();
   const rows = [
     formRow(t('dlg.current'), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
@@ -123,8 +123,9 @@ export function imageSizeDialog() {
   let ppi = d.ppi;
   let method: Method = (app.settings.resample as Method) || 'auto';
   const sf = sizeFields(d, true), size = sf.size;
-  // the print density kept with the file: it changes no pixel, and the pixel size does not change it
-  const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), width: 64, onChange: v => (ppi = v) });
+  // the print density kept with the file: it changes no pixel, and the pixel size does not change it (the usual
+  // densities in a list: a slider over 1…30000 would serve none of them)
+  const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), unitOutside: true, width: 64, presets: [72, 96, 150, 300], onChange: v => (ppi = v) });
   const body = el('div', { class: 'form' },
     ...sf.rows,
     formRow(t('dlg.resample'),
@@ -225,7 +226,7 @@ export function rotateArbitraryDialog() {
   let angle = app.settings.rotAngle ?? 15;
   let cw = true;
   const body = el('div', { class: 'form' },
-    el('div', { class: 'form-row' }, el('label', {}, t('opt.angle')), numberField({ value: angle, min: 0, max: 359.99, step: 0.01, unit: '°', width: 60, onChange: v => (angle = v) })),
+    el('div', { class: 'form-row' }, el('label', {}, t('opt.angle')), numberField({ value: angle, min: 0, max: 359.99, step: 0.01, unit: '°', unitOutside: true, width: 60, onChange: v => (angle = v) })),
     el('div', { class: 'form-row' }, el('label', {}, ''),
       select([{ value: 'cw', label: t('dlg.cw') }, { value: 'ccw', label: t('dlg.ccw') }], 'cw', v => (cw = v === 'cw'))));
   openDialog({

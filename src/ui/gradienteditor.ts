@@ -103,10 +103,10 @@ export function gradientEditor(g: GradientDef, onChange: () => void): HTMLElemen
       props.append(el('span', { class: 'grad-label' }, t('dlg.color')), colorSwatch(s.color, t('dlg.color'), c => { s.color = c; refresh(); }));
     } else {
       const s = g.alpha[sel.i];
-      props.append(numberField({ label: t('opt.opacity'), value: Math.round(s.opacity * 100), min: 0, max: 100, unit: '%', onChange: v => { s.opacity = v / 100; refresh(); } }));
+      props.append(numberField({ label: t('opt.opacity'), value: Math.round(s.opacity * 100), min: 0, max: 100, unit: '%', unitOutside: true, onChange: v => { s.opacity = v / 100; refresh(); } }));
     }
     const s = items[sel.i];
-    props.append(numberField({ label: t('fx.location'), value: Math.round(s.pos * 100), min: 0, max: 100, unit: '%', onChange: v => { s.pos = v / 100; refresh(); } }));
+    props.append(numberField({ label: t('fx.location'), value: Math.round(s.pos * 100), min: 0, max: 100, unit: '%', unitOutside: true, onChange: v => { s.pos = v / 100; refresh(); } }));
     const del = iconButton('trash', t('fx.removeStop'), () => {
       if (items.length <= 2) return;
       items.splice(sel.i, 1);

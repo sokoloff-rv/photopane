@@ -184,6 +184,27 @@ test.describe('Image Size', () => {
     expectColor(await pixel(app, 36, 20), [255, 255, 255, 255], 2, 'past the mark');
     expect((await app.evaluate(() => window.__photopane.history().steps)).at(-1)).toBe('cmd.imageSize');
   });
+
+  test('Resolution offers the usual densities in a list, and any other can be typed; the pixels stay as they are', async ({ app }) => {
+    await picture(app);
+    await app.evaluate(() => window.__photopane.run('imageSize'));
+    const res = dialog(app, 'Image Size').locator('.form-row', { has: app.locator('label', { hasText: /^Resolution$/ }) });
+    await res.locator('.num-arrow').click();
+    await expect(res.locator('.num-preset')).toHaveText(['72 px/in', '96 px/in', '150 px/in', '300 px/in']);
+    await expect(res.locator('input[type=range]')).toHaveCount(0);
+    await res.locator('.num-preset', { hasText: /^300 / }).click();
+    await expect(res.locator('.num-pop')).toBeHidden();
+    await expect(field(app, 'Resolution', 'Image Size')).toHaveValue('300');
+    await ok(app, 'Image Size');
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().ppi)).toBe(300);
+    expect(await size(app)).toEqual([200, 100]);
+    expect((await app.evaluate(() => window.__photopane.history().steps)).at(-1)).toBe('cmd.imageSize');
+
+    await app.evaluate(() => window.__photopane.run('imageSize'));
+    await type(app, 'Resolution', '240', 'Image Size');
+    await ok(app, 'Image Size');
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().ppi)).toBe(240);
+  });
 });
 
 test.describe('Image Size and Canvas Size', () => {

@@ -494,8 +494,8 @@ function newDocDialog(app: App) {
   const s = app.settings.newDoc || { w: 1920, h: 1080, bg: 'white' };
   let w = s.w, h = s.h, bg = s.bg;
   const name = el('input', { class: 'text-input', value: t('app.untitled') }) as HTMLInputElement;
-  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (w = v) });
-  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), width: 64, onChange: v => (h = v) });
+  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => (w = v) });
+  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => (h = v) });
   // (a size for print comes with its resolution: a document of that size gets it, the others 72)
   const presets: [string, number, number, number?][] = [['Full HD 1920×1080', 1920, 1080], ['4K 3840×2160', 3840, 2160], ['Instagram 1080×1080', 1080, 1080],
     ['Instagram Story 1080×1920', 1080, 1920], ['YouTube 1280×720', 1280, 720], ['A4 300 dpi 2480×3508', 2480, 3508, 300], ['800×600', 800, 600]];

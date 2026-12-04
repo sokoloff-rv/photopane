@@ -104,7 +104,8 @@ export class StrokeSession {
    * every dab, which made soft strokes look dirty.
    */
   private tint: RGB | null;
-  private tintBuf: HTMLCanvasElement | null = null;
+  /** The region being flushed as it goes onto the target (see output()), reused from flush to flush. */
+  private out: HTMLCanvasElement | null = null;
 
   constructor(target: PaintTarget, public mode: StrokeMode, public opacity: number, public color: RGB, tint = false) {
     this.tint = tint && mode === 'paint' && !target.isMask ? color : null;
@@ -136,11 +137,9 @@ export class StrokeSession {
     const c = createCanvas(n.w, n.h), g = ctx2d(c);
     if (a) g.drawImage(this.stroke, a.x - n.x, a.y - n.y);
     g.setTransform(1, 0, 0, 1, -n.x, -n.y);
-    // (the old canvases' memory goes at once, not when they are collected)
+    // (the old canvas's memory goes at once, not when it is collected)
     this.stroke.width = 0;
-    if (this.tintBuf) this.tintBuf.width = 0;
     this.stroke = c; this.sg = g; this.area = n;
-    this.tintBuf = null;
   }
 
   dab(tip: HTMLCanvasElement, x: number, y: number, d: number, alpha: number) {
@@ -159,15 +158,8 @@ export class StrokeSession {
     this.total = rectUnion(this.total, R);
     const s = this.target.surface;
     const g = s.ctx;
-    // clip stroke to selection
-    if (this.sel) {
-      this.sg.save();
-      this.sg.beginPath(); this.sg.rect(R.x, R.y, R.w, R.h); this.sg.clip();
-      this.sg.globalAlpha = 1;
-      this.sg.globalCompositeOperation = 'destination-in';
-      this.sg.drawImage(this.sel.mask, -s.x, -s.y);
-      this.sg.restore();
-    } else {
+    // (a selection cuts the stroke at output; see output())
+    if (!this.sel) {
       // clip to the document bounds (at full opacity: the last dab's Flow left on the context made every stroke at
       // a Flow under 100 paint about Flow² instead of Flow)
       const d = app.doc!;
@@ -183,7 +175,8 @@ export class StrokeSession {
     g.save();
     g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
     this.putBack(g, R);
-    compositeStroke(g, this.tint ? this.tinted(R) : this.stroke, this.target, this.mode, this.opacity, this.color, this.area!.x, this.area!.y);
+    const o = this.output(R);
+    compositeStroke(g, o.c, this.target, this.mode, this.opacity, this.color, o.x, o.y);
     g.restore();
     this.target.layer.touch();
     // only this part of the picture is composited and drawn again; effects (a shadow, a glow) reach outside
@@ -230,22 +223,44 @@ export class StrokeSession {
     }
   }
 
-  /** The stroke coverage in region R coloured with the brush colour (the rest of the buffer stays as it was). */
-  private tinted(R: Rect): HTMLCanvasElement {
-    const st = this.stroke, a = this.area!;
-    if (!this.tintBuf || this.tintBuf.width !== st.width || this.tintBuf.height !== st.height) this.tintBuf = createCanvas(st.width, st.height);
-    const g = ctx2d(this.tintBuf);
+  /**
+   * The stroke in region R as it goes onto the target, and where the returned canvas's corner lies (surface
+   * coordinates): cut to the selection, and coloured with the brush colour when `tint`. Made from the stroke anew on
+   * every flush, which itself stays as the dabs left it: cut into the stroke, a soft selection edge weakened it again
+   * on every flush that came over it, so a stroke along a feathered edge came out fainter the slower the mouse moved.
+   */
+  private output(R: Rect): { c: HTMLCanvasElement; x: number; y: number } {
+    const a = this.area!;
+    if (!this.sel && !this.tint) return { c: this.stroke, x: a.x, y: a.y };
+    let c = this.out;
+    if (!c || c.width < R.w || c.height < R.h) {
+      // (grown in 256 px steps, so that the flushes of a stroke reuse it, but never past the stroke's canvas; only its
+      // R.w × R.h corner is used)
+      const w = Math.max(c?.width ?? 0, Math.min(a.w, Math.ceil(R.w / 256) * 256));
+      const h = Math.max(c?.height ?? 0, Math.min(a.h, Math.ceil(R.h / 256) * 256));
+      if (c) c.width = 0;
+      c = this.out = createCanvas(w, h);
+    }
+    const g = ctx2d(c);
     g.save();
     // (in surface coordinates, as the stroke's canvas is drawn on)
-    g.setTransform(1, 0, 0, 1, -a.x, -a.y);
+    g.setTransform(1, 0, 0, 1, -R.x, -R.y);
     g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
     g.globalCompositeOperation = 'copy';
-    g.drawImage(st, a.x, a.y);
-    g.globalCompositeOperation = 'source-in';
-    g.fillStyle = css(this.tint!);
-    g.fillRect(R.x, R.y, R.w, R.h);
+    g.drawImage(this.stroke, a.x, a.y);
+    if (this.sel) {
+      const s = this.target.surface;
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(this.sel.mask, -s.x, -s.y);
+    }
+    // (coloured after the cut: the colour is rounded at the stroke's final coverage, once)
+    if (this.tint) {
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = css(this.tint);
+      g.fillRect(R.x, R.y, R.w, R.h);
+    }
     g.restore();
-    return this.tintBuf;
+    return { c, x: R.x, y: R.y };
   }
 
   finish(label: string) {
@@ -253,6 +268,13 @@ export class StrokeSession {
     if (this.total) this.target.surface.markDirty(this.total);
     // (the picture on screen already shows the stroke, unless a layer's effects made each flush redraw it whole)
     app.commit(label, app.doc, !this.fx());
+    this.dropOut();
+  }
+
+  /** The output canvas's memory goes as soon as the stroke ends. */
+  private dropOut() {
+    if (this.out) this.out.width = this.out.height = 0;
+    this.out = null;
   }
 
   /** The target layer has effects, or sits in a group that has: the whole picture is composited on every flush. */
@@ -268,6 +290,7 @@ export class StrokeSession {
     this.putBack(g, { x: 0, y: 0, w: s.w, h: s.h });
     g.restore();
     this.target.layer.touch();
+    this.dropOut();
     app.update('canvas');
   }
 }

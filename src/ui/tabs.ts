@@ -8,6 +8,9 @@ import { icon } from './icons';
 /** A tab: a document's, or null for the empty tab ("+"). */
 type TabItem = Doc | null;
 
+/** The zoom a document's tab shows, as the status bar does (image pixels per screen pixel). */
+const zoomLabel = (d: Doc) => Math.round(d.zoom * app.viewport.dpr * 100) + '%';
+
 /** A press on a tab turns into a drag after the pointer moves this far (a click, the ×, stay clicks). */
 const DRAG_START = 5;
 /** Dragged near an end of a bar that scrolls, the tabs scroll: this close to the end, at most this fast (px a frame). */
@@ -56,7 +59,7 @@ export class Tabs {
       const x = el('button', { class: 'tab-x', title: t('cmd.close') }, icon('x', 12));
       const tab = el('div', { class: 'tab' + (on ? ' on' : '') + (d && d === this.dropDoc ? ' drop-target' : '') },
         el('span', { class: 'tab-name' }, d ? d.name + (d.dirty ? ' •' : '') : t('tabs.newTab')),
-        d && el('span', { class: 'tab-zoom' }, Math.round(d.zoom * app.viewport.dpr * 100) + '%'), x);
+        d && el('span', { class: 'tab-zoom' }, zoomLabel(d)), x);
       // (no tooltip while dragging: it would show over the dragged tab)
       if (!dragging) tab.title = d ? `${d.name} — ${d.width}×${d.height}` : t('tabs.newTab');
       tab.addEventListener('pointerdown', e => this.down(e, d));
@@ -72,6 +75,19 @@ export class Tabs {
       const cur: TabItem | undefined = app.doc ?? (app.newTabActive ? null : undefined);
       if (cur !== this.shown && cur !== undefined) this.reveal(this.els.get(cur));
       this.shown = cur;
+    }
+  }
+
+  /**
+   * The view was zoomed (wheel, pinch, keys, the navigator, fitting): each tab's zoom follows, its text set in place
+   * rather than the bar built anew at every step.
+   */
+  refreshZoom() {
+    for (const [d, tab] of this.els) {
+      const z = d && tab.querySelector('.tab-zoom');
+      if (!z) continue;
+      const s = zoomLabel(d);
+      if (z.textContent !== s) z.textContent = s;
     }
   }
 

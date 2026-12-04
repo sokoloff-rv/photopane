@@ -38,6 +38,10 @@ window.addEventListener('change', letGo, true);
 window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
 export const pointerHeld = () => held;
 
+// a pinch in Safari never zooms the page itself: over the canvas it zooms the picture (Viewport.onPinch); over the
+// panels, a dialog or the start screen it does nothing
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
+
 export class Viewport {
   main: HTMLCanvasElement;
   overlay: HTMLCanvasElement;
@@ -52,6 +56,10 @@ export class Viewport {
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
+  /** A trackpad pinch under way (see onPinch): the picture and its zoom when the pinch began. */
+  private pinch: { doc: Doc; zoom: number } | null = null;
+  /** When the last pinch event came (a Ctrl + wheel close to it belongs to the same pinch). */
+  private pinchAt = -Infinity;
   private checker: CanvasPattern | null = null;
   /** Exact canvas size in physical pixels reported by the browser (avoids a resampled, soft canvas) */
   private devSize: { w: number; h: number } | null = null;
@@ -93,6 +101,7 @@ export class Viewport {
     ov.addEventListener('pointerenter', () => { this.pointer.inside = true; });
     ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) ov.addEventListener(type, e => this.onPinch(e as PinchEvent), { passive: false });
     ov.addEventListener('contextmenu', e => { e.preventDefault(); if (this.locked()) { nudgeSideDialog(); return; } if (this.doc && this.active && !app.spaceDown) openCanvasContextMenu(e, this.ev(e)); });
 
     setInterval(() => {
@@ -316,10 +325,14 @@ export class Viewport {
     z = clamp(z, 0.01, 64);
     d.autoFit = false;
     const p = this.toDoc(sx, sy);
+    const px = d.panX, py = d.panY;
     d.zoom = z;
     d.panX = sx - p.x * z;
     d.panY = sy - p.y * z;
     this.snapPan();
+    // zoomed in the middle of a pan drag (wheel, pinch, keys): the drag goes on from the new place (the next move
+    // made the picture jump to where the drag would have had it at the old zoom)
+    if (this.dragging === 'pan') { this.panStart.px += d.panX - px; this.panStart.py += d.panY - py; }
     app.update('view');
   }
 
@@ -846,11 +859,13 @@ export class Viewport {
     if (!this.active && this.bound) { if (nudgeIfLocked()) return; app.activatePane(this); }
     const d = this.doc;
     if (!d) return;
+    // a pinch already zooms by its gesture events: should WebKit send it as Ctrl + wheel as well, it would zoom twice
+    if (e.ctrlKey && performance.now() - this.pinchAt < 250) return;
     const r = this.overlay.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
     // the wheel scrolls (Ctrl or Alt + wheel zooms); with Settings → Zoom with scroll wheel it zooms around the
     // pointer (Shift + wheel and a sideways wheel still scroll). A touchpad's pinch comes as Ctrl + wheel: it zooms
-    // either way.
+    // either way (in Safari and the macOS app it comes as gesture events instead, see onPinch).
     const zooms = app.settings.wheelZoom === true && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX);
     if (e.ctrlKey || e.altKey || e.metaKey || zooms) {
       const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0018));
@@ -865,7 +880,35 @@ export class Viewport {
       app.update('view');
     }
   }
+
+  /**
+   * A trackpad pinch in Safari and the macOS app: WebKit sends it as gesture events instead of Ctrl + wheel, and
+   * zooms the whole page unless they are cancelled. `scale` is how far the fingers have spread since the pinch
+   * began, so the picture takes the zoom it had then times `scale`, around the pointer (within the usual zoom
+   * limits, whatever Zoom with scroll wheel says).
+   */
+  private onPinch(e: PinchEvent) {
+    e.preventDefault();
+    this.pinchAt = performance.now();
+    if (e.type === 'gesturestart') {
+      this.pinch = null;
+      if (!this.active && this.bound) { if (nudgeIfLocked()) return; app.activatePane(this); }
+      if (this.doc) this.pinch = { doc: this.doc, zoom: this.doc.zoom };
+      return;
+    }
+    const p = this.pinch;
+    // the last change already set the zoom (the end event's scale is not to be relied on)
+    if (e.type === 'gestureend') { this.pinch = null; return; }
+    if (!p || p.doc !== this.doc || !(e.scale! > 0)) return;
+    const r = this.overlay.getBoundingClientRect();
+    const at = typeof e.clientX === 'number' && typeof e.clientY === 'number' ? { sx: e.clientX - r.left, sy: e.clientY - r.top }
+      : this.pointer.inside ? this.pointer : { sx: this.w / 2, sy: this.h / 2 };
+    this.setZoom(p.zoom * e.scale!, at.sx, at.sy);
+  }
 }
+
+/** WebKit's gesture event (a trackpad pinch in Safari and the macOS app), missing from the DOM typings. */
+type PinchEvent = Event & { scale?: number; clientX?: number; clientY?: number };
 
 /** True (and the open side window shakes) when an Adjust/filter window blocks switching panes. */
 function nudgeIfLocked(): boolean { return sideDialogOpen() && nudgeSideDialog(); }

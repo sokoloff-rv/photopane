@@ -56,10 +56,13 @@ async function expectSizes(page: Page, size: Size) {
  *   bottom of a box that hides what overflows, text past the edge of the part;
  * - text outside its own element's box (a label running into the field beside it, text out of a button);
  * - text of one element over text of another, or over a field, list or button it is not in;
- * - measured again with the text size switched to Normal for a moment, the same elements: text on one line there that
- *   breaks onto more lines at this size (a column or window not widened with it), and a line of text (a field's
- *   included) left with almost no room above and below it in its box, or in the box it shares only with icons, where
- *   Normal had room (a row, button or field not made taller with it).
+ * - measured again with the text size switched to Normal for a moment, the same elements: text meant to stay on one
+ *   line (a label, a button, a menu's or a list's row, a tab, a heading of a panel or window) that was on one line
+ *   there and breaks onto more lines at this size, by more than the few per cent that a font's rounding at another
+ *   size can add (a column or window not widened with it); and a line of text (a field's included) left with almost
+ *   no room above and below it in its box, or in the box it shares only with icons, where Normal had room (a row,
+ *   button or field not made taller with it). Flowing text (a paragraph, a note, Learn's text) may wrap differently
+ *   at another size, and more so in other fonts (Linux's are wider or narrower than Windows'): it is not compared.
  * Text that ends with "…" by design (a box that cuts it with an ellipsis: the status bar's hint, a tab's or a layer's
  * long name) is let be; text clipped away by a scrolling box is not compared.
  */
@@ -96,6 +99,8 @@ const problems = (page: Page, selector: string) => page.evaluate(selector => {
     }
     return x1 - x0 > 1 && y1 - y0 > 1 ? { x0, y0, x1, y1 } : null;
   };
+  /** text meant to stay on one line (its own element or the one it is in) */
+  const oneLine = (e: HTMLElement) => !!e.closest('label, button, .btn, .seg-btn, .chip, .menu-item, .tab, .panel-head, .dlg-title, .ls-name, .batch-label, .num-label, .opt-labelled, .guide-link, .hist-row, .adj-section, .prefs-head, .prefs-sub, .form-label, .grad-label, .lfx-row, .ai-model-title, .ai-svc-name');
   const fieldLike = (e: HTMLElement) => e instanceof HTMLSelectElement || e instanceof HTMLTextAreaElement || e instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'hidden'].includes(e.type);
   /**
    * now, for each element with text of its own (or a field): how many lines it takes, how much room its box leaves
@@ -152,11 +157,26 @@ const problems = (page: Page, selector: string) => page.evaluate(selector => {
     // (cramped: under 3 px above and below together where Normal had 1.5 px more, or a box of its own that keeps less
     // than 60 % of the room it had)
     const cramped = (n: number | null, was: number | null, own = false) => n !== null && was !== null && (n < 3 && was >= n + 1.5 || own && was >= 4 && n < 0.6 * was);
+    // (one line no more: the share of its box's width that the text would take on one line, at this size against at
+    // Normal; set on one line for a moment to be measured, its box measured before)
+    const broken = els.filter(e => { const a = before.get(e)!, b = now.get(e)!; return a.lines === 1 && b.lines > 1 && oneLine(e) && shown(e); });
+    if (broken.length) {
+      const share = () => new Map(broken.map(e => {
+        const w = e.getBoundingClientRect().width, ws = e.style.whiteSpace;
+        e.style.whiteSpace = 'nowrap';
+        const rs = textRects(e);
+        e.style.whiteSpace = ws;
+        return [e, rs.length ? (Math.max(...rs.map(r => r.right)) - Math.min(...rs.map(r => r.left))) / w : 0] as const;
+      }));
+      const nowShare = share();
+      delete html.dataset.textSize;
+      const wasShare = share();
+      html.dataset.textSize = size;
+      for (const e of broken) if (nowShare.get(e)! > wasShare.get(e)! + 0.03) out.push(`breaks onto ${now.get(e)!.lines} lines: ${name(e)} (${Math.round(nowShare.get(e)! * 100)} % of its width on one line, at Normal ${Math.round(wasShare.get(e)! * 100)} %)`);
+    }
     for (const e of els) {
       const a = before.get(e)!, b = now.get(e)!;
-      if (!a.lines || !shown(e)) continue;
-      if (a.lines === 1 && b.lines > 1) out.push(`breaks onto ${b.lines} lines: ${name(e)}`);
-      if (a.lines !== 1 || b.lines !== 1) continue;
+      if (a.lines !== 1 || b.lines !== 1 || !shown(e)) continue;
       if (cramped(b.room, a.room, true)) out.push(`no room around its text: ${name(e)} (${b.room.toFixed(1)} px, at Normal ${a.room.toFixed(1)})`);
       else if (cramped(b.proom, a.proom)) out.push(`no room around its text in ${name(e.parentElement!)} (${b.proom!.toFixed(1)} px, at Normal ${a.proom!.toFixed(1)})`);
     }

@@ -438,13 +438,30 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .icon-btn:disabled { opacity: 0.35; pointer-events: none; }
 
 /* ---------- stage 4: layer style ---------- */
-.ls { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 16px; min-height: 380px; }
+.ls { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 16px; min-height: 380px; }
 .ls-list { display: flex; flex-direction: column; gap: 1px; border-right: 1px solid var(--sep); padding-right: 10px; }
 .ls-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; }
 .ls-item:hover { background: var(--fill); }
 .ls-item.on { background: var(--fill-active); }
 .ls-item .check { gap: 0; }
 .ls-spacer { width: 14px; }
+.ls-name { flex: 1; min-width: 0; }
+.ls-item .icon-btn.ls-act { width: 20px; height: 20px; margin: -3px -4px -3px 0; opacity: 0.55; }
+.ls-item .icon-btn.ls-act:hover { opacity: 1; }
+.ls-item .icon-btn.ls-act:disabled { opacity: 0.18; }
+.ls-pane .form-row.grad-form { flex-direction: column; align-items: stretch; gap: 2px; }
+.ls-pane .form-row.grad-form > label:first-child { width: auto; }
+.grad-ed { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.grad-strip { position: relative; padding: 0 6px; user-select: none; touch-action: none; }
+.grad-bar { display: block; width: 100%; height: 18px; border-radius: 3px; image-rendering: auto;
+  background: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 0 0 / 10px 10px; box-shadow: inset 0 0 0 1px var(--sep-strong); }
+.grad-row { position: relative; height: 13px; cursor: copy; }
+.grad-stop { position: absolute; top: 0; width: 12px; height: 13px; margin-left: -6px; cursor: ew-resize; }
+.grad-stop span { position: absolute; left: 1px; top: 1px; width: 10px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(255, 255, 255, 0.55); }
+.grad-stop.on span { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 2px var(--accent); }
+.grad-stop.away { opacity: 0.3; }
+.grad-props { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px; }
+.grad-label { color: var(--text2); }
 .ls-pane { display: flex; flex-direction: column; gap: 6px; }
 .ls-pane .form-row > label:first-child { width: 120px; }
 /* hidden input for the type tool: receives keyboard/IME, caret and selection are drawn on the canvas */

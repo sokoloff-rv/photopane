@@ -307,7 +307,7 @@ export function registerCommands(app: App) {
     done('cmd.deleteLayer');
   }, [], hasLayer);
   R('layerStyle', () => layerStyleDialog(), [], hasLayer);
-  R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && hasEffects(app.doc.active.effects));
+  R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && (hasEffects(app.doc.active.effects) || app.doc.active.fillOpacity !== 1));
   R('rasterize', () => { const l = A(); if (l.kind === 'text') { l.kind = 'raster'; l.text = null; } done('cmd.rasterize'); }, [], () => app.doc?.active?.kind === 'text');
 
   // masks

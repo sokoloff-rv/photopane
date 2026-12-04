@@ -1,7 +1,7 @@
 import { app } from '../../app';
 import { el } from '../../core/util';
 import { t } from '../../i18n';
-import { Layer, BLEND_MODES, BlendMode, listedEffects } from '../../core/layer';
+import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects } from '../../core/layer';
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
@@ -10,8 +10,6 @@ import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
-
-const FX_KEYS = ['bevel', 'stroke', 'colorOverlay', 'gradientOverlay', 'dropShadow'] as const;
 
 const TW = 40, TH = 30;
 
@@ -225,31 +223,33 @@ export class LayersPanel extends Panel {
     // double click on its row and opened Layer Style
     head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
     this.list.append(head);
-    for (const k of FX_KEYS) {
-      const fxo = l.effects[k] as { enabled: boolean };
-      if (!fxo.enabled && !(fxo as any)._hidden) continue;
-      const hidden = !fxo.enabled;
-      const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
-      eye.addEventListener('click', e => {
-        e.stopPropagation();
-        // hidden effects keep their settings (like Photoshop's per-effect eye)
-        // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
-        if (!fxo.enabled) { fxo.enabled = true; delete (fxo as any)._hidden; } else { fxo.enabled = false; (fxo as any)._hidden = true; }
-        l.touch();
-        app.commit('h.layerProps');
+    for (const k of FX_KINDS) {
+      // (several of a kind each have a row, the top one first)
+      fxOf(l.effects, k).forEach((fxo, i) => {
+        if (!fxo.enabled && !fxo._hidden) return;
+        const hidden = !fxo.enabled;
+        const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
+        eye.addEventListener('click', e => {
+          e.stopPropagation();
+          // hidden effects keep their settings (like Photoshop's per-effect eye)
+          // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
+          if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
+          l.touch();
+          app.commit('h.layerProps');
+        });
+        const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
+        row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
+        this.list.append(row);
       });
-      const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
-      row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}`, e)) this.openStyle(d, l, k); });
-      this.list.append(row);
     }
   }
 
   /** Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first. */
-  private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0]) {
+  private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0], index = 0) {
     if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
     if (app.doc !== d) return;
     d.setActive(l);
-    layerStyleDialog(tab);
+    layerStyleDialog(tab, index);
   }
 
   /** Right-click menu on a layer row. */

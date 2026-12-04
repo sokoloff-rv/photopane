@@ -16,6 +16,7 @@ export function cloneLayer(l: Layer, suffix = ''): Layer {
   const n = new Layer(l.kind, l.name + suffix);
   n.content = cloneSurface(l.content);
   n.visible = l.visible; n.opacity = l.opacity; n.blend = l.blend; n.clipped = l.clipped; n.lockAlpha = l.lockAlpha;
+  n.fillOpacity = l.fillOpacity;
   n.mask = l.mask ? cloneSurface(l.mask) : null;
   n.effects = JSON.parse(JSON.stringify(l.effects));
   n.text = l.text ? JSON.parse(JSON.stringify(l.text)) : null;
@@ -150,6 +151,7 @@ export function mergeDown(d: Doc, upper: Layer): Layer | null {
   lower.content.replace(c, 0, 0);
   lower.mask = null;
   lower.effects = JSON.parse(JSON.stringify(new Layer('raster', '').effects));
+  lower.fillOpacity = 1;
   if (lower.kind === 'text') { lower.kind = 'raster'; lower.text = null; }
   lower.touch();
   d.remove(upper);

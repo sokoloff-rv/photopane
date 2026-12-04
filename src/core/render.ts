@@ -13,14 +13,27 @@ export const previews = new Map<number, (g: CanvasRenderingContext2D) => void>()
 export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number }
 
 /**
- * Hooks for layer style rendering, installed by the effects module. `effects` draws the effects in place into g, which
- * holds the layer: at full size over the document (sp null), or in space sp. `reach`: how far (document pixels) the
- * effects reach past the layer's pixels.
+ * How a layer with effects is drawn onto what lies below it (see hooks.compose): with this opacity, its own pixels
+ * with this compositing; (x, y): where pixel (0, 0) of the canvas holding the layer lands on the target, in its
+ * pixels. `shape`: the pixels the effects are made from when they are not the ones drawn (the base of a clipping
+ * mask: drawn with the layers clipped to it, its effects follow its own pixels). `part`: only this part of the target
+ * is being composited again (in its pixels; null: all of it).
+ */
+export interface ComposeOpts {
+  opacity: number; op: GlobalCompositeOperation; x: number; y: number; shape?: CanvasRenderingContext2D;
+  part?: { x: number; y: number; w: number; h: number } | null;
+}
+
+/**
+ * Hooks for layer style rendering, installed by the effects module. `compose` draws layer l, held by t, with its
+ * effects onto g, which holds what lies below it (shadows and glows blend with that in their own modes): t at full
+ * size over the document (sp null), or in space sp. `reach`: how far (document pixels) the effects reach past the
+ * layer's pixels.
  */
 export const hooks: {
-  effects: ((l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null) => void) | null;
+  compose: ((l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => void) | null;
   reach: ((fx: LayerEffects) => number) | null;
-} = { effects: null, reach: null };
+} = { compose: null, reach: null };
 
 /** The space being composited into; null: the document at full size (composite(), merging, a layer rendered alone). */
 let space: Space | null = null;
@@ -202,18 +215,48 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
     i = j - 1;
     if (!base.visible) continue;
     if (!clips.length) { drawNode(base, g, W, H, false); continue; }
+    drawClipped(base, clips, g, W, H);
+  }
+}
+
+/**
+ * A clipping mask: the layers clipped to the base show only where the base's own pixels are (its effects do not
+ * change that) and are drawn over them; the base's fill opacity applies to them together, so that a transparent fill
+ * hides the clipped layers too. The base's effects follow its pixels.
+ */
+function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
+  const fx = hasEffects(base.effects) && !!hooks.compose;
+  const fill = base.isGroup ? 1 : base.fillOpacity;
+  const outer = space, grow = fx ? grownFor(base.effects, W, H) : null;
+  if (grow) space = grow.sp;
+  try {
+    const shape = acquire(W, H);
+    // (whole, not only within the part being composited again: the base's effects are made from it)
+    const part = partial;
+    if (fx) partial = null;
+    try { drawNode(base, shape, W, H, true, true); } finally { partial = part; }
     const t = acquire(W, H);
-    drawNode(base, t, W, H, true);
+    blitPx(t, shape.canvas, 1, 'source-over');
     for (const c of clips) {
       const ct = acquire(W, H);
       drawNode(c, ct, W, H, true);
-      blitPx(ct, t.canvas, 1, 'destination-in');
+      blitPx(ct, shape.canvas, 1, 'destination-in');
       blitPx(t, ct.canvas, c.opacity, c.blend === 'normal' ? 'source-atop' : compositeOp(c.blend));
       release(ct);
     }
-    blitPx(g, t.canvas, base.opacity, compositeOp(base.blend));
+    if (fill < 1) {
+      t.save(); t.setTransform(1, 0, 0, 1, 0, 0);
+      t.globalAlpha = fill; t.globalCompositeOperation = 'destination-in';
+      t.fillRect(0, 0, t.canvas.width, t.canvas.height);
+      t.restore();
+    }
+    const tsp = space;
+    space = outer;
+    if (fx) hooks.compose!(base, t, g, W, H, tsp, { opacity: base.opacity, op: compositeOp(base.blend), x: grow?.x ?? 0, y: grow?.y ?? 0, shape, part: partial });
+    else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
-  }
+    release(shape);
+  } finally { space = outer; }
 }
 
 /**
@@ -232,12 +275,15 @@ function grownFor(fx: LayerEffects, W: number, H: number): { sp: Space; x: numbe
   return { sp: { w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0), sx: sp.sx, sy: sp.sy, ox: sp.ox - x0, oy: sp.oy - y0 }, x: x0, y: y0 };
 }
 
-/** Draw a layer node. `plain` = ignore own opacity/blend (caller applies them). */
-export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: number, plain: boolean) {
+/**
+ * Draw a layer node. `plain` = ignore own opacity/blend (caller applies them). `pixels`: only the layer's own pixels
+ * (its mask applied), without its effects and its fill's opacity.
+ */
+export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: number, plain: boolean, pixels = false) {
   const opacity = plain ? 1 : l.opacity;
   const op = plain ? 'source-over' : compositeOp(l.blend);
   const masked = !!(l.mask && l.mask.enabled);
-  const fx = hasEffects(l.effects) && !!hooks.effects;
+  const fx = !pixels && hasEffects(l.effects) && !!hooks.compose;
   if (l.isGroup) {
     if (!plain && l.blend === 'pass-through' && l.opacity === 1 && !masked && !hasEffects(l.effects)) {
       renderChildren(l.children, g, W, H);
@@ -247,18 +293,24 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
     if (grow) space = grow.sp;
     try {
       const t = acquire(W, H);
-      renderChildren(l.children, t, W, H);
+      // (whole, not only within the part being composited again: the group's effects are made from what it holds)
+      const part = partial;
+      if (fx) partial = null;
+      try { renderChildren(l.children, t, W, H); } finally { partial = part; }
       if (masked) applyMask(t, l, W, H);
-      if (fx) hooks.effects!(l, t, W, H, space);
+      const tsp = space;
       space = outer;
-      blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
+      if (fx) hooks.compose!(l, t, g, W, H, tsp, { opacity, op, x: grow?.x ?? 0, y: grow?.y ?? 0, part: partial });
+      else blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
       release(t);
     } finally { space = outer; }
     return;
   }
   const preview = previews.get(l.id);
+  // (without effects the fill's opacity is the layer's own: with them it is applied by the effects)
+  const fill = fx || pixels ? 1 : l.fillOpacity;
   if (!preview && !masked && !fx) {
-    blitLayer(g, l, opacity, op);
+    blitLayer(g, l, opacity * fill, op);
     return;
   }
   // (within the part being composited again, unless effects need the rest: the layer's own, or a group's above
@@ -273,9 +325,10 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
     else if (moving(l)) { t.imageSmoothingQuality = 'medium'; t.drawImage(l.canvas, l.x, l.y); t.imageSmoothingQuality = 'low'; }
     else t.drawImage(l.canvas, l.x, l.y);
     if (masked) applyMask(t, l, W, H);
-    if (fx) hooks.effects!(l, t, W, H, space);
+    const tsp = space;
     space = outer;
-    blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
+    if (fx) hooks.compose!(l, t, g, W, H, tsp, { opacity, op, x: grow?.x ?? 0, y: grow?.y ?? 0, part: partial });
+    else blitPx(g, t.canvas, opacity * fill, op, grow?.x, grow?.y);
     release(t);
   } finally { space = outer; }
 }

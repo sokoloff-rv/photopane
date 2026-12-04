@@ -394,7 +394,7 @@ function cloudFlattens(d: Doc): boolean {
   if (d.root.children.length !== 1) return true;
   const l = d.root.children[0];
   if (l.isGroup) return true;
-  return l.kind === 'text' || !!l.mask || !l.visible || l.opacity !== 1 || l.blend !== 'normal' || hasEffects(l.effects)
+  return l.kind === 'text' || !!l.mask || !l.visible || l.opacity !== 1 || l.fillOpacity !== 1 || l.blend !== 'normal' || hasEffects(l.effects)
     || l.x !== 0 || l.y !== 0 || l.canvas.width !== d.width || l.canvas.height !== d.height;
 }
 

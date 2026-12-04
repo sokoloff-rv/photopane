@@ -156,15 +156,18 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 @keyframes app-intro { from { opacity: 0; transform: scale(0.985); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { html.intro-wait #app { opacity: 1; } html.intro #app { animation: none; } }
 /* files dragged over the window: the zone they will go to (filedrop.ts), lightly tinted with a thin solid outline,
-   and a hint in it as plain text; a thin outline of the window colour under the letters, with a small soft shadow,
-   keeps the text readable over light, dark and detailed pictures */
+   and a hint in it as plain text of the regular weight; a soft shadow of the window colour around the letters keeps
+   it readable over light, dark and detailed pictures */
 .drop-zone { position: fixed; display: none; align-items: center; justify-content: center; border: 1px solid var(--accent); border-radius: 10px; pointer-events: none; z-index: 50; }
 .drop-zone::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--accent); opacity: 0.1; }
 .drop-zone.on { display: flex; }
-.drop-zone-label { position: relative; color: var(--text); font-size: 16px; font-weight: 400; white-space: nowrap; -webkit-text-stroke: 2.5px var(--win); paint-order: stroke fill; text-shadow: 0 0 6px var(--win), 0 0 14px var(--win); }
-/* the tab bar: the hint after "+", where the new tab will be; under the bar, at its end, when the tabs fill it */
-.drop-zone.strip { justify-content: flex-start; border-radius: 7px; }
-.drop-zone.strip .drop-zone-label { font-size: 12px; font-weight: 500; }
+.drop-zone-label { position: relative; color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; text-shadow: 0 0 1px var(--win), 0 0 2px var(--win), 0 0 5px var(--win), 0 0 5px var(--win), 0 0 10px var(--win), 0 0 10px var(--win), 0 0 20px var(--win); }
+/* the tab bar: the hint after "+", where the new tab will be, written as the tabs' names are and on their line (the
+   bar's bottom line left out); the bar's plain background needs no shadow. Under the bar, at its end, when the tabs
+   fill it: there, over the picture, in the tabs' size with the shadow */
+.drop-zone.strip { justify-content: flex-start; border-radius: 7px; padding-bottom: 1px; }
+.drop-zone.strip .drop-zone-label { font-size: inherit; }
+.drop-zone.strip:not(.below) .drop-zone-label { color: var(--text2); text-shadow: none; }
 .drop-zone.strip.below .drop-zone-label { position: absolute; top: calc(100% + 8px); right: 8px; }
 /* (with no picture open: below the welcome screen's words) */
 .drop-zone.empty { align-items: flex-end; padding-bottom: 12vh; }

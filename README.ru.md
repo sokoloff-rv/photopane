@@ -87,6 +87,17 @@ npm run desktop        # запустить десктопное приложе�
 npm run desktop:build  # собрать установочные пакеты
 ```
 
+**Запуск тестов:**
+
+```bash
+npm run typecheck                           # проверка типов приложения и тестов
+npm test                                    # модульные тесты (Vitest)
+npx playwright install chromium webkit      # один раз: браузеры для браузерных тестов (в Linux добавьте --with-deps)
+npm run test:e2e                            # браузерные тесты (Playwright) в Chromium и WebKit
+```
+
+Браузерные тесты собирают приложение с включённым тестовым доступом (`VITE_TEST_HOOKS=1`, см. `src/testhooks.ts`) и запускают его на порту 5394 (другой порт задаёт `PP_TEST_PORT`). Один браузер или один файл: `npx playwright test --project=chromium tests/e2e/render.spec.ts`. Тесты работают только с изображениями, которые создают сами, и не обращаются к сети.
+
 </details>
 
 ## Лицензия

@@ -1,0 +1,212 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
+import { Doc, cloneDoc } from '../../src/core/document';
+import { Layer, newRasterLayer, TILE } from '../../src/core/layer';
+import { HISTORY_STEPS, setHistoryLimit } from '../../src/core/history';
+
+beforeAll(() => installFakeCanvas());
+afterEach(() => setHistoryLimit(HISTORY_STEPS.def));
+
+const RED = [255, 0, 0, 255], BLUE = [0, 0, 255, 255], NONE = [0, 0, 0, 0];
+const SIDE = TILE + 44;   // two tiles a side, the second 44 px
+
+/** A document of one transparent layer of 2 × 2 tiles, its first step in History. */
+function setup() {
+  const d = new Doc('Test', SIDE, SIDE);
+  const l = d.add(newRasterLayer('Layer 1', SIDE, SIDE));
+  d.history.push('open');
+  return { d, l };
+}
+/** Fills a rectangle of a layer and marks it changed, as the tools do. */
+function paint(l: Layer, x: number, y: number, w: number, h: number, color: string) {
+  const g = l.content.ctx;
+  g.fillStyle = color;
+  g.fillRect(x, y, w, h);
+  l.content.markDirty({ x, y, w, h });
+  l.touch();
+}
+const tilesOf = (d: Doc, step: number) => d.history.entries[step].snap.layers[0].content.tiles;
+
+describe('History', () => {
+  it('undoes and redoes pixels step by step', () => {
+    const { d, l } = setup();
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    paint(l, TILE + 5, TILE + 5, 20, 20, '#00f'); d.history.push('blue');
+    expect(d.history.index).toBe(2);
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+    expect(pixelOf(l.canvas, TILE + 10, TILE + 10)).toEqual(BLUE);
+
+    d.history.undo();
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+    expect(pixelOf(l.canvas, TILE + 10, TILE + 10)).toEqual(NONE);
+    d.history.undo();
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(NONE);
+    expect(d.history.canUndo).toBe(false);
+    d.history.undo();
+    expect(d.history.index).toBe(0);
+
+    d.history.redo(); d.history.redo();
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+    expect(pixelOf(l.canvas, TILE + 10, TILE + 10)).toEqual(BLUE);
+    expect(d.history.canRedo).toBe(false);
+  });
+
+  it('keeps only the changed tiles of a step, and shares the others with the step before', () => {
+    const { d, l } = setup();
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    paint(l, TILE + 5, TILE + 5, 20, 20, '#00f'); d.history.push('blue');
+    const red = tilesOf(d, 1), blue = tilesOf(d, 2);
+    expect(tilesOf(d, 0)).toEqual([null, null, null, null]);       // transparent tiles take no memory
+    expect(red[0]).not.toBeNull();
+    expect(blue[0]).toBe(red[0]);
+    expect(blue[3]).not.toBe(red[3]);
+    expect(d.history.entries[1].bytes).toBe(TILE * TILE * 4);
+    expect(d.history.entries[2].bytes).toBe(44 * 44 * 4);
+  });
+
+  it('restores pixels drawn over without a step (a stroke cancelled halfway)', () => {
+    const { d, l } = setup();
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    paint(l, 0, 0, 40, 40, '#00f');                                 // marked changed, never pushed
+    d.history.goto(0);
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(NONE);
+    d.history.goto(1);
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+    expect(pixelOf(l.canvas, 35, 35)).toEqual(NONE);
+  });
+
+  it('drops the undone steps when a new one is made', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00'); d.history.push('a');
+    paint(l, 0, 0, 5, 5, '#00f'); d.history.push('b');
+    d.history.undo();
+    paint(l, 50, 50, 5, 5, '#00f'); d.history.push('c');
+    expect(d.history.entries.map(e => e.label)).toEqual(['open', 'a', 'c']);
+    expect(d.history.canRedo).toBe(false);
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(RED);
+  });
+
+  it('amend replaces the current step instead of adding one', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00'); d.history.push('drag');
+    paint(l, 0, 0, 5, 5, '#00f'); d.history.amend('drag more');
+    expect(d.history.entries.map(e => e.label)).toEqual(['open', 'drag more']);
+    d.history.undo(); d.history.redo();
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(BLUE);
+  });
+
+  it('ignores jumps outside the steps', () => {
+    const { d } = setup();
+    d.history.goto(5); d.history.goto(-1);
+    expect(d.history.index).toBe(0);
+  });
+
+  it('keeps no more steps than the limit, the oldest going first', () => {
+    setHistoryLimit(10);
+    const { d, l } = setup();
+    for (let i = 1; i <= 15; i++) { paint(l, i, 0, 1, 1, '#f00'); d.history.push('s' + i); }
+    expect(d.history.entries).toHaveLength(10);
+    expect(d.history.entries[0].label).toBe('s6');
+    expect(d.history.index).toBe(9);
+    for (let i = 0; i < 20; i++) d.history.undo();
+    expect(d.history.index).toBe(0);
+    expect(pixelOf(l.canvas, 6, 0)).toEqual(RED);
+    expect(pixelOf(l.canvas, 7, 0)).toEqual(NONE);
+  });
+
+  it('a lowered limit keeps the current state, even with steps undone', () => {
+    setHistoryLimit(HISTORY_STEPS.max);
+    const { d, l } = setup();
+    for (let i = 1; i <= 30; i++) { paint(l, i, 0, 1, 1, '#f00'); d.history.push('s' + i); }
+    d.history.goto(3);
+    setHistoryLimit(10);
+    d.history.limit();
+    expect(d.history.entries).toHaveLength(10);
+    expect(d.history.entries[d.history.index].label).toBe('s3');
+    expect(pixelOf(l.canvas, 3, 0)).toEqual(RED);
+    expect(pixelOf(l.canvas, 4, 0)).toEqual(NONE);
+  });
+
+  it('the limit stays within its range', () => {
+    setHistoryLimit(1);
+    const { d, l } = setup();
+    for (let i = 1; i <= 15; i++) { paint(l, i, 0, 1, 1, '#f00'); d.history.push('s' + i); }
+    expect(d.history.entries).toHaveLength(HISTORY_STEPS.min);
+  });
+
+  it('brings back layers, their order, properties and the same layer objects', () => {
+    const { d, l } = setup();
+    const top = d.add(newRasterLayer('Top', 20, 20, 5, 7));
+    paint(top, 0, 0, 20, 20, '#00f');
+    top.opacity = 0.5; top.blend = 'multiply'; top.effects.stroke[0].enabled = true; top.fillOpacity = 0.25;
+    d.history.push('add');
+    d.remove(top);
+    l.visible = false;
+    d.history.push('remove');
+    expect(d.layers).toHaveLength(1);
+
+    d.history.undo();
+    expect(d.layers.map(x => x.name)).toEqual(['Layer 1', 'Top']);
+    const back = d.layers[1];
+    expect(back.id).toBe(top.id);
+    expect([back.opacity, back.blend, back.fillOpacity, back.effects.stroke[0].enabled, back.x, back.y]).toEqual([0.5, 'multiply', 0.25, true, 5, 7]);
+    expect(pixelOf(back.canvas, 3, 3)).toEqual(BLUE);
+    expect(d.layers[0]).toBe(l);
+    expect(l.visible).toBe(true);
+    expect(d.activeId).toBe(top.id);
+
+    d.history.undo();
+    expect(d.layers).toHaveLength(1);
+    expect(d.active).toBe(l);
+  });
+
+  it('brings back the size, the resolution and the guides of a step that changed them', () => {
+    const { d, l } = setup();
+    d.guides = { h: [100], v: [50, 200] };
+    d.history.guidesChanged();
+    // a crop: another size, the guides moved with it
+    d.width = 100; d.height = 80; d.ppi = 300;
+    l.content.replace(document.createElement('canvas'), 0, 0);
+    d.guides = { h: [20], v: [] };
+    d.history.push('crop');
+
+    d.history.undo();
+    expect([d.width, d.height, d.ppi]).toEqual([SIDE, SIDE, 72]);
+    expect(d.guides).toEqual({ h: [100], v: [50, 200] });
+    expect(l.content.w).toBe(SIDE);
+    d.history.redo();
+    expect([d.width, d.height, d.ppi]).toEqual([100, 80, 300]);
+    expect(d.guides).toEqual({ h: [20], v: [] });
+  });
+
+  it('guides moved by hand stay as they are through steps that did not change them', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00'); d.history.push('a');
+    paint(l, 0, 0, 5, 5, '#00f'); d.history.push('b');
+    d.history.undo();
+    d.guides.v.push(120);
+    d.history.guidesChanged();
+    d.history.undo();
+    expect(d.guides.v).toEqual([120]);
+    d.history.redo(); d.history.redo();
+    expect(d.guides.v).toEqual([120]);
+    // the steps hold copies: a guide dragged afterwards does not reach into them
+    d.guides.v[0] = 5;
+    d.history.undo();
+    expect(d.guides.v).toEqual([120]);
+  });
+
+  it('a copy of a document has its own layers and the whole History', () => {
+    const { d, l } = setup();
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    const c = cloneDoc(d, 'Copy');
+    expect(c.history.entries.map(e => e.label)).toEqual(['open', 'red']);
+    const cl = c.layers[0];
+    expect(cl.id).not.toBe(l.id);
+    expect(pixelOf(cl.canvas, 15, 15)).toEqual(RED);
+    c.history.undo();
+    expect(pixelOf(cl.canvas, 15, 15)).toEqual(NONE);
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+  });
+});

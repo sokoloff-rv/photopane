@@ -11,14 +11,10 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { listedEffects } from '../core/layer';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
-/** The names a JPEG file goes by. */
-const JPEG_NAME = /\.(jpe?g|jpe|jfif)$/i;
-
-function baseName(name: string) { return name.replace(/\.[^.]+$/, ''); }
 
 export async function decodeImage(file: Blob): Promise<ImageBitmap> {
   return await createImageBitmap(file, { imageOrientation: 'from-image' } as any);
@@ -223,7 +219,6 @@ export async function writeClipboard(canvas: HTMLCanvasElement) {
 }
 
 /* ---------------- saving ---------------- */
-type Fmt = 'psd' | 'png' | 'jpeg' | 'webp' | 'pdf';
 const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf' };
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
 const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
@@ -238,9 +233,6 @@ function qualityFor(fmt: Fmt): number {
 function rememberQuality(fmt: Fmt, v: number) {
   app.settings.quality = { ...(app.settings.quality || {}), [fmt]: v };
 }
-/** The format a file of this name is written in; none for a format PhotoPane does not write (GIF, BMP, AVIF). */
-const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp'
-  : /\.pdf$/i.test(name) ? 'pdf' : JPEG_NAME.test(name) ? 'jpeg' : null);
 
 function flattenedFor(d: Doc, fmt: Fmt): HTMLCanvasElement {
   const c = createCanvas(d.width, d.height);
@@ -346,18 +338,6 @@ async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, 
  */
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
 
-/**
- * Whether the document has layers a flat file (JPEG, PNG, WebP, PDF) would lose: anything but one visible pixel
- * layer drawn as it is (a type layer, a mask, a layer style, even one hidden with its eye, a blend mode or a lowered
- * opacity is lost when flattened).
- */
-function hasLayers(d: Doc): boolean {
-  const ls = d.layers;
-  if (ls.length !== 1) return true;
-  const l = ls[0];
-  return l.kind !== 'raster' || !l.visible || !!l.mask || listedEffects(l.effects) || l.blend !== 'normal' || l.opacity < 1 || l.fillOpacity < 1;
-}
-
 /** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
 const flattenAgreed = new WeakSet<Doc>();
 
@@ -446,7 +426,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
   // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
   // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
-  const ownFile = (name: string) => (saveAs && d.fileHandle && d.fileName && fmtOf(d.fileName) === fmt && baseName(d.fileName) === baseName(name) ? d.fileHandle : undefined);
+  const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);
   // a JPEG written over its own file keeps the metadata it has, as Ctrl+S does: the box is for new files and Export
   const exifKept = () => keepExif || (fmt === 'jpeg' && !!ownFile(targetName()));
   let seq = 0;

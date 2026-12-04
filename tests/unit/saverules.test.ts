@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from 'vitest';
+import { fmtOf, hasLayers, isOwnFile, baseName } from '../../src/io/saverules';
+import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
+
+const doc = (...layers: Layer[]) => ({ layers });
+const plain = () => newRasterLayer('Background', 4, 4);
+
+describe('the format a file name is written in', () => {
+  it.each([
+    ['photo.jpg', 'jpeg'], ['photo.JPEG', 'jpeg'], ['photo.jpe', 'jpeg'], ['photo.jfif', 'jpeg'],
+    ['a.b.png', 'png'], ['x.WebP', 'webp'], ['page.pdf', 'pdf'], ['art.PSD', 'psd'],
+  ])('%s → %s', (name, fmt) => expect(fmtOf(name)).toBe(fmt));
+
+  it.each(['anim.gif', 'old.bmp', 'new.avif', 'scan.tiff', 'noextension', 'jpg', 'photo.jpg.bak'])('%s is not written in its own format', name => {
+    expect(fmtOf(name)).toBeNull();
+  });
+
+  it('drops only the last extension from a name', () => {
+    expect(baseName('a.b.png')).toBe('a.b');
+    expect(baseName('noextension')).toBe('noextension');
+  });
+});
+
+describe('layers a flat file would lose', () => {
+  it('one plain visible pixel layer loses nothing', () => {
+    expect(hasLayers(doc(plain()))).toBe(false);
+  });
+
+  it('two layers, or a group, would be flattened', () => {
+    expect(hasLayers(doc(plain(), plain()))).toBe(true);
+    const g = new Layer('group', 'Group');
+    expect(hasLayers(doc(g, plain()))).toBe(true);
+    expect(hasLayers(doc())).toBe(true);
+  });
+
+  it.each<[string, (l: Layer) => void]>([
+    ['a type layer', l => { l.kind = 'text'; }],
+    ['a hidden layer', l => { l.visible = false; }],
+    ['a mask', l => { l.addMask(4, 4, 0); }],
+    ['a blend mode', l => { l.blend = 'multiply'; }],
+    ['a lowered opacity', l => { l.opacity = 0.5; }],
+    ['a lowered fill opacity', l => { l.fillOpacity = 0.5; }],
+    ['a layer style', l => { l.effects.stroke[0].enabled = true; }],
+    ['a layer style hidden with its eye', l => { l.effects.dropShadow[0]._hidden = true; }],
+    ['a second effect of a kind', l => { l.effects.stroke.push({ ...defaultEffect('stroke'), enabled: true }); }],
+  ])('%s is lost when flattened', (_what, change) => {
+    const l = plain();
+    change(l);
+    expect(hasLayers(doc(l))).toBe(true);
+  });
+
+  it('effects that are merely listed, turned off, are no layer style', () => {
+    const l = plain();
+    l.effects.stroke[0].size = 20;
+    l.effects.outerGlow.opacity = 1;
+    expect(hasLayers(doc(l))).toBe(false);
+  });
+});
+
+describe('a name in the save window that is the picture\'s own file', () => {
+  const own = { fileHandle: {}, fileName: 'photo.JPG' };
+  it('is the same name in the same format, whatever the spelling of the extension', () => {
+    expect(isOwnFile(own, 'jpeg', 'photo.jpg')).toBe(true);
+    expect(isOwnFile({ fileHandle: {}, fileName: 'art.psd' }, 'psd', 'art.psd')).toBe(true);
+  });
+  it('is not another name, another format, or a picture without a file', () => {
+    expect(isOwnFile(own, 'jpeg', 'photo copy.jpg')).toBe(false);
+    expect(isOwnFile(own, 'png', 'photo.png')).toBe(false);
+    expect(isOwnFile(own, 'psd', 'photo.psd')).toBe(false);
+    expect(isOwnFile({ fileHandle: null, fileName: 'photo.jpg' }, 'jpeg', 'photo.jpg')).toBe(false);
+    expect(isOwnFile({ fileHandle: {}, fileName: null }, 'jpeg', 'photo.jpg')).toBe(false);
+    expect(isOwnFile({ fileHandle: {}, fileName: 'anim.gif' }, 'png', 'anim.png')).toBe(false);
+  });
+});

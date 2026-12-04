@@ -9,7 +9,9 @@
     "start": "vite --open",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tests",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build"
@@ -26,8 +28,12 @@
     "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@tauri-apps/cli": "^2.12.6",
+    "@types/node": "^22.20.7",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
   }
 }

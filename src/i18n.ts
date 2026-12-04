@@ -971,10 +971,9 @@ const D: Record<string, [string, string]> = {
   'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],
   'dlg.flatten.ok': ['Свести и сохранить', 'Flatten and Save'],
   'dlg.flatten.saveAs': ['Сохранить как…', 'Save As…'],
-  // Save As of a document opened from a PSD with what PhotoPane does not keep: the warning, the copy's name and
-  // what would be lost (listed after a colon)
+  // Save As of a document opened from a PSD with what PhotoPane does not keep: the warning and what would be lost
+  // (listed after a colon); the copy is offered under app.compareCopy
   'dlg.psdLosses': ['В этом PSD есть то, что PhotoPane не сохранит: {0}. Сохраните документ копией — исходный файл останется как был.', 'This PSD has things PhotoPane can\'t save: {0}. Save the document as a copy so the original file stays as it is.'],
-  'dlg.save.copyName': ['{0} (копия)', '{0} copy'],
   'psd.loss.adjustment': ['корректирующие слои', 'adjustment layers'],
   'psd.loss.fill': ['слои-заливки', 'fill layers'],
   'psd.loss.shape': ['фигуры', 'shapes'],

@@ -11,7 +11,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { hasEffects } from '../core/layer';
+import { listedEffects } from '../core/layer';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -348,13 +348,14 @@ const savedStep = (d: Doc) => d.history.entries[d.history.index];
 
 /**
  * Whether the document has layers a flat file (JPEG, PNG, WebP, PDF) would lose: anything but one visible pixel
- * layer drawn as it is (a type layer, a mask, a layer style, a blend mode or a lowered opacity is lost when flattened).
+ * layer drawn as it is (a type layer, a mask, a layer style, even one hidden with its eye, a blend mode or a lowered
+ * opacity is lost when flattened).
  */
 function hasLayers(d: Doc): boolean {
   const ls = d.layers;
   if (ls.length !== 1) return true;
   const l = ls[0];
-  return l.kind !== 'raster' || !l.visible || !!l.mask || hasEffects(l.effects) || l.blend !== 'normal' || l.opacity < 1 || l.fillOpacity < 1;
+  return l.kind !== 'raster' || !l.visible || !!l.mask || listedEffects(l.effects) || l.blend !== 'normal' || l.opacity < 1 || l.fillOpacity < 1;
 }
 
 /** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
@@ -434,7 +435,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   // (the original's own name and format still write over it)
   const losses = saveAs ? d.psdLosses : [];
   const baseValue = baseName(d.fileName || d.name);
-  const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('dlg.save.copyName', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
+  const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('app.compareCopy', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
   nameInput.addEventListener('keydown', e => e.stopPropagation());
   const extEl = el('span', { class: 'muted mono' }, EXT[fmt]);
   const hint = el('div', { class: 'muted sm save-hint' });
@@ -552,6 +553,8 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
         else { d.fileHandle = null; d.fileName = name; }
         // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
         d.psdLosses = [];
+        // a flat format picked here for a document with layers: Ctrl+S into that file does not ask again
+        if (fmt !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
         // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
         if (fmt === 'jpeg' && !withExif) d.exif = null;
         if (savedStep(d) === step) d.dirty = false;

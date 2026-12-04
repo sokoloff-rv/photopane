@@ -42,7 +42,21 @@ const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', '
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
-const lose = (k: PsdLoss) => { losses.add(k); };
+/** (nothing is noted while an effect not in use is read, see readFx) */
+let quiet = false;
+const lose = (k: PsdLoss) => { if (!quiet) losses.add(k); };
+/**
+ * An effect of a layer style in use: on, or turned off with its eye. (A style lists every kind, those not used
+ * turned off and absent: their settings are not lost.)
+ */
+type FxState = { enabled?: boolean; present?: boolean };
+const used = (x?: FxState) => !!x && (x.enabled !== false || !!x.present);
+/** Read an effect; what one not in use would lose (its blend mode, a noise gradient) is not noted. */
+function readFx<T extends FxState, F>(x: T, from: (x: T) => F): F {
+  const was = quiet;
+  quiet = was || !used(x);
+  try { return from(x); } finally { quiet = was; }
+}
 /**
  * A blending range other than the full one (0–255 of this layer and the one below it); all zeros is taken for one
  * not set (by an app that writes none).
@@ -120,17 +134,17 @@ function gradientTo(g: FxGradient) {
 let globalLight = { angle: 120, altitude: 30 };
 
 /** The effects of a kind read: those in the file (the top one first), or the usual one, turned off. */
-function listFrom<T, F>(v: T | T[] | undefined, from: (x: T) => F, def: () => F): F[] {
+function listFrom<T extends FxState, F>(v: T | T[] | undefined, from: (x: T) => F, def: () => F): F[] {
   const all = Array.isArray(v) ? v : v ? [v] : [];
-  if (all.length > MAX_OF_KIND) lose('fx');
-  const a = all.slice(0, MAX_OF_KIND).map(from);
+  if (all.filter(used).length > MAX_OF_KIND) lose('fx');
+  const a = all.slice(0, MAX_OF_KIND).map(x => readFx(x, from));
   return a.length ? a : [def()];
 }
 
 function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   const fx = defaultEffects();
-  // (effects turned off all together, a pattern overlay or a stroke of a pattern are not kept)
-  if (e && (e.disabled || e.patternOverlay || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => st?.fillType === 'pattern'))) lose('fx');
+  // (effects turned off all together, a pattern overlay or a stroke of a pattern in use are not kept)
+  if (e && (e.disabled || used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
   if (!e || e.disabled) return fx;
   fx.dropShadow = listFrom(e.dropShadow, ds => ({
     ...defaultEffect('dropShadow'),
@@ -145,16 +159,16 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     choke: units(is.choke, 0), blend: blendFrom(is.blendMode),
   }), () => defaultEffect('innerShadow'));
   const ow = e.outerGlow;
-  if (ow) Object.assign(fx.outerGlow, {
+  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => ({
     ...onOf(ow), color: glowColor(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
     spread: units(ow.choke, 0), range: pct(ow.range, 0.5), technique: ow.technique === 'precise' ? 'precise' : 'softer', blend: blendFrom(ow.blendMode),
-  });
+  })));
   const ig = e.innerGlow;
-  if (ig) Object.assign(fx.innerGlow, {
+  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => ({
     ...onOf(ig), color: glowColor(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
     choke: units(ig.choke, 0), range: pct(ig.range, 0.5), technique: ig.technique === 'precise' ? 'precise' : 'softer',
     source: ig.source === 'center' ? 'center' : 'edge', blend: blendFrom(ig.blendMode),
-  });
+  })));
   // (a stroke of a pattern is read as one of its color: patterns are not read)
   fx.stroke = listFrom(e.stroke, st => {
     const g = st.fillType === 'gradient' && st.gradient ? st.gradient : null;
@@ -166,13 +180,13 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     };
   }, () => defaultEffect('stroke'));
   const sa = e.satin;
-  if (sa) Object.assign(fx.satin, {
+  if (sa) Object.assign(fx.satin, readFx(sa, sa => ({
     ...onOf(sa), color: colorFrom(sa.color, BLACK), opacity: sa.opacity ?? 0.5, angle: sa.angle ?? 19,
     distance: units(sa.distance, 11), size: units(sa.size, 14), invert: !!sa.invert, blend: blendFrom(sa.blendMode),
     ...(sa.contour && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
-  });
+  })));
   const bv = first(e.bevel as any) as typeof e.bevel;
-  if (bv && typeof bv === 'object') Object.assign(fx.bevel, {
+  if (bv && typeof bv === 'object') Object.assign(fx.bevel, readFx(bv, bv => ({
     ...onOf(bv),
     style: bv.style === 'outer bevel' ? 'outer' : bv.style === 'emboss' ? 'emboss' : bv.style === 'pillow emboss' ? 'pillow' : 'inner',
     depth: (bv.strength ?? 1) * 100, direction: bv.direction || 'up', size: units(bv.size, 5), soften: units(bv.soften, 0),
@@ -181,7 +195,7 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     highlightBlend: bv.highlightBlendMode ? blendFrom(bv.highlightBlendMode) : 'screen',
     shadowColor: colorFrom(bv.shadowColor, fx.bevel.shadowColor), shadowOpacity: bv.shadowOpacity ?? 0.75,
     shadowBlend: bv.shadowBlendMode ? blendFrom(bv.shadowBlendMode) : 'multiply',
-  });
+  })));
   fx.colorOverlay = listFrom(e.solidFill, sf => ({
     ...defaultEffect('colorOverlay'), ...onOf(sf), color: colorFrom(sf.color, { r: 255, g: 0, b: 0 }), opacity: sf.opacity ?? 1, blend: blendFrom(sf.blendMode),
   }), () => defaultEffect('colorOverlay'));

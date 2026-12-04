@@ -85,10 +85,15 @@ export function installTestHooks(app: App) {
   const memory = new Map<string, MemoryFile>();
   const downloads: { name: string; bytes: Uint8Array }[] = [];
 
-  /** Two frames on (the app redraws in the next one), or a quarter of a second where no frames come (a window out of sight). */
+  /**
+   * Everything the app has left to draw is drawn: its redraw for the next frame is done at once (App.flushPending), so
+   * what is read next is the picture and the panels as they are now, however late frames come on a busy machine. Two
+   * frames are still let pass first (or a quarter of a second where no frames come: a window out of sight), for what
+   * the app does in a frame of its own (a new picture fitted to the window).
+   */
   const settle = () => new Promise<void>(res => {
     let done = false;
-    const end = () => { if (!done) { done = true; setTimeout(res, 0); } };
+    const end = () => { if (done) return; done = true; setTimeout(() => { app.flushPending(); res(); }, 0); };
     requestAnimationFrame(() => requestAnimationFrame(end));
     setTimeout(end, 250);
   });

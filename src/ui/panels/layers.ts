@@ -24,6 +24,10 @@ export class LayersPanel extends Panel {
   private fxOpen = new Set<number>();
   private fxSeen = new Set<number>();
   private dragId = -1;
+  /** A layer's name being typed in its row (rename): the field is kept through a redraw of the list. */
+  private renaming: { id: number; input: HTMLInputElement } | null = null;
+  /** (the list is being drawn again: its field taken out of the page for that is not done with) */
+  private redrawing = false;
 
   constructor() {
     super('panel.layers', 'layers');
@@ -56,20 +60,32 @@ export class LayersPanel extends Panel {
     this.renderTitle();
     this.renderTop();
     this.renderBottom();
-    this.list.innerHTML = '';
-    const d = app.doc;
-    if (!d) return;
-    const ids = this.multi.get(d) || new Set<number>();
-    const addRows = (children: Layer[], depth: number) => {
-      for (let i = children.length - 1; i >= 0; i--) {
-        const l = children[i];
-        this.list.append(this.row(d, l, depth, ids));
-        if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
-        if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
+    // a name being typed stays, with its text and cursor, in the row drawn anew (a redraw asked for by the first click
+    // of the double click that began it came after it, and took the field away)
+    const typing = this.renaming, sel = typing && [typing.input.selectionStart, typing.input.selectionEnd] as const;
+    this.redrawing = true;
+    try {
+      this.list.innerHTML = '';
+      const d = app.doc;
+      if (d) {
+        const ids = this.multi.get(d) || new Set<number>();
+        const addRows = (children: Layer[], depth: number) => {
+          for (let i = children.length - 1; i >= 0; i--) {
+            const l = children[i];
+            this.list.append(this.row(d, l, depth, ids));
+            if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
+            if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
+          }
+        };
+        addRows(d.root.children, 0);
+        this.drawThumbs();
       }
-    };
-    addRows(d.root.children, 0);
-    this.drawThumbs();
+    } finally { this.redrawing = false; }
+    if (typing && this.renaming === typing) {
+      // (its layer gone, or another picture shown: the name is left as it was)
+      if (!typing.input.isConnected) this.renaming = null;
+      else if (document.activeElement !== typing.input) { typing.input.focus(); typing.input.setSelectionRange(sel![0], sel![1]); }
+    }
   }
 
   private renderTop() {
@@ -181,7 +197,7 @@ export class LayersPanel extends Panel {
       r.append(mt);
     }
     const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null, el('span', {}, l.name));
-    r.append(name);
+    r.append(this.renaming?.id === l.id ? this.renaming.input : name);
     if (listedEffects(l.effects)) {
       // expanded by default the first time a layer with effects is shown
       if (!this.fxSeen.has(l.id)) { this.fxSeen.add(l.id); this.fxOpen.add(l.id); }
@@ -200,6 +216,8 @@ export class LayersPanel extends Panel {
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
     if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
     r.addEventListener('click', e => {
+      // (a click in the name being typed places the cursor there)
+      if (e.target === this.renaming?.input) return;
       if (e.altKey) {
         // toggle clipping mask
         const p = l.parent!;
@@ -368,14 +386,16 @@ export class LayersPanel extends Panel {
   private rename(l: Layer, nameEl: HTMLElement) {
     const input = el('input', { class: 'text-input sm', value: l.name }) as HTMLInputElement;
     nameEl.replaceWith(input);
+    this.renaming = { id: l.id, input };
     input.focus(); input.select();
     const done = (ok: boolean) => {
+      if (this.renaming?.input === input) this.renaming = null;
       // (a new name leaves the picture as it was: not drawn again)
       if (ok && input.value.trim() && input.value !== l.name && this.finishTool(l)) { l.name = input.value.trim(); app.commit('h.rename', app.doc, true); }
       else app.update('layers');
     };
     input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = l.name; input.blur(); } });
-    input.addEventListener('blur', () => done(true));
+    input.addEventListener('blur', () => { if (!this.redrawing) done(true); });
   }
 
   /* ---------- drag & drop reordering ---------- */

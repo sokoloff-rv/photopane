@@ -232,6 +232,16 @@ export class App {
     reportUnsaved(this.docs.some(d => d.dirty) || !!this.tool?.busy());
   }
 
+  /**
+   * What waits for the next frame (see update) done now: afterwards nothing is left to draw. For the test access
+   * (testhooks.ts), so that what it reads is the picture and the panels as they are drawn, whether or not frames come.
+   */
+  flushPending() {
+    if (!this.raf) return;
+    cancelAnimationFrame(this.raf);
+    this.flush();
+  }
+
   /** Document area changed by paint strokes since the last frame (redrawn on its own, see paintDirty). */
   private paintRect: { x: number; y: number; w: number; h: number } | null = null;
 

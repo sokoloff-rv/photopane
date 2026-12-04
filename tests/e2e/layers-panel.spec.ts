@@ -22,7 +22,8 @@ test.describe('the Layers panel', () => {
     await threeLayers(app);
     await row(app, 'One').click();
     await row(app, 'Two').click({ modifiers: ['ControlOrMeta'] });
-    expect((await selectedRows(app)).sort()).toEqual(['One', 'Two']);
+    // (the rows are drawn again in the next frame)
+    await expect.poll(async () => (await selectedRows(app)).sort()).toEqual(['One', 'Two']);
     await row(app, 'Three').click({ button: 'right' });
     await expect(app.locator('.ctx-menu')).toBeVisible();
     await expect.poll(() => selectedRows(app)).toEqual(['Three']);
@@ -47,11 +48,18 @@ test.describe('the Layers panel', () => {
   test('a layer renamed in its row is one History step and the picture is not drawn again', async ({ app }) => {
     await threeLayers(app);
     const drawn = await app.evaluate(() => window.__photopane.app.doc!.version);
-    // a double click on the name, as a hand makes it (the panel is drawn again between the two clicks)
-    await row(app, 'Two').locator('.lrow-name').click();
-    await app.evaluate(() => window.__photopane.settle());
-    await row(app, 'Two').locator('.lrow-name').click();
+    // a double click on the name, its two clicks in one go: the panel takes two clicks within 350 ms for one, and on a
+    // busy machine more than that can pass between two clicks sent one after the other
+    await row(app, 'Two').locator('.lrow-name').evaluate(e => {
+      const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      for (const detail of [1, 2]) e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, detail }));
+    });
     const input = app.locator('.lrow input.text-input');
+    await expect(input).toBeFocused();
+    // the panel drawn again (as the first click asked, making the layer the active one) keeps the field
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(input).toBeFocused();
+    await app.evaluate(() => window.__photopane.app.layersPanel.render());
     await expect(input).toBeFocused();
     await input.fill('Sky');
     await input.press('Enter');

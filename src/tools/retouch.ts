@@ -115,7 +115,7 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
   /** What the video card does for this brush (null: the CPU only). */
   protected gpuKind(): RetouchKind | null { return null; }
   /** The settings the video card draws a pointer move's area with. */
-  protected gpuParams(): PresentParams { return { kind: this.gpuKind()! }; }
+  protected gpuParams(): PresentParams { return { kind: this.gpuKind()!, strength: this.o.strength / 100 }; }
   /** One dab on the video card (Blur, Smudge; the coverage brushes have their own dab()). */
   protected gpuDab(_x: number, _y: number) {}
   /**
@@ -341,8 +341,14 @@ export class SmudgeTool extends PixelBrush<PixOpts> {
 
 /* ---------- brushes with a stroke coverage (Dodge / Burn, Sharpen, Color Replacement) ---------- */
 abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
-  /** Stroke coverage per surface pixel (0..1, already scaled by exposure). */
+  /** Stroke coverage per surface pixel (0..1; the strength or exposure scales it when the pixels are computed). */
   protected cov: Float32Array | null = null;
+  /**
+   * The dabs of a stroke lie over one another as a paint brush's do (covered + dab × (1 − covered)), so a soft
+   * brush fills its circle as the stroke goes on; in a selection, up to its strength at the pixel. False: the
+   * strongest dab stays (Color Replacement, whose dabs carry their own tolerance).
+   */
+  protected buildUp = true;
   protected covW = 0;
   /** Area whose coverage changed since the pixels were last updated (surface coordinates). */
   protected dirty: { x0: number; y0: number; x1: number; y1: number } | null = null;
@@ -373,15 +379,15 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
   }
 
   /**
-   * Like Photoshop, one stroke changes a pixel by at most the exposure: overlapping dabs only extend the
-   * stroke's coverage, and the result is always computed from the pixels as they were before the stroke.
-   * So a dab only updates the coverage; the pixels of all dabs of a pointer move are computed once.
+   * One stroke changes a pixel by at most the exposure (strength): overlapping dabs only add to the stroke's
+   * coverage, and the result is always computed from the pixels as they were before the stroke. So a dab
+   * only updates the coverage; the pixels of all dabs of a pointer move are computed once.
    */
   protected dab(x: number, y: number) {
     if (this.gpu) {
       const a = this.dabArea(x, y, 0);
       if (!a) return;
-      this.gpu.covDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.o.strength / 100, a.x0, a.y0, a.x1, a.y1, this.gpuReplace());
+      this.gpu.covDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.buildUp, a.x0, a.y0, a.x1, a.y1, this.gpuReplace());
       const dr = this.dirty;
       this.dirty = dr ? { x0: Math.min(dr.x0, a.x0), y0: Math.min(dr.y0, a.y0), x1: Math.max(dr.x1, a.x1), y1: Math.max(dr.y1, a.y1) } : { x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1 };
       return;
@@ -393,7 +399,7 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
     const x0 = Math.max(0, Math.floor(lx - r)), y0 = Math.max(0, Math.floor(ly - r));
     const x1 = Math.min(s.w, Math.ceil(lx + r)), y1 = Math.min(s.h, Math.ceil(ly + r));
     if (x1 <= x0 || y1 <= y0) return;
-    const hard = this.o.hardness / 100, str = this.o.strength / 100;
+    const hard = this.o.hardness / 100, over = this.buildUp;
     const cov = this.cov!, CW = this.covW, sel = this.sel;
     let any = false;
     this.beginDab(x0, y0, x1, y1);
@@ -406,11 +412,14 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
         if (dist2 >= 1) continue;
         const docX = px + s.x;
         if (docX < 0 || docX >= d.width) continue;
-        let wt = falloff(Math.sqrt(dist2), hard) * str;
-        if (sel) wt *= sel[docY * d.width + docX] / 255;
-        wt = this.dabWeight(px, py, wt);
-        const ci = py * CW + px;
-        if (wt > cov[ci]) { cov[ci] = wt; any = true; }
+        let wt = falloff(Math.sqrt(dist2), hard);
+        const sv = sel ? sel[docY * d.width + docX] / 255 : 1;
+        // (the selection limits the stroke, not each dab: built up, the dabs reach its strength there, no more)
+        wt = this.dabWeight(px, py, over ? wt : wt * sv);
+        if (wt <= 0) continue;
+        const ci = py * CW + px, c0 = cov[ci];
+        if (over) { if (c0 < sv) { cov[ci] = c0 + wt * (sv - c0); any = true; } }
+        else if (wt > c0) { cov[ci] = wt; any = true; }
       }
     }
     // (the stroke's coverage grew nowhere: nothing to compute, nothing changed)
@@ -427,13 +436,13 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
     const w = dr.x1 - dr.x0, h = dr.y1 - dr.y0;
     const img = this.work!.getImageData(dr.x0, dr.y0, w, h);
     const orig = this.backup!.getContext('2d')!.getImageData(dr.x0, dr.y0, w, h).data;
-    const d = img.data, cov = this.cov!, CW = this.covW;
+    const d = img.data, cov = this.cov!, CW = this.covW, str = this.o.strength / 100;
     this.prepareTone();
     for (let j = 0, p = 0; j < h; j++) {
       const row = (dr.y0 + j) * CW + dr.x0;
       for (let i = 0; i < w; i++, p += 4) {
         const c = cov[row + i];
-        if (c) this.tone(orig, d, p, c);
+        if (c) this.tone(orig, d, p, c * str);
       }
     }
     this.work!.putImageData(img, dr.x0, dr.y0);
@@ -448,7 +457,7 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
   /** A dab's coverage at a pixel, before it joins the stroke's coverage (Color Replacement adds its tolerance). */
   protected dabWeight(_px: number, _py: number, wt: number) { return wt; }
 
-  /** One pixel: `orig` as before the stroke, `d` gets the result, `c` the stroke's coverage there. */
+  /** One pixel: `orig` as before the stroke, `d` gets the result, `c` the stroke's coverage there × the strength. */
   protected tone(_orig: Uint8ClampedArray, _d: Uint8ClampedArray, _p: number, _c: number) {}
 
   protected op() { /* pixels are computed per pointer move in endMove() */ }
@@ -460,6 +469,23 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
 type Range = 'shadows' | 'midtones' | 'highlights';
 interface DBOpts extends PixOpts { range: Range }
 
+/**
+ * Dodge and Burn move each colour channel along a tone curve, so a darkened colour comes out deeper and richer
+ * and a lightened one paler, as on a print exposed longer or shorter (scaling the colour by its brightness
+ * instead left darkened skin grey, like soot). `e` is the stroke's coverage × the exposure. All the curves keep
+ * black and white where they are and never reach past them, so nothing is clipped:
+ *  - midtones: a gamma curve (v^1.45 darkens, v^(1/2) lightens at full exposure);
+ *  - shadows and highlights: the change is weighted towards that end of the scale and fades out at the other.
+ */
+function toneCurve(v: number, e: number, dodge: boolean, range: Range): number {
+  if (range === 'midtones') return Math.pow(v, dodge ? 1 / (1 + e) : 1 + 0.45 * e);
+  const u = 1 - v;
+  if (range === 'shadows') return dodge ? v + 1.5 * e * v * u * u * u : v * (1 - 0.6 * e * u * u);
+  return dodge ? v + 0.8 * e * u * v * v : v * (1 - 0.3 * e * v * v);
+}
+/** Of the colour a lightened pixel would lose, the share Dodge keeps (so light areas do not wash out). */
+const DODGE_KEEPS = 0.2;
+
 export class DodgeTool extends CoverageBrush<DBOpts> {
   readonly id: string = 'dodge';
   readonly iconName: string = 'dodge';
@@ -469,34 +495,28 @@ export class DodgeTool extends CoverageBrush<DBOpts> {
   constructor(defaults?: any) { super(defaults ?? { size: 80, hardness: 0, strength: 50, range: 'midtones' }); }
   protected gpuKind(): RetouchKind | null { return 'tone'; }
   protected gpuParams(): PresentParams {
-    return { kind: 'tone', dodge: this.dir > 0, range: this.o.range === 'shadows' ? 0 : this.o.range === 'highlights' ? 2 : 1 };
+    return { kind: 'tone', strength: this.o.strength / 100, dodge: this.dir > 0, range: this.o.range === 'shadows' ? 0 : this.o.range === 'highlights' ? 2 : 1 };
   }
 
-  protected tone(orig: Uint8ClampedArray, d: Uint8ClampedArray, p: number, c: number) {
+  /**
+   * The strongest and the weakest channel follow the curve; the middle one keeps its place between them, so
+   * the hue stays exactly. Burn never leaves a colour less saturated than it was (darkening the highlights
+   * would: their curve pulls the channels together).
+   */
+  protected tone(orig: Uint8ClampedArray, d: Uint8ClampedArray, p: number, e: number) {
     const range = this.o.range, dodge = this.dir > 0;
-    {
-      {
-        const r = orig[p] / 255, g = orig[p + 1] / 255, b = orig[p + 2] / 255;
-        const L = 0.299 * r + 0.587 * g + 0.114 * b;
-        const a = c * 0.5;
-        let L2: number;
-        if (range === 'midtones') {
-          // dodge lifts with a gamma curve; burn uses its mirror image, which darkens the midtones as much
-          // but the shadows far less (L^(1+a) ran dark areas to black within a couple of strokes)
-          L2 = dodge ? Math.pow(L, 1 / (1 + a)) : 1 - Math.pow(1 - L, 1 / (1 + a * 0.8));
-        } else {
-          const tw = range === 'shadows' ? (1 - L) * (1 - L) : L * L;
-          L2 = dodge ? L + (1 - L) * a * tw * 0.8 : L - L * a * tw * 0.8;
-        }
-        // protect tones: scale the colour with the luminance so hue and saturation stay
-        let R: number, G: number, B: number;
-        if (L > 1e-4) { const k = L2 / L; R = r * k; G = g * k; B = b * k; }
-        else R = G = B = L2;
-        const mx = Math.max(R, G, B);
-        if (mx > 1) { const t = (mx - 1) / (mx - L2 || 1); R += (L2 - R) * t; G += (L2 - G) * t; B += (L2 - B) * t; }
-        d[p] = R * 255; d[p + 1] = G * 255; d[p + 2] = B * 255;
-      }
+    const r = orig[p] / 255, g = orig[p + 1] / 255, b = orig[p + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const MX = toneCurve(mx, e, dodge, range);
+    let MN = toneCurve(mn, e, dodge, range);
+    if (mx > 0) {
+      // (the weakest channel as it would be with the colour's saturation kept)
+      const keep = mn * MX / mx;
+      MN = dodge ? MN + (keep - MN) * DODGE_KEEPS : Math.min(MN, keep);
     }
+    if (mx <= mn) { d[p] = d[p + 1] = d[p + 2] = MX * 255; return; }
+    const k = (MX - MN) / (mx - mn);
+    d[p] = (MN + (r - mn) * k) * 255; d[p + 1] = (MN + (g - mn) * k) * 255; d[p + 2] = (MN + (b - mn) * k) * 255;
   }
 
   options() {
@@ -580,7 +600,7 @@ export class SharpenTool extends CoverageBrush<PixOpts> {
     const w = dr.x1 - dr.x0, h = dr.y1 - dr.y0;
     const img = this.work!.getImageData(dr.x0, dr.y0, w, h);
     const d = img.data, cov = this.cov!, CW = this.covW;
-    const AMOUNT = 3, GRAIN = 3, OVER = 3;
+    const AMOUNT = 3, GRAIN = 3, OVER = 3, str = this.o.strength / 100;
     for (let j = 0; j < h; j++) {
       const ey = dr.y0 + j - ey0, row = (dr.y0 + j) * CW + dr.x0;
       for (let i = 0; i < w; i++) {
@@ -604,7 +624,7 @@ export class SharpenTool extends CoverageBrush<PixOpts> {
         // a little past the neighbours (crisper), never far (halos, specks)
         const over = Math.min(OVER, (hi - lo) * 0.1);
         const y2 = Math.min(hi + over, Math.max(lo - over, y + detail * AMOUNT));
-        const delta = (y2 - y) * c, p = e * 4, q = (j * w + i) * 4;
+        const delta = (y2 - y) * c * str, p = e * 4, q = (j * w + i) * 4;
         d[q] = orig[p] + delta; d[q + 1] = orig[p + 1] + delta; d[q + 2] = orig[p + 2] + delta;
       }
     }
@@ -632,6 +652,7 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
   /** Where the sample was taken (surface pixel): the video card reads the colour there. */
   private samplePos: [number, number] | null = null;
   private toneArgs = { tol: 0, fh: 0, fs: 0 };
+  protected buildUp = false;
   constructor() { super({ size: 40, hardness: 60, strength: 100, tolerance: 30, sampling: 'continuous' }); }
   protected start(e?: PEvent) { super.start(); this.sample = null; this.samplePos = null; if (e) this.takeSample(e.x, e.y); }
   /** The colour to replace, from the picture before the stroke; off the layer the last sample stays. */
@@ -656,7 +677,7 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
   protected gpuKind(): RetouchKind | null { return 'replace'; }
   protected gpuParams(): PresentParams {
     const [fgH, fgS] = rgbToHsl(app.fg.r / 255, app.fg.g / 255, app.fg.b / 255);
-    return { kind: 'replace', fgH, fgS };
+    return { kind: 'replace', strength: this.o.strength / 100, fgH, fgS };
   }
   protected gpuReplace() { return { sample: this.samplePos, tol: this.o.tolerance * 2.55 }; }
   /**

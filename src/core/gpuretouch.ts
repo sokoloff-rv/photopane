@@ -20,6 +20,8 @@ export type RetouchKind = 'blur' | 'smudge' | 'tone' | 'sharpen' | 'replace';
 /** What a pointer move's area shows: the tool and its settings. */
 export interface PresentParams {
   kind: RetouchKind;
+  /** Dodge/Burn, Sharpen, Color Replacement: how much of the effect a fully covered pixel gets (0..1) */
+  strength?: number;
   /** Dodge (true) or Burn; range 0 shadows, 1 midtones, 2 highlights */
   dodge?: boolean; range?: number;
   /** Color Replacement: hue and saturation of the foreground colour (0..1) */
@@ -39,18 +41,25 @@ const PM = `
 vec4 st(vec4 p) { return p.a > 0.0 ? vec4(p.rgb / p.a, p.a) : vec4(0.0); }
 vec4 pm(vec4 c) { return vec4(c.rgb * c.a, c.a); }`;
 
-/** The dab's weight at a surface pixel: falloff × strength, the selection, nothing outside the document. */
+/**
+ * The dab's weight at a surface pixel: falloff × strength, the selection, nothing outside the document. (The
+ * coverage brushes draw their dabs at full strength: theirs scales the finished stroke, see FS_OUT.)
+ */
 const DAB = PM + `
 uniform vec2 uC; uniform float uR, uHard, uStr;
 uniform ivec2 uOff, uDoc; uniform int uHasSel; uniform sampler2D uSel;
-float dabW(ivec2 q) {
+// the falloff alone (nothing outside the document), and the selection's strength at the pixel
+float dabF(ivec2 q) {
   float t = length((vec2(q) + 0.5 - uC) / uR);
   if (t >= 1.0) return 0.0;
-  float w = t <= uHard ? 1.0 : 1.0 - smoothstep(uHard, 1.0, t);
   ivec2 dq = q + uOff;
   if (dq.x < 0 || dq.y < 0 || dq.x >= uDoc.x || dq.y >= uDoc.y) return 0.0;
-  if (uHasSel == 1) w *= texelFetch(uSel, dq, 0).a;
-  return w * uStr;
+  return t <= uHard ? 1.0 : 1.0 - smoothstep(uHard, 1.0, t);
+}
+float selAt(ivec2 q) { return uHasSel == 1 ? texelFetch(uSel, q + uOff, 0).a : 1.0; }
+float dabW(ivec2 q) {
+  float w = dabF(q);
+  return w > 0.0 ? w * selAt(q) * uStr : 0.0;
 }`;
 
 /**
@@ -61,14 +70,20 @@ const LOCK = `
 uniform int uLock;
 vec4 keepAlpha(vec4 r, vec4 s) { return uLock == 1 ? (r.a > 0.0 ? vec4(r.rgb * (s.a / r.a), s.a) : s) : r; }`;
 
-/** Coverage of the stroke (Dodge/Burn, Sharpen, Color Replacement): drawn with MAX blending. */
+/**
+ * Coverage of the stroke (Dodge/Burn, Sharpen, Color Replacement). The dabs of Dodge/Burn and Sharpen lie over
+ * one another as a paint brush's do, so a soft brush fills its circle as the stroke goes on, up to the
+ * selection's strength there (covered + dab × (selection − covered): the colour carries dab × selection, the
+ * alpha the dab, for the blending); Color Replacement keeps the strongest dab (MAX blending).
+ */
 const FS_COV = `#version 300 es
 precision highp float; precision highp int;
 ${DAB}
-uniform sampler2D uOrig; uniform int uReplace; uniform ivec2 uSample; uniform int uHasSample; uniform float uTol;
+uniform sampler2D uOrig; uniform int uReplace, uOver; uniform ivec2 uSample; uniform int uHasSample; uniform float uTol;
 out vec4 o;
 void main() {
   ivec2 q = ivec2(gl_FragCoord.xy);
+  if (uOver == 1) { float f = dabF(q); o = f > 0.0 ? vec4(vec3(f * selAt(q)), f) : vec4(0.0); return; }
   float w = dabW(q);
   if (uReplace == 1 && w > 0.0) {
     // Color Replacement: only pixels close to the colour sampled under this dab
@@ -134,7 +149,7 @@ const FS_OUT = `#version 300 es
 precision highp float; precision highp int;
 uniform sampler2D uOrig, uA, uCov;
 uniform ivec2 uRect, uSurf; uniform int uCanvasH;
-uniform int uKind, uDodge, uRange; uniform float uFgH, uFgS;
+uniform int uKind, uDodge, uRange; uniform float uFgH, uFgS, uStr;
 out vec4 o;
 ${PM}
 float hue2rgb(float p, float q, float t) {
@@ -144,19 +159,20 @@ float hue2rgb(float p, float q, float t) {
   if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
   return p;
 }
-vec3 tone(vec3 c0, float c) {
-  float L = dot(c0, vec3(0.299, 0.587, 0.114));
-  float a = c * 0.5, L2;
+// Dodge/Burn: as toneCurve and DodgeTool.tone in tools/retouch.ts
+float curve(float v, float e) {
   bool dodge = uDodge == 1;
-  if (uRange == 1) L2 = dodge ? pow(L, 1.0 / (1.0 + a)) : 1.0 - pow(1.0 - L, 1.0 / (1.0 + a * 0.8));
-  else {
-    float tw = uRange == 0 ? (1.0 - L) * (1.0 - L) : L * L;
-    L2 = dodge ? L + (1.0 - L) * a * tw * 0.8 : L - L * a * tw * 0.8;
-  }
-  vec3 R = L > 1e-4 ? c0 * (L2 / L) : vec3(L2);
-  float mx = max(R.r, max(R.g, R.b));
-  if (mx > 1.0) { float den = mx - L2; R += (L2 - R) * ((mx - 1.0) / (den != 0.0 ? den : 1.0)); }
-  return R;
+  if (uRange == 1) return pow(v, dodge ? 1.0 / (1.0 + e) : 1.0 + 0.45 * e);
+  float u = 1.0 - v;
+  if (uRange == 0) return dodge ? v + 1.5 * e * v * u * u * u : v * (1.0 - 0.6 * e * u * u);
+  return dodge ? v + 0.8 * e * u * v * v : v * (1.0 - 0.3 * e * v * v);
+}
+vec3 tone(vec3 c0, float e) {
+  float mx = max(c0.r, max(c0.g, c0.b)), mn = min(c0.r, min(c0.g, c0.b));
+  float MX = curve(mx, e), MN = curve(mn, e);
+  if (mx > 0.0) { float keep = mn * MX / mx; MN = uDodge == 1 ? MN + (keep - MN) * 0.2 : min(MN, keep); }
+  if (mx <= mn) return vec3(MX);
+  return MN + (c0 - mn) * ((MX - MN) / (mx - mn));
 }
 vec3 replaceColor(vec3 c0, float c) {
   float mx = max(c0.r, max(c0.g, c0.b)), mn = min(c0.r, min(c0.g, c0.b));
@@ -193,7 +209,7 @@ void main() {
   ivec2 q = uRect + ivec2(int(gl_FragCoord.x), uCanvasH - 1 - int(gl_FragCoord.y));
   if (uKind == 0) { o = texelFetch(uA, q, 0); return; }
   vec4 p = texelFetch(uOrig, q, 0);
-  float c = uKind == 4 ? 0.0 : texelFetch(uCov, q, 0).r;
+  float c = uKind == 4 ? 0.0 : texelFetch(uCov, q, 0).r * uStr;
   if (c <= 0.0 || p.a == 0.0) { o = p; return; }
   vec4 s = st(p);
   vec3 r = uKind == 1 ? tone(s.rgb, c) : uKind == 2 ? sharpen(q, s, c) : replaceColor(s.rgb, c);
@@ -220,6 +236,8 @@ export class GpuRetouch {
   private scratch: Tex | null = null;
   private sel: { t: WebGLTexture; of: Selection } | null = null;
   private maxSize: number;
+  /** the coverage is kept in 16-bit floats where the video card can draw into them (else 8 bits) */
+  private covFloat = false;
   private surf = { w: 0, h: 0, x: 0, y: 0 };
   private doc = { w: 0, h: 0 };
   private hasSel = false;
@@ -262,6 +280,7 @@ export class GpuRetouch {
 
   private constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
     this.canvas = canvas; this.gl = gl;
+    this.covFloat = !!gl.getExtension('EXT_color_buffer_float');
     this.maxSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, 16384);
     const sh = (type: number, src: string) => {
       const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s);
@@ -297,7 +316,7 @@ export class GpuRetouch {
 
   /* ---------- textures ---------- */
 
-  private makeTex(w: number, h: number, internal: number, format: number, old: Tex | null): Tex {
+  private makeTex(w: number, h: number, internal: number, format: number, old: Tex | null, type: number = this.gl.UNSIGNED_BYTE): Tex {
     const gl = this.gl;
     if (old && old.w === w && old.h === h) return old;
     if (old) { gl.deleteTexture(old.t); gl.deleteFramebuffer(old.f); }
@@ -307,7 +326,7 @@ export class GpuRetouch {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
     const f = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, f);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
@@ -343,7 +362,8 @@ export class GpuRetouch {
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.work.f);
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     } else {
-      this.cov = this.makeTex(w, h, gl.R8, gl.RED, this.cov);
+      // (in 8 bits the faint edge of a soft dab, laid over many times, would be rounded away)
+      this.cov = this.covFloat ? this.makeTex(w, h, gl.R16F, gl.RED, this.cov, gl.HALF_FLOAT) : this.makeTex(w, h, gl.R8, gl.RED, this.cov);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.cov.f);
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -402,22 +422,28 @@ export class GpuRetouch {
     gl.uniform1i(u('uSel'), 3);
   }
 
-  /** Coverage of one dab (Dodge/Burn, Sharpen, Color Replacement); `sample` in surface pixels. */
-  covDab(cx: number, cy: number, r: number, hard: number, str: number, x0: number, y0: number, x1: number, y1: number,
+  /**
+   * Coverage of one dab (Dodge/Burn, Sharpen, Color Replacement); `sample` in surface pixels. `over`: the dab
+   * lies over the dabs before it (else the strongest of them stays).
+   */
+  covDab(cx: number, cy: number, r: number, hard: number, over: boolean, x0: number, y0: number, x1: number, y1: number,
     replace?: { sample: [number, number] | null; tol: number }) {
     const gl = this.gl;
     if (!this.cov || !this.orig) return;
     const u = this.use('cov');
-    this.dabUniforms(u, cx, cy, r, hard, str);
+    this.dabUniforms(u, cx, cy, r, hard, 1);
     this.bindTex(0, this.orig.t); gl.uniform1i(u('uOrig'), 0);
-    gl.uniform1i(u('uReplace'), replace ? 1 : 0);
+    gl.uniform1i(u('uReplace'), replace ? 1 : 0); gl.uniform1i(u('uOver'), over ? 1 : 0);
     gl.uniform1i(u('uHasSample'), replace?.sample ? 1 : 0);
     gl.uniform2i(u('uSample'), replace?.sample?.[0] ?? 0, replace?.sample?.[1] ?? 0);
     gl.uniform1f(u('uTol'), replace?.tol ?? 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.cov.f);
     gl.viewport(0, 0, this.cov.w, this.cov.h);
     gl.enable(gl.SCISSOR_TEST); gl.scissor(x0, y0, x1 - x0, y1 - y0);
-    gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.enable(gl.BLEND);
+    // (the shader's alpha is the dab's weight: what was covered gives way by that much)
+    if (over) { gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
+    else { gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.BLEND);
   }
@@ -493,6 +519,7 @@ export class GpuRetouch {
     gl.uniform1i(u('uKind'), KIND_ID[p ? p.kind : 'orig']);
     gl.uniform1i(u('uDodge'), p?.dodge ? 1 : 0); gl.uniform1i(u('uRange'), p?.range ?? 1);
     gl.uniform1f(u('uFgH'), p?.fgH ?? 0); gl.uniform1f(u('uFgS'), p?.fgS ?? 0);
+    gl.uniform1f(u('uStr'), p?.strength ?? 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, CW, CH);
     gl.enable(gl.SCISSOR_TEST);

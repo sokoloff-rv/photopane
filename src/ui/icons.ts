@@ -1,6 +1,6 @@
 import {
   createElement, Move, SquareDashed, CircleDashed, LassoSelect, WandSparkles, Crop, Grid3x3, Pipette, Bandage,
-  Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Lollipop, Flame, Type, Shapes, Hand,
+  Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Sun, Moon, Type, Shapes, Hand,
   Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight, ChevronUp,
   Sparkles, Square, Circle, Minus, X, Check, Undo2, Redo2, ZoomIn, ZoomOut,
   Lasso, CornerLeftDown, SquarePlus, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowUpDown,
@@ -42,9 +42,9 @@ const custom: Record<string, string> = {
 const lucideMap: Record<string, IconNode> = {
   move: Move, marquee: SquareDashed, ellipse: CircleDashed, lasso: LassoSelect, freeLasso: Lasso, wand: WandSparkles, crop: Crop,
   perspCrop: Grid3x3, eyedropper: Pipette, heal: Bandage, brush: Brush, stamp: Stamp,
-  eraser: Eraser, bucket: PaintBucket, blur: Droplet, triangle: Triangle, smudge: Pointer, dodge: Lollipop,
+  eraser: Eraser, bucket: PaintBucket, blur: Droplet, triangle: Triangle, smudge: Pointer, dodge: Sun,
   italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload,
-  burn: Flame, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
+  burn: Moon, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
   folder: Folder, folderOpen: FolderOpen, folderPlus: FolderPlus, plus: Plus, trash: Trash, copy: Copy,
   chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, sparkles: Sparkles,
   square: Square, circle: Circle, line: Minus, x: X, check: Check, undo: Undo2, redo: Redo2,

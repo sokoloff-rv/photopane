@@ -85,10 +85,29 @@ export async function initDesktop() {
     // offer needs it)
     void invoke<boolean>('is_portable').then(v => { portable = v === true; }, () => {});
     const { listen } = await import('@tauri-apps/api/event');
+    // (listening first: startup_files gives the files PhotoPane was started with and those the system handed over
+    // before the page listened, which main.rs keeps till then; after it they come as events)
     await listen<string[]>('open-files', e => void openPaths(e.payload));
     const files = await invoke<string[]>('startup_files');
     if (files.length) await openPaths(files);
   } catch (e) { console.warn('PhotoPane: desktop start', e); }
+}
+
+let unsavedSent = false;
+let unsavedSending: Promise<unknown> = Promise.resolve();
+/**
+ * Desktop app: whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), told
+ * when it changes. macOS asks the app whether to quit (Quit in the Dock, logging out) and wants the answer at once:
+ * with nothing unsaved PhotoPane just quits, otherwise the window asks (main.rs).
+ */
+export function reportUnsaved(unsaved: boolean) {
+  if (unsaved === unsavedSent || !inTauri()) return;
+  unsavedSent = unsaved;
+  // (one after another, so the last one sent is the one that stays)
+  unsavedSending = unsavedSending.then(async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_unsaved', { unsaved });
+  }).catch(() => {});
 }
 
 /** Edit → Settings → Open PSD Files in PhotoPane (Windows; not in the portable version): registers PhotoPane for .psd. */

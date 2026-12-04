@@ -19,7 +19,7 @@ import { LayersPanel } from './ui/panels/layers';
 import { installPanelResizers } from './ui/panels/panel';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
-import { initDesktop } from './io/desktop';
+import { initDesktop, reportUnsaved } from './io/desktop';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog } from './ui/dialog';
@@ -206,6 +206,9 @@ export class App {
   update(...flags: UpdateFlag[]) {
     for (const f of flags) this.pending.add(f);
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
+    // (each change of a picture's saved state comes with an update; told at once, not in the next frame, which a
+    // window out of sight may not get)
+    reportUnsaved(this.docs.some(d => d.dirty) || !!this.tool?.busy());
   }
 
   /** Document area changed by paint strokes since the last frame (redrawn on its own, see paintDirty). */

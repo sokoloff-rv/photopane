@@ -10,6 +10,7 @@ import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParal
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
+import { docSizeProblem } from '../ui/docdialogs';
 import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import type { Doc } from '../core/document';
 
@@ -19,6 +20,9 @@ interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M2 9l3 4 3-4" fill="#fff" stroke="#000" stroke-width="1"/></svg>')}") 12 12, crosshair`;
 
 const HANDLES: [number, number][] = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
+
+/** The longest side a canvas holds (Chromium); with MAX_DOC_AREA, the most a transformed layer or mask may cover. */
+const MAX_CANVAS_SIDE = 32767;
 
 /**
  * «Keep proportions» (the chain link between W and H, remembered): the side handles scale in proportion too, and
@@ -131,6 +135,11 @@ export class TransformTool extends Tool {
 
   /** Neither scaled nor turned (a flip is fine): the box maps pixels one to one. */
   private wholeShift(a: Affine) { return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && a.rot === 0; }
+  /** Not scaled, turned by whole quarter turns or not at all (a flip is fine): pixels map one to one once the corners are on whole pixels. */
+  private quarterTurn(a: Affine) {
+    const k = a.rot / (Math.PI / 2);
+    return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && Math.abs(k - Math.round(k)) < 1e-9;
+  }
   /** How far the box has moved from where it began (its centre then: the layer's bounds' centre). */
   private shift(a: Affine): P { return { x: a.cx - this.B.x - this.B.w / 2, y: a.cy - this.B.y - this.B.h / 2 }; }
 
@@ -177,34 +186,34 @@ export class TransformTool extends Tool {
     return new DOMMatrix([a, b, c, d, q[0].x - a * B.x - c * B.y, q[0].y - b * B.x - d * B.y]);
   }
 
-  apply(pop = true) {
+  /**
+   * `leaving`: applied because another tool, picture or command is chosen (finish, deactivate). A result too large
+   * is then dropped as by Escape, since nothing stays open to make it smaller.
+   */
+  apply(pop = true, leaving = false) {
     if (!this.active || this.asking) return;
     const d = this.doc ?? app.doc!;
-    // only moved (or flipped): by whole pixels, so the pixels are copied as they are, not resampled soft
+    // only moved, flipped or turned by quarter turns: the corners go to whole pixels, so the pixels are copied as
+    // they are, not resampled soft (turned a quarter, a box whose width and height differ by an odd number of
+    // pixels has its corners between pixels)
     const a = this.aff;
-    if (a && this.wholeShift(a)) {
-      const o = this.shift(a);
-      a.cx += Math.round(o.x) - o.x; a.cy += Math.round(o.y) - o.y;
+    const exact = !!a && this.quarterTurn(a);
+    if (a && exact) {
+      const b = exactBounds(this.quadFromAffine(a), 0, 0);
+      a.cx += Math.round(b.x) - b.x; a.cy += Math.round(b.y) - b.y;
       this.quad = this.quadFromAffine(a);
+    }
+    // larger than a canvas holds, a layer would come out empty: not applied, the box stays to be made smaller
+    const why = this.sizeProblem(d);
+    if (why) {
+      toast(why, 'error', 6000);
+      if (leaving) this.cancel();
+      return;
     }
     const tl = this.textLayer;
     if (tl && tl.kind === 'text') {
       const M = this.affineMatrix();
-      if (!M) {
-        // distort / perspective cannot be expressed by type: ask, like a pixel operation would
-        this.asking = true;
-        confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
-          this.asking = false;
-          if (!this.active) return;
-          // declined after another picture or tool was chosen (the transform was being applied on leaving it):
-          // as Escape, rather than left half done with nothing to finish it
-          if (!ok) { if (app.doc !== d || app.tool !== this) this.cancel(); return; }
-          tl.kind = 'raster'; tl.text = null;
-          this.textLayer = null;
-          this.apply(pop);
-        });
-        return;
-      }
+      if (!M) { this.askRasterize([tl], d, pop, leaving); return; }
       this.active = false;
       this.removePreview();
       transformText(tl, M);
@@ -222,20 +231,31 @@ export class TransformTool extends Tool {
       if (pop) app.popTool();
       return;
     }
+    // type layers in a group stay type: their text is transformed, as a type layer's own is
+    const texts = this.items.filter(it => it.kind === 'content' && it.layer.kind === 'text' && it.layer.text);
+    const MT = texts.length ? this.affineMatrix() : null;
+    if (texts.length && !MT) { this.askRasterize(texts.map(it => it.layer), d, pop, leaving); return; }
     this.active = false;
     this.removePreview();
     const affine = !!this.aff;
     const M = affine ? this.matrix() : null;
     const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255): { c: HTMLCanvasElement; x: number; y: number } => {
+    /** `inPicture`: only the part over the picture is needed (a selection's mask) */
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false): { c: HTMLCanvasElement; x: number; y: number } => {
       const corners = rectQuad({ x: sx, y: sy, w: src.width, h: src.height });
       const dq = affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y));
       let r = quadBounds(dq);
       if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+      if (inPicture) {
+        const x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0);
+        r = { x: x0, y: y0, w: Math.max(1, Math.min(r.x + r.w, d.width) - x0), h: Math.max(1, Math.min(r.y + r.h, d.height) - y0) };
+      }
       let c: HTMLCanvasElement;
       if (affine) {
         c = createCanvas(r.w, r.h);
         const g = ctx2d(c);
+        // (pixel for pixel: nothing to smooth)
+        g.imageSmoothingEnabled = !exact;
         g.imageSmoothingQuality = 'high';
         g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M!).translate(sx, sy));
         g.drawImage(src, 0, 0);
@@ -254,7 +274,7 @@ export class TransformTool extends Tool {
     };
     for (const it of this.items) {
       if (it.kind === 'sel') {
-        const res = xform(it.src, 0, 0, 0);
+        const res = xform(it.src, 0, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(res.c, res.x, res.y);
         d.selection = Selection.fromMask(m);
@@ -267,11 +287,12 @@ export class TransformTool extends Tool {
         fi.layer.content.ctx.drawImage(res.c, res.x - fi.layer.x, res.y - fi.layer.y);
         fi.layer.content.markDirty();
         // transform the selection too
-        const sres = xform(fi.sel.mask, 0, 0, 0);
+        const sres = xform(fi.sel.mask, 0, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(sres.c, sres.x, sres.y);
         d.selection = Selection.fromMask(m);
-      } else if (it.surface) {
+      } else if (MT && texts.includes(it)) transformText(it.layer, MT);
+      else if (it.surface) {
         const res = xform(it.src, it.sx, it.sy, it.surface.fill);
         it.surface.replace(res.c, res.x, res.y);
       }
@@ -283,6 +304,41 @@ export class TransformTool extends Tool {
     // (a closed picture is not kept in memory by the tool)
     this.doc = null; this.floatInfo = null;
     if (pop) app.popTool();
+  }
+
+  /** Distort / perspective cannot be expressed by type: ask, like a pixel operation would; rasterized, applied again. */
+  private askRasterize(layers: Layer[], d: Doc, pop: boolean, leaving: boolean) {
+    this.asking = true;
+    confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
+      this.asking = false;
+      if (!this.active) return;
+      // declined after another picture or tool was chosen (the transform was being applied on leaving it):
+      // as Escape, rather than left half done with nothing to finish it
+      if (!ok) { if (app.doc !== d || app.tool !== this) this.cancel(); return; }
+      for (const l of layers) { l.kind = 'raster'; l.text = null; }
+      this.textLayer = null;
+      this.apply(pop, leaving);
+    });
+  }
+
+  /**
+   * Why the transform cannot be applied (said to the user, as Image Size says it), or null: a layer or mask would
+   * come out larger than a canvas holds. (A selection is only kept over the picture: never larger than it.)
+   */
+  private sizeProblem(d: Doc): string | null {
+    const M = this.aff ? this.matrix() : null, h = M ? null : this.hom();
+    for (const it of this.items) {
+      if (it.kind === 'sel') continue;
+      const corners = rectQuad({ x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
+      let r = quadBounds(M ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M)) : corners.map(p => applyH(h!, p.x, p.y)));
+      if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+      // (a piece cut from a selection goes back into its layer, which grows to hold it)
+      if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
+      // (a canvas's own limits, not a new picture's: a picture opened wider than a new one may be is still transformed)
+      const why = docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
+      if (why) return why;
+    }
+    return null;
   }
 
   cancel() {
@@ -305,9 +361,9 @@ export class TransformTool extends Tool {
     if (app.tool === this) app.popTool();
   }
 
-  deactivate() { if (this.active) this.apply(false); }
+  deactivate() { if (this.active) this.apply(false, true); }
   /** leaving the picture or running a command applies the transform, as Enter does */
-  finish() { if (this.active) this.apply(); }
+  finish() { if (this.active) this.apply(true, true); }
   busy() { return this.active; }
 
   /* ---------------- interaction ---------------- */
@@ -598,7 +654,7 @@ export class TransformTool extends Tool {
       els.push(span(t('opt.distortMode')));
     }
     els.push(sep(), span(t('hint.transformKeys')));
-    els.push(spacer(), textButton(t('dlg.cancel'), () => this.cancel()), textButton(t('opt.apply'), () => this.apply(), true));
+    els.push(endGroup(textButton(t('dlg.cancel'), () => this.cancel()), textButton(t('opt.apply'), () => this.apply(), true)));
     return els;
   }
 }

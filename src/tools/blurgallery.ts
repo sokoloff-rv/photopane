@@ -66,6 +66,8 @@ export class BlurGalleryTool extends Tool {
   private rows: { set: (v: number) => void; get: () => number }[] = [];
   /** Before/after line (document x), null = off; dragged by its handle at the bottom of the view. */
   private split: number | null = null;
+  /** Apply was pressed and runs after a short pause (the «processing» note is shown first): pressed again, nothing more */
+  private applying = false;
 
   constructor() { super({}); }
 
@@ -255,10 +257,13 @@ export class BlurGalleryTool extends Tool {
   }
 
   apply() {
-    if (!this.active || !this.s) return;
+    if (!this.active || !this.s || this.applying) return;
     const s = this.s;
+    this.applying = true;
     toast(t('adj.processing'), 'info', 1500);
     setTimeout(() => {
+      // (cancelled meanwhile)
+      if (this.s !== s) return;
       const R = this.maxBlur();
       const label = this.nameKey;
       // full size on the GPU when it fits, else the CPU levels
@@ -285,6 +290,7 @@ export class BlurGalleryTool extends Tool {
     this.gpu?.dispose();
     this.gpu = null;
     this.ringHover = null;
+    this.applying = false;
     // the layer copy and the session are large on big photos: not kept after the tool is done
     this.s = null;
     this.srcCanvas = null;

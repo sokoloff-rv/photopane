@@ -7,6 +7,7 @@ import { numberField } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { toast } from '../ui/dialog';
 import { healPixels } from '../core/heal';
+import { keepAlpha } from './retouch';
 
 interface HealOpts { size: number; hardness: number }
 
@@ -94,7 +95,10 @@ export class HealTool extends Tool<HealOpts> {
       }
     }
     const img = readPixels(s.canvas, rx, ry, rw, rh);
+    const before = tg.layer.lockAlpha ? img.data.slice() : null;
     const r = healPixels(img.data, rw, rh, mask);
+    // (transparent pixels locked: only the colours heal, each pixel keeps its alpha)
+    if (r && before) keepAlpha(img.data, before);
     if (r) {
       s.ctx.putImageData(img, rx, ry, r.x, r.y, r.w, r.h);
       s.markDirty({ x: rx + r.x, y: ry + r.y, w: r.w, h: r.h });

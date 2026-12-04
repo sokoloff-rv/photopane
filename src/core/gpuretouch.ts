@@ -7,7 +7,9 @@
  * results are drawn by shaders, and only the area a pointer move changed is drawn back into the layer
  * canvas (again on the video card). The pixels come out as the CPU versions in retouch.ts compute them.
  *
- * begin() returns null where WebGL2 is missing or the layer is too large; the tools then use the CPU.
+ * begin() returns null where WebGL2 is missing or the layer is too large; the tools then use the CPU. A lost
+ * context is not brought back: the next stroke makes a new one, and a stroke under way goes on on the CPU (see
+ * `lost`).
  */
 import type { Surface } from './layer';
 import type { Selection } from './selection';
@@ -30,7 +32,8 @@ void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
 
 /**
  * The textures hold the layer's pixels as the canvas stores them (colour × alpha), so pixels a stroke does
- * not change go back exactly as they were; the brushes compute on straight colour (st) as the CPU does.
+ * not change go back exactly as they were. Dodge/Burn, Sharpen and Color Replacement compute on straight colour
+ * (st) as the CPU does; Blur and Smudge mix colour × alpha, so transparent pixels do not darken what they mix with.
  */
 const PM = `
 vec4 st(vec4 p) { return p.a > 0.0 ? vec4(p.rgb / p.a, p.a) : vec4(0.0); }
@@ -49,6 +52,14 @@ float dabW(ivec2 q) {
   if (uHasSel == 1) w *= texelFetch(uSel, dq, 0).a;
   return w * uStr;
 }`;
+
+/**
+ * Transparent pixels locked: a dab's result keeps the pixel's alpha (its colour, as the dab mixed it); a pixel
+ * the dab would leave empty keeps its colour too.
+ */
+const LOCK = `
+uniform int uLock;
+vec4 keepAlpha(vec4 r, vec4 s) { return uLock == 1 ? (r.a > 0.0 ? vec4(r.rgb * (s.a / r.a), s.a) : s) : r; }`;
 
 /** Coverage of the stroke (Dodge/Burn, Sharpen, Color Replacement): drawn with MAX blending. */
 const FS_COV = `#version 300 es
@@ -74,10 +85,13 @@ void main() {
   o = vec4(w);
 }`;
 
-/** One Blur dab, into a scratch texture the size of the dab's area: the 5×5 average, as BlurTool.op. */
+/**
+ * One Blur dab, into a scratch texture the size of the dab's area: the 5×5 average, as BlurTool.op. Averaged as
+ * colour × alpha (as the textures hold it), so transparent neighbours do not darken an edge.
+ */
 const FS_BLUR = `#version 300 es
 precision highp float; precision highp int;
-${DAB}
+${DAB}${LOCK}
 uniform sampler2D uA; uniform ivec2 uRect; uniform ivec2 uSurf;
 out vec4 o;
 void main() {
@@ -89,10 +103,9 @@ void main() {
   for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
     ivec2 p = q + ivec2(x, y);
     if (p.x < 0 || p.y < 0 || p.x >= uSurf.x || p.y >= uSurf.y) continue;
-    acc += st(texelFetch(uA, p, 0)); n += 1.0;
+    acc += texelFetch(uA, p, 0); n += 1.0;
   }
-  vec4 c = st(s);
-  o = pm(c + (acc / n - c) * k * 0.6);
+  o = keepAlpha(s + (acc / n - s) * (k * 0.6), s);
 }`;
 
 /**
@@ -101,7 +114,7 @@ void main() {
  */
 const FS_SMUDGE = `#version 300 es
 precision highp float; precision highp int;
-${DAB}
+${DAB}${LOCK}
 uniform sampler2D uA; uniform ivec2 uRect; uniform ivec2 uSurf; uniform vec2 uD;
 out vec4 o;
 vec4 at(ivec2 p) { return texelFetch(uA, clamp(p, ivec2(0), uSurf - 1), 0); }
@@ -113,7 +126,7 @@ void main() {
   vec2 sp = vec2(q) - uD;
   ivec2 i0 = ivec2(floor(sp)); vec2 t = sp - floor(sp);
   vec4 b = mix(mix(at(i0), at(i0 + ivec2(1, 0)), t.x), mix(at(i0 + ivec2(0, 1)), at(i0 + ivec2(1, 1)), t.x), t.y);
-  o = d + (b - d) * w;
+  o = keepAlpha(d + (b - d) * w, d);
 }`;
 
 /** The result of a pointer move's area, drawn upright into the output canvas (colour × alpha, as canvases keep it). */
@@ -210,6 +223,8 @@ export class GpuRetouch {
   private surf = { w: 0, h: 0, x: 0, y: 0 };
   private doc = { w: 0, h: 0 };
   private hasSel = false;
+  /** the layer's transparent pixels are locked (Blur, Smudge keep each pixel's alpha) */
+  private lockAlpha = false;
   private releaseTimer = 0;
 
   /** The shared instance, or null without WebGL2. */
@@ -226,16 +241,24 @@ export class GpuRetouch {
 
   /**
    * Start a stroke on `surface` (its canvas is copied to the video card). Null: the CPU does this stroke
-   * (no WebGL2, the layer is too large, or the context was lost).
+   * (no WebGL2, the layer is too large, or no working context could be made).
    */
-  static begin(surface: Surface, docW: number, docH: number, selection: Selection | null, kind: RetouchKind): GpuRetouch | null {
+  static begin(surface: Surface, docW: number, docH: number, selection: Selection | null, kind: RetouchKind, lockAlpha = false): GpuRetouch | null {
     if (!gpuAllowed()) return null;
-    const g = GpuRetouch.get();
-    if (!g || g.gl.isContextLost()) return null;
+    let g = GpuRetouch.get();
+    // lost before its event came: a new context in its place
+    if (g && g.lost) { if (instance === g) instance = undefined; g = GpuRetouch.get(); }
+    if (!g || g.lost) return null;
     if (surface.w > g.maxSize || surface.h > g.maxSize || docW > g.maxSize || docH > g.maxSize) return null;
-    try { g.start(surface, docW, docH, selection, kind); return g; }
+    try { g.start(surface, docW, docH, selection, kind, lockAlpha); return g; }
     catch (e) { console.warn('PhotoPane: GPU retouch failed, using the CPU', e); return null; }
   }
+
+  /**
+   * The context is lost (a driver reset, the graphics card's memory needed elsewhere): its textures, programs and
+   * buffers are gone, so nothing it draws may reach the layer. The tool goes on on the CPU.
+   */
+  get lost() { return this.gl.isContextLost(); }
 
   private constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
     this.canvas = canvas; this.gl = gl;
@@ -264,7 +287,12 @@ export class GpuRetouch {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.orig = this.work = this.cov = this.scratch = null; this.sel = null; });
+    // not asked back (a restored context would have none of the programs and buffers): the next stroke makes a new one
+    canvas.addEventListener('webglcontextlost', () => {
+      if (instance === this) instance = undefined;
+      clearTimeout(this.releaseTimer);
+      this.orig = this.work = this.cov = this.scratch = null; this.sel = null;
+    });
   }
 
   /* ---------- textures ---------- */
@@ -295,9 +323,10 @@ export class GpuRetouch {
     return this.scratch;
   }
 
-  private start(surface: Surface, docW: number, docH: number, selection: Selection | null, kind: RetouchKind) {
+  private start(surface: Surface, docW: number, docH: number, selection: Selection | null, kind: RetouchKind, lockAlpha: boolean) {
     const gl = this.gl;
     clearTimeout(this.releaseTimer);
+    this.lockAlpha = lockAlpha;
     // blits and clears obey the scissor box the last output left set
     gl.disable(gl.SCISSOR_TEST);
     const w = surface.w, h = surface.h;
@@ -402,6 +431,7 @@ export class GpuRetouch {
     this.dabUniforms(u, cx, cy, r, hard, str);
     this.bindTex(0, this.work.t); gl.uniform1i(u('uA'), 0);
     gl.uniform2i(u('uRect'), x0, y0); gl.uniform2i(u('uSurf'), this.surf.w, this.surf.h);
+    gl.uniform1i(u('uLock'), this.lockAlpha ? 1 : 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, sc.f);
     gl.viewport(0, 0, sc.w, sc.h);
     gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h);
@@ -419,6 +449,7 @@ export class GpuRetouch {
     this.bindTex(0, this.work.t); gl.uniform1i(u('uA'), 0);
     gl.uniform2i(u('uRect'), x0, y0); gl.uniform2i(u('uSurf'), this.surf.w, this.surf.h);
     gl.uniform2f(u('uD'), dx, dy);
+    gl.uniform1i(u('uLock'), this.lockAlpha ? 1 : 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, sc.f);
     gl.viewport(0, 0, sc.w, sc.h);
     gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h);
@@ -436,14 +467,15 @@ export class GpuRetouch {
 
   /**
    * Draw the area x, y, w, h (surface pixels) of the stroke's result into the layer canvas `ctx`: computed in
-   * the output canvas, then copied (both on the video card).
+   * the output canvas, then copied (both on the video card). False when the context is lost: the layer is left
+   * as it is (the lost output canvas would draw an empty area into it).
    */
-  present(rect: { x: number; y: number; w: number; h: number }, params: PresentParams | 'orig', ctx: CanvasRenderingContext2D) {
+  present(rect: { x: number; y: number; w: number; h: number }, params: PresentParams | 'orig', ctx: CanvasRenderingContext2D): boolean {
     const gl = this.gl;
-    if (!this.orig) return;
+    if (!this.orig || this.lost) return false;
     const x0 = Math.max(0, rect.x), y0 = Math.max(0, rect.y);
     const x1 = Math.min(this.surf.w, rect.x + rect.w), y1 = Math.min(this.surf.h, rect.y + rect.h);
-    if (x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0) return true;
     const cw = Math.min(TILE, x1 - x0), ch = Math.min(TILE, y1 - y0);
     // the output canvas only grows (resizing reallocates it)
     if (this.canvas.width < cw || this.canvas.height < ch) {
@@ -470,9 +502,12 @@ export class GpuRetouch {
       // the top-left w × h of the canvas (GL counts rows from the bottom)
       gl.scissor(0, CH - h, w, h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      // (lost while drawing: the tiles not yet copied stay as they are)
+      if (this.lost) { gl.disable(gl.SCISSOR_TEST); return false; }
       ctx.clearRect(tx, ty, w, h);
       ctx.drawImage(this.canvas, 0, 0, w, h, tx, ty, w, h);
     }
     gl.disable(gl.SCISSOR_TEST);
+    return true;
   }
 }

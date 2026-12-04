@@ -17,6 +17,18 @@ const falloff = (d: number, h: number) => {
   return 1 - x * x * (3 - 2 * x);
 };
 
+/**
+ * Transparent pixels locked: each pixel of `d` (a brush's result) gets back its alpha from `before`; one the
+ * brush left empty keeps its colour too. Straight colour, as ImageData holds it.
+ */
+export function keepAlpha(d: Uint8ClampedArray, before: Uint8ClampedArray) {
+  for (let p = 3; p < d.length; p += 4) {
+    if (d[p] === before[p]) continue;
+    if (!d[p]) { d[p - 3] = before[p - 3]; d[p - 2] = before[p - 2]; d[p - 1] = before[p - 1]; }
+    d[p] = before[p];
+  }
+}
+
 /* ---------------- pixel brushes (operate directly on pixels per dab) ---------------- */
 interface PixOpts { size: number; hardness: number; strength: number; [k: string]: any }
 
@@ -37,6 +49,11 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
    * the dabs and results are drawn by shaders. Null: the CPU does the stroke.
    */
   protected gpu: GpuRetouch | null = null;
+  /**
+   * The video card lost the stroke's context and the CPU took it over, from the layer as it was then: the
+   * pixels from before the stroke are gone, so Escape keeps what was painted (as a step of its own).
+   */
+  private fellBack = false;
   private moveRect: Rect | null = null;
   protected changed(r: Rect) { this.moveRect = rectUnion(this.moveRect, r); this.total = rectUnion(this.total, r); }
   protected margin = 0;
@@ -52,16 +69,10 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     tg.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.target = tg;
     const kind = this.gpuKind();
-    this.gpu = kind ? GpuRetouch.begin(tg.surface, d.width, d.height, d.selection, kind) : null;
+    this.gpu = kind ? GpuRetouch.begin(tg.surface, d.width, d.height, d.selection, kind, tg.layer.lockAlpha) : null;
+    this.fellBack = false;
     if (this.gpu) { this.backup = null; this.work = null; this.sel = null; }
-    else {
-      // the dabs read the stroke's starting pixels: a CPU canvas, so the first read does not wait for the GPU
-      this.backup = createCanvas(tg.surface.w, tg.surface.h);
-      this.backup.getContext('2d', { willReadFrequently: true })!.drawImage(tg.surface.canvas, 0, 0);
-      this.work = createCanvas(tg.surface.w, tg.surface.h).getContext('2d', { willReadFrequently: true })!;
-      this.work.drawImage(this.backup, 0, 0);
-      this.sel = d.selection ? d.selection.alpha() : null;
-    }
+    else this.cpuCopies();
     this.moveRect = null;
     this.total = null;
     this.path = new DabPath(() => Math.max(1, this.o.size * this.spacing()));
@@ -70,6 +81,33 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     this.endMove();
     this.flush();
   }
+
+  /** The CPU's copies of the layer the dabs read and write, and the selection's strength per pixel. */
+  private cpuCopies() {
+    const tg = this.target!, d = app.doc!;
+    // the dabs read the stroke's starting pixels: a CPU canvas, so the first read does not wait for the GPU
+    this.backup = createCanvas(tg.surface.w, tg.surface.h);
+    this.backup.getContext('2d', { willReadFrequently: true })!.drawImage(tg.surface.canvas, 0, 0);
+    this.work = createCanvas(tg.surface.w, tg.surface.h).getContext('2d', { willReadFrequently: true })!;
+    this.work.drawImage(this.backup, 0, 0);
+    this.sel = d.selection ? d.selection.alpha() : null;
+  }
+
+  /**
+   * The video card's context was lost during the stroke (a driver reset): the rest of the stroke is done on the
+   * CPU, from the layer as it is now. What the dabs since the last pointer move drew on the video card is lost.
+   */
+  private gpuLost() {
+    if (!this.gpu || !this.target || !this.gpu.lost) return;
+    this.gpu = null;
+    this.fellBack = true;
+    this.moveRect = null;
+    this.cpuCopies();
+    this.cpuResume();
+  }
+
+  /** What the CPU needs to go on with a stroke the video card began (see gpuLost). */
+  protected cpuResume() {}
 
   protected spacing() { return 0.15; }
   protected start(_e: PEvent) {}
@@ -80,16 +118,21 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
   protected gpuParams(): PresentParams { return { kind: this.gpuKind()! }; }
   /** One dab on the video card (Blur, Smudge; the coverage brushes have their own dab()). */
   protected gpuDab(_x: number, _y: number) {}
-  /** A dab's centre (surface pixels) and its area, `m` pixels wider; null when it misses the surface. */
+  /**
+   * A dab's centre (surface pixels) and its area, `m` pixels wider, within the picture and the selection's
+   * bounds (nothing else changes); null when it misses them.
+   */
   protected dabArea(x: number, y: number, m: number) {
-    const s = this.target!.surface, r = this.o.size / 2, lx = x - s.x, ly = y - s.y;
-    const x0 = Math.max(0, Math.floor(lx - r) - m), y0 = Math.max(0, Math.floor(ly - r) - m);
-    const x1 = Math.min(s.w, Math.ceil(lx + r) + m), y1 = Math.min(s.h, Math.ceil(ly + r) + m);
+    const s = this.target!.surface, d = app.doc!, r = this.o.size / 2, lx = x - s.x, ly = y - s.y;
+    const b = d.selection?.bounds ?? { x: 0, y: 0, w: d.width, h: d.height };
+    const x0 = Math.max(0, b.x - s.x, Math.floor(lx - r) - m), y0 = Math.max(0, b.y - s.y, Math.floor(ly - r) - m);
+    const x1 = Math.min(s.w, b.x + b.w - s.x, Math.ceil(lx + r) + m), y1 = Math.min(s.h, b.y + b.h - s.y, Math.ceil(ly + r) + m);
     return x1 > x0 && y1 > y0 ? { lx, ly, r, x0, y0, x1, y1 } : null;
   }
 
   move(e: PEvent) {
     if (!this.target) return;
+    this.gpuLost();
     for (const p of this.path!.to(e.x, e.y, e.pressure)) this.dab(p.x, p.y);
     this.endMove();
     this.flush();
@@ -100,14 +143,18 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 
   up() {
     if (!this.target) return;
-    if (this.total) this.target.surface.markDirty(this.total);
+    const changed = this.total;
+    if (changed) this.target.surface.markDirty(changed);
     this.target = null;
     this.work = null; this.backup = null;
     this.gpu?.end(); this.gpu = null;
-    app.commit(this.label);
+    // a stroke that changed nothing (off the picture, outside the selection) is no step in History
+    if (changed) app.commit(this.label);
   }
 
   cancel() {
+    // the pixels from before the stroke went with the video card's lost context: what was painted stays
+    if (this.target && (this.fellBack || this.gpu?.lost)) { this.up(); return; }
     if (this.target && this.gpu) {
       // the layer as it was, from the copy on the video card
       if (this.total) this.gpu.present(this.total, 'orig', this.target.surface.ctx);
@@ -128,11 +175,12 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 
   /** The area the last pointer move changed goes from the working copy into the layer and onto the screen. */
   private flush() {
+    this.gpuLost();
     const r = this.moveRect, tg = this.target;
     if (!r || !tg || (!this.work && !this.gpu)) return;
     this.moveRect = null;
     const s = tg.surface;
-    if (this.gpu) this.gpu.present(r, this.gpuParams(), s.ctx);
+    if (this.gpu) { if (!this.gpu.present(r, this.gpuParams(), s.ctx)) { this.gpuLost(); return; } }
     else s.ctx.putImageData(this.work!.getImageData(r.x, r.y, r.w, r.h), r.x, r.y);
     tg.layer.touch();
     let fx = false;
@@ -171,7 +219,10 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
       if (wt > 0) any = true;
     }
     if (!any) return;
+    // (transparent pixels locked: each keeps its alpha; the work copy keeps it too, so the next dabs read it)
+    const before = this.target!.layer.lockAlpha ? img.data.slice() : null;
     this.op(img, weights, w, h, x0, y0, lx, ly);
+    if (before) keepAlpha(img.data, before);
     this.work!.putImageData(img, x0, y0);
     this.changed({ x: x0, y: y0, w, h });
   }
@@ -187,13 +238,6 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 }
 
 /* ---------- Blur / Sharpen ---------- */
-function boxAvg(d: Uint8ClampedArray, w: number, h: number, i: number, j: number, c: number, rad: number) {
-  let s = 0, n = 0;
-  for (let yy = Math.max(0, j - rad); yy <= Math.min(h - 1, j + rad); yy++)
-    for (let xx = Math.max(0, i - rad); xx <= Math.min(w - 1, i + rad); xx++) { s += d[(yy * w + xx) * 4 + c]; n++; }
-  return s / n;
-}
-
 export class BlurTool extends PixelBrush<PixOpts> {
   readonly id: string = 'blur';
   readonly iconName: string = 'blur';
@@ -208,14 +252,26 @@ export class BlurTool extends PixelBrush<PixOpts> {
     this.gpu!.blurDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.o.strength / 100, a.x0, a.y0, a.x1, a.y1);
     this.changed({ x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 });
   }
+  /** The 5×5 average, as colour × alpha (as Smudge mixes), so transparent neighbours do not darken an edge. */
   protected op(img: ImageData, wt: Float32Array, w: number, h: number) {
     const src = img.data.slice();
     const d = img.data;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const k = wt[j * w + i];
       if (!k) continue;
-      const p = (j * w + i) * 4;
-      for (let c = 0; c < 4; c++) d[p + c] = src[p + c] + (boxAvg(src, w, h, i, j, c, 2) - src[p + c]) * k * 0.6;
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let yy = Math.max(0, j - 2); yy <= Math.min(h - 1, j + 2); yy++)
+        for (let xx = Math.max(0, i - 2); xx <= Math.min(w - 1, i + 2); xx++) {
+          const q = (yy * w + xx) * 4, qa = src[q + 3];
+          r += src[q] * qa; g += src[q + 1] * qa; b += src[q + 2] * qa; a += qa; n++;
+        }
+      const p = (j * w + i) * 4, a0 = src[p + 3], f = k * 0.6;
+      const A = a0 + (a / n - a0) * f;
+      if (A <= 0) { d[p] = d[p + 1] = d[p + 2] = d[p + 3] = 0; continue; }
+      d[p] = (src[p] * a0 + (r / n - src[p] * a0) * f) / A;
+      d[p + 1] = (src[p + 1] * a0 + (g / n - src[p + 1] * a0) * f) / A;
+      d[p + 2] = (src[p + 2] * a0 + (b / n - src[p + 2] * a0) * f) / A;
+      d[p + 3] = A;
     }
   }
   options() { return [...this.baseOptions(), sep(), numberField({ label: t('opt.strength'), value: this.o.strength, min: 1, max: 100, unit: '%', onChange: v => this.set('strength', v) })]; }
@@ -292,11 +348,15 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
   protected dirty: { x0: number; y0: number; x1: number; y1: number } | null = null;
   protected start(_e?: PEvent) {
     this.dirty = null;
-    if (this.gpu) return;   // the coverage is a texture on the video card
+    if (!this.gpu) this.newCoverage();   // (on the video card the coverage is a texture)
+  }
+  private newCoverage() {
     const s = this.target!.surface;
     this.covW = s.w;
     this.cov = new Float32Array(s.w * s.h);
   }
+  /** (the coverage so far went with the video card: the rest of the stroke starts a new one, from the layer as it is) */
+  protected cpuResume() { this.dirty = null; this.newCoverage(); }
 
   /** Color Replacement: the sample (surface pixel) and tolerance its dabs keep to on the video card. */
   protected gpuReplace(): { sample: [number, number] | null; tol: number } | undefined { return undefined; }
@@ -335,6 +395,7 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
     if (x1 <= x0 || y1 <= y0) return;
     const hard = this.o.hardness / 100, str = this.o.strength / 100;
     const cov = this.cov!, CW = this.covW, sel = this.sel;
+    let any = false;
     this.beginDab(x0, y0, x1, y1);
     for (let py = y0; py < y1; py++) {
       const dy = (py + 0.5 - ly) * ir, docY = py + s.y;
@@ -349,9 +410,11 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
         if (sel) wt *= sel[docY * d.width + docX] / 255;
         wt = this.dabWeight(px, py, wt);
         const ci = py * CW + px;
-        if (wt > cov[ci]) cov[ci] = wt;
+        if (wt > cov[ci]) { cov[ci] = wt; any = true; }
       }
     }
+    // (the stroke's coverage grew nowhere: nothing to compute, nothing changed)
+    if (!any) return;
     const dr = this.dirty;
     this.dirty = dr ? { x0: Math.min(dr.x0, x0), y0: Math.min(dr.y0, y0), x1: Math.max(dr.x1, x1), y1: Math.max(dr.y1, y1) } : { x0, y0, x1, y1 };
   }
@@ -584,6 +647,11 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
   protected dab(x: number, y: number) {
     if (this.o.sampling === 'continuous') this.takeSample(x, y);
     super.dab(x, y);
+  }
+  protected cpuResume() {
+    super.cpuResume();
+    const sp = this.samplePos;
+    if (sp) { const p = this.backup!.getContext('2d')!.getImageData(sp[0], sp[1], 1, 1).data; this.sample = [p[0], p[1], p[2]]; }
   }
   protected gpuKind(): RetouchKind | null { return 'replace'; }
   protected gpuParams(): PresentParams {

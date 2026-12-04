@@ -129,6 +129,11 @@ export class TransformTool extends Tool {
     return new DOMMatrix().translate(a.cx, a.cy).rotate(a.rot * 180 / Math.PI).scale(a.sx, a.sy).translate(-B.w / 2, -B.h / 2).translate(-B.x, -B.y);
   }
 
+  /** Neither scaled nor turned (a flip is fine): the box maps pixels one to one. */
+  private wholeShift(a: Affine) { return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && a.rot === 0; }
+  /** How far the box has moved from where it began (its centre then: the layer's bounds' centre). */
+  private shift(a: Affine): P { return { x: a.cx - this.B.x - this.B.w / 2, y: a.cy - this.B.y - this.B.h / 2 }; }
+
   private hom(): H { return homography(rectQuad(this.B), this.quad); }
 
   /** An item transformed onto g, in document coordinates (g's own transform maps them to its pixels, see render.ts). */
@@ -175,6 +180,13 @@ export class TransformTool extends Tool {
   apply(pop = true) {
     if (!this.active || this.asking) return;
     const d = this.doc ?? app.doc!;
+    // only moved (or flipped): by whole pixels, so the pixels are copied as they are, not resampled soft
+    const a = this.aff;
+    if (a && this.wholeShift(a)) {
+      const o = this.shift(a);
+      a.cx += Math.round(o.x) - o.x; a.cy += Math.round(o.y) - o.y;
+      this.quad = this.quadFromAffine(a);
+    }
     const tl = this.textLayer;
     if (tl && tl.kind === 'text') {
       const M = this.affineMatrix();
@@ -355,6 +367,11 @@ export class TransformTool extends Tool {
     clearSmart();
     if (dr.kind === 'move') {
       if (snap) { const s = snapRect(exactBounds(dr.quad, dx, dy), snap); dx += s.dx; dy += s.dy; }
+      // a box only moved keeps to whole pixels, as a layer moved with the Move tool (the preview is what applies)
+      if (this.aff && dr.aff && this.wholeShift(dr.aff)) {
+        const o = this.shift(dr.aff);
+        dx = Math.round(o.x + dx) - o.x; dy = Math.round(o.y + dy) - o.y;
+      }
       this.quad = dr.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff && dr.aff) { this.aff.cx = dr.aff.cx + dx; this.aff.cy = dr.aff.cy + dy; }
     } else if (dr.kind === 'rotate') {

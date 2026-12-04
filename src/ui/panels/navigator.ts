@@ -62,9 +62,22 @@ export class NavigatorPanel extends Panel {
     const c = t?.canvas ?? document.createElement('canvas');
     if (c.width !== tw || c.height !== th) { c.width = tw; c.height = th; }
     const g = c.getContext('2d')!;
-    g.clearRect(0, 0, tw, th);
     g.imageSmoothingQuality = 'high';
-    g.drawImage(d.displayComposite(), 0, 0, tw, th);
+    // only a part changed since (a brush stroke): only that part of the copy is drawn again, from that part of the
+    // picture (reducing the whole of a large picture took a good moment after every stroke)
+    const part = fresh ? d.changedSince(t!.ver) : null;
+    if (part) {
+      const k = tw / d.width, kh = th / d.height;
+      const x0 = Math.max(0, Math.floor(part.x * k) - 2), y0 = Math.max(0, Math.floor(part.y * kh) - 2);
+      const x1 = Math.min(tw, Math.ceil((part.x + part.w) * k) + 2), y1 = Math.min(th, Math.ceil((part.y + part.h) * kh) + 2);
+      if (x1 > x0 && y1 > y0) {
+        g.clearRect(x0, y0, x1 - x0, y1 - y0);
+        g.drawImage(d.displayComposite(), x0 / k, y0 / kh, (x1 - x0) / k, (y1 - y0) / kh, x0, y0, x1 - x0, y1 - y0);
+      }
+    } else {
+      g.clearRect(0, 0, tw, th);
+      g.drawImage(d.displayComposite(), 0, 0, tw, th);
+    }
     t = this.thumb = { canvas: c, doc: d, ver: d.version, at: now };
     return c;
   }

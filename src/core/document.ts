@@ -152,7 +152,26 @@ export class Doc {
   /* ---------- composite ---------- */
   /** Bumped on every content change (caches keyed on the picture, e.g. the scaled view) */
   version = 0;
-  invalidate() { this._compositeValid = false; this._displayValid = false; this._dirty = null; this._displayDirty = null; this.version++; }
+  invalidate() { this._compositeValid = false; this._displayValid = false; this._dirty = null; this._displayDirty = null; this.version++; this.changedWhole(); }
+
+  /**
+   * The parts changed since the whole picture last changed: the version each change made and its rectangle, oldest
+   * first (merged when there are many). Caches kept by version (the view's sharp reduced copy) update only those.
+   */
+  private parts: { ver: number; r: { x: number; y: number; w: number; h: number } }[] = [];
+  private wholeVer = 0;
+  private changedWhole() { this.wholeVer = this.version; this.parts = []; }
+
+  /** What changed since version v: the rectangle around it (empty if nothing), or null when the whole picture may have. */
+  changedSince(v: number): { x: number; y: number; w: number; h: number } | null {
+    if (v < this.wholeVer || v > this.version) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of this.parts) {
+      if (p.ver <= v) continue;
+      x0 = Math.min(x0, p.r.x); y0 = Math.min(y0, p.r.y); x1 = Math.max(x1, p.r.x + p.r.w); y1 = Math.max(y1, p.r.y + p.r.h);
+    }
+    return x1 > x0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : { x: 0, y: 0, w: 0, h: 0 };
+  }
 
   /**
    * Only this rectangle changed (a brush dab): the next composite() redraws just that part instead of the
@@ -180,6 +199,17 @@ export class Doc {
       }
     } else { this._displayValid = false; this._displayDirty = null; }
     this.version++;
+    const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y));
+    const x1 = Math.min(this.width, Math.ceil(r.x + r.w)), y1 = Math.min(this.height, Math.ceil(r.y + r.h));
+    if (x1 > x0 && y1 > y0) {
+      const ps = this.parts;
+      ps.push({ ver: this.version, r: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } });
+      // (a long stroke is many: the two oldest become one, at the later version, which covers both for any reader)
+      if (ps.length > 64) {
+        const a = ps[0].r, b = ps[1].r, u = Math.min(a.x, b.x), v = Math.min(a.y, b.y);
+        ps.splice(0, 2, { ver: ps[1].ver, r: { x: u, y: v, w: Math.max(a.x + a.w, b.x + b.w) - u, h: Math.max(a.y + a.h, b.y + b.h) - v } });
+      }
+    }
   }
   private _dirty: { x: number; y: number; w: number; h: number } | null = null;
   /** Part of the screen copy of a colour-managed picture still to convert (see displayComposite). */
@@ -191,6 +221,7 @@ export class Doc {
     this.colorProfile = parseIcc(this.iccProfile);
     this._displayValid = false;
     this.version++;
+    this.changedWhole();
   }
 
   /** Composite converted to sRGB for the screen (same canvas as composite() when the document is sRGB). */

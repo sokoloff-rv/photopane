@@ -26,6 +26,7 @@ import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSid
 import { handlePaste, saveDoc } from './io/files';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
+import { forgetSharp } from './ui/resample';
 
 export interface Command {
   id: string;
@@ -334,6 +335,7 @@ export class App {
     if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
     if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
     forgetLayerRead();
+    forgetSharp();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();
     const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);
@@ -454,11 +456,16 @@ export class App {
     this.update('canvas', 'layers', 'history', 'overlay', 'tabs');
   }
 
-  /** Record a history step for the current document (or the one a long operation started on). */
-  commit(label: string, d: Doc | null = this.doc) {
+  /**
+   * Record a history step for the current document (or the one a long operation started on). `shown`: the picture on
+   * screen is already as the step leaves it (a brush stroke, composited and drawn part by part as it was painted):
+   * composited and drawn again as a whole, it cost a pause after every stroke on a large picture.
+   */
+  commit(label: string, d: Doc | null = this.doc, shown = false) {
     if (!d) return;
     d.history.push(label);
     d.dirty = true;
+    if (shown && d === this.doc) { this.update('layers', 'history', 'tabs'); return; }
     // composited anew when drawn: the current picture would be anyway, and another one (the other side of
     // Compare, or the one left by Compare's pane switch) must not keep a cached preview
     d.invalidate();

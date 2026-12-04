@@ -693,9 +693,9 @@ export class StampTool extends Tool<StampOpts> {
     const s = this.session!;
     const size = this.cutDab(this.dabCanvas, this.snap!, x, y, this.offset!, 1);
     const surf = s.target.surface;
+    s.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
     s.sg.globalAlpha = this.o.flow / 100;
     s.sg.drawImage(this.dabCanvas, x - surf.x - size / 2, y - surf.y - size / 2);
-    s.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
   }
 
   /**

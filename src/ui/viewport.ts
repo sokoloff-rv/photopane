@@ -9,7 +9,7 @@ import { smartLines } from '../core/snap';
 import { openCanvasContextMenu } from './contextmenu';
 import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
-import { resampleSharp } from './resample';
+import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
 
@@ -389,10 +389,11 @@ export class Viewport {
     if (up) { const e = dz >= 2 ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
     else g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
     g.restore();
-    // the sharp resampling of the whole picture follows once painting pauses
+    // the sharp resampling follows once painting pauses (without it, the browser's filter drawn here is what the
+    // picture gets anyway: nothing to draw again)
     this.lastChange = performance.now();
     clearTimeout(this.sharpTimer);
-    if (dz < 1) this.sharpLater();
+    if (dz < 1 && sharpAvailable()) this.sharpLater();
   }
 
   /** The sharp reduced picture a moment after the last change, once no stroke is under way any more. */
@@ -533,14 +534,19 @@ export class Viewport {
         const burst = s && s.doc === d && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
         this.lastChange = now;
         if (burst) {
-          this.sharpLater();
+          // (without the sharp resampling the browser's filter is what the picture gets anyway)
+          if (sharpAvailable()) this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
           g.restore();
           return;
         }
         const canvas = s?.canvas ?? document.createElement('canvas');
-        s = this.scaled = { canvas, doc: d, ver: d.version, w: dw, h: dh, ok: resampleSharp(comp, dw, dh, canvas) };
+        // only a part changed since the sharp copy was made (a brush stroke): only that part is resampled again (the
+        // whole picture took a moment after every stroke)
+        const part = s && s.ok && s.doc === d && s.w === dw && s.h === dh ? d.changedSince(s.ver) : null;
+        const ok = (!!part && resampleSharpPart(comp, dw, dh, canvas, part)) || resampleSharp(comp, dw, dh, canvas, true);
+        s = this.scaled = { canvas, doc: d, ver: d.version, w: dw, h: dh, ok };
       }
       if (s.ok) g.drawImage(s.canvas, dx, dy);
       else { g.imageSmoothingQuality = 'high'; g.drawImage(comp, dx, dy, dw, dh); }

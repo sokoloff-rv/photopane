@@ -16,6 +16,7 @@ import type { Service } from '../ai/cloud';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
+import { getTheme, setTheme, resetTheme, Theme } from './theme';
 
 let isOpen = false;
 
@@ -42,7 +43,10 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       build();
       ai.refresh(true);
     });
-    // (the place for the theme)
+    const theme = select<Theme>([
+      { value: 'dark', label: t('prefs.theme.dark') }, { value: 'grey', label: t('prefs.theme.grey') },
+      { value: 'light', label: t('prefs.theme.light') }, { value: 'system', label: t('prefs.theme.system') },
+    ], getTheme(), setTheme);
     // the desktop app's: updates come only to it, and only the installed Windows app registers itself for PSD files
     // (the portable version registers nothing in the system)
     let psd: HTMLElement | null = null;
@@ -56,6 +60,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     }
     return group(t('prefs.general'),
       row(t('prefs.language'), lang),
+      row(t('prefs.theme'), theme),
       inTauri() ? checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate) : null,
       psd);
   };
@@ -167,7 +172,7 @@ function viewLimitsChanged() {
  * downloaded AI models, the recent colours, the recent files and the record of cloud spending (they are the user's,
  * not settings).
  * Reset: the options of every tool, the colours, the remembered values of the windows, the view's toggles
- * (rulers, guides, snapping), this window's settings, the language, and where windows and panels were put.
+ * (rulers, guides, snapping), this window's settings, the language, the theme, and where windows and panels were put.
  */
 function resetAllSettings() {
   const s = app.settings;
@@ -190,6 +195,7 @@ function resetAllSettings() {
   resetDialogPositions();
   resetPanelLayout();
   resetLang();
+  resetTheme();
   // (the rulers are off, and the picture moves only within the usual limits: each one laid out anew)
   for (const d of app.docs) d.viewW = 0;
   app.relocalize();

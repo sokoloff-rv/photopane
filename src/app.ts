@@ -27,6 +27,7 @@ import { handlePaste, saveDoc } from './io/files';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 import { forgetSharp } from './ui/resample';
+import { onThemeChange } from './ui/theme';
 
 export interface Command {
   id: string;
@@ -98,6 +99,8 @@ export class App {
 
   init() {
     setLang(getLang());
+    // another theme (Settings, or the system's mode the theme follows): the rulers, drawn in its colours, anew
+    onThemeChange(() => this.update('view'));
     installEffects();
     this.tools = createTools();
     for (const tl of this.tools) tl.loadOptions(this.settings.tools?.[tl.id]);

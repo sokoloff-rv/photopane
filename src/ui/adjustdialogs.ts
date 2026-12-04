@@ -7,6 +7,7 @@ import { icon } from './icons';
 import { adjustPresets, saveAdjustPreset, deleteAdjustPreset } from '../core/presets';
 import { checkbox, select } from './controls';
 import { evalNumber } from './numexpr';
+import { onThemeChange, themeColor, ink } from './theme';
 import {
   DetailCache, enhance, EnhanceParams, ENHANCE_DEFAULTS, autoEnhanceParams, applyLUTs,
 } from '../core/adjust';
@@ -284,7 +285,7 @@ function drawHistogram(c: HTMLCanvasElement, h: Histogram, ch: 'rgb' | 'r' | 'g'
   let max = 1;
   const sorted = [...arr].sort((a, b) => b - a);
   max = Math.max(1, sorted[2] || sorted[0]);
-  g.fillStyle = ch === 'r' ? 'rgba(255,90,90,.75)' : ch === 'g' ? 'rgba(90,220,120,.75)' : ch === 'b' ? 'rgba(90,150,255,.8)' : 'rgba(220,220,225,.55)';
+  g.fillStyle = ch === 'r' ? 'rgba(255,90,90,.75)' : ch === 'g' ? 'rgba(90,220,120,.75)' : ch === 'b' ? 'rgba(90,150,255,.8)' : ink(0.5);
   g.beginPath();
   g.moveTo(0, H);
   for (let i = 0; i < 256; i++) g.lineTo((i / 255) * W, H - Math.min(1, arr[i] / max) * (H - 4));
@@ -309,17 +310,24 @@ export function levelsDialog() {
   let hist: Histogram = histogram(new Uint8ClampedArray(0));
   let refresh = () => {};
   const L = () => chs[ch];
+  // the tracks stick out by a handle's half (PAD) on each side of the histogram, whose 0…255 they share
+  const PAD = 5;
   const drawTrack = (c: HTMLCanvasElement, handles: { v: number; color: string }[], gradient: boolean) => {
     const dpr = window.devicePixelRatio || 1;
-    const W = c.clientWidth || 280, H = 16;
-    c.width = W * dpr; c.height = H * dpr;
+    const CW = c.clientWidth || 290, H = 16;
+    c.width = CW * dpr; c.height = H * dpr;
     const g = c.getContext('2d')!;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (gradient) { const gr = g.createLinearGradient(0, 0, W, 0); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#fff'); g.fillStyle = gr; g.fillRect(0, 2, W, 4); }
+    g.setTransform(dpr, 0, 0, dpr, PAD * dpr, 0);
+    const W = CW - 2 * PAD;
+    // (the bar framed, the handles outlined in the theme's colours: the white ones stay seen on a light window)
+    if (gradient) {
+      const gr = g.createLinearGradient(0, 0, W, 0); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#fff'); g.fillStyle = gr; g.fillRect(0, 2, W, 4);
+      g.strokeStyle = ink(0.2); g.lineWidth = 1; g.strokeRect(0.5, 1.5, W - 1, 5);
+    }
     for (const h of handles) {
       const x = (h.v / 255) * W;
       g.beginPath(); g.moveTo(x, 6); g.lineTo(x - 5, 15); g.lineTo(x + 5, 15); g.closePath();
-      g.fillStyle = h.color; g.fill(); g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = h.color; g.fill(); g.strokeStyle = themeColor('--handle-edge'); g.lineWidth = 1; g.stroke();
     }
   };
   const midPos = (l: LevelsCh) => l.inB + (l.inW - l.inB) * Math.pow(0.5, l.gamma);
@@ -336,7 +344,7 @@ export function levelsDialog() {
       c.setPointerCapture(e.pointerId);
       const r = c.getBoundingClientRect();
       const l = L();
-      const val = (ev: PointerEvent) => clamp(((ev.clientX - r.left) / r.width) * 255, 0, 255);
+      const val = (ev: PointerEvent) => clamp(((ev.clientX - r.left - PAD) / (r.width - 2 * PAD)) * 255, 0, 255);
       const v0 = val(e);
       const cands = isIn ? [['inB', l.inB], ['mid', midPos(l)], ['inW', l.inW]] as const : [['outB', l.outB], ['outW', l.outW]] as const;
       let which = cands[0][0] as string, best = 1e9;
@@ -360,13 +368,15 @@ export function levelsDialog() {
   const body = el('div', { class: 'adj' }, el('div', { class: 'form-row' }, el('span', { class: 'muted' }, t('adj.channel')), chSel), hc, inTrack, info, el('div', { style: { height: '8px' } }), outTrack, outInfo);
   const lutFor = (l: LevelsCh) => levelsLUT(l.inB, l.inW, l.gamma, l.outB, l.outW);
   const luts = () => { const m = lutFor(chs.rgb); return [composeLUT(m, lutFor(chs.r)), composeLUT(m, lutFor(chs.g)), composeLUT(m, lutFor(chs.b))]; };
+  // (the histogram is drawn in the theme's colours)
+  const offTheme = onThemeChange(() => redraw());
   const res = adjustDialog({
-    title: t('cmd.levels'), body, width: 320, label: 'cmd.levels',
+    title: t('cmd.levels'), body, width: 320, label: 'cmd.levels', onClose: () => offTheme(),
     compute: () => { const [r, g, b] = luts(); return (src, dst) => applyLUTs(src, dst, r, g, b); },
     gpu: () => { const [r, g, b] = luts(); return { kind: 'lut', r, g, b }; },
     extra: [el('div', { style: { flex: '1' } }), autoBtn],
   });
-  if (!res) return;
+  if (!res) { offTheme(); return; }
   refresh = res.refresh;
   res.input(data => { hist = histogram(data, res.sel); redraw(); });
   autoBtn.addEventListener('click', () => {
@@ -399,18 +409,18 @@ export function curvesDialog() {
     // histogram
     const arr = ch === 'rgb' ? hist.l : hist[ch];
     const max = Math.max(1, [...arr].sort((a, b) => b - a)[2]);
-    g.fillStyle = 'rgba(255,255,255,0.08)';
+    g.fillStyle = ink(0.08);
     g.beginPath(); g.moveTo(0, SZ);
     for (let i = 0; i < 256; i++) g.lineTo((i / 255) * SZ, SZ - Math.min(1, arr[i] / max) * SZ * 0.9);
     g.lineTo(SZ, SZ); g.fill();
     // grid
-    g.strokeStyle = 'rgba(255,255,255,0.1)'; g.lineWidth = 1;
+    g.strokeStyle = ink(0.1); g.lineWidth = 1;
     g.beginPath();
     for (let i = 1; i < 4; i++) { const v = Math.round((i / 4) * SZ) + 0.5; g.moveTo(v, 0); g.lineTo(v, SZ); g.moveTo(0, v); g.lineTo(SZ, v); }
     g.stroke();
-    g.beginPath(); g.moveTo(0, SZ); g.lineTo(SZ, 0); g.strokeStyle = 'rgba(255,255,255,0.18)'; g.stroke();
+    g.beginPath(); g.moveTo(0, SZ); g.lineTo(SZ, 0); g.strokeStyle = ink(0.18); g.stroke();
     // other channels faint
-    const color = (c: Ch) => c === 'r' ? '#ff6b6b' : c === 'g' ? '#5cd68a' : c === 'b' ? '#6aa0ff' : '#f2f2f2';
+    const color = (c: Ch) => c === 'r' ? '#ff6b6b' : c === 'g' ? '#5cd68a' : c === 'b' ? '#6aa0ff' : themeColor('--text');
     const drawCurve = (c: Ch, alpha: number) => {
       const lut = curveLUT(curves[c]);
       g.beginPath();
@@ -422,8 +432,8 @@ export function curvesDialog() {
     curves[ch].forEach((p, i) => {
       const q = toPx(p);
       g.beginPath(); g.rect(q.x - 4, q.y - 4, 8, 8);
-      g.fillStyle = i === sel ? '#fff' : 'rgba(30,30,30,1)'; g.fill();
-      g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = i === sel ? themeColor('--text-hi') : themeColor('--raised'); g.fill();
+      g.strokeStyle = themeColor('--text-hi'); g.lineWidth = 1; g.stroke();
     });
     const sp = curves[ch][sel];
     info.textContent = sp ? `${t('adj.input')}: ${Math.round(sp.x)}   ${t('adj.output')}: ${Math.round(sp.y)}` : t('adj.curvesHint');
@@ -463,13 +473,15 @@ export function curvesDialog() {
   reset.addEventListener('click', () => { curves.rgb = base(); curves.r = base(); curves.g = base(); curves.b = base(); sel = -1; redraw(); refresh(); });
   const body = el('div', { class: 'adj' }, el('div', { class: 'form-row' }, el('span', { class: 'muted' }, t('adj.channel')), chSel), cv, info);
   const luts = () => { const m = curveLUT(curves.rgb); return [composeLUT(m, curveLUT(curves.r)), composeLUT(m, curveLUT(curves.g)), composeLUT(m, curveLUT(curves.b))]; };
+  // (the curve and its grid are drawn in the theme's colours)
+  const offTheme = onThemeChange(() => redraw());
   const res = adjustDialog({
-    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves',
+    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves', onClose: () => offTheme(),
     compute: () => { const [r, g, b] = luts(); return (src, dst) => applyLUTs(src, dst, r, g, b); },
     gpu: () => { const [r, g, b] = luts(); return { kind: 'lut', r, g, b }; },
     extra: [el('div', { style: { flex: '1' } }), reset],
   });
-  if (!res) return;
+  if (!res) { offTheme(); return; }
   refresh = res.refresh;
   redraw();
   res.input(data => { hist = histogram(data, res.sel); redraw(); });

@@ -10,6 +10,7 @@ import { openCanvasContextMenu } from './contextmenu';
 import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
+import { themeColor } from './theme';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
 
@@ -667,14 +668,15 @@ export class Viewport {
     const step = steps.find(s => s * z >= 60) || 10000;
     const minor = step / (String(step).startsWith('25') ? 5 : step >= 10 && !String(step).startsWith('2') ? 10 : 4);
     g.save();
-    g.fillStyle = 'rgba(30,30,30,0.96)';
+    // in the theme's colours: the window's, its separator and its quieter texts
+    g.fillStyle = themeColor('--win');
     g.fillRect(0, 0, this.w, RB);
     g.fillRect(0, 0, RB, this.h);
-    g.strokeStyle = 'rgba(255,255,255,0.12)';
+    g.strokeStyle = themeColor('--sep-strong');
     g.beginPath(); g.moveTo(0, RB - 0.5); g.lineTo(this.w, RB - 0.5); g.moveTo(RB - 0.5, 0); g.lineTo(RB - 0.5, this.h); g.stroke();
     g.font = '9.5px ' + getComputedStyle(document.body).fontFamily;
-    g.fillStyle = 'rgba(235,235,240,0.55)';
-    g.strokeStyle = 'rgba(235,235,240,0.35)';
+    g.fillStyle = themeColor('--text2');
+    g.strokeStyle = themeColor('--text3');
     g.beginPath();
     const x0 = Math.floor(-d.panX / z / minor) * minor, x1 = (this.w - d.panX) / z;
     for (let v = x0; v <= x1; v += minor) {
@@ -695,13 +697,13 @@ export class Viewport {
     g.stroke();
     // pointer position markers
     if (this.pointer.inside) {
-      g.strokeStyle = '#fff';
+      g.strokeStyle = themeColor('--text-hi');
       g.beginPath();
       g.moveTo(Math.round(this.pointer.sx) + 0.5, 0); g.lineTo(Math.round(this.pointer.sx) + 0.5, RB);
       g.moveTo(0, Math.round(this.pointer.sy) + 0.5); g.lineTo(RB, Math.round(this.pointer.sy) + 0.5);
       g.stroke();
     }
-    g.fillStyle = 'rgba(30,30,30,1)';
+    g.fillStyle = themeColor('--win');
     g.fillRect(0, 0, RB, RB);
     g.restore();
   }

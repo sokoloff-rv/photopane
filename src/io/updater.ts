@@ -13,6 +13,7 @@ import { el } from '../core/util';
 import { openDialog, toast, busy, confirmDialog, sideDialogOpen, dialogOpen } from '../ui/dialog';
 import { checkbox } from '../ui/controls';
 import { inTauri, isPortable } from './desktop';
+import { versionLabel, betaOf } from '../version';
 import type { Update } from '@tauri-apps/plugin-updater';
 
 export const autoUpdateOn = () => app.settings.autoUpdate !== false;
@@ -56,7 +57,11 @@ export async function checkForUpdates(manual: boolean) {
   const win = asked, quiet = atStart;
   asked = null; atStart = false;
   if (failed) { win?.answer(t('upd.checkFailed')); return; }
-  if (!update) { win?.answer(t('upd.latest', __APP_VERSION__)); return; }
+  // A test build is the released version inside: the coming release (or a later one) is what updates it. A release
+  // older than it (a fix of the current version, out meanwhile) is not offered: it would take its new features away
+  const beta = betaOf();
+  if (update && beta && olderThan(update.version, beta)) { void update.close().catch(() => {}); update = null; }
+  if (!update) { win?.answer(beta ? t('upd.testBuild', versionLabel(), beta) : t('upd.latest', versionLabel())); return; }
   if (win) win.close();
   // the window of a manual check was cancelled: the update is not offered (unless the check at start wants it)
   else if (!quiet) { void update.close().catch(() => {}); return; }
@@ -64,6 +69,14 @@ export async function checkForUpdates(manual: boolean) {
   else await new Promise<void>(res => { const tick = () => (dialogOpen() || sideDialogOpen() ? setTimeout(tick, 1000) : res()); tick(); });
   if (offering) { void update.close().catch(() => {}); return; }
   offer(update);
+}
+
+/** Version a is older than b (x.y.z, as numbers; anything after them is not looked at). */
+function olderThan(a: string, b: string): boolean {
+  const parts = (v: string) => v.split(/[.+-]/).slice(0, 3).map(n => parseInt(n, 10) || 0);
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
 }
 
 interface CheckWindow { answer: (text: string) => void; close: () => void }
@@ -103,7 +116,7 @@ function offer(u: Update) {
     openDialog({
       title: t('upd.title'), width: 420, okLabel: t('upd.download'), cancelLabel: t('upd.later'),
       body: el('div', { class: 'form' },
-        el('p', { class: 'dlg-text' }, t('upd.portable', u.version, u.currentVersion)),
+        el('p', { class: 'dlg-text' }, t('upd.portable', u.version, versionLabel())),
         checkbox(t('cmd.autoUpdate'), autoUpdateOn(), v => setAutoUpdate(v))),
       onOk: () => { releasePage(u.version); done(); },
       onCancel: done,
@@ -113,7 +126,7 @@ function offer(u: Update) {
   const news = el('button', { type: 'button', class: 'about-link' }, t('upd.whatsNew'));
   news.addEventListener('click', () => releasePage(u.version));
   const body = el('div', { class: 'form' },
-    el('p', { class: 'dlg-text' }, t('upd.text', u.version, u.currentVersion)),
+    el('p', { class: 'dlg-text' }, t('upd.text', u.version, versionLabel())),
     news,
     checkbox(t('cmd.autoUpdate'), autoUpdateOn(), v => setAutoUpdate(v)));
   openDialog({

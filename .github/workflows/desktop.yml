@@ -5,12 +5,23 @@ name: Desktop builds
 # workflow" button in Actions or a version tag (v1.0.0 …), not on every push. On a version tag, also
 # creates (or updates) a draft GitHub Release with all installers attached, ready to review and publish.
 #
+# A run started by hand (not on a version tag) is a test build of the coming release: the app shows
+# "0.9.0 beta, build 67 · 947f01a" (the release, the run's number, the commit; vite.config.ts, src/version.ts) and
+# its files are named PhotoPane_0.9.0-beta.67_x64-setup.exe and so on. The release is the next minor version after
+# package.json's, or the one typed in "Run workflow". The app's own version stays package.json's: to the installers
+# and the updater the release itself is still newer, so it updates the test build when it comes out.
+#
 # macOS: the app is signed ad hoc (bundle.macOS.signingIdentity "-" in tauri.conf.json). Without any
 # signature of the whole bundle, current macOS calls a downloaded app damaged and will not open it; signed
 # ad hoc it asks once to allow it in System Settings > Privacy & Security > Open Anyway. Hardened runtime is
 # off: it is only needed for notarization (a Developer ID certificate), which would turn it back on.
 on:
   workflow_dispatch:
+    inputs:
+      beta:
+        description: 'The release this test build leads to, like 0.9.1 (empty: the next minor version after package.json)'
+        required: false
+        type: string
   push:
     tags: ['v*']
 
@@ -95,6 +106,29 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match the version (tauri.conf.json $V, package.json $P)"; exit 1
           fi
 
+      # a test build (a run by hand, not a version tag): its label, for the app (vite.config.ts) and the file names
+      - name: Test build label
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          BETA: ${{ inputs.beta }}
+        run: |
+          # (typed as " v0.9.1 " too)
+          BETA="${BETA// /}"; BETA="${BETA#v}"
+          if [ -z "$BETA" ]; then
+            BETA=$(node -p "const [a, b] = require('./package.json').version.split('.').map(Number); a + '.' + (b + 1) + '.0'")
+          fi
+          if ! [[ "$BETA" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::The release must be like 0.9.1, not $BETA"; exit 1; fi
+          # (a release not newer than the app's own version would never update the test build)
+          P=$(node -p "require('./package.json').version")
+          if ! BETA="$BETA" P="$P" node -e "const v = s => s.split('.').map(Number), a = v(process.env.BETA), b = v(process.env.P); process.exit((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0 ? 0 : 1)"; then
+            echo "::error::The release $BETA must be newer than the version in package.json, $P"; exit 1
+          fi
+          echo "PHOTOPANE_BETA=$BETA" >> "$GITHUB_ENV"
+          echo "PHOTOPANE_BUILD=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "PHOTOPANE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "Test build: $BETA beta, build $GITHUB_RUN_NUMBER · ${GITHUB_SHA:0:7}"
+
       # Updates are signed with the key in the repository's secrets (its public half is in tauri.conf.json): the
       # updater files (.sig, the macOS .app.tar.gz) are made only where the key is there (tauri.conf.json leaves
       # them off, so a local build or a fork builds without a key, just without updates)
@@ -141,9 +175,25 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Format|Signature|flags|Sealed'
 
+      # a test build's files carry the release and the run's number (PhotoPane_0.8.2_x64-setup.exe becomes
+      # PhotoPane_0.9.0-beta.67_x64-setup.exe, its .sig too); the macOS .app.tar.gz has no version in its name
+      - name: Test build file names
+        if: env.PHOTOPANE_BETA
+        shell: bash
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          N="$PHOTOPANE_BETA-beta.$PHOTOPANE_BUILD"
+          for B in src-tauri/target/release/bundle src-tauri/target/universal-apple-darwin/release/bundle; do
+            [ -d "$B" ] || continue
+            find "$B" -mindepth 2 -maxdepth 2 -type f -name "*$V*" | while read -r F; do
+              mv "$F" "$(dirname "$F")/$(basename "$F" | sed "s/$V/$N/")"
+            done
+            find "$B" -mindepth 2 -maxdepth 2 -type f -exec ls -l {} +
+          done
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: ${{ env.PHOTOPANE_BETA && format('{0}-{1}-beta.{2}', matrix.name, env.PHOTOPANE_BETA, env.PHOTOPANE_BUILD) || matrix.name }}
           path: ${{ matrix.bundles }}
           if-no-files-found: error
 

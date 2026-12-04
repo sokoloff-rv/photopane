@@ -22,6 +22,7 @@ import { applyImageDialog } from './ui/applyimagedialog';
 import { openSourcePage, inTauri } from './io/desktop';
 import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
+import { versionLabel } from './version';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
 import { upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
 import { settingsDialog } from './ui/settings';
@@ -464,7 +465,8 @@ export function registerCommands(app: App) {
     const body = el('div', { class: 'about' },
       el('div', { class: 'about-name' }, 'PhotoPane'),
       el('div', {}, t('about.kind')),
-      el('div', {}, t('about.version', __APP_VERSION__)),
+      // (a test build's label: «0.9.0 beta, build 67 · 947f01a»)
+      el('div', {}, t('about.version', versionLabel())),
       el('div', {}, t('about.copyright')),
       el('div', { class: 'about-legal sm' }, t('about.licenseText')),
       el('div', { class: 'about-links' }, t('about.source'), link, el('span', { class: 'about-sep' }, '·'), licBtn, el('span', { class: 'about-sep' }, '·'), thirdBtn));

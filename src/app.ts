@@ -29,6 +29,7 @@ import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 import { forgetSharp } from './ui/resample';
 import { emptyPool } from './core/render';
 import { onThemeChange } from './ui/theme';
+import { showBuildInTitle } from './version';
 
 export interface Command {
   id: string;
@@ -131,6 +132,8 @@ export class App {
     this.viewport = this.viewportA = new Viewport(viewportEl);
     this.viewportB = new Viewport(viewportElB);
     this.menubar = new MenuBar(menubarEl);
+    // (a test build, the dev server: the window's title says which)
+    showBuildInTitle();
     this.toolbar = new Toolbar(toolbarEl);
     this.optionsbar = new OptionsBar(optionsEl);
     this.statusbar = new StatusBar(statusEl);
@@ -265,6 +268,7 @@ export class App {
   /** Re-render everything after a language change. */
   relocalize() {
     this.menubar.render();
+    showBuildInTitle();
     this.update('all');
     // (the Learn window's module is loaded only with it: imported here, it would load with the editor)
     void import('./ui/guide').then(m => m.relocalizeGuide());

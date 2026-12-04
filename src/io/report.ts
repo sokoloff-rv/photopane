@@ -5,6 +5,7 @@
  */
 import { getLang } from '../i18n';
 import { inTauri } from './desktop';
+import { versionCode } from '../version';
 
 const PAGE = 'https://photopane.net/report';
 
@@ -35,9 +36,12 @@ export function systemCode(): string {
   return '';
 }
 
-/** The page's query: lang, version, os, app (letters, digits, dots, hyphens; the desktop app checks it too). */
+/**
+ * The page's query: lang, version, os, app (letters, digits, dots, hyphens; the desktop app checks it too). A test
+ * build's version names it: 0.9.0-beta.67.947f01a.
+ */
 export function reportQuery(): string {
-  const q = new URLSearchParams({ lang: getLang(), version: __APP_VERSION__ });
+  const q = new URLSearchParams({ lang: getLang(), version: versionCode() });
   const os = systemCode();
   if (os) q.set('os', os);
   q.set('app', inTauri() ? 'desktop' : 'web');

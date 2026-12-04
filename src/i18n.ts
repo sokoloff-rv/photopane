@@ -813,6 +813,7 @@ const D: Record<string, [string, string]> = {
   'upd.download': ['Открыть страницу выпуска', 'Open the Release Page'],
   'upd.checking': ['Проверка обновлений…', 'Checking for updates…'],
   'upd.latest': ['У вас последняя версия PhotoPane ({0}).', 'You have the latest version of PhotoPane ({0}).'],
+  'upd.testBuild': ['Это тестовая сборка PhotoPane ({0}). Обновление придёт с выходом версии {1}.', 'This is a test build of PhotoPane ({0}). The update will come with the release of version {1}.'],
   'upd.checkFailed': ['Не удалось проверить обновления. Проверьте подключение к интернету и попробуйте ещё раз.', 'Couldn\'t check for updates. Check your internet connection and try again.'],
 
   // tools
@@ -1020,6 +1021,11 @@ const D: Record<string, [string, string]> = {
   'sc.colors': ['X меняет основной и фоновый цвета местами, D сбрасывает к чёрному и белому', 'Press X to swap foreground and background colors, or D to reset to black and white'],
   'about.kind': ['Растровый редактор изображений', 'Raster image editor'],
   'about.version': ['Версия {0}', 'Version {0}'],
+  // a test build of the coming release (src/version.ts): its label, and its mark beside the name in the menu bar
+  'build.beta': ['{0} beta, сборка {1} · {2}', '{0} beta, build {1} · {2}'],
+  'build.mark': ['beta {0}', 'beta {0}'],
+  'build.dev': ['{0} dev', '{0} dev'],
+  'build.devMark': ['dev', 'dev'],
   'about.copyright': ['© 2026 Роман Соколов', 'Copyright © 2026 Roman Sokolov'],
   'about.licenseText': ['Свободная программа по лицензии GNU AGPL v3.0 или новее. Предоставляется без каких-либо гарантий.', 'Free software licensed under the GNU AGPL v3.0 or later. Provided with no warranty.'],
   'about.source': ['Исходный код — ', 'Source code — '],

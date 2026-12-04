@@ -4,6 +4,7 @@ import { recentSupported, recentFiles, openRecent, forgetRecent, type RecentFile
 import { el } from '../core/util';
 import { t, isMac, keyLabels } from '../i18n';
 import { icon } from './icons';
+import { buildMark, versionLabel } from '../version';
 
 type Item = string | { sub: string; items: Item[] };
 
@@ -67,6 +68,9 @@ export class MenuBar {
   render() {
     this.el.innerHTML = '';
     const logo = el('div', { class: 'brand' }, icon('logo', 18), el('span', {}, 'PhotoPane'));
+    // a test build («beta 67») and the dev server («dev») say so beside the name; the whole label in its tooltip
+    const mark = buildMark();
+    if (mark) logo.append(el('span', { class: 'brand-mark', 'data-tip': versionLabel() }, mark));
     const menus = el('nav', { class: 'menus' });
     for (const m of MENUS) {
       const btn = el('button', { class: 'menu-btn' }, t(m.key));

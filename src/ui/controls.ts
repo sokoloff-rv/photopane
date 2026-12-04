@@ -97,8 +97,18 @@ export function numberField(opts: {
     return all;
   };
   // (so a window that starts to move closes it: it shakes when something outside it was clicked or chosen, which is
-  // done outside the popup too)
-  const onMoved = (ev: Event) => { if ((ev.target as Node).contains?.(root)) closePopup(); };
+  // done outside the popup too; but not the start of an animation already under way when the popup opened, which
+  // comes late when it was opened in the window's first moments, the opening still to begin; a shake started again
+  // is a new animation)
+  let held: Animation[] = [];
+  const onMoved = (ev: Event) => {
+    const t = ev.target as Element, name = (ev as AnimationEvent).animationName;
+    if (!t.contains?.(root)) return;
+    const was = held.find(a => (a as CSSAnimation).animationName === name && (a.effect as KeyframeEffect | null)?.target === t);
+    const now = t.getAnimations?.().find(a => (a as CSSAnimation).animationName === name);
+    if (was && (!now || now === was)) return;
+    closePopup();
+  };
   if (list) {
     const fill = () => {
       list.innerHTML = '';
@@ -139,7 +149,7 @@ export function numberField(opts: {
     root.classList.add('open');
     placePopup();
     // (opened while the window is still opening or shaking: it shows once the window stands still)
-    const anims = moving();
+    const anims = held = moving();
     if (anims.length) {
       pop.style.visibility = 'hidden';
       void Promise.all(anims.map(a => a.finished.catch(() => undefined))).then(() => {

@@ -316,7 +316,12 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
-  if (o.autoFocus !== false) setTimeout(() => (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.(), 30);
+  // (not when a field of the window has the focus by then: clicked into at once, or late on a busy machine; taking it
+  // away would send the typing to another field and scroll the window back to it)
+  if (o.autoFocus !== false) setTimeout(() => {
+    if (card.contains(document.activeElement)) return;
+    (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.();
+  }, 30);
   return { close, root: card };
 }
 

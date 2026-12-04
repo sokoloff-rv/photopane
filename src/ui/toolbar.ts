@@ -63,7 +63,7 @@ export class Toolbar {
   private buildColors() {
     const fg = el('button', { class: 'swatch fg' });
     const bg = el('button', { class: 'swatch bg' });
-    const swap = el('button', { class: 'mini-btn swap' }, icon('swap', 12));
+    const swap = el('button', { class: 'mini-btn swap' }, icon('swap', 14));
     const reset = el('button', { class: 'mini-btn reset' }, el('span', { class: 'reset-ico' }, el('i'), el('i')));
     fg.addEventListener('click', () => openColorPicker(app.fg, t('dlg.color.fg'), c => app.setColor('fg', c)));
     bg.addEventListener('click', () => openColorPicker(app.bg, t('dlg.color.bg'), c => app.setColor('bg', c)));

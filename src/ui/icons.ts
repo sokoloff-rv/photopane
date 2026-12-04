@@ -2,7 +2,7 @@ import {
   createElement, Move, SquareDashed, CircleDashed, LassoSelect, WandSparkles, Crop, Grid3x3, Pipette, Bandage,
   Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Lollipop, Flame, Type, Shapes, Hand,
   Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight, ChevronUp,
-  ArrowLeftRight, Sparkles, Square, Circle, Minus, X, Check, Undo2, Redo2, ZoomIn, ZoomOut,
+  Sparkles, Square, Circle, Minus, X, Check, Undo2, Redo2, ZoomIn, ZoomOut,
   Lasso, CornerLeftDown, SquarePlus, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowUpDown,
   TextAlignStart, TextAlignCenter, TextAlignEnd, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, Ruler, Magnet, RotateCw, RotateCcw,
@@ -21,6 +21,9 @@ const custom: Record<string, string> = {
   magLasso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M7 16.93c.96.43 1.96.74 2.99.91"/><path d="M3.34 14A6.8 6.8 0 0 1 2 10c0-4.42 4.48-8 10-8s10 3.58 10 8a7.19 7.19 0 0 1-.33 2"/><path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/><path transform="rotate(-22 16.7 17.05)" d="M13.6 13.55v3.9a3.1 3.1 0 0 0 6.2 0v-3.9"/></svg>`,
   // Color Replacement: one colour becomes another (deliberately unlike the brush next to it)
   colorReplace: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="17" r="4" fill="currentColor"/><circle cx="17" cy="7" r="4"/><path d="M5 11.5C5 7.5 7.5 5.5 11 5.8"/><path d="m9.4 3.9 1.9 1.9-1.9 1.9"/></svg>`,
+  // Swap the colours: one arc past the corner the two swatches leave free, an arrowhead at the foreground colour
+  // (top left) and one at the background colour (bottom right)
+  swap: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7a12 12 0 0 1 12 12"/><path d="M8.5 3.5 5 7l3.5 3.5"/><path d="m13.5 15.5 3.5 3.5 3.5-3.5"/></svg>`,
   polyLasso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14 3 4l17-1 1 11-12 3"/><path d="M7 22a5 5 0 0 1-2-4"/><circle cx="5" cy="16" r="2"/></svg>`,
   flipH: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18" stroke-dasharray="2 2.5"/><path d="M9 6 3 18h6Z"/><path d="M15 6l6 12h-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
   flipV: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18" stroke-dasharray="2 2.5"/><path d="M6 9 18 3v6Z"/><path d="M6 15l12 6v-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
@@ -43,7 +46,7 @@ const lucideMap: Record<string, IconNode> = {
   italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload,
   burn: Flame, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
   folder: Folder, folderOpen: FolderOpen, folderPlus: FolderPlus, plus: Plus, trash: Trash, copy: Copy,
-  chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, swap: ArrowLeftRight, sparkles: Sparkles,
+  chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, sparkles: Sparkles,
   square: Square, circle: Circle, line: Minus, x: X, check: Check, undo: Undo2, redo: Redo2,
   zoomIn: ZoomIn, zoomOut: ZoomOut, clip: CornerLeftDown, newLayer: SquarePlus, link: Link2, fit: Maximize,
   fileNew: FilePlus, image: ImageIcon, settings: Settings, updown: ArrowUpDown,

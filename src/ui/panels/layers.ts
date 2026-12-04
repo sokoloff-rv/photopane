@@ -10,6 +10,7 @@ import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
+import { checkerPattern } from '../checker';
 
 const TW = 40, TH = 30;
 
@@ -433,11 +434,16 @@ export class LayersPanel extends Panel {
   }
 }
 
+/**
+ * The transparency grid in the tone chosen in Settings, as on the canvas (smaller squares), from the picture's corner
+ * (rounded to a whole pixel: the squares stay sharp).
+ */
 function drawChecker(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-  g.fillStyle = '#fff'; g.fillRect(x, y, w, h);
-  g.fillStyle = '#e3e3e3';
-  const s = 6;
-  for (let j = 0; j * s < h; j++) for (let i = 0; i * s < w; i++) if ((i + j) % 2) g.fillRect(x + i * s, y + j * s, s, s);
+  const ox = Math.round(x), oy = Math.round(y);
+  g.save();
+  g.translate(ox, oy);
+  g.fillStyle = checkerPattern(g, 6); g.fillRect(x - ox, y - oy, w, h);
+  g.restore();
 }
 
 export function noLayerToast() { toast(t('app.layerLocked')); }

@@ -17,6 +17,7 @@ import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
 import { getTheme, setTheme, resetTheme, THEMES } from './theme';
+import { CHECKER_TONES, checkerTone, setCheckerTone, checkerColors } from './checker';
 
 let isOpen = false;
 
@@ -56,7 +57,11 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     }
     return group(t('prefs.general'),
       row(t('prefs.language'), lang),
-      row(t('prefs.theme'), themeSwatches()),
+      row(t('prefs.theme'), swatches(t('prefs.theme'), THEMES, {
+        name: v => t('prefs.theme.' + v), get: getTheme, set: setTheme,
+        // (the colour of the theme's workspace)
+        background: v => `var(--canvas-${v})`,
+      })),
       inTauri() ? checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate) : null,
       psd);
   };
@@ -71,7 +76,15 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       if (v) app.settings.wheelZoom = true; else delete app.settings.wheelZoom;
       app.saveSettings();
     });
-    return group(t('prefs.workspace'), over, wheel);
+    const checker = swatches(t('prefs.checker'), CHECKER_TONES, {
+      name: v => t('prefs.checker.' + v), get: checkerTone, set: setCheckerTone,
+      // (the grid as the canvas shows it, 5 px squares, the darker one in the top left; 4 whole squares across the middle)
+      background: v => {
+        const [a, b] = checkerColors(v);
+        return `repeating-conic-gradient(${a} 0 25%, ${b} 0 50%) 1px 1px / 10px 10px`;
+      },
+    });
+    return group(t('prefs.workspace'), row(t('prefs.checker'), checker), over, wheel);
   };
 
   const performance = () => {
@@ -155,20 +168,22 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
 }
 
 /**
- * The themes as round swatches in the colours of their workspaces (styles.css, --canvas-dark…), the chosen one
- * ringed. A radio group: Tab comes to the chosen swatch, a click, Space or Enter chooses one, the arrow keys the
- * next or previous one (swatchKey).
+ * A choice of a few as round swatches (the themes in the colours of their workspaces, the tones of the transparency
+ * grid), the chosen one ringed. A radio group: Tab comes to the chosen swatch, a click, Space or Enter chooses one,
+ * the arrow keys the next or previous one (swatchKey).
  */
-function themeSwatches(): HTMLElement {
-  const group = el('div', { class: 'theme-swatches', role: 'radiogroup', 'aria-label': t('prefs.theme') });
-  const swatches = THEMES.map(v => {
-    const name = t('prefs.theme.' + v);
+function swatches<T extends string>(label: string, values: readonly T[], o: {
+  name: (v: T) => string; background: (v: T) => string; get: () => T; set: (v: T) => void;
+}): HTMLElement {
+  const group = el('div', { class: 'pref-swatches', role: 'radiogroup', 'aria-label': label });
+  const items = values.map(v => {
+    const name = o.name(v);
     const b = el('button', {
-      class: 'theme-swatch', type: 'button', role: 'radio', title: name, 'aria-label': name,
-      style: { background: `var(--canvas-${v})` },
+      class: 'pref-swatch', type: 'button', role: 'radio', title: name, 'aria-label': name,
+      style: { background: o.background(v) },
     });
     b.addEventListener('click', e => {
-      setTheme(v);
+      o.set(v);
       mark();
       // a mouse click leaves no focus on the swatch (Chrome and the Windows app focus a clicked button): Enter
       // afterwards closes the window; chosen with the keyboard, the swatch keeps the focus
@@ -176,21 +191,21 @@ function themeSwatches(): HTMLElement {
     });
     return b;
   });
-  const mark = () => swatches.forEach((b, i) => {
-    const on = THEMES[i] === getTheme();
+  const mark = () => items.forEach((b, i) => {
+    const on = values[i] === o.get();
     b.setAttribute('aria-checked', String(on));
     b.tabIndex = on ? 0 : -1;
   });
   mark();
-  group.append(...swatches);
+  group.append(...items);
   return group;
 }
 
-/** ← → ↑ ↓ on a swatch of the theme: the one beside it is chosen (the window takes the keys before its controls). */
+/** ← → ↑ ↓ on a swatch (swatches): the one beside it is chosen (the window takes the keys before its controls). */
 function swatchKey(e: KeyboardEvent): boolean {
   const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
   const b = e.target as HTMLElement;
-  if (!dir || !b.matches?.('.theme-swatch')) return false;
+  if (!dir || !b.matches?.('.pref-swatch')) return false;
   const all = [...b.parentElement!.children] as HTMLElement[];
   const next = all[(all.indexOf(b) + dir + all.length) % all.length];
   next.focus();

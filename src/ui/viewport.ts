@@ -11,6 +11,7 @@ import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
+import { checkerPattern, checkerColors } from './checker';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
 
@@ -60,7 +61,6 @@ export class Viewport {
   private pinch: { doc: Doc; zoom: number } | null = null;
   /** When the last pinch event came (a Ctrl + wheel close to it belongs to the same pinch). */
   private pinchAt = -Infinity;
-  private checker: CanvasPattern | null = null;
   /** Exact canvas size in physical pixels reported by the browser (avoids a resampled, soft canvas) */
   private devSize: { w: number; h: number } | null = null;
   /** Cached sharp downscale of the picture for zooms below 100% */
@@ -380,7 +380,7 @@ export class Viewport {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
     g.setTransform(k, 0, 0, k, 0, 0);
-    g.fillStyle = this.checker!;
+    g.fillStyle = checkerPattern(g, 8);
     g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
     g.setTransform(1, 0, 0, 1, 0, 0);
     // (pixels are drawn square from 200 % on, as in drawPicture)
@@ -439,21 +439,14 @@ export class Viewport {
     g.shadowColor = 'rgba(0,0,0,0.35)';
     g.shadowBlur = 16;
     g.shadowOffsetY = 2;
-    g.fillStyle = '#fff';
+    // (in the grid's own grey: no white along the picture's edges, where the grid is drawn over it half covering a pixel)
+    g.fillStyle = checkerColors()[0];
     g.fillRect(x, y, w, h);
     g.restore();
-    // checkerboard
-    if (!this.checker) {
-      const c = document.createElement('canvas');
-      c.width = c.height = 16;
-      const cg = c.getContext('2d')!;
-      cg.fillStyle = '#ffffff'; cg.fillRect(0, 0, 16, 16);
-      cg.fillStyle = '#e6e6e6'; cg.fillRect(0, 0, 8, 8); cg.fillRect(8, 8, 8, 8);
-      this.checker = g.createPattern(c, 'repeat');
-    }
+    // the transparency grid, in the tone chosen in Settings
     g.save();
     g.beginPath(); g.rect(x, y, w, h); g.clip();
-    g.fillStyle = this.checker!;
+    g.fillStyle = checkerPattern(g, 8);
     g.fillRect(x, y, w, h);
     if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d);
     // pixel grid at high zoom

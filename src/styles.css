@@ -478,13 +478,16 @@ kbd { font: 11px var(--font); background: var(--fill-hover); border-radius: 4px;
 .prefs-head { font-size: 14.5px; font-weight: 600; color: var(--text); }
 .prefs-sub { color: var(--text); font-weight: 600; }
 .prefs .check { align-self: flex-start; }
-/* Settings → Theme: a round swatch per theme in the colour of its workspace, outlined to stand out on any window;
-   the chosen one ringed in the accent colour, a light ring under the pointer */
-.theme-swatches { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
-.theme-swatch { width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; flex: none; box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24); outline: none; }
-.theme-swatch:hover { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 3.5px rgba(var(--ink-rgb), 0.3); }
-.theme-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 4px var(--accent); }
-.theme-swatch:focus-visible { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 4px var(--accent), 0 0 0 7px var(--accent-soft); }
+/* (room for «Сетка прозрачности» on one line, also in the wider fonts of macOS and Linux) */
+.prefs .form-row > label:first-child { width: 130px; }
+/* Settings → Theme and Transparency grid: a round swatch per choice (a theme in the colour of its workspace, the grid
+   in its tone), outlined to stand out on any window; the chosen one ringed in the accent colour, a light ring under
+   the pointer */
+.pref-swatches { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+.pref-swatch { width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; flex: none; box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24); outline: none; }
+.pref-swatch:hover { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 3.5px rgba(var(--ink-rgb), 0.3); }
+.pref-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 4px var(--accent); }
+.pref-swatch:focus-visible { box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.24), 0 0 0 2px var(--raised), 0 0 0 4px var(--accent), 0 0 0 7px var(--accent-soft); }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }

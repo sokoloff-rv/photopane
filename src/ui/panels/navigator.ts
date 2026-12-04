@@ -6,6 +6,7 @@ import { iconButton } from '../controls';
 import { pointerHeld } from '../viewport';
 import { t } from '../../i18n';
 import { evalNumber } from '../numexpr';
+import { checkerPattern } from '../checker';
 
 export class NavigatorPanel extends Panel {
   private canvas: HTMLCanvasElement;
@@ -113,14 +114,15 @@ export class NavigatorPanel extends Panel {
     const w = d.width * scale, h = d.height * scale;
     const x = (W - w) / 2, y = (H - h) / 2;
     this.box = { x, y, w, h, scale };
-    g.fillStyle = '#fff'; g.fillRect(x, y, w, h);
+    // the transparent parts over the transparency grid, as on the canvas (smaller squares)
+    g.fillStyle = checkerPattern(g, 4); g.fillRect(x, y, w, h);
     g.drawImage(this.thumbnail(d, Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr))), x, y, w, h);
     // viewport rectangle
     const vp = app.viewport;
     const vx = x + (-d.panX / d.zoom) * scale, vy = y + (-d.panY / d.zoom) * scale;
     const vw = (vp.w / d.zoom) * scale, vh = (vp.h / d.zoom) * scale;
-    // the view's frame and the dimming outside it stay on the picture, as in Photoshop; with the whole picture in
-    // view there is neither. (Drawn over the whole navigator they left lines beside the picture, and the corner
+    // the view's frame and the dimming outside it are drawn on the picture only, never beside it; with the whole
+    // picture in view there is neither. (Drawn over the whole navigator they left lines beside the picture, and the corner
     // clamped while the size was kept dimmed a line along the right and bottom edges.)
     const x0 = clamp(vx, x, x + w), y0 = clamp(vy, y, y + h);
     const x1 = Math.max(x0, clamp(vx + vw, x, x + w)), y1 = Math.max(y0, clamp(vy + vh, y, y + h));

@@ -155,4 +155,3 @@ export async function openRecent(f: RecentFile) {
     toast(`${t('app.openFailed')}: ${f.name}`, 'error');
   }
 }
-

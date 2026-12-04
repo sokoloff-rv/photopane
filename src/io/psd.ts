@@ -1,4 +1,4 @@
-import { readPsd, writePsd } from 'ag-psd';
+import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor } from 'ag-psd';
 import { Doc } from '../core/document';
 import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle } from '../core/layer';
@@ -422,7 +422,7 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   const top = d.root.children[d.root.children.length - 1];
   d.setActive(top || null);
   d.setIccProfile(psd.imageResources?.iccProfile);
-  // (stored in pixels per inch whichever unit Photoshop shows it in)
+  // (stored in pixels per inch whatever unit the file says it is shown in)
   const res = validPpi(Math.round((psd.imageResources?.resolutionInfo?.horizontalResolution ?? 0) * 100) / 100);
   if (res) d.ppi = res;
   d.missingFonts = importNeeds;
@@ -430,8 +430,16 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   return d;
 }
 
-/** Flattened image of a PSD (used by "Place"). */
+/**
+ * Flattened image of a PSD (used by "Place"): the merged image the file keeps, when the file says it is the real one
+ * (adjustment layers and whatever else PhotoPane does not draw are in it); otherwise (that image is left blank
+ * when a file is saved without it) the picture is put together from the layers.
+ */
 export function psdComposite(buffer: ArrayBuffer): HTMLCanvasElement {
+  // (the layers' pixels are not read, the merged image only decoded once it is known to be the real one)
+  const psd = readPsd(buffer, { useRawData: true, skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: ['versionInfo'] });
+  const merged = psd.imageResources?.versionInfo?.hasRealMergedData ? getCompositeCanvas(psd) : undefined;
+  if (merged) return merged;
   const d = psdToDoc(buffer, 'tmp');
   return d.composite();
 }

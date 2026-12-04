@@ -206,7 +206,8 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   const header = el('div', { class: 'dlg-head' }, el('div', { class: 'dlg-title' }, o.title), closeX);
   const foot = ok || cancel || o.extraButtons?.length
     ? el('div', { class: 'dlg-foot' }, ...(o.extraButtons || []), el('div', { style: { flex: '1' } }), cancel, ok) : null;
-  const card = el('div', { class: 'dlg' + (foot ? '' : ' no-foot'), style: { width: (o.width || 420) + 'px' } },
+  // (wider with a larger text size, styles.css --text-k; never wider than the page)
+  const card = el('div', { class: 'dlg' + (foot ? '' : ' no-foot'), style: { width: `calc(${o.width || 420}px * var(--text-k, 1))` } },
     header,
     el('div', { class: 'dlg-body' }, o.body),
     foot);
@@ -216,7 +217,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   if (o.side) {
     // next to the side windows already open, towards the left
     const offset = sides.reduce((x, d) => x + d.card.offsetWidth + 12, 0);
-    if (offset) overlay.style.paddingRight = `calc(var(--panels-w, 280px) + ${16 + offset}px)`;
+    if (offset) overlay.style.paddingRight = `calc(var(--panels-w, var(--panels-w-def)) + ${16 + offset}px)`;
     if (!sides.length) for (const type of GUARDED) window.addEventListener(type, sideGuard, { capture: true });
     sides.push({ card, key: o.sideKey, chain: !!o.chain });
     card.addEventListener('pointerdown', () => raise(card), true);

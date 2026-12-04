@@ -35,7 +35,7 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
     i.addEventListener('change', () => sync());
     return el('label', { class: 'cp-field' }, el('span', {}, label), i, el('span', { class: 'muted' }, unit));
   };
-  const hex = el('input', { class: 'text-input', maxLength: 7, style: { width: '84px' } }) as HTMLInputElement;
+  const hex = el('input', { class: 'text-input', maxLength: 7, style: { width: 'calc(84px * var(--text-k, 1))' } }) as HTMLInputElement;
   hex.addEventListener('change', () => { const c = hexToRgb(hex.value); if (c) setRgb(c); });
 
   let recent: string[] = [];

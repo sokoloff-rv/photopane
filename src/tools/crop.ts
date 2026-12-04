@@ -191,7 +191,7 @@ export class CropTool extends Tool<CropOpts> {
   private sizeFields(): HTMLElement {
     const v = this.fieldValues();
     const field = (value: number, tip: string, other: () => number, isW: boolean) => {
-      const i = el('input', { class: 'num-input', type: 'text', value: String(+value.toFixed(2)), style: { width: '40px' } }) as HTMLInputElement;
+      const i = el('input', { class: 'num-input', type: 'text', value: String(+value.toFixed(2)), style: { width: 'calc(40px * var(--text-k, 1))' } }) as HTMLInputElement;
       const box = el('div', { class: 'num-box crop-num', title: tip }, i);
       const commit = () => {
         const n = evalNumber(i.value);

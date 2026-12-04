@@ -28,7 +28,8 @@ export function numberField(opts: {
   const step = opts.step ?? 1;
   let value = opts.value;
   const dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
-  const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: (opts.width ?? 44) + 'px' } }) as HTMLInputElement;
+  // (wider with a larger text size, styles.css --text-k)
+  const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: `calc(${opts.width ?? 44}px * var(--text-k, 1))` } }) as HTMLInputElement;
   const lg = !!opts.log && opts.min >= 0;
   /** slider position (0…1000 on the size scale) ↔ value */
   const toPos = (v: number) => (lg ? Math.round(sizeToPos(v, opts.min, opts.max)) : v);

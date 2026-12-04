@@ -237,7 +237,7 @@ export function enhanceDialog(vignetteOnly = false) {
     });
     menu.append(save);
     const r = presetBtn.getBoundingClientRect();
-    menu.style.minWidth = Math.max(220, r.width) + 'px';
+    menu.style.minWidth = `max(${r.width}px, calc(220px * var(--text-k, 1)))`;
     showPopup(menu, r.left, r.bottom + 4, presetBtn);
   };
   const presetBar = () => {

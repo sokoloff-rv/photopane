@@ -17,6 +17,7 @@ import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
 import { getTheme, setTheme, resetTheme, THEMES } from './theme';
+import { getTextSize, setTextSize, resetTextSize, TEXT_SIZES } from './textsize';
 import { CHECKER_TONES, checkerTone, setCheckerTone, checkerColors } from './checker';
 
 let isOpen = false;
@@ -61,6 +62,10 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
         name: v => t('prefs.theme.' + v), get: getTheme, set: setTheme,
         // (the colour of the theme's workspace)
         background: v => `var(--canvas-${v})`,
+      })),
+      // (each choice's «Аа» in the size of text it gives)
+      row(t('prefs.textSize'), swatches(t('prefs.textSize'), TEXT_SIZES, {
+        name: v => t('prefs.textSize.' + v), get: getTextSize, set: setTextSize, text: t('prefs.textSize.sample'),
       })),
       inTauri() ? checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate) : null,
       psd);
@@ -169,19 +174,21 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
 
 /**
  * A choice of a few as round swatches (the themes in the colours of their workspaces, the tones of the transparency
- * grid), the chosen one ringed. A radio group: Tab comes to the chosen swatch, a click, Space or Enter chooses one,
- * the arrow keys the next or previous one (swatchKey).
+ * grid) or as small buttons with a sample of text (the text sizes), the chosen one ringed. A radio group: Tab comes to
+ * the chosen swatch, a click, Space or Enter chooses one, the arrow keys the next or previous one (swatchKey).
  */
 function swatches<T extends string>(label: string, values: readonly T[], o: {
-  name: (v: T) => string; background: (v: T) => string; get: () => T; set: (v: T) => void;
+  name: (v: T) => string; get: () => T; set: (v: T) => void;
+  /** a round swatch of this background, or (`text`) a button with this text in the choice's size */
+  background?: (v: T) => string; text?: string;
 }): HTMLElement {
   const group = el('div', { class: 'pref-swatches', role: 'radiogroup', 'aria-label': label });
   const items = values.map(v => {
     const name = o.name(v);
     const b = el('button', {
-      class: 'pref-swatch', type: 'button', role: 'radio', title: name, 'aria-label': name,
-      style: { background: o.background(v) },
-    });
+      class: 'pref-swatch' + (o.text ? ' text size-' + v : ''), type: 'button', role: 'radio', title: name, 'aria-label': name,
+      style: o.background ? { background: o.background(v) } : undefined,
+    }, o.text ?? null);
     b.addEventListener('click', e => {
       o.set(v);
       mark();
@@ -227,7 +234,8 @@ function viewLimitsChanged() {
  * downloaded AI models, the recent colours, the recent files and the record of cloud spending (they are the user's,
  * not settings).
  * Reset: the options of every tool, the colours, the remembered values of the windows, the view's toggles
- * (rulers, guides, snapping), this window's settings, the language, the theme, and where windows and panels were put.
+ * (rulers, guides, snapping), this window's settings, the language, the theme, the text size, and where windows and
+ * panels were put.
  */
 function resetAllSettings() {
   const s = app.settings;
@@ -251,6 +259,7 @@ function resetAllSettings() {
   resetPanelLayout();
   resetLang();
   resetTheme();
+  resetTextSize();
   // (the rulers are off, and the picture moves only within the usual limits: each one laid out anew)
   for (const d of app.docs) d.viewW = 0;
   app.relocalize();

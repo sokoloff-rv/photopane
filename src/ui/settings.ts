@@ -16,7 +16,7 @@ import type { Service } from '../ai/cloud';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
-import { getTheme, setTheme, resetTheme, Theme } from './theme';
+import { getTheme, setTheme, resetTheme, THEMES } from './theme';
 
 let isOpen = false;
 
@@ -43,10 +43,6 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       build();
       ai.refresh(true);
     });
-    const theme = select<Theme>([
-      { value: 'dark', label: t('prefs.theme.dark') }, { value: 'grey', label: t('prefs.theme.grey') },
-      { value: 'light', label: t('prefs.theme.light') },
-    ], getTheme(), setTheme);
     // the desktop app's: updates come only to it, and only the installed Windows app registers itself for PSD files
     // (the portable version registers nothing in the system)
     let psd: HTMLElement | null = null;
@@ -60,7 +56,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     }
     return group(t('prefs.general'),
       row(t('prefs.language'), lang),
-      row(t('prefs.theme'), theme),
+      row(t('prefs.theme'), themeSwatches()),
       inTauri() ? checkbox(t('cmd.autoUpdate'), autoUpdateOn(), setAutoUpdate) : null,
       psd);
   };
@@ -142,7 +138,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     title: t('prefs.title'), body, width: 480,
     // (no Close: ×, Esc and Enter close it, as the other information windows; Reset stays in the footer)
     okLabel: null, cancelLabel: null, extraButtons: [reset], posKey: 'settings', autoFocus: false,
-    onOk: closed, onCancel: closed,
+    keys: swatchKey, onOk: closed, onCancel: closed,
   });
   if (o.key) ai.loadBalances();
   // (the cloud services are in their place once the list of models is drawn above them)
@@ -156,6 +152,50 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       ai.keyField(o.key).focus({ preventScroll: true });
     }
   });
+}
+
+/**
+ * The themes as round swatches in the colours of their workspaces (styles.css, --canvas-dark…), the chosen one
+ * ringed. A radio group: Tab comes to the chosen swatch, a click, Space or Enter chooses one, the arrow keys the
+ * next or previous one (swatchKey).
+ */
+function themeSwatches(): HTMLElement {
+  const group = el('div', { class: 'theme-swatches', role: 'radiogroup', 'aria-label': t('prefs.theme') });
+  const swatches = THEMES.map(v => {
+    const name = t('prefs.theme.' + v);
+    const b = el('button', {
+      class: 'theme-swatch', type: 'button', role: 'radio', title: name, 'aria-label': name,
+      style: { background: `var(--canvas-${v})` },
+    });
+    b.addEventListener('click', e => {
+      setTheme(v);
+      mark();
+      // a mouse click leaves no focus on the swatch (Chrome and the Windows app focus a clicked button): Enter
+      // afterwards closes the window; chosen with the keyboard, the swatch keeps the focus
+      if (e.detail) b.blur();
+    });
+    return b;
+  });
+  const mark = () => swatches.forEach((b, i) => {
+    const on = THEMES[i] === getTheme();
+    b.setAttribute('aria-checked', String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+  mark();
+  group.append(...swatches);
+  return group;
+}
+
+/** ← → ↑ ↓ on a swatch of the theme: the one beside it is chosen (the window takes the keys before its controls). */
+function swatchKey(e: KeyboardEvent): boolean {
+  const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+  const b = e.target as HTMLElement;
+  if (!dir || !b.matches?.('.theme-swatch')) return false;
+  const all = [...b.parentElement!.children] as HTMLElement[];
+  const next = all[(all.indexOf(b) + dir + all.length) % all.length];
+  next.focus();
+  next.click();
+  return true;
 }
 
 /**

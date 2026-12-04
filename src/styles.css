@@ -1,5 +1,5 @@
 /*
- * PhotoPane — minimal, native-feeling interface in four themes: dark (the default), grey, light grey and light.
+ * PhotoPane — minimal, native-feeling interface in three themes: dark (the default), grey and light.
  * Neutral grays, hairline separators, one flat accent used sparingly. The interface's colours are these variables:
  * `data-theme` on <html> switches them (ui/theme.ts). index.html repeats each theme's --win: the window is in the
  * theme's colour from the first paint, before this loads.
@@ -7,8 +7,7 @@
 :root {
   /* each theme's workspace, behind the image (its --canvas; Settings → Theme shows them as swatches) */
   --canvas-dark: #141414;
-  --canvas-grey: #3a3a3a;
-  --canvas-lightgrey: #939393;
+  --canvas-grey: #4a4a4a;
   --canvas-light: #d6d6d6;
   --win: #1e1e1e;          /* window chrome */
   --side: #232323;         /* inspector / sidebars */
@@ -49,81 +48,44 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
   color-scheme: dark;
 }
-/* grey: a mid-grey interface with light text */
+/* grey: a mid-grey interface with light text (as light as it can be while the text stays readable), and a darker
+   workspace */
 :root[data-theme="grey"] {
-  --win: #474747;
-  --side: #4d4d4d;
+  --win: #5a5a5a;
+  --side: #5e5e5e;
   --canvas: var(--canvas-grey);
-  --raised: #545454;
+  --raised: #626262;
   --ink-rgb: 255, 255, 255;
-  --fill: rgba(255, 255, 255, 0.08);
-  --fill-hover: rgba(255, 255, 255, 0.13);
-  --fill-active: rgba(255, 255, 255, 0.18);
-  --sep: rgba(0, 0, 0, 0.18);
-  --sep-strong: rgba(0, 0, 0, 0.26);
-  --edge: rgba(255, 255, 255, 0.2);
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-hover: rgba(255, 255, 255, 0.09);
+  --fill-active: rgba(255, 255, 255, 0.15);
+  --sep: rgba(0, 0, 0, 0.2);
+  --sep-strong: rgba(0, 0, 0, 0.28);
+  --edge: rgba(255, 255, 255, 0.22);
   --text: #fafafa;
   --text-hi: #fff;
-  --text2: rgba(246, 246, 248, 0.84);
-  --text3: rgba(246, 246, 248, 0.48);
+  --text2: rgba(246, 246, 248, 0.86);
+  --text3: rgba(246, 246, 248, 0.58);
   --accent: #0a84ff;
   --accent-hover: #2a93ff;
-  --accent-text: #a8d2ff;
+  --accent-text: #cfe5ff;
   --accent-soft: rgba(10, 132, 255, 0.3);
   --danger: #ff453a;
-  --error-text: #ffcdc8;
-  --warn-text: #ffd59a;
-  --menu-bg: rgba(88, 88, 88, 0.96);
-  --toast-bg: rgba(58, 58, 58, 0.96);
-  --track: rgba(255, 255, 255, 0.22);
+  --error-text: #ffdcd8;
+  --warn-text: #ffe0b0;
+  --menu-bg: rgba(98, 98, 98, 0.97);
+  --toast-bg: rgba(56, 56, 56, 0.96);
+  --track: rgba(255, 255, 255, 0.25);
   --thumb: #f6f6f6;
   --thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-  --seg-on: rgba(255, 255, 255, 0.13);
-  --seg-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --seg-on: rgba(255, 255, 255, 0.12);
+  --seg-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   --well: rgba(0, 0, 0, 0.2);
   --handle-edge: rgba(0, 0, 0, 0.6);
-  --lthumb-bg: #353535;
+  --lthumb-bg: #484848;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(0, 0, 0, 0.3);
   --dlg-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
-}
-/* light grey: mid-light grey panels with dark text, a slightly darker workspace */
-:root[data-theme="lightgrey"] {
-  --win: #ababab;
-  --side: #b1b1b1;
-  --canvas: var(--canvas-lightgrey);
-  --raised: #b9b9b9;
-  --ink-rgb: 0, 0, 0;
-  --fill: rgba(0, 0, 0, 0.07);
-  --fill-hover: rgba(0, 0, 0, 0.1);
-  --fill-active: rgba(0, 0, 0, 0.14);
-  --sep: rgba(0, 0, 0, 0.12);
-  --sep-strong: rgba(0, 0, 0, 0.2);
-  --edge: rgba(0, 0, 0, 0.38);
-  --text: #111113;
-  --text-hi: #000;
-  --text2: rgba(17, 17, 19, 0.8);
-  --text3: rgba(17, 17, 19, 0.56);
-  --accent: #005fc4;
-  --accent-hover: #0053ad;
-  --accent-text: #00418c;
-  --accent-soft: rgba(0, 95, 196, 0.2);
-  --danger: #a8000f;
-  --error-text: #8a0f07;
-  --warn-text: #5e3100;
-  --menu-bg: rgba(188, 188, 188, 0.96);
-  --toast-bg: rgba(194, 194, 194, 0.97);
-  --track: rgba(0, 0, 0, 0.2);
-  --thumb: #f4f4f4;
-  --thumb-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
-  --seg-on: rgba(255, 255, 255, 0.5);
-  --seg-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.14);
-  --well: rgba(0, 0, 0, 0.07);
-  --handle-edge: rgba(0, 0, 0, 0.85);
-  --lthumb-bg: #9c9c9c;
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.22);
-  --dlg-shadow: 0 20px 56px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-  color-scheme: light;
 }
 /* light: near-white panels with dark text, a light grey workspace */
 :root[data-theme="light"] {

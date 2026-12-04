@@ -1,13 +1,13 @@
 /**
- * The interface's colours (Edit → Settings → General → Theme): dark (the default), grey, light grey or light; the
- * system's light or dark mode does not change them. The colours are the CSS variables of styles.css, switched by
- * `data-theme` on <html> (none: dark). index.html sets the attribute from the same key before the first paint, so a
- * light window never starts dark.
+ * The interface's colours (Edit → Settings → General → Theme): dark (the default), grey or light; the system's light
+ * or dark mode does not change them. The colours are the CSS variables of styles.css, switched by `data-theme` on
+ * <html> (none: dark). index.html sets the attribute from the same key before the first paint, so a light window
+ * never starts dark.
  */
-export type Theme = 'dark' | 'grey' | 'lightgrey' | 'light';
+export type Theme = 'dark' | 'grey' | 'light';
 
 /** In the order of Settings → General → Theme. */
-export const THEMES: readonly Theme[] = ['dark', 'grey', 'lightgrey', 'light'];
+export const THEMES: readonly Theme[] = ['dark', 'grey', 'light'];
 const KEY = 'pp.theme';
 
 const read = (): Theme => {
@@ -27,7 +27,7 @@ function apply() {
   const root = document.documentElement;
   if (theme === 'dark') delete root.dataset.theme; else root.dataset.theme = theme;
   // (the first paint's hint, see index.html; the stylesheet's color-scheme decides from then on)
-  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'light' || theme === 'lightgrey' ? 'light' : 'dark');
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'light' ? 'light' : 'dark');
   colors = {};
   for (const f of listeners) f();
 }
@@ -52,7 +52,7 @@ export function themeColor(name: string): string {
   return colors[name] ??= getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-/** The theme's ink (white on the dark and grey themes, black on the light grey and light ones) at this opacity. */
+/** The theme's ink (white on the dark and grey themes, black on the light one) at this opacity. */
 export const ink = (alpha: number) => `rgba(${themeColor('--ink-rgb')}, ${alpha})`;
 
 apply();

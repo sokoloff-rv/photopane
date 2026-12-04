@@ -10,16 +10,15 @@
   <meta name="color-scheme" content="dark" />
   <style>
     html, body { background: #1e1e1e; }
-    html[data-theme="grey"], html[data-theme="grey"] body { background: #474747; }
-    html[data-theme="lightgrey"], html[data-theme="lightgrey"] body { background: #ababab; color-scheme: light; }
+    html[data-theme="grey"], html[data-theme="grey"] body { background: #5a5a5a; }
     html[data-theme="light"], html[data-theme="light"] body { background: #ececec; color-scheme: light; }
   </style>
   <script>
     (function () {
       try {
         var theme = localStorage.getItem('pp.theme');
-        if (theme === 'grey' || theme === 'lightgrey' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);
-        if (theme === 'light' || theme === 'lightgrey') document.querySelector('meta[name="color-scheme"]').setAttribute('content', 'light');
+        if (theme === 'grey' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);
+        if (theme === 'light') document.querySelector('meta[name="color-scheme"]').setAttribute('content', 'light');
       } catch (e) {}
     })();
   </script>

@@ -52,6 +52,14 @@ export function registerCommands(app: App) {
   const D = () => app.doc!;
   const A = () => app.doc!.active!;
   const done = (label: string) => app.commit(label);
+  // (a picture keeps at least one layer that is not a group: the layers selected in the panel go only when one
+  // is left, an empty group would not do)
+  const canDeleteLayers = () => {
+    if (!hasLayer()) return false;
+    const sel = app.layersPanel.selected();
+    const goes = (l: Layer | null): boolean => !!l && (sel.includes(l) || goes(l.parent));
+    return D().layers.some(l => !l.isGroup && !goes(l));
+  };
 
   /* ---------- File ---------- */
   R('new', () => newDocDialog(app), ['Ctrl+N']);
@@ -109,19 +117,27 @@ export function registerCommands(app: App) {
     const same = ic && ic.docW === D().width && ic.docH === D().height;
     placeImage(img, t('layers.layer'), 'h.paste', same ? ic!.x : undefined, same ? ic!.y : undefined);
   }, ['Ctrl+V']);
-  R('clear', () => {
-    const d = D(), l = A();
-    if (!d.selection) { toast(t('app.noSelection')); return; }
-    if (d.editMask && l.mask) {
-      const g = l.mask.ctx;
-      g.globalCompositeOperation = 'destination-out'; g.drawImage(d.selection.mask, -l.mask.x, -l.mask.y); g.globalCompositeOperation = 'source-over';
-      l.mask.markDirtyDoc(d.selection.bounds); l.touch();
-    } else {
-      if (l.kind === 'text') { app.askRasterize(); return; }
-      clearSelected(l, d.selection);
-    }
-    done('cmd.clear');
-  }, ['Delete', 'Backspace'], hasPixelLayer);
+  // Delete / Backspace (Edit → Clear): with a selection, its area is erased on the active layer (or its mask); with
+  // none, the layers selected in the Layers panel go, as by the panel's bin (the menu item then reads Delete Layer)
+  app.register({
+    id: 'clear',
+    get label() { return app.doc && !app.doc.selection ? 'cmd.deleteLayer' : 'cmd.clear'; },
+    keys: ['Delete', 'Backspace'],
+    enabled: () => (hasSel() ? hasPixelLayer() : canDeleteLayers()),
+    run: () => {
+      const d = D(), l = A();
+      if (!d.selection) { app.run('deleteLayer'); return; }
+      if (d.editMask && l.mask) {
+        const g = l.mask.ctx;
+        g.globalCompositeOperation = 'destination-out'; g.drawImage(d.selection.mask, -l.mask.x, -l.mask.y); g.globalCompositeOperation = 'source-over';
+        l.mask.markDirtyDoc(d.selection.bounds); l.touch();
+      } else {
+        if (l.kind === 'text') { app.askRasterize(); return; }
+        clearSelected(l, d.selection);
+      }
+      done('cmd.clear');
+    },
+  });
   const fillWith = (bg: boolean) => {
     const target = app.paintTarget();
     if (!target) return;
@@ -312,15 +328,13 @@ export function registerCommands(app: App) {
     app.layersPanel.clearMulti();
     done('cmd.layerViaCut');
   }, ['Ctrl+Shift+J'], () => hasPixelLayer() && hasSel());
-  // (a picture keeps at least one layer: not when every one of them would go)
-  const leavesALayer = () => { const sel = app.layersPanel.selected(); return D().root.children.some(l => !sel.includes(l)); };
   R('deleteLayer', () => {
     const d = D();
     const sel = app.layersPanel.selected();
     for (const l of sel) d.remove(l);
     app.layersPanel.clearMulti();
     done('cmd.deleteLayer');
-  }, [], () => hasLayer() && leavesALayer());
+  }, [], canDeleteLayers);
   R('layerStyle', () => layerStyleDialog(), [], hasLayer);
   R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && (hasEffects(app.doc.active.effects) || app.doc.active.fillOpacity !== 1));
   R('rasterize', () => { const l = A(); if (l.kind === 'text') { l.kind = 'raster'; l.text = null; } done('cmd.rasterize'); }, [], () => app.doc?.active?.kind === 'text');

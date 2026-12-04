@@ -24,6 +24,7 @@ import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
+import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 import { forgetSharp } from './ui/resample';
@@ -675,6 +676,10 @@ export class App {
       if (c.keys?.includes(combo)) {
         if (combo === 'Ctrl+V') return; // handled by the paste event
         e.preventDefault();
+        // (Delete held down takes one layer, not one after another; erasing a selection again changes nothing)
+        if (e.repeat && c.id === 'clear' && !this.doc?.selection) return;
+        // an open popup menu goes, as the menu bar's does: its items were made for what was there before
+        closeContextMenu();
         this.run(c.id);
         return;
       }

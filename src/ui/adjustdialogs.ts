@@ -65,6 +65,8 @@ export function adjustDialog(opts: {
   alpha?: boolean;
   /** Called when the window closes (OK or Cancel). */
   onClose?: () => void;
+  /** Keys the window takes for itself (see DialogOptions.keys); true when handled. */
+  keys?: (e: KeyboardEvent) => boolean;
 }) {
   const key = opts.label.replace(/^cmd\./, '');
   let keepA = opts.alpha ? !!app.settings.fltKeepAlpha : false;
@@ -83,7 +85,7 @@ export function adjustDialog(opts: {
   opts.body.prepend(el('div', { class: 'adj-foot adj-foot-wrap adj-top' }, ...rows, ...(opts.extra || [])));
   let closing = false;
   openDialog({
-    title: opts.title, body: opts.body, width: opts.width || 340, side: true, sideKey: key, chain: true,
+    title: opts.title, body: opts.body, width: opts.width || 340, side: true, sideKey: key, chain: true, keys: opts.keys,
     onOk: async () => {
       if (closing) return false;
       closing = true;
@@ -464,9 +466,13 @@ export function curvesDialog() {
     const up = () => { cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerup', up); };
     cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', up);
   });
-  cv.addEventListener('keydown', e => {
-    if ((e.key === 'Delete' || e.key === 'Backspace') && sel > 0 && sel < curves[ch].length - 1) { curves[ch].splice(sel, 1); sel = -1; redraw(); refresh(); e.stopPropagation(); }
-  });
+  // Delete or Backspace takes out the chosen point while the curve has the keyboard (after a click on it); the
+  // window's keys go through it (a listener on the curve itself never hears them)
+  const removePoint = (e: KeyboardEvent) => {
+    if ((e.key !== 'Delete' && e.key !== 'Backspace') || document.activeElement !== cv || !(sel > 0 && sel < curves[ch].length - 1)) return false;
+    curves[ch].splice(sel, 1); sel = -1; redraw(); refresh();
+    return true;
+  };
   cv.tabIndex = 0;
   const chSel = select<Ch>([{ value: 'rgb', label: 'RGB' }, { value: 'r', label: t('adj.red') }, { value: 'g', label: t('adj.green') }, { value: 'b', label: t('adj.blue') }], 'rgb', v => { ch = v; sel = -1; redraw(); });
   const reset = el('button', { class: 'btn sm' }, t('adj.reset'));
@@ -476,7 +482,7 @@ export function curvesDialog() {
   // (the curve and its grid are drawn in the theme's colours)
   const offTheme = onThemeChange(() => redraw());
   const res = adjustDialog({
-    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves', onClose: () => offTheme(),
+    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves', onClose: () => offTheme(), keys: removePoint,
     compute: () => { const [r, g, b] = luts(); return (src, dst) => applyLUTs(src, dst, r, g, b); },
     gpu: () => { const [r, g, b] = luts(); return { kind: 'lut', r, g, b }; },
     extra: [el('div', { style: { flex: '1' } }), reset],

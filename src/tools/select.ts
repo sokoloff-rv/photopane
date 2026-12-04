@@ -371,7 +371,8 @@ export class LassoTool extends Tool<LassoOpts> {
 
   keydown(e: KeyboardEvent) {
     if (!this.pts.length) return nudgeSelection(e);
-    if (this.o.type === 'free') return false;
+    // (a freehand outline being drawn has no point to take back, and the keys do not delete layers meanwhile)
+    if (this.o.type === 'free') return e.key === 'Backspace' || e.key === 'Delete';
     if (e.key === 'Control' || e.key === 'Meta') {
       // the outline stops following the cursor at once, before the mouse moves
       if (!this.editing) { this.editing = true; this.wire = []; this.hoverPt = null; app.update('overlay'); }

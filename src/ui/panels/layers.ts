@@ -294,7 +294,8 @@ export class LayersPanel extends Panel {
       { cmd: 'layerStyle' },
       { cmd: 'clearStyle' },
       '-',
-      { cmd: 'duplicate' }, { cmd: 'deleteLayer' },
+      // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
+      { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: d.selection ? undefined : 'Delete' },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
       { label: t('layers.color'), sub: colors },
       '-',

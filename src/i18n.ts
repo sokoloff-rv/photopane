@@ -317,7 +317,7 @@ const D: Record<string, [string, string]> = {
   'adj.red': ['Красный', 'Red'],
   'adj.green': ['Зелёный', 'Green'],
   'adj.blue': ['Синий', 'Blue'],
-  'adj.curvesHint': ['Клик добавляет точку, перетаскивание за край удаляет её', 'Click to add a point, or drag a point off the graph to remove it'],
+  'adj.curvesHint': ['Клик добавляет точку; удалить её можно перетаскиванием за край или клавишей Delete', 'Click to add a point; drag it off the graph or press Delete to remove it'],
   'adj.hue': ['Цветовой тон', 'Hue'],
   'adj.amount': ['Эффект', 'Amount'],
   'adj.threshold': ['Порог', 'Threshold'],

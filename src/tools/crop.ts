@@ -110,6 +110,8 @@ interface CropOpts {
 }
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+/** Delete or Backspace alone (with Alt or Ctrl they fill with a colour). */
+const plainDelete = (e: KeyboardEvent) => (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey;
 
 export class CropTool extends Tool<CropOpts> {
   readonly id = 'crop';
@@ -377,6 +379,9 @@ export class CropTool extends Tool<CropOpts> {
   keydown(e: KeyboardEvent) {
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { if (this.rect) { this.clear(); return true; } return false; }
+    // (with a frame on the picture Delete and Backspace delete nothing, neither the frame nor the layer under it;
+    // Alt and Ctrl with them still fill)
+    if (plainDelete(e) && this.ensure() && this.rect) return true;
     // arrows move the frame by a screen pixel, with Shift by ten: in image pixels at the
     // current zoom, so the frame moves visibly on a large picture too, and never by less than one image pixel
     const k = e.key;
@@ -800,6 +805,8 @@ export class PerspCropTool extends Tool {
   keydown(e: KeyboardEvent) {
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { if (this.quad) { this.clear(); return true; } return false; }
+    // (as in the Crop tool)
+    if (plainDelete(e) && this.ensure()) return true;
     return false;
   }
 

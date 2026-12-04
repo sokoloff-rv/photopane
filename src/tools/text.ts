@@ -272,6 +272,14 @@ export class TextTool extends Tool<TextOpts> {
   busy() { return !!this.editing; }
 
   keydown(e: KeyboardEvent) {
+    // the text being edited keeps Backspace and Delete when its box has lost the keyboard (a click in the Layers
+    // panel): the box gets the keyboard back, and no layer is deleted
+    if (this.editing && (e.key === 'Backspace' || e.key === 'Delete')) {
+      this.ta?.focus({ preventScroll: true });
+      this.restartBlink();
+      app.update('overlay');
+      return true;
+    }
     if (e.key === 'Enter' && !this.editing) {
       const l = app.doc?.active;
       if (l?.kind === 'text') { this.edit(l); return true; }

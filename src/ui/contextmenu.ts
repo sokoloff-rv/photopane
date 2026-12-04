@@ -8,10 +8,11 @@ import { prettyKey } from './menubar';
 import { icon } from './icons';
 
 /**
- * A context menu's item: a command, an action (`dot`: a layer colour label's name, shown as a dot in its colour
- * before the label), a submenu, or a separator.
+ * A context menu's item: a command (`key`: a shortcut shown beside it that belongs to another command — Delete for
+ * Delete Layer, Edit → Clear's), an action (`dot`: a layer colour label's name, shown as a dot in its colour before the
+ * label), a submenu, or a separator.
  */
-export type CtxItem = '-' | { cmd: string; label?: string } | { label: string; run: () => void; checked?: boolean; dot?: string } | { label: string; sub: CtxItem[] };
+export type CtxItem = '-' | { cmd: string; label?: string; key?: string } | { label: string; run: () => void; checked?: boolean; dot?: string } | { label: string; sub: CtxItem[] };
 
 let current: HTMLElement | null = null;
 /** The button that opened the popup: clicking it again closes the popup (instead of reopening it). */
@@ -91,7 +92,8 @@ function menuList(items: CtxItem[], cls: string): HTMLElement {
       if (!c) continue;
       label = t(it.label || c.label || 'cmd.' + it.cmd);
       enabled = !c.enabled || c.enabled();
-      key = c.keys?.[0] ? prettyKey(c.keys[0]) : '';
+      const k = it.key ?? c.keys?.[0];
+      key = k ? prettyKey(k) : '';
       run = () => app.run(it.cmd);
     } else { label = it.label; run = it.run; checked = !!it.checked; dot = it.dot; }
     const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },

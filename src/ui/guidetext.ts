@@ -295,8 +295,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Порядок и видимость', 'Order and visibility'], k: 'Ctrl+[, Ctrl+]',
         d: [
-          'Чтобы изменить порядок слоёв, перетащите их мышкой в списке или используйте сочетания Ctrl+[ и Ctrl+] (с зажатым Shift слой сразу переносится в самый низ или наверх). Значок глаза слева временно скрывает слой, а двойной клик по названию позволяет переименовать его. Выбрать сразу несколько слоёв можно с помощью Ctrl+клик или Shift+клик. Чтобы быстрее находить нужное в длинном списке, слои и группы можно пометить цветом: правый клик → «Цвет»; метка сохраняется в PSD.',
-          'Drag layers in the list to reorder them, or press Ctrl+[ and Ctrl+] to move a layer down and up (add Shift to jump all the way to the bottom or top). Click the eye icon to toggle visibility, double-click a name to rename it, and use Ctrl+click or Shift+click to select multiple layers. To find things faster in a long list, mark layers and groups with a color label: right-click → Color; the label is kept in PSD files.',
+          'Чтобы изменить порядок слоёв, перетащите их мышкой в списке или используйте сочетания Ctrl+[ и Ctrl+] (с зажатым Shift слой сразу переносится в самый низ или наверх). Значок глаза слева временно скрывает слой, а двойной клик по названию позволяет переименовать его. Выбрать сразу несколько слоёв можно с помощью Ctrl+клик или Shift+клик. Если на холсте нет выделения, клавиша Delete (или Backspace) удаляет выбранные слои. Чтобы быстрее находить нужное в длинном списке, слои и группы можно пометить цветом: правый клик → «Цвет»; метка сохраняется в PSD.',
+          'Drag layers in the list to reorder them, or press Ctrl+[ and Ctrl+] to move a layer down and up (add Shift to jump all the way to the bottom or top). Click the eye icon to toggle visibility, double-click a name to rename it, and use Ctrl+click or Shift+click to select multiple layers. With no selection on the canvas, Delete (or Backspace) deletes the selected layers. To find things faster in a long list, mark layers and groups with a color label: right-click → Color; the label is kept in PSD files.',
         ],
       },
       {
@@ -381,8 +381,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Кривые', 'Curves'], k: 'Ctrl+M',
         d: [
-          'Тонкая настройка яркости и контраста для RGB или каждого канала. Клик по линии добавляет контрольную точку, перетаскивание меняет форму кривой, а если вытянуть точку за пределы графика, она удалится. Классическая S-образная кривая аккуратно усиливает контраст.',
-          'Gives you precise tonal control over RGB or individual channels. Click the line to add a control point, drag to shape the curve, or drag a point off the graph to remove it. A subtle S-curve is a classic way to add punch and contrast.',
+          'Тонкая настройка яркости и контраста для RGB или каждого канала. Клик по линии добавляет контрольную точку, перетаскивание меняет форму кривой, а чтобы удалить точку, вытяните её за пределы графика или выберите её и нажмите Delete. Классическая S-образная кривая аккуратно усиливает контраст.',
+          'Gives you precise tonal control over RGB or individual channels. Click the line to add a control point, drag to shape the curve, and drag a point off the graph (or select it and press Delete) to remove it. A subtle S-curve is a classic way to add punch and contrast.',
         ],
       },
       {

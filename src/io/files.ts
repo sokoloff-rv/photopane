@@ -400,13 +400,19 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const dimsEl = el('span', { class: 'muted' });
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
+  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
+  // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
+  // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
+  const ownFile = (name: string) => (saveAs && d.fileHandle && d.fileName && fmtOf(d.fileName) === fmt && baseName(d.fileName) === baseName(name) ? d.fileHandle : undefined);
+  // a JPEG written over its own file keeps the metadata it has, as Ctrl+S does: the box is for new files and Export
+  const exifKept = () => keepExif || (fmt === 'jpeg' && !!ownFile(targetName()));
   let seq = 0;
   const updateSize = debounce(async () => {
     const my = ++seq;
     dimsEl.textContent = `${size.w} × ${size.h} ${t('dlg.px')}`;
     if (fmt === 'psd') { sizeEl.textContent = '—'; return; }
     sizeEl.textContent = '…';
-    const b = await encode(d, fmt, quality, keepExif, size);
+    const b = await encode(d, fmt, quality, exifKept(), size);
     if (my !== seq) return;
     sizeEl.textContent = b.size > 1048576 ? (b.size / 1048576).toFixed(2) + ' MB' : Math.round(b.size / 1024) + ' KB';
   }, 200);
@@ -423,13 +429,23 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     extEl.textContent = EXT[fmt];
     hint.textContent = t('fmt.hint.' + fmt);
     qualityRow.innerHTML = '';
-    exifRow.innerHTML = '';
     if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
-    // metadata only when the source had any (a disabled box with a note only took room)
-    if (fmt === 'jpeg' && d.exif) exifRow.append(el('label', {}, ''), checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
-    exifRow.style.display = exifRow.childElementCount ? '' : 'none';
     qualityRow.style.display = qualityRow.childElementCount ? '' : 'none';
+    renderExif();
   };
+  // metadata only when the source had any (a disabled box with a note only took room); over the picture's own
+  // JPEG, a note that the file keeps it instead of the box
+  let exifOwn = false;
+  const renderExif = () => {
+    exifOwn = !!ownFile(targetName());
+    exifRow.innerHTML = '';
+    if (fmt === 'jpeg' && d.exif) exifRow.append(el('label', {}, ''), exifOwn
+      ? el('span', { class: 'muted sm' }, t('dlg.exifKeptOwn'))
+      : checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
+    exifRow.style.display = exifRow.childElementCount ? '' : 'none';
+  };
+  // (the name typed back to the picture's own, or away from it)
+  nameInput.addEventListener('input', () => { if (!!ownFile(targetName()) !== exifOwn) { renderExif(); updateSize(); } });
   // Export: another size (proportions kept), e.g. a smaller copy for a site or a messenger
   let sizeRow: HTMLElement | null = null;
   if (!saveAs) {
@@ -473,13 +489,12 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       app.saveSettings();
       // (marked saved only if still at the step it was written from, as by Ctrl+S)
       const step = savedStep(d);
-      const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
-      // the picture's own file under the same name and format: written over in place, as Save does; another name
-      // or format (a PSD beside the original JPEG): a new file, its folder offered first
-      const own = saveAs && d.fileHandle && d.fileName === name ? d.fileHandle : undefined;
+      const name = targetName();
+      const own = ownFile(name);
+      const withExif = exifKept();
       let h: any;
       try {
-        const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
+        const blob = await encode(d, fmt, quality, withExif, saveAs ? undefined : size);
         h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
       } catch (err: any) {
         // (the window stays open: another name, format or folder can be tried, or the window cancelled)
@@ -493,8 +508,8 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
         // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
         // the picture came from
         else { d.fileHandle = null; d.fileName = name; }
-        // the picture's metadata is its file's: a JPEG written without it has none for Ctrl+S to keep
-        if (fmt === 'jpeg' && !keepExif) d.exif = null;
+        // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
+        if (fmt === 'jpeg' && !withExif) d.exif = null;
         if (savedStep(d) === step) d.dirty = false;
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));

@@ -389,6 +389,7 @@ const D: Record<string, [string, string]> = {
   'fx.clear': ['Очистить', 'Clear'],
   'dlg.keepExif': ['Сохранить метаданные (дата, камера, GPS)', 'Keep metadata (date, camera, GPS)'],
   'dlg.noExif': ['в исходном файле нет метаданных', 'no metadata in the source file'],
+  'dlg.exifKeptOwn': ['Метаданные файла (дата, камера, GPS) сохранятся', 'The file keeps its metadata (date, camera, GPS)'],
   'dlg.fmt.psd': ['PSD — со слоями', 'PSD — with layers'],
 
   'text.mixed': ['В этом текстовом слое из PSD несколько стилей — при редактировании применится первый', 'This PSD text layer uses multiple styles — editing will apply the first one'],

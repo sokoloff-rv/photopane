@@ -380,13 +380,14 @@ function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> 
  * Ctrl+S writes the changes into the picture's own file, in its format; without a file, for a format PhotoPane does
  * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
  * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
- * PSD for it anyway). Resolves true once saved, false if not.
+ * PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window, which offers a
+ * copy, until it is saved there. Resolves true once saved, false if not.
  */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
-  if (!asNew && d.fileHandle && d.fileName && fmt) {
+  if (!asNew && d.fileHandle && d.fileName && fmt && !d.psdLosses.length) {
     if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
@@ -429,7 +430,11 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const picked: Partial<Record<Fmt, number>> = {};
   let keepExif = app.settings.keepExif ?? false;
   let size = { w: d.width, h: d.height };
-  const nameInput = el('input', { class: 'text-input', type: 'text', value: baseName(d.fileName || d.name), spellcheck: 'false' }) as HTMLInputElement;
+  // a PSD with what PhotoPane does not keep (adjustment layers, 16 bits…): what would be lost, and a copy offered
+  // (the original's own name and format still write over it)
+  const losses = saveAs ? d.psdLosses : [];
+  const baseValue = baseName(d.fileName || d.name);
+  const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('dlg.save.copyName', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
   nameInput.addEventListener('keydown', e => e.stopPropagation());
   const extEl = el('span', { class: 'muted mono' }, EXT[fmt]);
   const hint = el('div', { class: 'muted sm save-hint' });
@@ -504,6 +509,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       el('div', { class: 'save-dims' }, wf, el('span', { class: 'muted' }, '×'), hf, el('span', { class: 'muted' }, t('dlg.px')), pf));
   }
   const body = el('div', { class: 'form save-form' },
+    losses.length ? el('p', { class: 'warn-text sm' }, t('dlg.psdLosses', losses.map(k => t('psd.loss.' + k)).join(', '))) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.fileName')), el('div', { class: 'save-name' }, nameInput, extEl)),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.format')), seg),
     el('div', { class: 'form-row' }, el('label', {}, ''), hint),
@@ -544,6 +550,8 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
         // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
         // the picture came from
         else { d.fileHandle = null; d.fileName = name; }
+        // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
+        d.psdLosses = [];
         // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
         if (fmt === 'jpeg' && !withExif) d.exif = null;
         if (savedStep(d) === step) d.dirty = false;

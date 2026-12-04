@@ -31,6 +31,11 @@ export class Doc {
   exif: Uint8Array | null = null;
   /** Fonts used by imported text that the browser cannot see by name (see core/fonts). */
   missingFonts: { psName: string; family: string; bold: boolean; italic: boolean; weight?: number }[] = [];
+  /**
+   * What the PSD the document was opened from has that PhotoPane does not keep (keys of psd.loss.*, see psdToDoc):
+   * Ctrl+S opens the save window, offering a copy, instead of writing over that file. Cleared once saved there.
+   */
+  psdLosses: string[] = [];
   dirty = false;
   guides: { h: number[]; v: number[] } = { h: [], v: [] };
 

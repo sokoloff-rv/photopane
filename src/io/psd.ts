@@ -25,7 +25,44 @@ const TO_PSD: Record<BlendMode, PsdBlend> = {
   'soft-light': 'soft light', 'hard-light': 'hard light', difference: 'difference', exclusion: 'exclusion',
   hue: 'hue', saturation: 'saturation', color: 'color', luminosity: 'luminosity',
 };
-const blendFrom = (b?: string): BlendMode => (b && FROM_PSD[b as PsdBlend]) || 'normal';
+/** (a mode PhotoPane has no such one for is read as the nearest it has: noted as lost) */
+const blendFrom = (b?: string): BlendMode => {
+  const m = (b && FROM_PSD[b as PsdBlend]) || 'normal';
+  if (b && TO_PSD[m] !== b) lose('blend');
+  return m;
+};
+
+/* ---------------- what is not kept ---------------- */
+/**
+ * What a PSD being opened has that PhotoPane reads as something else or drops, so that it would be lost by saving
+ * over the file: the keys of their names (psd.loss.*), in the order they are listed.
+ */
+const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'textWarp', 'textVertical',
+  'maskEdge', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
+type PsdLoss = typeof LOSSES[number];
+/** What the document being imported loses (see LOSSES). */
+let losses = new Set<PsdLoss>();
+const lose = (k: PsdLoss) => { losses.add(k); };
+/**
+ * A blending range other than the full one (0–255 of this layer and the one below it); all zeros is taken for one
+ * not set (by an app that writes none).
+ */
+const ranged = (r?: number[]) => !!r && r.some((v, i) => v !== (i < 2 ? 0 : 255)) && r.some(v => v !== 0);
+
+/** What PhotoPane does not keep of a layer (beyond the blend modes and effects, noted as they are read). */
+function noteLayerLosses(p: PsdLayer) {
+  if (p.adjustment) lose('adjustment');
+  if (p.placedLayer) lose('smart');
+  // a fill or shape layer is kept as its pixels; a vector mask is dropped
+  if (p.vectorFill) lose(p.vectorMask || p.vectorOrigination ? 'shape' : 'fill');
+  else if (p.vectorMask) lose('vectorMask');
+  const br = p.blendingRanges;
+  if (br && [br.compositeGrayBlendSource, br.compositeGraphBlendDestinationRange, ...br.ranges.flatMap(r => [r.sourceRange, r.destRange])].some(ranged)) lose('blendIf');
+  if (p.text?.warp?.style && p.text.warp.style !== 'none') lose('textWarp');
+  if (p.text?.orientation === 'vertical') lose('textVertical');
+  if (p.mask && ((p.mask.userMaskFeather ?? 0) > 0 || (p.mask.userMaskDensity ?? 1) < 1)) lose('maskEdge');
+  if (p.artboard) lose('artboard');
+}
 
 /* ---------------- colors & units ---------------- */
 function colorFrom(c: PsdColor | undefined, def: RGB): RGB {
@@ -60,6 +97,7 @@ const mid = (s: { midpoint?: number }) => (s.midpoint !== undefined && Math.abs(
 function gradientFrom(gr: any, style: string | undefined, angle: number | undefined, scale: number | undefined, reverse: boolean | undefined): FxGradient {
   const def = defaultGradient();
   const solid = gr?.type === 'solid' && gr.colorStops?.length;
+  if (gr && !solid) lose('fx');
   return {
     stops: solid ? gr.colorStops.map((s: any) => ({ color: colorFrom(s.color, BLACK), pos: s.location, ...mid(s) })) : def.stops,
     alpha: solid && gr.opacityStops?.length ? gr.opacityStops.map((s: any) => ({ opacity: s.opacity, pos: s.location, ...mid(s) })) : opaque(),
@@ -83,12 +121,16 @@ let globalLight = { angle: 120, altitude: 30 };
 
 /** The effects of a kind read: those in the file (the top one first), or the usual one, turned off. */
 function listFrom<T, F>(v: T | T[] | undefined, from: (x: T) => F, def: () => F): F[] {
-  const a = (Array.isArray(v) ? v : v ? [v] : []).slice(0, MAX_OF_KIND).map(from);
+  const all = Array.isArray(v) ? v : v ? [v] : [];
+  if (all.length > MAX_OF_KIND) lose('fx');
+  const a = all.slice(0, MAX_OF_KIND).map(from);
   return a.length ? a : [def()];
 }
 
 function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   const fx = defaultEffects();
+  // (effects turned off all together, a pattern overlay or a stroke of a pattern are not kept)
+  if (e && (e.disabled || e.patternOverlay || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => st?.fillType === 'pattern'))) lose('fx');
   if (!e || e.disabled) return fx;
   fx.dropShadow = listFrom(e.dropShadow, ds => ({
     ...defaultEffect('dropShadow'),
@@ -384,6 +426,7 @@ function maskTo(m: Surface & { enabled: boolean }): PsdLayer['mask'] {
 
 /* ---------------- import ---------------- */
 function layerFrom(p: PsdLayer): Layer {
+  noteLayerLosses(p);
   const isGroup = !!p.children;
   const l = new Layer(isGroup ? 'group' : 'raster', p.name || '');
   l.visible = !p.hidden;
@@ -409,6 +452,7 @@ function layerFrom(p: PsdLayer): Layer {
 
 export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   importNeeds = [];
+  losses = new Set();
   const psd = readPsd(buffer, { skipThumbnail: true });
   globalLight = { angle: psd.imageResources?.globalAngle ?? 120, altitude: psd.imageResources?.globalAltitude ?? 30 };
   const d = new Doc(name, psd.width, psd.height);
@@ -429,6 +473,15 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   if (res) d.ppi = res;
   d.missingFonts = importNeeds;
   importNeeds = [];
+  // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
+  if (psd.bitsPerChannel === 16) lose('bits16');
+  if (psd.bitsPerChannel === 32) lose('bits32');
+  const mode = ({ 0: 'bitmap', 1: 'gray', 2: 'indexed', 4: 'cmyk' } as Record<number, PsdLoss>)[psd.colorMode ?? 3];
+  if (mode) lose(mode);
+  // (a file may list its merged transparency as the first, named "Transparency")
+  if (psd.imageResources?.alphaChannelNames?.some(n => n !== 'Transparency')) lose('alpha');
+  d.psdLosses = LOSSES.filter(k => losses.has(k));
+  losses = new Set();
   return d;
 }
 

@@ -114,14 +114,18 @@ export function drawMesh(g: CanvasRenderingContext2D, img: CanvasImageSource & {
   };
   const grid: { s: P; d: P }[][] = [];
   for (let j = 0; j <= n; j++) { grid.push([]); for (let i = 0; i <= n; i++) grid[j].push(pt(i, j)); }
+  // the triangles overlap a little to hide the seams: 0.6 px, and drawn reduced (the screen's preview of a large
+  // picture) 1.5 px of the canvas drawn on, else lines showed between them
+  const m = g.getTransform(), k = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1;
+  const e = k < 1 ? 1.5 / k : 0.6;
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const a = grid[j][i], b = grid[j][i + 1], c = grid[j + 1][i + 1], d = grid[j + 1][i];
-    tri(g, img, a, b, c);
-    tri(g, img, a, c, d);
+    tri(g, img, a, b, c, e);
+    tri(g, img, a, c, d, e);
   }
 }
 
-function tri(g: CanvasRenderingContext2D, img: CanvasImageSource, a: { s: P; d: P }, b: { s: P; d: P }, c: { s: P; d: P }) {
+function tri(g: CanvasRenderingContext2D, img: CanvasImageSource, a: { s: P; d: P }, b: { s: P; d: P }, c: { s: P; d: P }, e: number) {
   // affine transform mapping source triangle to destination triangle
   const { x: x0, y: y0 } = a.s, { x: x1, y: y1 } = b.s, { x: x2, y: y2 } = c.s;
   const { x: u0, y: v0 } = a.d, { x: u1, y: v1 } = b.d, { x: u2, y: v2 } = c.d;
@@ -135,7 +139,7 @@ function tri(g: CanvasRenderingContext2D, img: CanvasImageSource, a: { s: P; d: 
   const dy = (x0 * (y2 * v1 - y1 * v2) + y0 * (x1 * v2 - x2 * v1) + (x2 * y1 - x1 * y2) * v0) / den;
   // slightly expanded clip to hide seams
   const cx = (u0 + u1 + u2) / 3, cy = (v0 + v1 + v2) / 3;
-  const ex = (u: number, v: number): [number, number] => { const l = Math.hypot(u - cx, v - cy) || 1; return [u + (u - cx) / l * 0.6, v + (v - cy) / l * 0.6]; };
+  const ex = (u: number, v: number): [number, number] => { const l = Math.hypot(u - cx, v - cy) || 1; return [u + (u - cx) / l * e, v + (v - cy) / l * e]; };
   g.save();
   g.beginPath();
   g.moveTo(...ex(u0, v0)); g.lineTo(...ex(u1, v1)); g.lineTo(...ex(u2, v2));

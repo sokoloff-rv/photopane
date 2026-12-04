@@ -11,6 +11,7 @@ import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp } from './resample';
 import type { Doc } from '../core/document';
+import type { Space } from '../core/render';
 
 const RB = 18; // ruler band size
 /** The height of the top ruler (and width of the left one), when the rulers are shown. */
@@ -407,10 +408,14 @@ export class Viewport {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
-    if (!d) return;
+    if (!d) { this.previewing = false; return; }
     this.relayout(d);
-    const comp = d.displayComposite();
-    this.drawn = { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
+    const live = this.livePicture(d);
+    this.previewing = !!live;
+    const comp = live ? null : d.displayComposite();
+    // (a brush's part is drawn over the exact picture only)
+    this.drawn = live ? null : { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
+    if (!live) d.dropPreview();
     const x = d.panX, y = d.panY, w = d.width * d.zoom, h = d.height * d.zoom;
     // shadow
     g.save();
@@ -433,7 +438,7 @@ export class Viewport {
     g.beginPath(); g.rect(x, y, w, h); g.clip();
     g.fillStyle = this.checker!;
     g.fillRect(x, y, w, h);
-    this.drawPicture(g, comp, d);
+    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d);
     // pixel grid at high zoom
     if (d.zoom * this.dpr >= 12) {
       g.strokeStyle = 'rgba(128,128,128,0.25)';
@@ -444,6 +449,62 @@ export class Viewport {
       for (let i = x0; i <= x1; i++) { const sx = Math.round(x + i * d.zoom) + 0.5 / this.dpr; g.moveTo(sx, y + y0 * d.zoom); g.lineTo(sx, y + y1 * d.zoom); }
       for (let j = y0; j <= y1; j++) { const sy = Math.round(y + j * d.zoom) + 0.5 / this.dpr; g.moveTo(x + x0 * d.zoom, sy); g.lineTo(x + x1 * d.zoom, sy); }
       g.stroke();
+    }
+    g.restore();
+  }
+
+  /** When the picture last had to be composited again as a whole (see livePicture). */
+  private lastStale = 0;
+  /** The view shows the preview of livePicture (the navigator waits for the full picture). */
+  previewing = false;
+
+  /**
+   * While the picture keeps changing as a whole (a layer dragged, a gradient, a free transform, a brush on a layer
+   * with effects, a slider), it is composited only where it is in view and at the size it is shown there: below
+   * 100 % reduced, zoomed in the part in view at full size. On a large photo the whole picture at full size on every
+   * mouse move made all of these lag. The full composite follows once the changes rest and no button is held
+   * (sharpLater). Returns the preview and where it goes on the canvas (physical pixels), or null for the full picture.
+   */
+  private livePicture(d: Doc): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+    if (!d.compositeStale) return null;
+    const now = performance.now();
+    const busy = pointerHeld() || now - this.lastStale < 250 || !!d.holdPreview?.();
+    this.lastStale = now;
+    if (!busy) return null;
+    const k = this.dpr, dz = d.zoom * k;
+    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
+    const cw = this.main.width, ch = this.main.height;
+    let sp: Space, x: number, y: number, w: number, h: number;
+    if (dz < 1 - 1e-6) {
+      // the picture where drawPicture puts it (dx, dy, dw × dh), the part of it on the canvas
+      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
+      const x0 = Math.max(0, dx), y0 = Math.max(0, dy), x1 = Math.min(cw, dx + dw), y1 = Math.min(ch, dy + dh);
+      if (x1 <= x0 || y1 <= y0) return null;
+      sp = { w: x1 - x0, h: y1 - y0, sx: dw / d.width, sy: dh / d.height, ox: dx - x0, oy: dy - y0 };
+      x = x0; y = y0; w = sp.w; h = sp.h;
+    } else {
+      // the picture's pixels in view, and one more around for the smoothing at the edges, drawn as drawPicture draws
+      const rx = Math.max(0, Math.floor(-dx / dz) - 1), ry = Math.max(0, Math.floor(-dy / dz) - 1);
+      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / dz) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / dz) + 1);
+      if (rx1 <= rx || ry1 <= ry) return null;
+      sp = { w: rx1 - rx, h: ry1 - ry, sx: 1, sy: 1, ox: -rx, oy: -ry };
+      const e = dz >= 2 ? 1 / 64 : 0;
+      x = dx + rx * dz + e; y = dy + ry * dz + e; w = sp.w * dz; h = sp.h * dz;
+    }
+    this.sharpLater();
+    return { c: d.previewComposite(sp), x, y, w, h };
+  }
+
+  /** The preview of livePicture in its place: 1:1, or the part in view scaled up as drawPicture scales the picture. */
+  private drawLive(g: CanvasRenderingContext2D, p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number }, d: Doc) {
+    const dz = d.zoom * this.dpr;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    if (dz <= 1 + 1e-6) g.drawImage(p.c, p.x, p.y);
+    else {
+      g.imageSmoothingEnabled = dz < 2;
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(p.c, p.x, p.y, p.w, p.h);
     }
     g.restore();
   }

@@ -120,11 +120,13 @@ export class TransformTool extends Tool {
 
   private hom(): H { return homography(rectQuad(this.B), this.quad); }
 
+  /** An item transformed onto g, in document coordinates (g's own transform maps them to its pixels, see render.ts). */
   private drawItem(g: CanvasRenderingContext2D, it: Item) {
     g.save();
     g.imageSmoothingQuality = 'high';
     if (this.aff) {
-      g.setTransform(this.matrix().translate(it.sx, it.sy));
+      const m = this.matrix().translate(it.sx, it.sy);
+      g.transform(m.a, m.b, m.c, m.d, m.e, m.f);
       g.drawImage(it.src, 0, 0);
     } else drawMesh(g, it.src, it.sx, it.sy, this.hom(), 14);
     g.restore();

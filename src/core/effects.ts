@@ -2,7 +2,7 @@ import { Layer, LayerEffects, compositeOp, hasEffects } from './layer';
 import { createCanvas, ctx2d, Rect, rectIntersect, alphaBounds } from './util';
 import { css } from './color';
 import { distanceTransform } from './selection';
-import { hooks, previews } from './render';
+import { hooks, previews, Space } from './render';
 import { blurChannel, canvasBlurWorks, drawBlurred } from './blur';
 
 /* Layer style rendering: drop shadow, stroke, bevel & emboss, color overlay, gradient overlay. */
@@ -16,23 +16,42 @@ function extent(fx: LayerEffects): number {
 }
 
 const cache = new WeakMap<Layer, { key: string; canvas: HTMLCanvasElement; x: number; y: number }>();
+/** The same for the screen's preview (reduced, or a part of the picture), kept apart from the full-size results. */
+const previewCache = new WeakMap<Layer, { key: string; canvas: HTMLCanvasElement; x: number; y: number }>();
 
-export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, H: number) {
+/** The area a layer's effects are made over at full size, and the key of the result there. */
+function fullArea(l: Layer, W: number, H: number): { R: Rect; key: string } | null {
+  const fx = l.effects, ext = extent(fx);
+  const base: Rect = l.isGroup ? { x: 0, y: 0, w: W, h: H } : { x: l.x - ext, y: l.y - ext, w: l.canvas.width + ext * 2, h: l.canvas.height + ext * 2 };
+  const R = rectIntersect(base, { x: 0, y: 0, w: W, h: H });
+  if (!R) return null;
+  return { R, key: `${l.version}|${JSON.stringify(fx)}|${R.x},${R.y},${R.w},${R.h}|${l.mask ? l.mask.enabled : ''}` };
+}
+
+/**
+ * Draw layer l's effects into g, which holds the layer: the whole document at full size (sp null), or the screen's
+ * preview in space sp (see render.ts), where they are made at its scale: a shadow 40 px wide at full size is 10 px
+ * wide at 25 %, as it is seen there.
+ */
+export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null = null) {
   const fx = l.effects;
   if (!hasEffects(fx)) return;
-  const ext = extent(fx);
+  if (sp) { previewEffects(l, g, W, H, sp); return; }
   // while a preview (free transform…) replaces the layer, its pixels are elsewhere than the layer canvas
   // and change every frame: use the whole document and skip the cache
   const live = previews.has(l.id);
-  let base: Rect = l.isGroup ? { x: 0, y: 0, w: W, h: H } : { x: l.x - ext, y: l.y - ext, w: l.canvas.width + ext * 2, h: l.canvas.height + ext * 2 };
+  let R: Rect | null, key = '';
   if (live && !l.isGroup) {
     const ab = alphaBounds(g.canvas);
     if (!ab) return;
-    base = { x: ab.x - ext, y: ab.y - ext, w: ab.w + ext * 2, h: ab.h + ext * 2 };
+    const ext = extent(fx);
+    R = rectIntersect({ x: ab.x - ext, y: ab.y - ext, w: ab.w + ext * 2, h: ab.h + ext * 2 }, { x: 0, y: 0, w: W, h: H });
+  } else {
+    const a = fullArea(l, W, H);
+    R = a && a.R;
+    if (a && !l.isGroup) key = a.key;
   }
-  const R = rectIntersect(base, { x: 0, y: 0, w: W, h: H });
   if (!R) return;
-  const key = l.isGroup || live ? '' : `${l.version}|${JSON.stringify(fx)}|${R.x},${R.y},${R.w},${R.h}|${l.mask ? l.mask.enabled : ''}`;
   const hit = key ? cache.get(l) : undefined;
   if (hit && hit.key === key) {
     g.clearRect(0, 0, W, H);
@@ -42,6 +61,117 @@ export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, 
   const src = createCanvas(R.w, R.h);
   const sg = ctx2d(src);
   sg.drawImage(g.canvas, -R.x, -R.y);
+  const out = effectsOf(src, fx, null);
+  g.clearRect(0, 0, W, H);
+  g.drawImage(out, R.x, R.y);
+  if (key) cache.set(l, { key, canvas: out, x: R.x, y: R.y });
+}
+
+/** Effects for the screen's preview: g holds the layer in space sp (its transform maps document points there). */
+function previewEffects(l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space) {
+  const CW = g.canvas.width, CH = g.canvas.height;
+  const clear = () => { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, CW, CH); g.restore(); };
+  // the full-size result still holds (another layer is the one changing): shown reduced, as it is
+  const live = previews.has(l.id);
+  const fa = !live && !l.isGroup ? fullArea(l, W, H) : null;
+  const hit = fa ? cache.get(l) : undefined;
+  if (fa && hit && hit.key === fa.key) { clear(); g.drawImage(hit.canvas, hit.x, hit.y); return; }
+  const k = Math.sqrt(sp.sx * sp.sy);
+  const fx = scaled(l.effects, k);
+  const ext = extent(fx);
+  // the area in the canvas's pixels: the layer's (or, for a preview, its pixels') with the effects around, in the document
+  let base: Rect;
+  if (l.isGroup) base = { x: 0, y: 0, w: CW, h: CH };
+  else if (live) {
+    const ab = alphaBounds(g.canvas);
+    if (!ab) return;
+    base = { x: ab.x - ext, y: ab.y - ext, w: ab.w + ext * 2, h: ab.h + ext * 2 };
+  } else {
+    const x0 = Math.floor(l.x * sp.sx + sp.ox) - ext, y0 = Math.floor(l.y * sp.sy + sp.oy) - ext;
+    const x1 = Math.ceil((l.x + l.canvas.width) * sp.sx + sp.ox) + ext, y1 = Math.ceil((l.y + l.canvas.height) * sp.sy + sp.oy) + ext;
+    base = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  const dx0 = Math.floor(sp.ox), dy0 = Math.floor(sp.oy);
+  const doc = { x: dx0, y: dy0, w: Math.ceil(W * sp.sx + sp.ox) - dx0, h: Math.ceil(H * sp.sy + sp.oy) - dy0 };
+  const inDoc = rectIntersect(base, doc);
+  const R = inDoc && rectIntersect(inDoc, { x: 0, y: 0, w: CW, h: CH });
+  if (!R) return;
+  const cut = R.w !== inDoc!.w || R.h !== inDoc!.h;
+  const key = l.isGroup || live ? '' : `${fa?.key}|${R.x},${R.y},${R.w},${R.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
+  const ph = key ? previewCache.get(l) : undefined;
+  if (ph && ph.key === key) {
+    clear();
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(ph.canvas, ph.x, ph.y); g.restore();
+    return;
+  }
+  const src = createCanvas(R.w, R.h);
+  ctx2d(src).drawImage(g.canvas, -R.x, -R.y);
+  // a gradient overlay follows the bounds of the layer's content: when part of the layer lies out of view, they are
+  // found on the whole layer, not on the part in view (the gradient would move as the view does)
+  let bounds: Rect | null = null;
+  if (fx.gradientOverlay.enabled && !l.isGroup && !live && cut) {
+    const b = contentBounds(l, W, H);
+    if (b) {
+      const x0 = b.x * sp.sx + sp.ox - R.x, y0 = b.y * sp.sy + sp.oy - R.y;
+      bounds = { x: x0, y: y0, w: b.w * sp.sx, h: b.h * sp.sy };
+    }
+  }
+  const out = effectsOf(src, fx, bounds);
+  clear();
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(out, R.x, R.y); g.restore();
+  if (key) previewCache.set(l, { key, canvas: out, x: R.x, y: R.y });
+}
+
+/** Effects with their sizes in pixels scaled by k (the preview's scale). */
+function scaled(fx: LayerEffects, k: number): LayerEffects {
+  if (k === 1) return fx;
+  return {
+    ...fx,
+    dropShadow: { ...fx.dropShadow, distance: fx.dropShadow.distance * k, size: fx.dropShadow.size * k },
+    stroke: { ...fx.stroke, size: fx.stroke.size * k },
+    bevel: { ...fx.bevel, size: fx.bevel.size * k, soften: fx.bevel.soften * k },
+  };
+}
+
+/** How far (document pixels) effects reach past the layer's pixels, inner ones included (a bevel's blur). */
+export function effectsReach(fx: LayerEffects): number {
+  let e = extent(fx);
+  if (fx.stroke.enabled) e = Math.max(e, fx.stroke.size + 4);
+  if (fx.bevel.enabled) e = Math.max(e, Math.ceil(fx.bevel.size * 1.5 + fx.bevel.soften) + 4);
+  return e;
+}
+
+/** Bounds of a layer's visible pixels (mask applied) within the document, found on a reduced copy; kept per version. */
+const boundsCache = new WeakMap<Layer, { key: string; r: Rect | null }>();
+function contentBounds(l: Layer, W: number, H: number): Rect | null {
+  const key = `${l.version}|${l.x},${l.y},${l.canvas.width},${l.canvas.height}|${l.mask ? l.mask.enabled : ''}|${W}x${H}`;
+  const hit = boundsCache.get(l);
+  if (hit && hit.key === key) return hit.r;
+  const k = Math.min(1, 512 / Math.max(W, H));
+  const c = createCanvas(W * k, H * k), cg = ctx2d(c);
+  cg.setTransform(k, 0, 0, k, 0, 0);
+  cg.drawImage(l.canvas, l.x, l.y);
+  const m = l.mask;
+  if (m && m.enabled) {
+    cg.save();
+    if (m.fill === 255) { cg.beginPath(); cg.rect(m.x, m.y, m.canvas.width, m.canvas.height); cg.clip(); }
+    cg.globalCompositeOperation = 'destination-in';
+    cg.drawImage(m.canvas, m.x, m.y);
+    cg.restore();
+  }
+  const ab = alphaBounds(c, 8);
+  const r = ab && { x: ab.x / k, y: ab.y / k, w: ab.w / k, h: ab.h / k };
+  boundsCache.set(l, { key, r });
+  return r;
+}
+
+/**
+ * The layer's pixels `src` with its effects: the drop shadow, the outer bevel and stroke below the pixels, the overlays,
+ * the inner bevel and stroke on top. `bounds`: those of the content in src, which a gradient overlay follows (found
+ * in src when null).
+ */
+function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, bounds: Rect | null): HTMLCanvasElement {
+  const R = { w: src.width, h: src.height };
   const A = alphaOf(src);
   const out = createCanvas(R.w, R.h);
   const og = ctx2d(out);
@@ -77,9 +207,9 @@ export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, 
 
   // 4. overlays (gradient, then color on top — like Photoshop)
   // gradient overlay is aligned to the visible content bounds (like Photoshop's 'Align with layer')
-  const bounds = alphaBounds(src, 8) || { x: 0, y: 0, w: R.w, h: R.h };
   const go = fx.gradientOverlay;
   if (go.enabled) {
+    bounds ??= alphaBounds(src, 8) || { x: 0, y: 0, w: R.w, h: R.h };
     const c = createCanvas(R.w, R.h), cg = ctx2d(c);
     const cx = bounds.x + bounds.w / 2, cy = bounds.y + bounds.h / 2;
     const a = (go.angle * Math.PI) / 180;
@@ -106,10 +236,7 @@ export function renderEffects(l: Layer, g: CanvasRenderingContext2D, W: number, 
   // 5. inner bevel and inner/center stroke on top
   if (bevel) drawBevel(og, bevel.innerHL, bevel.innerSH, fx, 'source-atop');
   if (stroke?.inner) drawColored(og, stroke.inner, R.w, R.h, css(fx.stroke.color), fx.stroke.opacity, 'source-over');
-
-  g.clearRect(0, 0, W, H);
-  g.drawImage(out, R.x, R.y);
-  if (key) cache.set(l, { key, canvas: out, x: R.x, y: R.y });
+  return out;
 }
 
 function alphaOf(c: HTMLCanvasElement): Uint8Array {
@@ -235,4 +362,4 @@ function drawBevel(g: CanvasRenderingContext2D, hl: Float32Array, sh: Float32Arr
   draw(sh, css(b.shadowColor), b.shadowOpacity);
 }
 
-export function installEffects() { hooks.effects = renderEffects; }
+export function installEffects() { hooks.effects = renderEffects; hooks.reach = effectsReach; }

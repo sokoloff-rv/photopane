@@ -104,20 +104,23 @@ export class BlurGalleryTool extends Tool {
       }
       // only the blurred layer (its soft edges on transparency look as they will after Apply)
       if (!sel) { g.drawImage(p.out, s.ox, s.oy, s.w, s.h); if (this.split != null) g.restore(); return; }
-      // with a selection: the layer as it is outside, the blur inside
-      const W = g.canvas.width, H = g.canvas.height;
+      // with a selection: the layer as it is outside, the blur inside (in g's pixels, which g's transform maps
+      // document coordinates to: the screen's preview of a large picture is reduced, see render.ts)
+      const W = g.canvas.width, H = g.canvas.height, m = g.getTransform();
       if (!this.selTmp || this.selTmp.width !== W || this.selTmp.height !== H) this.selTmp = createCanvas(W, H);
       const tg = ctx2d(this.selTmp);
-      tg.clearRect(0, 0, W, H);
+      const clear = () => { tg.setTransform(1, 0, 0, 1, 0, 0); tg.clearRect(0, 0, W, H); tg.setTransform(m); };
+      const put = () => { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.selTmp!, 0, 0); g.restore(); };
+      clear();
       tg.drawImage(l.canvas, l.x, l.y);
       tg.globalCompositeOperation = 'destination-out'; tg.drawImage(sel.mask, 0, 0);
       tg.globalCompositeOperation = 'source-over';
-      g.drawImage(this.selTmp, 0, 0);
-      tg.clearRect(0, 0, W, H);
+      put();
+      clear();
       tg.drawImage(p.out, s.ox, s.oy, s.w, s.h);
       tg.globalCompositeOperation = 'destination-in'; tg.drawImage(sel.mask, 0, 0);
       tg.globalCompositeOperation = 'source-over';
-      g.drawImage(this.selTmp, 0, 0);
+      put();
       if (this.split != null) g.restore();
     });
     this.renderProxy();

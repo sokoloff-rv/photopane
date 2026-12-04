@@ -53,8 +53,9 @@ export class NavigatorPanel extends Panel {
     const fresh = t && t.doc === d && t.canvas.width === tw && t.canvas.height === th;
     if (fresh && t!.ver === d.version) return t!.canvas;
     const now = performance.now();
-    // (while a mouse button is held, a stroke or a slider drag, the copy waits: it is made from the whole picture)
-    if (fresh && (now - t!.at < 200 || pointerHeld())) {
+    // (while a mouse button is held, a stroke or a slider drag, the copy waits: it is made from the whole picture; so
+    // it does while the view shows a preview of the picture still changing, until the view has the whole picture)
+    if (fresh && (now - t!.at < 200 || pointerHeld() || app.viewport.previewing)) {
       if (!this.thumbTimer) this.thumbTimer = window.setTimeout(() => { this.thumbTimer = 0; this.render(); }, 220);
       return t!.canvas;
     }

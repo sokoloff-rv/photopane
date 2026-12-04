@@ -2,7 +2,7 @@ import { Layer, newRasterLayer } from './layer';
 import { Selection } from './selection';
 import { History } from './history';
 import { createCanvas, ctx2d, uid } from './util';
-import { compositeDocument } from './render';
+import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
 
 export class Doc {
@@ -218,6 +218,47 @@ export class Doc {
       g.restore();
     }
     return this._display;
+  }
+
+  /** The composite has to be made again as a whole (not just a brush's part of it). */
+  get compositeStale(): boolean {
+    return !this._compositeValid || !this._composite || this._composite.width !== this.width || this._composite.height !== this.height;
+  }
+
+  /**
+   * The picture as the screen shows it while it keeps changing (a layer dragged, a gradient, a transform, a slider):
+   * composited only where it is in view and at the size it is shown there (space `sp`, see render.ts), converted for
+   * the screen. At 25 % that is a sixteenth of the work of the whole picture at full size, which follows once the
+   * changes rest (see Viewport.render). Kept while neither the picture nor the space change.
+   */
+  previewComposite(sp: Space): HTMLCanvasElement {
+    const key = `${this.version}|${sp.w}x${sp.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
+    const p = this._preview;
+    if (p && p.key === key) return p.out;
+    const c = p && p.canvas.width === sp.w && p.canvas.height === sp.h ? p.canvas : createCanvas(sp.w, sp.h);
+    const g = ctx2d(c);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, c.width, c.height);
+    compositeDocument(this, g, null, sp);
+    let out = c;
+    if (this.colorProfile) {
+      out = p && p.out !== p.canvas && p.out.width === c.width && p.out.height === c.height ? p.out : createCanvas(c.width, c.height);
+      drawForDisplay(c, out, this.colorProfile);
+    }
+    this._preview = { key, canvas: c, out };
+    return out;
+  }
+  private _preview: { key: string; canvas: HTMLCanvasElement; out: HTMLCanvasElement } | null = null;
+  /**
+   * True while a correction window's full-size result is still to come: the screen keeps the preview until it is there
+   * (the whole picture composited at full size for the draft in between was only thrown away).
+   */
+  holdPreview: (() => boolean) | null = null;
+  /** The screen's preview is not wanted any more (the full composite is shown): its memory goes. */
+  dropPreview() {
+    if (!this._preview) return;
+    this._preview = null;
+    dropReduced(this.root.descendants());
   }
 
   composite(): HTMLCanvasElement {

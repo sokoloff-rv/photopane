@@ -1,31 +1,119 @@
-import { Layer, compositeOp, hasEffects } from './layer';
+import { Layer, LayerEffects, compositeOp, hasEffects } from './layer';
 import { createCanvas, ctx2d } from './util';
 import type { Doc } from './document';
 
 /** Temporary replacement drawing of a layer (free transform preview etc.), in document coordinates. */
 export const previews = new Map<number, (g: CanvasRenderingContext2D) => void>();
 
-/** Hook for layer style rendering, installed by the effects module. Draws effects in place into g (which holds the layer). */
+/**
+ * Where the picture is drawn: document point (x, y) lands on pixel (x·sx + ox, y·sy + oy) of a w × h canvas. The
+ * screen's preview while the picture keeps changing (a drag, a slider) is the part of it in view at the size it is
+ * shown there (see Doc.previewComposite); the composite itself is the whole picture at full size.
+ */
+export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number }
+
+/**
+ * Hooks for layer style rendering, installed by the effects module. `effects` draws the effects in place into g, which
+ * holds the layer: at full size over the document (sp null), or in space sp. `reach`: how far (document pixels) the
+ * effects reach past the layer's pixels.
+ */
 export const hooks: {
-  effects: ((l: Layer, g: CanvasRenderingContext2D, W: number, H: number) => void) | null;
-} = { effects: null };
+  effects: ((l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null) => void) | null;
+  reach: ((fx: LayerEffects) => number) | null;
+} = { effects: null, reach: null };
+
+/** The space being composited into; null: the document at full size (composite(), merging, a layer rendered alone). */
+let space: Space | null = null;
 
 /* ---------- temp canvas pool ---------- */
 const pool: HTMLCanvasElement[] = [];
+/**
+ * A cleared temporary canvas of the size being composited, drawn on in document coordinates (W × H at full size, or
+ * the current space). (One of that size from the pool: the screen's preview and the full picture use different sizes.)
+ */
 function acquire(W: number, H: number): CanvasRenderingContext2D {
-  let c = pool.pop();
-  if (!c || c.width !== W || c.height !== H) c = createCanvas(W, H);
+  const sp = space, cw = sp ? sp.w : W, ch = sp ? sp.h : H;
+  const i = pool.findIndex(c => c.width === cw && c.height === ch);
+  const c = i >= 0 ? pool.splice(i, 1)[0] : createCanvas(cw, ch);
   const g = ctx2d(c);
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
-  g.clearRect(0, 0, W, H);
+  g.clearRect(0, 0, cw, ch);
+  if (sp) g.setTransform(sp.sx, 0, 0, sp.sy, sp.ox, sp.oy);
+  g.imageSmoothingQuality = 'low';
   return g;
+}
+
+/** Where each layer was in the last preview (see moving). */
+const lastPlace = new WeakMap<Layer, string>();
+/**
+ * The layer has moved since the last preview (dragged with the Move tool): reduced to half or less it is scaled with
+ * the smooth filter, else its fine detail shimmered as it moved. (Not for a layer that is painted or stays: the
+ * smooth filter rebuilds the layer's reduced copies on every frame, a good part of a frame on a large one.)
+ */
+function moving(l: Layer): boolean {
+  const sp = space;
+  if (!sp || sp.sx > 0.5 || sp.sy > 0.5) return false;
+  const k = `${l.x},${l.y}`, was = lastPlace.get(l);
+  lastPlace.set(l, k);
+  return was !== undefined && was !== k;
 }
 function release(g: CanvasRenderingContext2D) {
   if (clipped.delete(g)) g.restore();
-  if (pool.length < 8) pool.push(g.canvas);
+  pool.push(g.canvas);
+  if (pool.length > 8) pool.shift();
+}
+
+/**
+ * Layers reduced into the preview (see blitLayer): a copy of the part of each in view, made with the smooth filter on
+ * its second frame unchanged and used while it stays so. Copies are made for about 25 ms of a frame (at least one):
+ * a picture of many large layers froze for a moment while all were made at once.
+ */
+const reduced = new WeakMap<Layer, { canvas: HTMLCanvasElement; key: string; copy: HTMLCanvasElement | null; x: number; y: number }>();
+let copyFrame = { start: 0, made: 0 };
+
+/** A picture's preview is over (its full composite is shown again): the reduced copies of its layers go. */
+export function dropReduced(layers: Iterable<Layer>) {
+  for (const l of layers) reduced.delete(l);
+}
+
+/**
+ * Draw a layer's canvas at its place: at full size as it is; scaled down into the preview, only its part in view, from
+ * its reduced copy once it has one (on its second frame unchanged). A layer that changes is drawn directly: with the
+ * smooth filter while it is moved (see moving), else with the quick one.
+ */
+function blitLayer(g: CanvasRenderingContext2D, l: Layer, alpha: number, op: GlobalCompositeOperation) {
+  const sp = space;
+  if (!sp || sp.sx > 0.5 || sp.sy > 0.5) { blit(g, l.canvas, l.x, l.y, alpha, op); return; }
+  const c = l.canvas;
+  const px = l.x * sp.sx + sp.ox, py = l.y * sp.sy + sp.oy;
+  // the layer's pixels that land on the canvas (and two more around, for the filter at its edges), and where they go
+  const u0 = Math.max(0, Math.floor((-2 - px) / sp.sx)), v0 = Math.max(0, Math.floor((-2 - py) / sp.sy));
+  const u1 = Math.min(c.width, Math.ceil((sp.w + 2 - px) / sp.sx)), v1 = Math.min(c.height, Math.ceil((sp.h + 2 - py) / sp.sy));
+  if (u1 <= u0 || v1 <= v0) return;
+  const dx = px + u0 * sp.sx, dy = py + v0 * sp.sy, dw = (u1 - u0) * sp.sx, dh = (v1 - v0) * sp.sy;
+  const key = `${l.version}|${c.width}x${c.height}|${px},${py},${sp.sx},${sp.sy}|${u0},${v0},${u1},${v1}`;
+  const r = reduced.get(l);
+  const q: ImageSmoothingQuality = moving(l) ? 'medium' : 'low';
+  if (!r || r.canvas !== c || r.key !== key) reduced.set(l, { canvas: c, key, copy: null, x: 0, y: 0 });
+  else if (!r.copy && (!copyFrame.made || performance.now() - copyFrame.start < 25)) {
+    copyFrame.made++;
+    const x0 = Math.floor(dx), y0 = Math.floor(dy);
+    const copy = createCanvas(Math.ceil(dx + dw) - x0, Math.ceil(dy + dh) - y0);
+    const cg = ctx2d(copy);
+    cg.imageSmoothingQuality = 'high';
+    cg.drawImage(c, u0, v0, u1 - u0, v1 - v0, dx - x0, dy - y0, dw, dh);
+    r.copy = copy; r.x = x0; r.y = y0;
+  }
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = alpha;
+  g.globalCompositeOperation = op;
+  if (r?.copy && r.key === key && r.canvas === c) g.drawImage(r.copy, r.x, r.y);
+  else { g.imageSmoothingQuality = q; g.drawImage(c, u0, v0, u1 - u0, v1 - v0, dx, dy, dw, dh); }
+  g.restore();
 }
 
 /**
@@ -37,13 +125,14 @@ let partial: { x: number; y: number; w: number; h: number } | null = null;
 const clipped = new WeakSet<CanvasRenderingContext2D>();
 /** A temporary canvas cleared and clipped to `r` only (what lies outside is never used: the target is clipped too). */
 function acquireIn(W: number, H: number, r: { x: number; y: number; w: number; h: number }): CanvasRenderingContext2D {
-  let c = pool.pop();
-  if (!c || c.width !== W || c.height !== H) c = createCanvas(W, H);
+  const i = pool.findIndex(c => c.width === W && c.height === H);
+  const c = i >= 0 ? pool.splice(i, 1)[0] : createCanvas(W, H);
   const g = ctx2d(c);
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
+  g.imageSmoothingQuality = 'low';
   g.save();
   g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
   g.clearRect(r.x, r.y, r.w, r.h);
@@ -51,12 +140,22 @@ function acquireIn(W: number, H: number, r: { x: number; y: number; w: number; h
   return g;
 }
 
+/** Draw src onto g in document coordinates (a layer's canvas at its place). */
 function blit(g: CanvasRenderingContext2D, src: CanvasImageSource, x: number, y: number, alpha: number, op: GlobalCompositeOperation) {
   g.globalAlpha = alpha;
   g.globalCompositeOperation = op;
   g.drawImage(src, x, y);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
+}
+
+/** Draw a temporary canvas onto g pixel for pixel (x, y: where its corner goes, in g's pixels). */
+function blitPx(g: CanvasRenderingContext2D, src: HTMLCanvasElement, alpha: number, op: GlobalCompositeOperation, x = 0, y = 0) {
+  if (!space) { blit(g, src, x, y, alpha, op); return; }
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  blit(g, src, x, y, alpha, op);
+  g.restore();
 }
 
 export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: number) {
@@ -78,11 +177,20 @@ export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: n
   g.globalCompositeOperation = 'source-over';
 }
 
-/** `part`: only this area is being composited again (g is clipped to it). */
-export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D, part: { x: number; y: number; w: number; h: number } | null = null) {
-  partial = part;
+/**
+ * `part`: only this area is being composited again (g is clipped to it). `sp`: g is not the document at full size
+ * but this space (the screen's preview); g's transform is set here.
+ */
+export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D, part: { x: number; y: number; w: number; h: number } | null = null, sp: Space | null = null) {
+  partial = sp ? null : part;
+  space = sp;
+  copyFrame = { start: performance.now(), made: 0 };
+  if (sp) { g.save(); g.setTransform(sp.sx, 0, 0, sp.sy, sp.ox, sp.oy); }
   try { renderChildren(doc.root.children, g, doc.width, doc.height); }
-  finally { partial = null; }
+  finally {
+    partial = null; space = null;
+    if (sp) g.restore();
+  }
 }
 
 export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
@@ -99,14 +207,29 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
     for (const c of clips) {
       const ct = acquire(W, H);
       drawNode(c, ct, W, H, true);
-      ct.globalCompositeOperation = 'destination-in';
-      ct.drawImage(t.canvas, 0, 0);
-      blit(t, ct.canvas, 0, 0, c.opacity, c.blend === 'normal' ? 'source-atop' : compositeOp(c.blend));
+      blitPx(ct, t.canvas, 1, 'destination-in');
+      blitPx(t, ct.canvas, c.opacity, c.blend === 'normal' ? 'source-atop' : compositeOp(c.blend));
       release(ct);
     }
-    blit(g, t.canvas, 0, 0, base.opacity, compositeOp(base.blend));
+    blitPx(g, t.canvas, base.opacity, compositeOp(base.blend));
     release(t);
   }
+}
+
+/**
+ * Composited into only a part of the picture (the screen's preview of what is in view), a layer with effects is
+ * drawn with as much around that part as they reach (a shadow cast into view by pixels just outside it): the space
+ * grown by that much, within the document, and where that part lies in it. Null when nothing needs to be added.
+ */
+function grownFor(fx: LayerEffects, W: number, H: number): { sp: Space; x: number; y: number } | null {
+  const sp = space;
+  if (!sp || !hooks.reach) return null;
+  const r = hooks.reach(fx);
+  const mx = Math.ceil(r * sp.sx), my = Math.ceil(r * sp.sy);
+  const x0 = Math.max(-mx, Math.floor(sp.ox)), y0 = Math.max(-my, Math.floor(sp.oy));
+  const x1 = Math.min(sp.w + mx, Math.ceil(W * sp.sx + sp.ox)), y1 = Math.min(sp.h + my, Math.ceil(H * sp.sy + sp.oy));
+  if (x0 >= 0 && y0 >= 0 && x1 <= sp.w && y1 <= sp.h) return null;
+  return { sp: { w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0), sx: sp.sx, sy: sp.sy, ox: sp.ox - x0, oy: sp.oy - y0 }, x: x0, y: y0 };
 }
 
 /** Draw a layer node. `plain` = ignore own opacity/blend (caller applies them). */
@@ -114,35 +237,47 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
   const opacity = plain ? 1 : l.opacity;
   const op = plain ? 'source-over' : compositeOp(l.blend);
   const masked = !!(l.mask && l.mask.enabled);
+  const fx = hasEffects(l.effects) && !!hooks.effects;
   if (l.isGroup) {
     if (!plain && l.blend === 'pass-through' && l.opacity === 1 && !masked && !hasEffects(l.effects)) {
       renderChildren(l.children, g, W, H);
       return;
     }
-    const t = acquire(W, H);
-    renderChildren(l.children, t, W, H);
-    if (masked) applyMask(t, l, W, H);
-    if (hasEffects(l.effects) && hooks.effects) hooks.effects(l, t, W, H);
-    blit(g, t.canvas, 0, 0, opacity, op);
-    release(t);
+    const outer = space, grow = fx ? grownFor(l.effects, W, H) : null;
+    if (grow) space = grow.sp;
+    try {
+      const t = acquire(W, H);
+      renderChildren(l.children, t, W, H);
+      if (masked) applyMask(t, l, W, H);
+      if (fx) hooks.effects!(l, t, W, H, space);
+      space = outer;
+      blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
+      release(t);
+    } finally { space = outer; }
     return;
   }
   const preview = previews.get(l.id);
-  const fx = hasEffects(l.effects) && !!hooks.effects;
   if (!preview && !masked && !fx) {
-    blit(g, l.canvas, l.x, l.y, opacity, op);
+    blitLayer(g, l, opacity, op);
     return;
   }
   // (within the part being composited again, unless effects need the rest: the layer's own, or a group's above
   // it, which are made from what it holds)
   let inPart = !!partial && !fx;
   for (let p = l.parent; inPart && p; p = p.parent) if (hasEffects(p.effects)) inPart = false;
-  const t = inPart ? acquireIn(W, H, partial!) : acquire(W, H);
-  if (preview) preview(t); else t.drawImage(l.canvas, l.x, l.y);
-  if (masked) applyMask(t, l, W, H);
-  if (fx) hooks.effects!(l, t, W, H);
-  blit(g, t.canvas, 0, 0, opacity, op);
-  release(t);
+  const outer = space, grow = fx ? grownFor(l.effects, W, H) : null;
+  if (grow) space = grow.sp;
+  try {
+    const t = inPart ? acquireIn(W, H, partial!) : acquire(W, H);
+    if (preview) preview(t);
+    else if (moving(l)) { t.imageSmoothingQuality = 'medium'; t.drawImage(l.canvas, l.x, l.y); t.imageSmoothingQuality = 'low'; }
+    else t.drawImage(l.canvas, l.x, l.y);
+    if (masked) applyMask(t, l, W, H);
+    if (fx) hooks.effects!(l, t, W, H, space);
+    space = outer;
+    blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
+    release(t);
+  } finally { space = outer; }
 }
 
 /** Render a single layer (with mask/effects) into a document-sized canvas. */

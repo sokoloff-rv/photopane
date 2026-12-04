@@ -249,15 +249,20 @@ export function applyBuffer(target: PaintTarget, buf: HTMLCanvasElement, bx: num
   const d = app.doc!;
   const s = target.surface;
   s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
-  // `scratch`: a canvas of the buffer's size reused by a caller that applies many times (the gradient drag)
-  const tmp = scratch && scratch.width === buf.width && scratch.height === buf.height ? scratch : createCanvas(buf.width, buf.height);
-  const tg = ctx2d(tmp);
-  tg.globalCompositeOperation = 'copy';
-  tg.drawImage(buf, 0, 0);
-  tg.globalCompositeOperation = 'source-over';
-  tg.globalCompositeOperation = 'destination-in';
-  if (d.selection) tg.drawImage(d.selection.mask, -bx, -by);
-  else { tg.fillStyle = '#000'; tg.fillRect(-bx, -by, d.width, d.height); }
+  // the buffer cut to the selection, or to the document (nothing to cut when it lies within it: used as it is, a whole
+  // layer's gradient was copied for nothing). `scratch`: a canvas of the buffer's size reused by a caller that applies
+  // many times (the gradient on a mask)
+  let tmp = buf;
+  if (d.selection || bx < 0 || by < 0 || bx + buf.width > d.width || by + buf.height > d.height) {
+    tmp = scratch && scratch.width === buf.width && scratch.height === buf.height ? scratch : createCanvas(buf.width, buf.height);
+    const tg = ctx2d(tmp);
+    tg.globalCompositeOperation = 'copy';
+    tg.drawImage(buf, 0, 0);
+    tg.globalCompositeOperation = 'destination-in';
+    if (d.selection) tg.drawImage(d.selection.mask, -bx, -by);
+    else { tg.fillStyle = '#000'; tg.fillRect(-bx, -by, d.width, d.height); }
+    tg.globalCompositeOperation = 'source-over';
+  }
   const g = s.ctx;
   if (backup) { g.globalCompositeOperation = 'copy'; g.drawImage(backup, 0, 0); g.globalCompositeOperation = 'source-over'; }
   compositeStroke(g, tmp, target, 'paint', opacity, color, bx - s.x, by - s.y);

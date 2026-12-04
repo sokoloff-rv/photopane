@@ -148,7 +148,9 @@ button { cursor: default; }
 .sm { font-size: 11.5px; }
 .mono { font-variant-numeric: tabular-nums; }
 
-#app { display: grid; grid-template-rows: 34px auto 1fr 24px; height: 100vh; }
+/* (the one column is the window's width: a long line, the status bar's hint, is cut short instead of widening the
+   interface past the window) */
+#app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 34px auto 1fr 24px; height: 100vh; }
 /* Desktop app: the interface comes up softly once the window is shown (the system's opening animation is off for a
    window that opens maximized, see show_window in main.rs: it drew the window a little too high) */
 html.intro-wait #app { opacity: 0; }

@@ -9,6 +9,11 @@ import { openDialog } from './dialog';
 
 let open: { close: () => void } | null = null;
 let opening = false;
+/** Draws the open window again in the language now chosen. */
+let relocalize: (() => void) | null = null;
+
+/** The language changed (Settings): the open Learn window is drawn in the new one, at the same section or search. */
+export function relocalizeGuide() { relocalize?.(); }
 
 export async function openGuide() {
   // (a second F1 while the text is still loading opens no second window)
@@ -17,7 +22,7 @@ export async function openGuide() {
   let GUIDE: typeof import('./guidetext').GUIDE;
   try { ({ GUIDE } = await import('./guidetext')); } finally { opening = false; }
   if (open) return;
-  const L = getLang() === 'en' ? 1 : 0;
+  let L = getLang() === 'en' ? 1 : 0;
   const nav = el('div', { class: 'guide-nav' });
   const content = el('div', { class: 'guide-body' });
   const search = el('input', { class: 'text-input guide-search', type: 'search', placeholder: t('guide.search'), spellcheck: 'false' }) as HTMLInputElement;
@@ -72,19 +77,32 @@ export async function openGuide() {
     content.scrollTop = 0;
   };
 
-  for (const s of GUIDE) {
+  const fillNav = () => nav.replaceChildren(...GUIDE.map(s => {
     const b = el('button', { class: 'guide-link', 'data-id': s.id }, s.t[L]);
     b.addEventListener('click', () => { search.value = ''; showSection(s.id); });
-    nav.append(b);
-  }
-  search.addEventListener('input', () => { const q = search.value.trim(); if (q) showSearch(q); else showSection(current); });
+    return b;
+  }));
+  const show = () => { const q = search.value.trim(); if (q) showSearch(q); else showSection(current); };
+  search.addEventListener('input', show);
+  fillNav();
   showSection(current);
 
   const body = el('div', { class: 'guide' }, el('div', { class: 'guide-side' }, search, nav), content);
-  open = openDialog({
+  const closed = () => { open = null; relocalize = null; app.saveSettings(); };
+  const dlg = openDialog({
     title: t('guide.title'), body, width: 860, okLabel: null, cancelLabel: null,
     floating: true, posKey: 'guide', autoFocus: false,
-    onOk: () => { open = null; app.saveSettings(); },
-    onCancel: () => { open = null; app.saveSettings(); },
+    onOk: closed, onCancel: closed,
   });
+  open = dlg;
+  relocalize = () => {
+    L = getLang() === 'en' ? 1 : 0;
+    dlg.root.querySelector('.dlg-title')!.textContent = t('guide.title');
+    search.placeholder = t('guide.search');
+    fillNav();
+    // (scrolled as it was, about the same place in the other language's text)
+    const top = content.scrollTop;
+    show();
+    content.scrollTop = top;
+  };
 }

@@ -45,7 +45,12 @@ export class MenuBar {
   constructor(public el: HTMLElement) {
     document.addEventListener('pointerdown', e => { if (this.open && !this.el.contains(e.target as Node)) this.close(); });
     window.addEventListener('blur', () => this.close());
-    window.addEventListener('keydown', e => { if (e.key === 'Escape' && this.open) { e.stopPropagation(); this.close(); } }, true);
+    window.addEventListener('keydown', e => {
+      if (!this.open) return;
+      if (e.key === 'Escape') { e.stopPropagation(); this.close(); }
+      // a shortcut pressed while a menu is open does its work and the menu goes (a modifier alone is not one yet)
+      else if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) this.close();
+    }, true);
     this.render();
   }
 

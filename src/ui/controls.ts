@@ -207,6 +207,8 @@ export const sep = () => el('div', { class: 'opt-sep' });
 /** Small color swatch that opens the color picker. */
 export function colorSwatch(color: RGB, title: string, onPick: (c: RGB) => void): HTMLElement {
   const b = el('button', { class: 'opt-swatch', title, style: { background: css(color) } });
-  b.addEventListener('click', () => openColorPicker(color, title, c => { b.style.background = css(c); onPick(c); }));
+  // (the picker opens at the colour picked last, not the one the swatch was made with)
+  let cur = color;
+  b.addEventListener('click', () => openColorPicker(cur, title, c => { cur = c; b.style.background = css(c); onPick(c); }, b));
   return b;
 }

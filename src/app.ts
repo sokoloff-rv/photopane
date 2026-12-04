@@ -259,6 +259,8 @@ export class App {
   relocalize() {
     this.menubar.render();
     this.update('all');
+    // (the Learn window's module is loaded only with it: imported here, it would load with the editor)
+    void import('./ui/guide').then(m => m.relocalizeGuide());
   }
 
   /* ---------------- documents ---------------- */

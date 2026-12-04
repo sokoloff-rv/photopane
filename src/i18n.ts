@@ -1065,7 +1065,8 @@ function retranslateOpen(from: Lang, to: Lang) {
 }
 export function t(key: string, ...args: (string | number)[]): string {
   const e = D[key];
-  let s = e ? e[lang === 'ru' ? 0 : 1] : key;
-  args.forEach((a, i) => { s = s.replace(`{${i}}`, String(a)); });
-  return s;
+  const s = e ? e[lang === 'ru' ? 0 : 1] : key;
+  if (!args.length) return s;
+  // in one pass, each value as it is: a file name with «$&» or «{1}» in it is not read as a pattern
+  return s.replace(/\{(\d+)\}/g, (m, i: string) => (+i < args.length ? String(args[+i]) : m));
 }

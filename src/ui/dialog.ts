@@ -95,6 +95,44 @@ function raise(card: HTMLElement) {
   if (i >= 0) stack.splice(i, 1);
   stack.push(card);
   stack.forEach((c, k) => { (c.parentElement as HTMLElement).style.zIndex = String(300 + k); });
+  if (blockers.length) syncInert();
+}
+
+/**
+ * While a modal window or the busy overlay is up, what lies under it is inert: Tab cannot reach its buttons (Space on
+ * Delete Layer behind Image Size deleted the layer) and nothing there can be clicked. Side windows, the colour picker
+ * and the floating ones (Learn, Metadata) leave the editor working; a window opened over a modal one (a colour picker
+ * from Fill) works too.
+ */
+const blockers: HTMLElement[] = [];   // overlays of the open modal windows and busy overlays
+let inerted: HTMLElement[] = [];
+function syncInert() {
+  for (const e of inerted) e.inert = false;
+  inerted = [];
+  if (!blockers.length) return;
+  const z = (e: HTMLElement) => parseInt(getComputedStyle(e).zIndex) || 0;
+  const top = Math.max(...blockers.map(z));
+  const app = document.getElementById('app');
+  const under = [...document.querySelectorAll<HTMLElement>('body > .dlg-overlay')].filter(e => z(e) < top);
+  for (const e of app ? [app, ...under] : under) { e.inert = true; inerted.push(e); }
+}
+function block(overlay: HTMLElement): () => void {
+  blockers.push(overlay);
+  syncInert();
+  return () => {
+    const i = blockers.indexOf(overlay);
+    if (i >= 0) { blockers.splice(i, 1); syncInert(); }
+  };
+}
+
+/** What is done when a window closes, however it closes (a colour picker opened from it is cancelled with it). */
+const closeHooks = new WeakMap<Element, Set<() => void>>();
+/** Run `fn` once the window `card` closes; returns what takes it back. */
+export function onDialogClose(card: Element, fn: () => void): () => void {
+  const hooks = closeHooks.get(card) ?? new Set<() => void>();
+  closeHooks.set(card, hooks);
+  hooks.add(fn);
+  return () => { hooks.delete(fn); };
 }
 
 /**
@@ -154,6 +192,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   const saved = savedPositions()[posKey];
   if (saved) placeCard(card, saved.x, saved.y);
   if (!o.floating) raise(card);
+  const unblock = o.side || o.floating || o.passthrough ? null : block(overlay);
+  // (a floating window opened while a modal one is up lies under it, out of reach as well)
+  if (o.floating && blockers.length) syncInert();
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -169,6 +210,10 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     overlay.classList.add('closing');
     setTimeout(() => overlay.remove(), 120);
     window.removeEventListener('keydown', onKey, true);
+    unblock?.();
+    const hooks = closeHooks.get(card);
+    closeHooks.delete(card);
+    hooks?.forEach(fn => fn());
   };
   // OK or Cancel still working (a filter being written into the layer): further clicks and keys wait
   let pending = false;
@@ -302,8 +347,9 @@ export function busy(text: string, onCancel?: () => void) {
   cancel?.addEventListener('click', () => onCancel?.());
   const root = el('div', { class: 'busy' }, el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel));
   document.body.append(root);
-  // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives
+  // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives; Tab reaches nothing under it
   const release = holdDialog();
+  const unblock = block(root);
   return {
     set(text: string, p?: number) {
       label.textContent = text;
@@ -311,6 +357,6 @@ export function busy(text: string, onCancel?: () => void) {
       if (p !== undefined) (bar.firstChild as HTMLElement).style.width = Math.round(p * 100) + '%';
     },
     note(text: string) { sub.textContent = text; sub.style.display = text ? '' : 'none'; },
-    close() { root.remove(); release(); },
+    close() { root.remove(); release(); unblock(); },
   };
 }

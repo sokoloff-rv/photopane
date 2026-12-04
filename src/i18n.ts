@@ -1072,7 +1072,11 @@ export function resetLang() {
 function retranslateOpen(from: Lang, to: Lang) {
   const a = from === 'ru' ? 0 : 1, b = to === 'ru' ? 0 : 1;
   const map = new Map<string, string>();
-  for (const e of Object.values(D)) if (!e[a].includes('{') && !map.has(e[a])) map.set(e[a], e[b]);
+  // (the texts as t() gives them: on a Mac with its key symbols)
+  for (const e of Object.values(D)) {
+    const x = keyLabels(e[a]);
+    if (!x.includes('{') && !map.has(x)) map.set(x, keyLabels(e[b]));
+  }
   const swap = (s: string): string | null => {
     const k = s.trim();
     const v = k ? map.get(k) : undefined;
@@ -1091,9 +1095,49 @@ function retranslateOpen(from: Lang, to: Lang) {
     // option texts of selects are text nodes too (covered above); a number field's unit and value stay
   }
 }
+/**
+ * A Mac (or an iPad with a keyboard), in a browser or the desktop app: its keyboard has ⌘ and ⌥, and the editor
+ * takes ⌘ for Ctrl (see App.comboFromEvent).
+ */
+export const isMac = (() => {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return /mac|iphone|ipad|ipod/i.test(nav.userAgentData?.platform || nav.platform || nav.userAgent);
+})();
+
+/** The Mac's symbols of the modifier keys, in the order it writes them (⌥⇧⌘S). */
+const MAC_MODS: [string, string][] = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
+/**
+ * Keys after modifiers drawn by their symbols on a Mac (⌘↩, ⌥⌫). Delete too is ⌫: the delete key every Mac keyboard
+ * has is Backspace, which the commands on Delete take as well.
+ */
+const MAC_KEYS: Record<string, string> = { Enter: '↩', Backspace: '⌫', Delete: '⌫' };
+/**
+ * Key notation in a text: modifiers (Ctrl, Alt, Shift, joined by +) as whole words (not the Shift of «Tilt-Shift»),
+ * then, after a +, the key (F5, a letter or digit, a sign such as = [ ;) or a word («click», «клик», «угол», Enter).
+ */
+const KEY_RE = /(^|[^\p{L}\p{N}-])((?:Ctrl|Alt|Shift)(?:\+(?:Ctrl|Alt|Shift))*)(?![\p{L}\p{N}])(?:\+(F\d{1,2}(?![\p{L}\p{N}])|\p{L}+|\p{N}(?![\p{L}\p{N}])|[^\s\p{L}\p{N}]))?/gu;
+
+/**
+ * The key names in a text as the system writes them: on a Mac «Ctrl+Shift+S» becomes «⇧⌘S», «Alt+клик» «⌥-клик»,
+ * «Ctrl+Enter» «⌘↩» and a lone «Shift» «⇧»; elsewhere the text stays as it is. Every text from t() goes through it,
+ * as do the menus' shortcuts, the Shortcuts window and Learn.
+ */
+export function keyLabels(s: string): string {
+  if (!isMac || !/Ctrl|Alt|Shift/.test(s)) return s;
+  return s.replace(KEY_RE, (_m, pre: string, chain: string, key?: string) => {
+    const mods = chain.split('+');
+    const sym = MAC_MODS.filter(([n]) => mods.includes(n)).map(([, c]) => c).join('');
+    if (!key) return pre + sym;
+    if (MAC_KEYS[key]) return pre + sym + MAC_KEYS[key];
+    // a word (a click, a corner) is joined by a hyphen: «⌥-клик», «⌘-corner»; a key follows the symbols
+    return pre + sym + (/^\p{L}{2,}$/u.test(key) ? '-' : '') + key;
+  });
+}
+
 export function t(key: string, ...args: (string | number)[]): string {
   const e = D[key];
-  const s = e ? e[lang === 'ru' ? 0 : 1] : key;
+  // (the keys in the text itself, not in the values put into it: a file name stays as it is)
+  const s = e ? keyLabels(e[lang === 'ru' ? 0 : 1]) : key;
   if (!args.length) return s;
   // in one pass, each value as it is: a file name with «$&» or «{1}» in it is not read as a pattern
   return s.replace(/\{(\d+)\}/g, (m, i: string) => (+i < args.length ? String(args[+i]) : m));

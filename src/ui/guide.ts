@@ -3,7 +3,7 @@
  * over all of it. It floats (stays open while you work and try what it describes), like Show Metadata.
  */
 import { app } from '../app';
-import { t, getLang } from '../i18n';
+import { t, getLang, keyLabels, isMac } from '../i18n';
 import { el } from '../core/util';
 import { openDialog } from './dialog';
 
@@ -30,12 +30,13 @@ export async function openGuide() {
   search.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); });
   let current = (app.settings.guideSection as string) || GUIDE[0].id;
 
+  // (keys as the system writes them: ⌘ and ⌥ on a Mac)
   const paragraphs = (text: string, cls?: string) =>
-    text.split('\n\n').map(p => el('p', cls ? { class: cls } : {}, p));
+    keyLabels(text).split('\n\n').map(p => el('p', cls ? { class: cls } : {}, p));
 
   const item = (it: (typeof GUIDE)[number]['items'][number]) =>
     el('div', { class: 'guide-item' },
-      el('div', { class: 'guide-item-head' }, el('h4', {}, it.t[L]), it.k ? el('kbd', {}, it.k) : null),
+      el('div', { class: 'guide-item-head' }, el('h4', {}, it.t[L]), it.k ? el('kbd', {}, keyLabels(it.k)) : null),
       ...paragraphs(it.d[L]));
 
   const showSection = (id: string) => {
@@ -63,7 +64,11 @@ export async function openGuide() {
     nav.querySelectorAll('.guide-link').forEach(b => b.classList.remove('on'));
     content.innerHTML = '';
     let found = 0;
-    const matches = (text: string) => { const s2 = text.toLowerCase().replace(/ё/g, 'е'); return words.every(w => s2.includes(w)); };
+    // (on a Mac also by the keys as shown and by the Mac's names of them: «⌘j», «cmd+j», «command j», «opt+click»,
+    // «option» find what «ctrl+j», «alt+click» and «alt» find)
+    const matchesIn = (text: string) => { const s2 = text.toLowerCase().replace(/ё/g, 'е'); return words.every(w => s2.includes(w)); };
+    const macNames = (text: string) => ['Cmd', 'Command'].flatMap(c => ['Opt', 'Option'].map(o => text.replace(/\bCtrl\b/g, c).replace(/\bAlt\b/g, o)));
+    const matches = (text: string) => matchesIn(text) || (isMac && [keyLabels(text), ...macNames(text)].some(matchesIn));
     for (const s of GUIDE) {
       // a section's introduction counts as an entry of its own (the AI one says where the models are kept)
       const intro = s.intro && matches(s.t[L] + ' ' + s.intro[L]) ? [{ t: s.t, d: s.intro }] : [];

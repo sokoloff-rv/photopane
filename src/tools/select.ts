@@ -1,5 +1,5 @@
 import { app } from '../app';
-import { t } from '../i18n';
+import { t, keyLabels } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { Selection, SelMode } from '../core/selection';
 import { floodMask } from '../core/fill';
@@ -20,9 +20,9 @@ export function modeFromEvent(e: { shift: boolean; alt: boolean }, def: SelMode)
 export function modeButtons(value: SelMode, onChange: (m: SelMode) => void) {
   return segmented<SelMode>([
     { value: 'new', icon: 'modeNew', title: t('opt.mode.new') },
-    { value: 'add', icon: 'modeAdd', title: t('opt.mode.add') + ' (Shift)' },
-    { value: 'subtract', icon: 'modeSub', title: t('opt.mode.subtract') + ' (Alt)' },
-    { value: 'intersect', icon: 'modeInt', title: t('opt.mode.intersect') + ' (Shift+Alt)' },
+    { value: 'add', icon: 'modeAdd', title: t('opt.mode.add') + ` (${keyLabels('Shift')})` },
+    { value: 'subtract', icon: 'modeSub', title: t('opt.mode.subtract') + ` (${keyLabels('Alt')})` },
+    { value: 'intersect', icon: 'modeInt', title: t('opt.mode.intersect') + ` (${keyLabels('Shift+Alt')})` },
   ], value, onChange);
 }
 

@@ -4,7 +4,7 @@ import { Layer, newRasterLayer } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas, ctx2d, el } from './core/util';
 import { css } from './core/color';
-import { t } from './i18n';
+import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
@@ -515,7 +515,7 @@ function shortcutsDialog(app: App) {
   const rows: HTMLElement[] = [];
   for (const tl of app.tools) if (tl.key) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t(tl.nameKey)), el('kbd', {}, tl.key)));
   const cmds = ['undo', 'redo', 'copy', 'copyMerged', 'paste', 'freeTransform', 'newLayer', 'layerViaCopy', 'groupLayers', 'mergeDown', 'stampVisible', 'selectAll', 'deselect', 'inverse', 'save', 'saveAs', 'settings'];
-  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id)), el('kbd', {}, c.keys[0]))); }
+  for (const id of cmds) { const c = app.commands.get(id); if (c?.keys?.length) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t('cmd.' + id)), el('kbd', {}, keyLabels(c.keys[0])))); }
   const body = el('div', {}, el('p', { class: 'muted sm' }, t('sc.space')), el('p', { class: 'muted sm' }, t('sc.zoom')), el('p', { class: 'muted sm' }, t('sc.colors')), el('div', { class: 'sc-grid' }, ...rows));
   openDialog({ title: t('sc.title'), body, okLabel: null, cancelLabel: null, width: 560 });
 }

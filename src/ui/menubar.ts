@@ -2,7 +2,7 @@ import { app } from '../app';
 import { windowsDesktop, windowControls, inTauri } from '../io/desktop';
 import { recentSupported, recentFiles, openRecent, forgetRecent, type RecentFile } from '../io/recent';
 import { el } from '../core/util';
-import { t } from '../i18n';
+import { t, isMac, keyLabels } from '../i18n';
 import { icon } from './icons';
 
 type Item = string | { sub: string; items: Item[] };
@@ -35,8 +35,12 @@ const MENUS: { key: string; items: Item[] }[] = [
   { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'reportProblem', '-', 'checkUpdates', '-', 'about'] },
 ];
 
+/**
+ * A shortcut as menus show it: «Ctrl+Shift+S», on a Mac «⇧⌘S». (A lone Delete, which keyLabels leaves as it is, is ⌫
+ * on a Mac too: see MAC_KEYS.)
+ */
 export function prettyKey(k: string) {
-  return k.replace('Backspace', '⌫').replace('Delete', 'Del').replace('Escape', 'Esc');
+  return keyLabels(k.replace('Backspace', '⌫').replace('Delete', isMac ? '⌫' : 'Del').replace('Escape', 'Esc'));
 }
 
 export class MenuBar {

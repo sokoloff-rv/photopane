@@ -292,44 +292,74 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 
 /** Desktop app (Tauri) without the File System Access API (macOS WebView): system save dialog + file write. */
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
-/** `near`: a file whose folder the save dialog opens in (the picture's own file, when it is saved as another one). */
-async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }, near?: string) {
-  const { writeFileSafely } = await import('./safewrite');
-  let path = handle?.tauriPath;
-  if (!path) {
+
+/**
+ * Where a picture is to be written: the file given, else the one picked in the system's save window (the desktop
+ * app's, by path, with no question from the webview; or the browser's); 'download' in a browser without one, null
+ * once the window is cancelled. `near`: a file whose folder the window opens in (the picture's own file, when it is
+ * saved as another one).
+ */
+async function saveTarget(suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
+  if (handle) return handle;
+  if (inTauri()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const defaultPath = near ? near.replace(/[^\\/]*$/, '') + suggested : suggested;
     const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
-    if (!picked) return null;
-    path = picked;
+    return picked ? { tauriPath: picked, name: picked.split(/[\\/]/).pop() || suggested } : null;
   }
-  // (a failed write leaves the file as it was)
-  await writeFileSafely(path, new Uint8Array(await blob.arrayBuffer()));
-  return { tauriPath: path, name: path.split(/[\\/]/).pop() || suggested };
-}
-
-async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
   const w = window as any;
-  // (the desktop app writes through Tauri: by path, with no question from the webview)
-  if (handle?.tauriPath || (!handle && inTauri())) return writeTauri(blob, suggested, fmt, handle, near);
-  if (!handle && w.showSaveFilePicker) {
+  if (w.showSaveFilePicker) {
     try {
-      handle = await w.showSaveFilePicker({
+      return await w.showSaveFilePicker({
         suggestedName: suggested,
         types: [{ description: fmt.toUpperCase(), accept: { [MIME[fmt]]: [EXT[fmt]] } }],
       });
-    } catch (e: any) { if (e?.name === 'AbortError') return null; handle = null; }
+    } catch (e: any) { if (e?.name === 'AbortError') return null; }
   }
-  if (handle) {
-    const ws = await handle.createWritable();
+  return 'download';
+}
+
+/** Writes a file into what saveTarget gave (a download, where there is no file to write to). */
+async function writeTarget(target: any, blob: Blob, suggested: string): Promise<void> {
+  if (target === 'download') {
+    const a = el('a', { href: URL.createObjectURL(blob), download: suggested }) as HTMLAnchorElement;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } else if (target.tauriPath) {
+    // (a failed write leaves the file as it was)
+    const { writeFileSafely } = await import('./safewrite');
+    await writeFileSafely(target.tauriPath, new Uint8Array(await blob.arrayBuffer()));
+  } else {
+    const ws = await target.createWritable();
     await ws.write(blob);
     await ws.close();
-    return handle;
   }
-  const a = el('a', { href: URL.createObjectURL(blob), download: suggested }) as HTMLAnchorElement;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  return 'download';
+}
+
+/**
+ * Files are written one at a time, in the order they were asked for: each save waits for the one before it, then
+ * reads the picture as it is by then. (Written at once, a slow first save, a large PSD, could finish after a second
+ * one made after a new change: the file is put in place as its writing ends, so the older picture was left in it,
+ * the tab marked saved. One queue for every picture: two tabs may be of one file.)
+ */
+let writing: Promise<unknown> = Promise.resolve();
+function inTurn<T>(job: () => Promise<T>): Promise<T> {
+  const r = writing.then(job);
+  // (a write that failed does not hold up the next)
+  writing = r.catch(() => {});
+  return r;
+}
+
+/**
+ * A browser asks before a page writes into a file it was given for reading (File → Open): asked at once, while the
+ * click or key that saves still counts as the user's. (Asked as the write's turn came, behind a slow save, the
+ * question was refused without being shown.) Refused, the write says so.
+ */
+async function askToWrite(target: any) {
+  const mode = { mode: 'readwrite' };
+  try {
+    if (target?.queryPermission && (await target.queryPermission(mode)) !== 'granted') await target.requestPermission(mode);
+  } catch (e) { console.warn('PhotoPane: write permission', e); }
 }
 
 /**
@@ -375,14 +405,19 @@ export async function saveDoc(asNew: boolean): Promise<boolean> {
       if (a === 'saveAs') return fileDialog(true);
       flattenAgreed.add(d);
     }
-    // (the picture is read as the encoding starts; it is marked saved once written only if it is still at that
-    // step: a change made, or undone, while the file is being written is one more to save)
-    const step = savedStep(d);
-    // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
-    const blob = await encode(d, fmt, qualityFor(fmt), true);
-    if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
-    if (savedStep(d) === step) d.dirty = false;
-    rememberRecent(d.fileHandle);
+    const handle = d.fileHandle, name = d.fileName;
+    await askToWrite(handle);
+    await inTurn(async () => {
+      // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
+      // once written only if it is still at that step: a change made, or undone, while the file is being written is
+      // one more to save)
+      const step = savedStep(d);
+      // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
+      const blob = await encode(d, fmt, qualityFor(fmt), true);
+      await writeTarget(handle, blob, name);
+      if (savedStep(d) === step) d.dirty = false;
+    });
+    rememberRecent(handle);
     toast(t('app.saved'));
     app.update('tabs');
     return true;
@@ -510,34 +545,38 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
       app.settings.keepExif = keepExif;
       app.saveSettings();
-      // (marked saved only if still at the step it was written from, as by Ctrl+S)
-      const step = savedStep(d);
       const name = targetName();
       const own = ownFile(name);
       const withExif = exifKept();
-      let h: any;
+      // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
+      const f = fmt, q = quality, sz = saveAs ? undefined : size;
       try {
-        const blob = await encode(d, fmt, quality, withExif, saveAs ? undefined : size);
-        h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
+        // the file is picked at once, the picture read and written in its turn (see inTurn)
+        const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
+        if (!h) return false;
+        await askToWrite(h);
+        await inTurn(async () => {
+          // (marked saved only if still at the step it was written from, as by Ctrl+S)
+          const step = savedStep(d);
+          await writeTarget(h, await encode(d, f, q, withExif, sz), name);
+          if (!saveAs) return;
+          if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
+          // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
+          // the picture came from
+          else { d.fileHandle = null; d.fileName = name; }
+          // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
+          d.psdLosses = [];
+          // a flat format picked here for a document with layers: Ctrl+S into that file does not ask again
+          if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
+          // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
+          if (f === 'jpeg' && !withExif) d.exif = null;
+          if (savedStep(d) === step) d.dirty = false;
+        });
       } catch (err: any) {
         // (the window stays open: another name, format or folder can be tried, or the window cancelled)
         console.error(err);
         toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000);
         return false;
-      }
-      if (!h) return false;
-      if (saveAs) {
-        if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
-        // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
-        // the picture came from
-        else { d.fileHandle = null; d.fileName = name; }
-        // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
-        d.psdLosses = [];
-        // a flat format picked here for a document with layers: Ctrl+S into that file does not ask again
-        if (fmt !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
-        // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
-        if (fmt === 'jpeg' && !withExif) d.exif = null;
-        if (savedStep(d) === step) d.dirty = false;
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');

@@ -231,7 +231,7 @@ export class LayersPanel extends Panel {
         const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
         eye.addEventListener('click', e => {
           e.stopPropagation();
-          // hidden effects keep their settings (like Photoshop's per-effect eye)
+          // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
           // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
           if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
           l.touch();

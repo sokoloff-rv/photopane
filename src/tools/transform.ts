@@ -570,7 +570,8 @@ export class TransformTool extends Tool {
         const s = v / 100 || 0.001;
         if (keepRatio()) {
           const other = axis === 'sx' ? 'sy' : 'sx';
-          f[other] *= Math.abs(s / f[axis]);
+          // (kept within the fields' range, ±10000 %)
+          f[other] = Math.sign(f[other]) * Math.min(100, Math.abs(f[other] * s / f[axis]));
           (other === 'sx' ? wField : hField).set(pct(f[other]));
         }
         f[axis] = s;

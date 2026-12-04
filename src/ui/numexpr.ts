@@ -1,5 +1,5 @@
 /**
- * The number typed into a numeric field, which may be simple arithmetic, as in Photoshop and Figma: «1920*2»,
+ * The number typed into a numeric field, which may be simple arithmetic: «1920*2»,
  * «300 + 50», «(10+5)/3», «-4». It takes + − * / (and ×), parentheses, a decimal point or comma, and spaces; a unit
  * after a number («50%», «4 px», «45°») is the field's own and is skipped. Null when the text is not such an
  * expression, divides by zero, or gives no finite number: the field keeps its value then. The field rounds and

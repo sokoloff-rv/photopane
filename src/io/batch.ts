@@ -308,6 +308,8 @@ export async function runBatch(
       // over the originals a file keeps its name; GIF and BMP are saved as PNG, which would be a new file
       if (!write && /\.(gif|bmp)$/i.test(it.name)) throw new Error(t('batch.noOverwrite'));
       const r = await processImage(await it.read(), it.name, ops, ai);
+      // (cancelled while it was being made, e.g. a cloud request that came back after: left, not written)
+      if (cancelled()) break;
       if (write) await write(r.data, unique(r.name)); else await it.write(r.data, r.name);
       done++;
     } catch (e: any) {

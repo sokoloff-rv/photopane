@@ -27,6 +27,7 @@ import { handlePaste, saveDoc } from './io/files';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 import { forgetSharp } from './ui/resample';
+import { emptyPool } from './core/render';
 import { onThemeChange } from './ui/theme';
 
 export interface Command {
@@ -339,6 +340,7 @@ export class App {
     if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
     forgetLayerRead();
     forgetSharp();
+    emptyPool();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();
     const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);

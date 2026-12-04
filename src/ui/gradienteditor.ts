@@ -65,14 +65,17 @@ export function gradientEditor(g: GradientDef, onChange: () => void): HTMLElemen
       if (pos !== stop.pos) { stop.pos = pos; refresh(); }
       strip.querySelector('.grad-stop.on')?.classList.toggle('away', away);
     };
-    const up = () => {
+    // (the pointer taken away by the system ends the drag too, deleting nothing)
+    const up = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      if (away) { items.splice(items.indexOf(stop), 1); sel = { kind, i: 0 }; refresh(); } else drawStops();
+      window.removeEventListener('pointercancel', up);
+      if (away && ev.type === 'pointerup') { items.splice(items.indexOf(stop), 1); sel = { kind, i: 0 }; refresh(); } else drawStops();
       renderProps();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
   /** (a value typed in a field below and not yet confirmed is taken first: the field is about to be replaced) */
   const commitTyped = () => (document.activeElement as HTMLElement | null)?.blur?.();

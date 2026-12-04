@@ -76,7 +76,14 @@ function moving(l: Layer): boolean {
 function release(g: CanvasRenderingContext2D) {
   if (clipped.delete(g)) g.restore();
   pool.push(g.canvas);
-  if (pool.length > 8) pool.shift();
+  // (the oldest one let go gives back its memory at once)
+  if (pool.length > 8) { const o = pool.shift()!; o.width = o.height = 0; }
+}
+
+/** A picture was closed: the temporary canvases kept (a large picture's, maybe) go, and their memory with them. */
+export function emptyPool() {
+  for (const c of pool) c.width = c.height = 0;
+  pool.length = 0;
 }
 
 /**

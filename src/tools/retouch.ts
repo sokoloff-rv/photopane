@@ -818,6 +818,15 @@ export class StampTool extends Tool<StampOpts> {
         cg.globalCompositeOperation = 'source-over';
         cg.setTransform(1, 0, 0, 1, 0, 0);
       }
+      // (transparent pixels locked: the stroke paints only where the layer has pixels)
+      if (l.lockAlpha) {
+        const cg = ctx2d(c);
+        cg.setTransform(k, 0, 0, k, 0, 0);
+        cg.globalCompositeOperation = 'destination-in';
+        cg.drawImage(l.canvas, l.x - x0, l.y - y0);
+        cg.globalCompositeOperation = 'source-over';
+        cg.setTransform(1, 0, 0, 1, 0, 0);
+      }
       const p = v.toScreen(x0, y0), o = v.toScreen(0, 0), w = (c.width / k) * z;
       g.save();
       g.beginPath(); g.rect(o.x, o.y, d.width * z, d.height * z); g.clip();

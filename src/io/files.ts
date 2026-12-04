@@ -69,7 +69,9 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
 type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
 
 export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
-  // pictures placed into the current document are read first and added together, as one step
+  // pictures placed into the current document are read first and added together, as one step; they go into the
+  // document shown when this started, even if another tab was chosen while they were being read
+  const target = mode === 'place' ? app.doc : null;
   const placed: PlacedImage[] = [];
   for (const item of files) {
     const f = item instanceof File ? item : item.file;
@@ -78,7 +80,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
-        if (mode === 'place' && app.doc) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
+        if (target) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
         const d = psdToDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
@@ -88,7 +90,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         continue;
       }
       const bmp = await decodeImage(f);
-      if (mode === 'place' && app.doc) placed.push({ img: bmp, name: baseName(f.name) });
+      if (target) placed.push({ img: bmp, name: baseName(f.name) });
       else {
         const d = Doc.fromImage(baseName(f.name), bmp);
         d.root.children[0].name = t('layers.background');
@@ -105,7 +107,11 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
       toast(`${t('app.openFailed')}: ${f.name}`, 'error');
     }
   }
-  if (placed.length && app.doc) placeImages(placed, 'h.place');
+  // (closed meanwhile: nothing is placed)
+  if (placed.length && target && app.docs.includes(target)) {
+    app.setDoc(target);
+    placeImages(placed, 'h.place');
+  }
   for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
 }
 

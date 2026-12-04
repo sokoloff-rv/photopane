@@ -1,5 +1,5 @@
 /**
- * Layers dragged with the Move tool onto another document's tab are copied into that document, as in Photoshop.
+ * Layers dragged with the Move tool onto another document's tab are copied into that document.
  * Resting on the tab a moment shows its document (the move in the source is undone then, its document left as it
  * was); letting go over that document's canvas or its tab drops the copy, centred, or with Shift at the same place,
  * as one History step of the target. Let go on a tab before its document is shown, the drag is an ordinary move

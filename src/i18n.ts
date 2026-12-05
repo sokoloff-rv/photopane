@@ -802,7 +802,7 @@ const D: Record<string, [string, string]> = {
   'cmd.shortcuts': ['Горячие клавиши', 'Keyboard Shortcuts'],
   'cmd.about': ['О программе', 'About PhotoPane'],
   'cmd.reportProblem': ['Сообщить о проблеме…', 'Report a Problem…'],
-  'cmd.checkUpdates': ['Проверить обновления…', 'Check for Updates…'],
+  'cmd.checkUpdates': ['Проверить обновления', 'Check for Updates'],
   'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for updates at start'],
   'upd.title': ['Обновление PhotoPane', 'PhotoPane Update'],
   'upd.text': ['Вышла версия {0}, у вас {1}. Обновление скачается и установится, а PhotoPane перезапустится.', 'Version {0} is out; you have {1}. The update is downloaded and installed, and PhotoPane starts again.'],

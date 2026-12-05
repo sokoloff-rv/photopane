@@ -11,9 +11,11 @@ import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
 import { checkerPattern } from '../checker';
-import { linkAction, linkGroups } from '../../core/links';
+import { linkAction, linkGroups, chainRows, ChainMark } from '../../core/links';
 
 const TW = 40, TH = 30;
+/** The tooltips of the chains at the ends of the rows (see chainRows). */
+const CHAIN_TIPS = { selected: 'layers.linked', moves: 'layers.linkedMoves', inside: 'layers.linkedInside' };
 
 export class LayersPanel extends Panel {
   private list: HTMLElement;
@@ -70,11 +72,12 @@ export class LayersPanel extends Panel {
       const d = app.doc;
       if (d) {
         const ids = this.multi.get(d) || new Set<number>();
-        const links = linkGroups(d.layers);
+        // a chain on the rows of the linked layers that move with the selected ones
+        const chains = chainRows(this.chosen(d), d.layers);
         const addRows = (children: Layer[], depth: number) => {
           for (let i = children.length - 1; i >= 0; i--) {
             const l = children[i];
-            this.list.append(this.row(d, l, depth, ids, links.has(l.link)));
+            this.list.append(this.row(d, l, depth, ids, chains.get(l)));
             if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
             if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
           }
@@ -154,8 +157,8 @@ export class LayersPanel extends Panel {
     );
   }
 
-  /** `linked`: the layer is linked with others (a chain is shown at the end of its row). */
-  private row(d: Doc, l: Layer, depth: number, ids: Set<number>, linked: boolean): HTMLElement {
+  /** `chain`: the chain at the end of the row, or the place kept for it (see chainRows). */
+  private row(d: Doc, l: Layer, depth: number, ids: Set<number>, chain: ChainMark | undefined): HTMLElement {
     const active = l.id === d.activeId;
     // (a layer left at the bottom of its stack has nothing to clip to: drawn unclipped, so shown so)
     const clipped = l.clipped && !!l.parent && l.parent.children.indexOf(l) > 0;
@@ -224,7 +227,10 @@ export class LayersPanel extends Panel {
       r.append(fx);
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
-    if (linked) r.append(el('span', { class: 'lrow-link', title: t('layers.linked') }, icon('chain', 12)));
+    // (the place kept for a chain not shown: the buttons before it stay where they are when the selection changes, and
+    // a double click begun on one does not end on another)
+    if (chain) r.append(chain === 'none' ? el('span', { class: 'lrow-slot' }, icon('chain', 12))
+      : el('span', { class: 'lrow-link', title: t(CHAIN_TIPS[chain]) }, icon('chain', 12)));
     if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
     r.addEventListener('click', e => {
       // (a click in the name being typed places the cursor there)
@@ -327,6 +333,7 @@ export class LayersPanel extends Panel {
       { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: d.selection ? undefined : 'Delete' },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
       { cmd: 'linkLayers' },
+      ...(linkGroups(d.layers).has(l.link) ? [{ label: t('layers.selectLinked'), run: () => this.selectLinked(d, l) }] : []),
       { label: t('layers.color'), sub: colors },
       '-',
       { cmd: 'selectLayerPixels', label: 'ctx.selectPixels' },
@@ -338,6 +345,20 @@ export class LayersPanel extends Panel {
       { cmd: 'mergeDown' }, { cmd: 'mergeVisible' }, { cmd: 'stampVisible' }, { cmd: 'flatten' },
     ];
     showContextMenu(e.clientX, e.clientY, items);
+  }
+
+  /**
+   * Select Linked Layers (the layer menu, for a linked layer): it and every layer linked with it selected in the
+   * panel, it the active one; the folded groups they are in are unfolded, so that their rows are seen. Not a History
+   * step, as no selection in the panel is.
+   */
+  private selectLinked(d: Doc, l: Layer) {
+    const group = app.doc === d && d.find(l.id) ? linkGroups(d.layers).get(l.link) : undefined;
+    if (!group) return;
+    for (const x of group) for (let p = x.parent; p?.parent; p = p.parent) p.expanded = true;
+    this.multi.set(d, new Set(group.map(x => x.id)));
+    d.setActive(l);
+    app.update('layers', 'options');
   }
 
   /** Every layer and group selected in the panel (those inside a selected group too), in stack order. */

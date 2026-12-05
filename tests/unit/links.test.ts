@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas } from '../helpers/fakecanvas';
-import { linkGroups, linkAction, toggleLinks, withLinked, relinkCopies, ungroupLinks, type LinkNode } from '../../src/core/links';
+import { linkGroups, linkAction, toggleLinks, withLinked, chainRows, relinkCopies, ungroupLinks, type LinkNode } from '../../src/core/links';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
 import { cloneLayer } from '../../src/core/ops';
@@ -96,6 +96,58 @@ describe('the layers that move together', () => {
     expect(names(withLinked([e], all))).toEqual(['E']);
     // a layer inside a group that moves is moved by it, not on its own as well
     expect(names(withLinked([g, b], all))).toEqual(['C', 'G', 'A']);
+  });
+});
+
+describe('the chains in the Layers panel', () => {
+  /** A tree with folding: A is linked with the group G; C, inside G, with X; Y, inside the group F, with Z; D is not linked. */
+  const doc = () => {
+    type F = N & { expanded: boolean };
+    const n = (name: string, link = 0, children: F[] = []) => Object.assign(node(name, link, children), { expanded: true }) as F;
+    const c = n('C', 2), inner = n('Inner'), y = n('Y', 3);
+    const g = n('G', 1, [c, inner]), f = n('F', 0, [y]);
+    const a = n('A', 1), x = n('X', 2), z = n('Z', 3), d = n('D');
+    const root = n('root', 0, [a, g, x, f, z, d]);
+    return { all: flat(root) as F[], a, c, d, f, g, inner, x, y, z };
+  };
+  /** name → mark, in stack order. */
+  const marks = (m: Map<N, string>) => Object.fromEntries([...m].map(([k, v]) => [k.name, v]));
+
+  it('mark every linked layer that moves with the selected ones, and keep a place on the other linked rows', () => {
+    const { all, a, g, d, z } = doc();
+    // A: G, linked with it, C inside G, and X, linked with C, move with it; Y and Z do not (F is not folded: Y has a row)
+    expect(marks(chainRows([a], all))).toEqual({ A: 'selected', G: 'moves', C: 'moves', X: 'moves', Y: 'none', Z: 'none' });
+    expect(marks(chainRows([g], all))).toEqual({ A: 'moves', G: 'selected', C: 'moves', X: 'moves', Y: 'none', Z: 'none' });
+    // a layer that is not linked: no chain at all, and none on its own row
+    expect(marks(chainRows([d], all))).toEqual({ A: 'none', G: 'none', C: 'none', X: 'none', Y: 'none', Z: 'none' });
+    // two selected: both link groups
+    expect(marks(chainRows([d, z], all))).toEqual({ A: 'none', G: 'none', C: 'none', X: 'none', Y: 'moves', Z: 'selected' });
+  });
+
+  it('mark the linked layers that move with a group that is not linked itself, and not the group', () => {
+    const { all, g } = doc();
+    g.link = 0;
+    expect(marks(chainRows([g], all))).toEqual({ C: 'moves', X: 'moves', Y: 'none', Z: 'none' });
+  });
+
+  it('put the chain of a layer inside a folded group on the row of that group (the outermost one folded)', () => {
+    const { all, f, g, z } = doc();
+    f.expanded = false;
+    expect(marks(chainRows([z], all))).toEqual({ A: 'none', G: 'none', C: 'none', X: 'none', F: 'inside', Z: 'selected' });
+    // the row kept for it while it does not move
+    expect(marks(chainRows([], all))).toEqual({ A: 'none', G: 'none', C: 'none', X: 'none', F: 'none', Z: 'none' });
+    // a folded group with a chain of its own keeps it; one not linked, selected, shows the chain of the layer inside it
+    g.expanded = false;
+    expect(marks(chainRows([g], all))).toEqual({ A: 'moves', G: 'selected', X: 'moves', F: 'none', Z: 'none' });
+    g.link = 0;
+    expect(marks(chainRows([g], all))).toEqual({ G: 'inside', X: 'moves', F: 'none', Z: 'none' });
+    // F inside the folded G: G's row stands for both
+    const outer = doc(), root = outer.a.parent!;
+    root.children.splice(root.children.indexOf(outer.f), 1);
+    outer.g.children.push(outer.f);
+    outer.f.parent = outer.g;
+    outer.g.expanded = false;
+    expect(marks(chainRows([outer.z], flat(root) as typeof outer.all))).toEqual({ A: 'none', G: 'inside', X: 'none', Z: 'selected' });
   });
 });
 

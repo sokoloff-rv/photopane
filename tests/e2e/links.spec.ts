@@ -388,6 +388,8 @@ test.describe('linked layers in PSD files', () => {
     expect(id.A).toBe(id.C);
     expect(id['Group 1']).toBe(id.D);
     expect(id.A).not.toBe(id.D);
+    // (a chain shows for the link groups of the selected layers: one of each group selected)
+    await select(app, 'A', 'D');
     await expect.poll(() => chained(app)).toEqual(['D', 'C', 'Group 1', 'A']);
 
     // a layer left alone in its link is written without it
@@ -409,6 +411,8 @@ test.describe('linked layers in PSD files', () => {
     expect(id.Left).toBe(id.Right);
     expect(id.Folder).toBe(id.Partner);
     expect(id.Left).not.toBe(id.Folder);
+    // (a chain shows for the link groups of the selected layers: one of each group selected)
+    await select(app, 'Left', 'Partner');
     await expect.poll(() => chained(app)).toEqual(['Partner', 'Folder', 'Right', 'Left']);
 
     // Partner moved with an arrow: the group's layer goes with it

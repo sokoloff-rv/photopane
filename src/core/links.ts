@@ -60,17 +60,48 @@ export function toggleLinks<L extends LinkNode>(sel: L[], all: L[], newId: () =>
  * of `all`, every layer of the document), without a layer inside a group that is there too (it moves with it).
  */
 export function withLinked<L extends LinkNode>(layers: L[], all: L[]): L[] {
-  const groups = linkGroups(all), set = new Set<LinkNode>(), todo: LinkNode[] = [...layers];
-  for (let l = todo.pop(); l; l = todo.pop()) {
-    if (set.has(l)) continue;
-    set.add(l);
-    todo.push(...groups.get(liveLink(l as L, groups)) ?? [], ...l.children);
-  }
+  const set = moving(layers, linkGroups(all));
   return all.filter(l => {
     if (!set.has(l)) return false;
     for (let p = l.parent; p; p = p.parent) if (set.has(p)) return false;
     return true;
   });
+}
+
+/** Every layer that moves with these: they, the layers linked with them and the layers inside a group among them, over and over. */
+function moving(layers: LinkNode[], groups: Map<number, LinkNode[]>): Set<LinkNode> {
+  const set = new Set<LinkNode>(), todo = [...layers];
+  for (let l = todo.pop(); l; l = todo.pop()) {
+    if (set.has(l)) continue;
+    set.add(l);
+    todo.push(...groups.get(liveLink(l, groups)) ?? [], ...l.children);
+  }
+  return set;
+}
+
+/** What the end of a row in the Layers panel shows (see chainRows). */
+export type ChainMark = 'selected' | 'moves' | 'inside' | 'none';
+
+/**
+ * The chains in the Layers panel for the layers selected there (`all`: every layer of the document). Every linked
+ * layer that moves with the selected ones (see withLinked) has one: 'selected' on the row of a selected layer,
+ * 'moves' on another's. A layer inside a folded group has no row: the row of the outermost folded group it is in
+ * stands for it ('inside', unless that group has a chain of its own). Every other row that may show a chain (a linked
+ * layer's, a folded group's with one inside) is 'none': a place kept for it, so that nothing on the row moves when a
+ * chain comes or goes. Rows that never show one are not in the map.
+ */
+export function chainRows<L extends LinkNode & { expanded: boolean }>(sel: L[], all: L[]): Map<L, ChainMark> {
+  const groups = linkGroups(all), set = moving(sel, groups), chosen = new Set<LinkNode>(sel);
+  const rows = new Map<L, ChainMark>(), rank: ChainMark[] = ['none', 'inside', 'moves', 'selected'];
+  for (const l of all) {
+    if (!liveLink(l, groups)) continue;
+    let row = l;
+    for (let p = l.parent as L | null; p?.parent; p = p.parent as L | null) if (!p.expanded) row = p;
+    const mark: ChainMark = !set.has(l) ? 'none' : row !== l ? 'inside' : chosen.has(l) ? 'selected' : 'moves';
+    const was = rows.get(row);
+    if (!was || rank.indexOf(mark) > rank.indexOf(was)) rows.set(row, mark);
+  }
+  return rows;
 }
 
 /**

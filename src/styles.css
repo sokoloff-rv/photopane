@@ -376,8 +376,10 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .lrow-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .lrow-fx { font-style: italic; font-weight: 600; color: var(--text2); font-size: calc(11px + var(--text-d)); }
 .lrow-lock { color: var(--text3); display: flex; }
-/* the chain of a layer linked with others (as the lock beside it) */
+/* the chain of a linked layer that moves with the selected ones (as the lock beside it), and the place kept for it on
+   a row that shows it at other times (lrow-slot) */
 .lrow-link { color: var(--text3); display: flex; }
+.lrow-slot { display: flex; visibility: hidden; }
 /* colour labels of layers and groups (data-lc): a backing under the row's eye, a dot beside each choice of the menu */
 [data-lc="red"] { --lc: #e5484d; }
 [data-lc="orange"] { --lc: #f0862c; }

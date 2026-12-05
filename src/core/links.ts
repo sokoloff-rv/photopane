@@ -87,8 +87,8 @@ export type ChainMark = 'selected' | 'moves' | 'inside' | 'none';
  * layer that moves with the selected ones (see withLinked) has one: 'selected' on the row of a selected layer,
  * 'moves' on another's. A layer inside a folded group has no row: the row of the outermost folded group it is in
  * stands for it ('inside', unless that group has a chain of its own). Every other row that may show a chain (a linked
- * layer's, a folded group's with one inside) is 'none': a place kept for it, so that nothing on the row moves when a
- * chain comes or goes. Rows that never show one are not in the map.
+ * layer's, a folded group's with one inside) is 'none': no chain on it now. Rows that never show one are not in the
+ * map.
  */
 export function chainRows<L extends LinkNode & { expanded: boolean }>(sel: L[], all: L[]): Map<L, ChainMark> {
   const groups = linkGroups(all), set = moving(sel, groups), chosen = new Set<LinkNode>(sel);

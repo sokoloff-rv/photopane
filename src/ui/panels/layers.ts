@@ -160,7 +160,7 @@ export class LayersPanel extends Panel {
     );
   }
 
-  /** `chain`: the chain at the end of the row, or the place kept for it (see chainRows). */
+  /** `chain`: the chain at the end of the row, none for 'none' (see chainRows). */
   private row(d: Doc, l: Layer, depth: number, ids: Set<number>, chain: ChainMark | undefined): HTMLElement {
     const active = l.id === d.activeId;
     // (a layer left at the bottom of its stack has nothing to clip to: drawn unclipped, so shown so)
@@ -214,9 +214,8 @@ export class LayersPanel extends Panel {
       });
       r.append(mt);
     }
-    // before the name: what kind of layer it is (T: text), then a lock for a layer whose transparency is locked
-    const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null,
-      l.lockAlpha ? Object.assign(icon('lock', 12), { className: 'ico lrow-lock' }) : null, el('span', {}, l.name));
+    // before the name: what kind of layer it is (T: text)
+    const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null, el('span', {}, l.name));
     r.append(this.renaming?.id === l.id ? this.renaming.input : name);
     let fx: HTMLElement | null = null;
     if (listedEffects(l.effects)) {
@@ -234,14 +233,12 @@ export class LayersPanel extends Panel {
       });
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
-    // the end of the row, two columns counted from the right edge: the fx button, and the chain left of it. A linked
-    // layer always keeps the place of its chain, unseen (lrow-slot), so that nothing on the row moves when it comes or
-    // goes with the selection (see chainRows), and, without effects, the place of the fx button (the same button,
-    // unseen: as wide at every text size), so that its chain stands in the column. Other rows keep no place.
-    if (chain) r.append(chain === 'none' ? el('span', { class: 'lrow-slot' }, icon('chain', 12))
-      : el('span', { class: 'lrow-link', title: t(CHAIN_TIPS[chain]) }, icon('chain', 12)));
+    // the end of the row, against its right edge: the lock of a layer whose transparency is locked, the chain of a
+    // linked layer that moves with the selected ones (see chainRows), the fx button; only those the layer has, with no
+    // place kept for the others, so the name takes all the room left
+    if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
+    if (chain && chain !== 'none') r.append(el('span', { class: 'lrow-link', title: t(CHAIN_TIPS[chain]) }, icon('chain', 12)));
     if (fx) r.append(fx);
-    else if (chain) r.append(el('span', { class: 'lrow-slot lrow-fx-slot' }, el('span', {}, 'fx'), icon('chevronRight', 11)));
     r.addEventListener('click', e => {
       // (a click in the name being typed places the cursor there)
       if (e.target === this.renaming?.input) return;

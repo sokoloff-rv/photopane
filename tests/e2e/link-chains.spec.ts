@@ -193,7 +193,7 @@ test.describe('the chain in the Layers panel', () => {
     await expect.poll(() => chainTips(app)).toEqual([['X', OTHER], ['G', INSIDE]]);
   });
 
-  test('coming and going moves nothing on the row: a click to the left of fx stays to the left of it', async ({ app }) => {
+  test('coming and going moves nothing at the right edge: the fx buttons stay where they were', async ({ app }) => {
     // A and C linked, A with a style (its fx button); C in the folded group G, with a style too
     await picture(app, ['A', 'B', 'C'], [['A', 'C']]);
     await group(app, 'G', ['C'], false);
@@ -206,69 +206,89 @@ test.describe('the chain in the Layers panel', () => {
     await row(app, 'B').click();
     await expect.poll(() => chained(app)).toEqual([]);
     const a = await fxAt(app, 'A'), g = await fxAt(app, 'G');
-    const place = (await measure(app, 'A', '.lrow-slot'))!;
-    // A selected: the chains of A and of G (C inside it) come, the fx buttons stay, A's chain where its place was
+    // no chain shown: no place kept for it, the name reaches fx (at the row's gap of 6 pixels)
+    const name = (await measure(app, 'A', '.lrow-name'))!;
+    expect(name.x + name.w + 6).toBeCloseTo(a, 0);
+    // A selected: the chains of A and of G (C inside it) come, left of the fx buttons, which stay
     await row(app, 'A').click({ position: { x: 150, y: 20 } });
     await expect.poll(() => chained(app)).toEqual(['G', 'A']);
     expect(await fxAt(app, 'A')).toBe(a);
     expect(await fxAt(app, 'G')).toBe(g);
-    expect((await measure(app, 'A', '.lrow-link'))!.x).toBe(place.x);
-    // a row that never shows a chain has no place kept for it
-    await expect(row(app, 'B').locator('.lrow-slot, .lrow-link')).toHaveCount(0);
+    const chain = (await measure(app, 'A', '.lrow-link'))!;
+    expect(chain.x + chain.w).toBeLessThan(a);
+    await expect(row(app, 'B').locator('.lrow-link')).toHaveCount(0);
   });
 
-  test('the fx buttons and the chains stand in columns: fx at the end of every row, the chain left of it; a lock goes before the name', async ({ app }) => {
-    // A, B, E and F linked; A, C, F and the group G with a style; D (a text layer) and E with their transparency
-    // locked; F in G
-    await picture(app, ['F', 'A', 'B', 'C', 'D', 'E'], [['A', 'B', 'E', 'F']]);
-    await group(app, 'G', ['F'], true);
-    await app.evaluate(async () => {
-      const pp = window.__photopane, d = pp.app.doc!, by = (n: string) => d.layers.find(x => x.name === n)!;
-      for (const n of ['A', 'C', 'F', 'G']) by(n).effects.stroke[0].enabled = true;
-      for (const n of ['D', 'E']) by(n).lockAlpha = true;
-      // (shown as a text layer: its row is all that is looked at)
-      by('D').kind = 'text';
-      pp.app.update('layers');
-      await pp.settle();
+  for (const size of ['normal', 'large', 'xlarge'] as const) {
+    test(`the lock, the chain and fx stand at the right edge, only those the layer has, the name taking the rest (text size ${size})`, async ({ app }) => {
+      if (size !== 'normal') {
+        await app.addInitScript(s => { try { localStorage.setItem('pp.textSize', s); } catch { /* no storage */ } }, size);
+        await app.reload();
+        await app.waitForFunction(() => !!window.__photopane);
+      }
+      const LONG = 'A layer whose name is far too long to fit in the panel';
+      // A, B, E, F and LONG linked; A, C, F, LONG and the group G with a style; A, D (a text layer), E and LONG with
+      // their transparency locked; F in G
+      await picture(app, ['F', 'A', 'B', 'C', 'D', 'E', LONG], [['A', 'B', 'E', 'F', LONG]]);
+      await group(app, 'G', ['F'], true);
+      await app.evaluate(async () => {
+        const pp = window.__photopane, d = pp.app.doc!, by = (n: string) => d.layers.find(x => x.name === n)!;
+        const long = d.layers.find(x => x.name.length > 20)!;
+        for (const l of [by('A'), by('C'), by('F'), by('G'), long]) l.effects.stroke[0].enabled = true;
+        for (const l of [by('A'), by('D'), by('E'), long]) l.lockAlpha = true;
+        // (shown as a text layer: its row is all that is looked at)
+        by('D').kind = 'text';
+        pp.app.update('layers');
+        await pp.settle();
+      });
+      await row(app, 'A').click();
+      await expect.poll(() => chained(app)).toEqual([LONG, 'E', 'B', 'A', 'F']);
+      /** Each row by its name: the icons after the name, whether they follow each other at the row's gap from the name
+       *  to the row's end (its right padding), and whether the name is cut short. */
+      const rows = await app.evaluate(async () => {
+        await window.__photopane.settle();
+        const box = (e: Element) => e.getBoundingClientRect();
+        return Object.fromEntries([...document.querySelectorAll<HTMLElement>('.lrow')].map(r => {
+          const name = r.querySelector<HTMLElement>('.lrow-name')!, kids = [...r.children], s = getComputedStyle(r);
+          const after = kids.slice(kids.indexOf(name) + 1), gap = parseFloat(s.columnGap);
+          const end = box(r).right - parseFloat(s.paddingRight), label = name.lastElementChild as HTMLElement;
+          const chainOf = [name, ...after];
+          return [name.textContent, {
+            icons: after.map(e => e.classList.contains('lrow-lock') ? 'lock' : e.classList.contains('lrow-link') ? 'chain'
+              : e.classList.contains('lrow-fx') ? 'fx' : e.className),
+            packed: after.every((e, i) => Math.abs(box(e).left - box(chainOf[i]).right - gap) < 1)
+              && Math.abs(box(chainOf[chainOf.length - 1]).right - end) < 1,
+            shown: after.every(e => box(e).width > 0 && getComputedStyle(e).visibility === 'visible'),
+            cut: label.scrollWidth > label.clientWidth + 1,
+          }];
+        }));
+      });
+      const icons = Object.fromEntries(Object.entries(rows).map(([n, r]) => [n, r.icons]));
+      expect(icons).toEqual({
+        [LONG]: ['lock', 'chain', 'fx'], E: ['lock', 'chain'], D: ['lock'], C: ['fx'], B: ['chain'],
+        A: ['lock', 'chain', 'fx'], G: ['fx'], F: ['chain', 'fx'], Background: [],
+      });
+      for (const [n, r] of Object.entries(rows)) {
+        expect(r.packed, `${n}: against the right edge, the name up to them`).toBe(true);
+        expect(r.shown, `${n}: every icon seen`).toBe(true);
+        expect(r.cut, `${n}: cut short`).toBe(n === LONG);
+      }
+      // the T of a text layer stays before its name
+      expect(await row(app, 'D').locator('.lrow-name > .ico').count()).toBe(1);
+
+      // a double click on fx opens Layer Style for its layer (hittable at its centre, and two clicks sent in one go:
+      // the panel takes two clicks within 350 ms, which a busy WebKit worker can exceed between separate Playwright clicks)
+      const hit = await row(app, 'C').locator('.lrow-fx').evaluate(e => {
+        e.scrollIntoView({ block: 'center' });
+        const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+        const ok = document.elementFromPoint(x, y)?.closest('.lrow-fx') === e;
+        for (const detail of [1, 2]) e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, detail }));
+        return ok;
+      });
+      expect(hit).toBe(true);
+      await expect.poll(() => app.evaluate(() => window.__photopane.dialogs())).toEqual(['Layer Style — C']);
     });
-    await row(app, 'A').click();
-    await expect.poll(() => chained(app)).toEqual(['E', 'B', 'A', 'F']);
-    /** Where each row's icon of this kind is (its left edge and width), by the row's name. */
-    const at = (what: string) => app.evaluate(async sel => {
-      await window.__photopane.settle();
-      return Object.fromEntries([...document.querySelectorAll('.lrow')].flatMap(r => {
-        const e = r.querySelector(sel)?.getBoundingClientRect();
-        return e ? [[r.querySelector('.lrow-name')!.textContent!, [e.left, e.width]]] : [];
-      }));
-    }, what);
-    const fx = await at('.lrow-fx'), chain = await at('.lrow-link');
-    expect(Object.keys(fx).sort()).toEqual(['A', 'C', 'F', 'G']);
-    expect(Object.keys(chain).sort()).toEqual(['A', 'B', 'E', 'F']);
-    // one column each, the fx buttons all as wide (the same button), the chain left of fx; the row's end after fx
-    const one = (m: Record<string, number[]>) => new Set(Object.values(m).map(v => v.join())).size;
-    expect([one(fx), one(chain)]).toEqual([1, 1]);
-    const [fxX, fxW] = fx.A, [chainX, chainW] = chain.A;
-    expect(chainX + chainW).toBeLessThan(fxX);
-    expect(fxX + fxW).toBeCloseTo((await measure(app, 'A'))!.end, 0);
-
-    // the lock: right before the name (after the T of a text layer), muted as the T; nothing kept at the end of the row
-    // for it
-    const before = (name: string) => app.evaluate(async name => {
-      await window.__photopane.settle();
-      const n = [...document.querySelectorAll('.lrow-name')].find(n => n.textContent === name)!;
-      return [...n.children].map(c => c.classList.contains('lrow-lock') ? 'lock' : c.classList.contains('ico') ? 'icon' : c.textContent);
-    }, name);
-    expect(await before('D')).toEqual(['icon', 'lock', 'D']);
-    expect(await before('E')).toEqual(['lock', 'E']);
-    expect(await before('C')).toEqual(['C']);
-    const look = async (sel: string) => { const m = (await measure(app, 'D', sel))!; return [m.color, m.w, m.h]; };
-    expect(await look('.lrow-name > .lrow-lock')).toEqual(await look('.lrow-name > .ico:not(.lrow-lock)'));
-    await expect(row(app, 'D').locator('.lrow-slot, .lrow-fx, .lrow-link')).toHaveCount(0);
-    // (E, linked, without effects: its chain, and the place of an fx button)
-    await expect(row(app, 'E').locator('.lrow-slot.lrow-fx-slot')).toHaveCount(1);
-    // a row with nothing at its end leaves the room to its name
-    await expect(row(app, 'Background').locator('.lrow-slot, .lrow-fx, .lrow-link')).toHaveCount(0);
-  });
+  }
 });
 
 test.describe('Select Linked Layers', () => {

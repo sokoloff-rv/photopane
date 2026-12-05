@@ -167,6 +167,8 @@ export class LayersPanel extends Panel {
       draggable: true,
     });
     r.dataset.id = String(l.id);
+    // (where the line above the row starts: styles.css)
+    if (depth) r.style.setProperty('--indent', depth * 14 + 'px');
     // the colour label: a backing under the eye (styles.css)
     if (l.color !== 'none') r.dataset.lc = l.color;
     const eye = el('button', { class: 'lrow-eye', title: t('layers.visibility') }, icon(l.visible ? 'eye' : 'eyeOff', 15));

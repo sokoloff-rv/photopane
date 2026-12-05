@@ -357,6 +357,12 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .lrow.on { background: var(--fill-active); }
 .lrow.sel { background: var(--fill-hover); }
 .lrow.hidden .lthumb, .lrow.hidden .lrow-name { opacity: 0.4; }
+/* a line between layers, so that a layer and the effects listed under it read as one block: above every row but the
+   first, in the gap between the rows, from where the row's content starts (after the eye, and the indent of a layer
+   in a group); none beside a selected or hovered row, whose background marks it. (In :where, so that they give way
+   to a drag's drop line, drawn in the same place.) */
+:where(.lrow:not(:first-child))::before { content: ''; position: absolute; left: calc(38px + var(--indent, 0px)); right: 6px; top: -1px; height: 1px; background: var(--sep); pointer-events: none; }
+:where(.lrow.on, .lrow.sel, .lrow:hover, .lrow.on + .lrow, .lrow.sel + .lrow, .lrow:hover + .lrow, .lrow.drop-below + .lrow)::before { background: none; }
 .lrow.drop-above::before, .lrow.drop-below::after { content: ''; position: absolute; left: 8px; right: 8px; height: 2px; background: var(--accent); border-radius: 2px; }
 .lrow.drop-above::before { top: -2px; }
 .lrow.drop-below::after { bottom: -2px; }

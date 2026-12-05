@@ -316,6 +316,8 @@ export class LayersPanel extends Panel {
       const ids = this.multi.get(d);
       if (ids?.has(l.id)) ids.add(d.activeId); else this.clearMulti();
       d.setActive(l);
+      // (its pixels are edited, not its mask, as after a click on its row: the mask of the layer before is left)
+      d.editMask = false;
       app.update('layers', 'options');
     }
     // the colour label of the selected layers: the one they all have is ticked

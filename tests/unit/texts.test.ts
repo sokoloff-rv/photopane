@@ -24,7 +24,7 @@ describe('interface texts', () => {
     expect(both('batch.enlarge')).toEqual(['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it']);
     expect(both('batch.adjustHint')).toEqual([
       'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
-      'You can choose one of the presets made earlier in Image → Correction',
+      'You can choose one of the presets saved earlier in Image → Adjust',
     ]);
   });
 });

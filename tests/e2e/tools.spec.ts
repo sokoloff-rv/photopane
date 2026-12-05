@@ -139,7 +139,7 @@ test.describe('batch processing: one real picture', () => {
     await expect(dlg.locator('.check', { hasText: 'If the original is smaller, enlarge it' })).toBeVisible();
     const info = dlg.locator('.batch-info');
     await expect(info).toBeVisible();
-    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets made earlier in Image → Correction');
+    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets saved earlier in Image → Adjust');
 
     // Russian labels and tooltip
     await app.keyboard.press('Escape');

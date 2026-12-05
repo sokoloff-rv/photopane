@@ -212,7 +212,7 @@ const D: Record<string, [string, string]> = {
   'batch.enlarge': ['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it'],
   'batch.px': ['пикс.', 'px'],
   'batch.adjust': ['Коррекция', 'Adjust'],
-  'batch.adjustHint': ['Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция', 'You can choose one of the presets made earlier in Image → Correction'],
+  'batch.adjustHint': ['Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция', 'You can choose one of the presets saved earlier in Image → Adjust'],
   'batch.noAdjust': ['Без коррекции', 'No correction'],
   'batch.auto': ['Авто', 'Auto'],
   'batch.format': ['Формат', 'Format'],

@@ -1,8 +1,8 @@
 import { Doc } from './document';
-import { Layer, Surface, newRasterLayer } from './layer';
+import { Layer, Surface, newRasterLayer, defaultEffects } from './layer';
 import { Selection } from './selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds } from './util';
-import { drawNode, renderChildren } from './render';
+import { renderChildren } from './render';
 import { transformText } from './text';
 import { relinkCopies } from './links';
 
@@ -21,6 +21,23 @@ export function cloneLayer(l: Layer, suffix = ''): Layer {
   const n = copyLayer(l, suffix);
   relinkCopies([[l, n]]);
   return n;
+}
+
+/**
+ * Duplicate: a copy of each of these layers and groups (the layers selected in the Layers panel, none inside another)
+ * right above its original, in its group. Copies of layers linked with each other are linked with each other, in a
+ * link group of their own; a copy is not linked with its original (see relinkCopies). Returns each layer with its copy.
+ */
+export function duplicateLayers(d: Doc, layers: Layer[], suffix = ''): [Layer, Layer][] {
+  const pairs = layers.map(l => [l, copyLayer(l, suffix)] as [Layer, Layer]);
+  relinkCopies(pairs);
+  for (const [l, c] of pairs) {
+    const p = l.parent!;
+    p.children.splice(p.children.indexOf(l) + 1, 0, c);
+    c.parent = p;
+  }
+  d.invalidate();
+  return pairs;
 }
 
 function copyLayer(l: Layer, suffix = ''): Layer {
@@ -145,42 +162,65 @@ export function cropDocument(d: Doc, r: Rect, deletePixels = true) {
   d.invalidate();
 }
 
-/** Bake layer (mask, effects, opacity 1) into a document-sized canvas. */
-export function bakeLayer(d: Doc, l: Layer): HTMLCanvasElement {
-  const c = createCanvas(d.width, d.height);
-  drawNode(l, ctx2d(c), d.width, d.height, true);
-  return c;
-}
-
+/**
+ * Merge Down: a layer merged into the layer right below it (see mergeLayers), which keeps its name, colour label,
+ * link, opacity, blend mode and clipping. Nothing is done when there is no layer below, it is a group, or one of the
+ * two is hidden.
+ */
 export function mergeDown(d: Doc, upper: Layer): Layer | null {
   const p = upper.parent!;
-  const i = p.children.indexOf(upper);
-  const lower = p.children[i - 1];
+  const lower = p.children[p.children.indexOf(upper) - 1];
   if (!lower || lower.isGroup || !upper.visible || !lower.visible) return null;
-  let c: HTMLCanvasElement;
-  if (upper.clipped && !lower.clipped) {
-    // clipped to the lower layer: only where its pixels are, drawn as the two are drawn together (the lower one at
-    // full opacity in normal mode, as bakeLayer draws it: the merged layer keeps its opacity and mode)
-    c = createCanvas(d.width, d.height);
-    const { opacity, blend } = lower;
-    lower.opacity = 1; lower.blend = 'normal';
-    try { renderChildren([lower, upper], ctx2d(c), d.width, d.height); }
-    finally { lower.opacity = opacity; lower.blend = blend; }
-  } else {
-    c = bakeLayer(d, lower);
-    // upper blended with its own opacity/blend
-    renderChildren([upper], ctx2d(c), d.width, d.height);
+  return mergeLayers(d, [lower, upper]);
+}
+
+/**
+ * Merge Layers (and Merge Down): these layers (two or more, in stack order, none inside another, all shown) merged
+ * into the bottom one, which keeps its name, colour label, link, opacity, blend mode and clipping (the others' links
+ * end with them). Its pixels, with its mask and style, at full opacity in normal mode, and over them the others in
+ * their order, each with its own opacity, blend mode, mask and style (a group as it shows, with what it holds); one
+ * clipped to a layer merged with it stays within that layer, one clipped to a layer left out is drawn as it is. A type
+ * layer at the bottom is rasterized, a group there becomes a pixel layer under its name. The merged layer takes the
+ * place of the top one; the layers clipped to the bottom one and left out move along, right above it, and stay
+ * clipped to it.
+ */
+export function mergeLayers(d: Doc, layers: Layer[]): Layer {
+  const bottom = layers[0], top = layers[layers.length - 1], merged = new Set(layers);
+  // (the layer a clipped one rests on: the nearest one below it that is not clipped)
+  const baseOf = (l: Layer) => { const s = l.parent!.children; let k = s.indexOf(l) - 1; while (k > 0 && s[k].clipped) k--; return s[k]; };
+  const clipped = layers.map(l => l.clipped), within = layers.map(l => l.clipped && merged.has(baseOf(l)));
+  const below = bottom.parent!.children, at = below.indexOf(bottom), kept: Layer[] = [];
+  if (at === 0 || !bottom.clipped) for (let k = at + 1; k < below.length && below[k].clipped; k++) if (!merged.has(below[k])) kept.push(below[k]);
+  const { opacity, blend } = bottom;
+  const c = createCanvas(d.width, d.height);
+  try {
+    bottom.opacity = 1; bottom.blend = 'normal';
+    layers.forEach((l, i) => (l.clipped = within[i]));
+    renderChildren(layers, ctx2d(c), d.width, d.height);
+  } finally {
+    bottom.opacity = opacity; bottom.blend = blend;
+    layers.forEach((l, i) => (l.clipped = clipped[i]));
   }
-  lower.content.replace(c, 0, 0);
-  lower.mask = null;
-  lower.effects = JSON.parse(JSON.stringify(new Layer('raster', '').effects));
-  lower.fillOpacity = 1;
-  if (lower.kind === 'text') { lower.kind = 'raster'; lower.text = null; }
-  // (the merged layer is the lower one, its link kept; the upper one's ends with it)
-  lower.touch();
-  d.remove(upper);
-  d.setActive(lower);
-  return lower;
+  let res = bottom;
+  if (bottom.isGroup) {
+    res = newRasterLayer(bottom.name, 1, 1);
+    res.color = bottom.color; res.link = bottom.link; res.clipped = bottom.clipped;
+    res.opacity = bottom.opacity; res.blend = bottom.blend === 'pass-through' ? 'normal' : bottom.blend;
+  } else below.splice(at, 1);
+  res.content.replace(c, 0, 0);
+  res.mask = null;
+  res.effects = defaultEffects();
+  res.fillOpacity = 1;
+  if (res.kind === 'text') { res.kind = 'raster'; res.text = null; }
+  for (const l of kept) l.parent!.children.splice(l.parent!.children.indexOf(l), 1);
+  const p = top.parent!;
+  p.children.splice(p.children.indexOf(top) + 1, 0, res, ...kept);
+  for (const l of [res, ...kept]) l.parent = p;
+  for (const l of layers) if (l !== res) d.remove(l);
+  res.touch();
+  d.setActive(res);
+  d.invalidate();
+  return res;
 }
 
 /** New layer containing everything visible. */

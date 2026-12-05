@@ -48,9 +48,13 @@ function place(node: HTMLElement, x: number, y: number) {
   current = node;
   // dialogs leave Esc to an open popup
   document.body.dataset.popup = '1';
+  // Esc closes it from the moment it shows (pressed right away on a busy page, it came before a timer and was lost;
+  // it is opened from a click or a right click, and a key that made one has passed the window already); a press
+  // outside it and the window losing focus close it only from the next moment on, so that what opened it does not
+  window.addEventListener('keydown', onKey, true);
   setTimeout(() => {
+    if (current !== node) return;
     document.addEventListener('pointerdown', onOutside, true);
-    window.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', closeContextMenu);
   }, 0);
 }

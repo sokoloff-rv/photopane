@@ -8,7 +8,7 @@ import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { numberField, select } from './ui/controls';
-import { cloneLayer, transformLayer, transformDocument, cropDocument, mergeDown, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
+import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
@@ -301,12 +301,17 @@ export function registerCommands(app: App) {
     d.invalidate();
     done('cmd.ungroup');
   }, ['Ctrl+Shift+G'], () => !!app.doc?.active?.isGroup);
+  // each layer selected in the panel copied right above itself, as one step; the copies are selected after, the copy
+  // of the active layer active
   R('duplicate', () => {
-    const d = D();
-    const src = A();
-    const c = cloneLayer(src, ' ' + t('layers.copy'));
-    d.add(c, src, false);
-    app.layersPanel.clearMulti();
+    const d = D(), act = A();
+    const pairs = duplicateLayers(d, app.layersPanel.selected(), ' ' + t('layers.copy'));
+    // (the active layer may be inside a selected group: its copy is inside the group's copy)
+    const copyOf = (s: Layer, c: Layer): Layer | null => s === act ? c : s.children.reduce<Layer | null>((r, sc, i) => r ?? copyOf(sc, c.children[i]), null);
+    let active: Layer | null = null;
+    for (const [s, c] of pairs) active ??= copyOf(s, c);
+    app.layersPanel.setSelected(d, pairs.map(p => p[1]));
+    d.setActive(active ?? pairs[pairs.length - 1][1]);
     done('cmd.duplicate');
   }, [], hasLayer);
   R('layerViaCopy', () => {
@@ -352,8 +357,20 @@ export function registerCommands(app: App) {
     },
   });
   R('layerStyle', () => layerStyleDialog(), [], hasLayer);
-  R('clearStyle', () => { clearLayerStyle(A()); done('cmd.clearStyle'); }, [], () => !!app.doc?.active && (hasEffects(app.doc.active.effects) || app.doc.active.fillOpacity !== 1));
-  R('rasterize', () => { const l = A(); if (l.kind === 'text') { l.kind = 'raster'; l.text = null; } done('cmd.rasterize'); }, [], () => app.doc?.active?.kind === 'text');
+  // (these act on every layer selected in the panel that they apply to, as one step; available when there is one)
+  const styled = (l: Layer) => hasEffects(l.effects) || l.fillOpacity !== 1;
+  R('clearStyle', () => {
+    const ls = app.layersPanel.selected().filter(styled);
+    if (!ls.length) return;
+    for (const l of ls) clearLayerStyle(l);
+    done('cmd.clearStyle');
+  }, [], () => app.layersPanel.selected().some(styled));
+  R('rasterize', () => {
+    const ls = app.layersPanel.selected().filter(l => l.kind === 'text');
+    if (!ls.length) return;
+    for (const l of ls) { l.kind = 'raster'; l.text = null; l.touch(); }
+    done('cmd.rasterize');
+  }, [], () => app.layersPanel.selected().some(l => l.kind === 'text'));
 
   // masks
   const addMask = (fill: 0 | 255, fromSel: 'reveal' | 'hide' | null) => {
@@ -391,24 +408,48 @@ export function registerCommands(app: App) {
     l.mask = null; d.editMask = false; l.touch();
     done('cmd.maskApply');
   }, [], () => !!app.doc?.active?.mask && !app.doc.active.isGroup);
+  // one layer selected in the panel: clipped to the layer below it, or released; several: the lowest of them stays as
+  // it is, the base, and the others are each clipped to the layer below it, or all released when they all are
+  // clipped already. A layer at the bottom of its group has nothing to clip to (one clipped there is only released)
+  const clipTargets = () => {
+    const sel = app.layersPanel.selected();
+    return (sel.length > 1 ? sel.slice(1) : sel).filter(l => l.clipped || l.parent!.children.indexOf(l) > 0);
+  };
   R('clipMask', () => {
-    const l = A();
-    if (l.parent!.children.indexOf(l) === 0) return;
-    l.clipped = !l.clipped; l.touch();
+    const ls = clipTargets();
+    if (!ls.length) return;
+    const clip = !ls.every(l => l.clipped);
+    for (const l of ls) if (l.clipped !== clip && (!clip || l.parent!.children.indexOf(l) > 0)) { l.clipped = clip; l.touch(); }
     done('cmd.clipMask');
-  }, ['Ctrl+Alt+G'], hasLayer);
+  }, ['Ctrl+Alt+G'], () => clipTargets().length > 0);
   const arrange = (id: string, fn: (l: Layer) => void, keys: string[]) => R(id, () => { fn(A()); done('h.reorder'); }, keys, hasLayer);
   arrange('bringFront', l => D().shift(l, 1e6), ['Ctrl+Shift+]']);
   arrange('bringForward', l => D().shift(l, 1), ['Ctrl+]']);
   arrange('sendBackward', l => D().shift(l, -1), ['Ctrl+[']);
   arrange('sendBack', l => D().shift(l, -1e6), ['Ctrl+Shift+[']);
   R('lockAlpha', () => { const l = A(); l.lockAlpha = !l.lockAlpha; done('h.layerProps'); }, ['/'], hasPixelLayer, { checked: () => !!app.doc?.active?.lockAlpha });
-  R('mergeDown', () => {
-    // (a hidden layer would take the visible one with it out of sight: both have to be shown)
-    const l = A(), lower = l.parent!.children[l.parent!.children.indexOf(l) - 1];
-    if (lower && !lower.isGroup && (!l.visible || !lower.visible)) { toast(t('app.mergeHidden')); return; }
-    if (mergeDown(D(), l)) done('cmd.mergeDown');
-  }, ['Ctrl+E'], hasLayer);
+  // one layer selected in the panel: merged into the layer below it; several: merged into one (Merge Layers, see
+  // mergeLayers). As for Merge Down, all of them have to be shown, a layer in a hidden group too
+  app.register({
+    id: 'mergeDown',
+    get label() { return app.doc && app.layersPanel.selected().length > 1 ? 'cmd.mergeLayers' : 'cmd.mergeDown'; },
+    keys: ['Ctrl+E'],
+    enabled: hasLayer,
+    run: () => {
+      const sel = app.layersPanel.selected();
+      if (sel.length > 1) {
+        if (sel.some(l => !l.effectiveVisible)) { toast(t('app.mergeHidden')); return; }
+        mergeLayers(D(), sel);
+        app.layersPanel.clearMulti();
+        done('cmd.mergeLayers');
+        return;
+      }
+      // (a hidden layer would take the visible one with it out of sight: both have to be shown)
+      const l = A(), lower = l.parent!.children[l.parent!.children.indexOf(l) - 1];
+      if (lower && !lower.isGroup && (!l.visible || !lower.visible)) { toast(t('app.mergeHidden')); return; }
+      if (mergeDown(D(), l)) done('cmd.mergeDown');
+    },
+  });
   R('mergeVisible', () => { mergeVisible(D(), nextLayerName()); app.layersPanel.clearMulti(); done('cmd.mergeVisible'); }, ['Ctrl+Shift+E'], hasDoc);
   R('stampVisible', () => { const d = D(); const l = stampVisible(d, nextLayerName()); d.add(l); app.layersPanel.clearMulti(); done('cmd.stampVisible'); }, ['Ctrl+Alt+Shift+E'], hasDoc);
   R('flatten', () => { flatten(D(), t('layers.background')); done('cmd.flatten'); }, [], hasDoc);

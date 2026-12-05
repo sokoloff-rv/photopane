@@ -72,3 +72,27 @@ test.describe('submenus', () => {
     await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 10, y: 10, w: 20, h: 10 });
   });
 });
+
+test.describe('right-click menus', () => {
+  test("Esc pressed right after a layer's menu shows, while the page is busy, closes it", async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 60, height: 40 });
+      await pp.addLayer({ name: 'One' });
+    });
+    const name = (await row(app, 'One').locator('.lrow-name').boundingBox())!;
+    // the menu opened as a right click opens it, and the page kept busy for 300 ms after that; Esc is pressed once the
+    // page says the menu is there, so it waits for the page
+    const shown = app.waitForEvent('console', m => m.text() === 'menu shown');
+    const busy = app.evaluate(([x, y]) => {
+      document.elementFromPoint(x, y)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 }));
+      console.log(document.querySelector('.ctx-menu') ? 'menu shown' : 'no menu');
+      const t = performance.now();
+      while (performance.now() - t < 300) { /* busy */ }
+    }, [name.x + name.width / 2, name.y + name.height / 2]);
+    await shown;
+    await app.keyboard.press('Escape');
+    await busy;
+    await expect(app.locator('.ctx-menu')).toHaveCount(0);
+  });
+});

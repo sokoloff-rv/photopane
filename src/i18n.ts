@@ -594,6 +594,7 @@ const D: Record<string, [string, string]> = {
   'cmd.sendBack': ['На задний план', 'Send to Back'],
   'cmd.lockAlpha': ['Закрепить прозрачные пиксели', 'Lock Transparent Pixels'],
   'cmd.mergeDown': ['Объединить с предыдущим', 'Merge Down'],
+  'cmd.mergeLayers': ['Объединить слои', 'Merge Layers'],
   'cmd.mergeVisible': ['Объединить видимые', 'Merge Visible'],
   'cmd.stampVisible': ['Свести видимые в новый слой', 'Stamp Visible'],
   'cmd.flatten': ['Выполнить сведение', 'Flatten Image'],

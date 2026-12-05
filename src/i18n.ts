@@ -1056,6 +1056,7 @@ const D: Record<string, [string, string]> = {
   'about.thirdParty': ['Сторонние библиотеки', 'Third-party licenses'],
   'about.licenseTitle': ['Лицензия GNU AGPL v3.0', 'GNU AGPL v3.0 License'],
   'about.thirdPartyTitle': ['Лицензии сторонних библиотек', 'Third-Party Licenses'],
+  'about.support': ['Поддержать', 'Support'],
 };
 
 /** The language PhotoPane starts in until one is chosen: the system's. */

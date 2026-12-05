@@ -19,7 +19,7 @@ import { printDoc } from './io/print';
 import { metadataDialog } from './ui/metadialog';
 import { colorProfileDialog } from './ui/profiledialog';
 import { applyImageDialog } from './ui/applyimagedialog';
-import { openSourcePage, inTauri } from './io/desktop';
+import { openSourcePage, openSupportPage, inTauri } from './io/desktop';
 import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
 import { versionLabel } from './version';
@@ -520,9 +520,12 @@ export function registerCommands(app: App) {
   R('checkUpdates', () => { void checkForUpdates(true); });
   R('about', () => {
     const SOURCE = 'https://github.com/sokoloff-rv/photopane';
+    const SUPPORT = 'https://boosty.to/sokoloff_rv/donate';
     const link = el('a', { href: SOURCE, target: '_blank', rel: 'noopener' }, 'GitHub') as HTMLAnchorElement;
     // (the desktop app's window opens no links: the system's browser does)
     if (inTauri()) link.addEventListener('click', e => { e.preventDefault(); void openSourcePage().catch(err => toast(String(err), 'error')); });
+    const support = el('a', { class: 'btn', href: SUPPORT, target: '_blank', rel: 'noopener' }, t('about.support')) as HTMLAnchorElement;
+    if (inTauri()) support.addEventListener('click', e => { e.preventDefault(); void openSupportPage().catch(err => toast(String(err), 'error')); });
     const showText = (titleKey: string, load: () => Promise<{ default: string }>) => {
       void load().then(m => {
         const pre = el('pre', { class: 'legal-text' }, m.default);
@@ -541,7 +544,7 @@ export function registerCommands(app: App) {
       el('div', {}, t('about.copyright')),
       el('div', { class: 'about-legal sm' }, t('about.licenseText')),
       el('div', { class: 'about-links' }, t('about.source'), link, el('span', { class: 'about-sep' }, '·'), licBtn, el('span', { class: 'about-sep' }, '·'), thirdBtn));
-    openDialog({ title: t('cmd.about'), body, okLabel: null, cancelLabel: null, width: 420 });
+    openDialog({ title: t('cmd.about'), body, okLabel: null, cancelLabel: null, extraButtons: [support], width: 420 });
   });
 
   void placeImage;

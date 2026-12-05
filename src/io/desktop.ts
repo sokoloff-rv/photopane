@@ -122,6 +122,12 @@ export async function openSourcePage(): Promise<void> {
   await invoke('open_source_page');
 }
 
+/** Help → About: the support page, in the system's browser (a link in the app's window goes nowhere). */
+export async function openSupportPage(): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_support_page');
+}
+
 /** The window buttons of the app's own title bar (Windows). */
 export async function windowControls(): Promise<HTMLElement | null> {
   if (!windowsDesktop()) return null;

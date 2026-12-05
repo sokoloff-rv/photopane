@@ -14,4 +14,8 @@ describe('interface texts', () => {
     expect(both('opt.cropNew')).toEqual(['Создать новый набор', 'Create New Preset']);
     expect(both('opt.cropEdit')).toEqual(['Редактировать наборы', 'Edit Presets']);
   });
+
+  it('About Support button label matches both languages', () => {
+    expect(both('about.support')).toEqual(['Поддержать', 'Support']);
+  });
 });

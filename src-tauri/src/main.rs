@@ -219,6 +219,12 @@ fn open_source_page() -> Result<(), String> {
     open_in_browser("https://github.com/sokoloff-rv/photopane")
 }
 
+/// Help → About: the support page in the system's browser (this one address only; the page asks no other).
+#[tauri::command]
+fn open_support_page() -> Result<(), String> {
+    open_in_browser("https://boosty.to/sokoloff_rv/donate")
+}
+
 /// The update window's «What's new»: the release page of a version (letters, digits, dots and hyphens only, as in
 /// 0.9.0-beta.1) in the system's browser.
 #[tauri::command]
@@ -407,7 +413,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_release_page, open_report_page, set_unsaved])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

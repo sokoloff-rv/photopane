@@ -46,15 +46,14 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
         row.append(el('span', { class: 'ls-name' }, t('fx.' + s)));
         if (f && MULTI_KINDS.includes(s as FxKind)) {
           const own = fx[s as FxKind] as FxBase[];
-          // another one of the kind, with the same settings: above an enabled effect so the new copy is drawn on top
-          // and visible right away, or below a disabled one so the unchecked original stays in place and unchecked
+          // another one of the kind, with the same settings, right below this one: the original stays in place and in
+          // its state, the copy starts enabled and chosen
           const add = iconButton('plus', t('fx.add'), e => {
             e.stopPropagation();
             const copy: FxBase = JSON.parse(JSON.stringify(f));
             copy.enabled = true; delete copy._hidden;
-            const next = f.enabled ? i : i + 1;
-            own.splice(next, 0, copy);
-            changed(); show(s, next);
+            own.splice(i + 1, 0, copy);
+            changed(); show(s, i + 1);
           }, 'ls-act');
           add.disabled = own.length >= MAX_OF_KIND;
           row.append(add);

@@ -6,12 +6,28 @@ import type { Page } from '@playwright/test';
 
 /** A layer's row in the Layers panel, by its name. */
 const row = (app: Page, name: string) => app.locator('.lrow', { has: app.locator('.lrow-name', { hasText: new RegExp(`^${name}$`) }) });
+// (what is read or changed on a row is done in the page once the panel has drawn all it had to, on the row found
+// afresh: a row element may be replaced by a redraw between finding it and using it)
+/** A drop line drawn on a layer's row as a drag draws it (the class it puts on the row under the pointer), or taken off. */
+const dropLine = (app: Page, name: string, add: string | null, remove: string | null = null) => app.evaluate(async ([name, add, remove]) => {
+  await window.__photopane.settle();
+  const r = [...document.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-name')?.textContent === name)!;
+  if (remove) r.classList.remove(remove);
+  if (add) r.classList.add(add);
+}, [name, add, remove] as const);
+/** A property of a layer's row's ::before or ::after, as computed. */
+const pseudo = (app: Page, name: string, which: '::before' | '::after', prop: 'left' | 'height') => app.evaluate(async ([name, which, prop]) => {
+  await window.__photopane.settle();
+  const r = [...document.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-name')?.textContent === name)!;
+  return getComputedStyle(r, which)[prop];
+}, [name, which, prop] as const);
 
 /**
  * What is drawn above each row of the list, top to bottom: 'line' (the line between layers), 'drop' (a drop line)
  * or '' (nothing), with the row's name ('fx' for an effect row).
  */
-const above = (app: Page) => app.evaluate(() => {
+const above = (app: Page) => app.evaluate(async () => {
+  await window.__photopane.settle();
   const probe = document.createElement('div');
   document.body.append(probe);
   const color = (v: string) => { probe.style.background = `var(${v})`; return getComputedStyle(probe).backgroundColor; };
@@ -38,9 +54,9 @@ test('a line between layers: above every row but the first and its effect rows, 
   // D active: nothing above it (the first row) or C (beside it)
   await expect.poll(() => above(app)).toEqual(['D:', 'C:', 'B:line', 'fx:', 'fx:', 'A:line', 'Background:line']);
   // (a drop line above the row beside the selected one is drawn all the same: see below)
-  await row(app, 'C').evaluate(r => r.classList.add('drop-above'));
+  await dropLine(app, 'C', 'drop-above');
   await expect.poll(() => above(app)).toEqual(['D:', 'C:drop', 'B:line', 'fx:', 'fx:', 'A:line', 'Background:line']);
-  await row(app, 'C').evaluate(r => r.classList.remove('drop-above'));
+  await dropLine(app, 'C', null, 'drop-above');
 
   // B active: nothing above it; its effect rows keep A apart from it
   await row(app, 'B').click();
@@ -48,11 +64,11 @@ test('a line between layers: above every row but the first and its effect rows, 
 
   // the drop lines a drag draws (the classes it puts on the row under the pointer): the one above a row in place of
   // the line, the one below a row with no line over it
-  await row(app, 'A').evaluate(r => r.classList.add('drop-above'));
+  await dropLine(app, 'A', 'drop-above');
   await expect.poll(() => above(app)).toEqual(['D:', 'C:line', 'B:', 'fx:', 'fx:', 'A:drop', 'Background:line']);
-  await row(app, 'A').evaluate(r => { r.classList.remove('drop-above'); r.classList.add('drop-below'); });
+  await dropLine(app, 'A', 'drop-below', 'drop-above');
   await expect.poll(() => above(app)).toEqual(['D:', 'C:line', 'B:', 'fx:', 'fx:', 'A:line', 'Background:']);
-  expect(await row(app, 'A').evaluate(r => getComputedStyle(r, '::after').height)).toBe('2px');
+  expect(await pseudo(app, 'A', '::after', 'height')).toBe('2px');
 });
 
 test('the line starts at the indent of a layer in a group, and is not drawn beside a row selected with Ctrl+click or a hovered one', async ({ app }) => {
@@ -74,7 +90,7 @@ test('the line starts at the indent of a layer in a group, and is not drawn besi
   await app.mouse.move(10, 300);
   await expect.poll(() => above(app)).toEqual(['E:', 'D:', 'G:line', 'C:line', 'B:line', 'A:line', 'Background:line']);
   // from where the row's content starts: 14 px further in a group
-  const left = (name: string) => row(app, name).evaluate(r => parseFloat(getComputedStyle(r, '::before').left));
+  const left = async (name: string) => parseFloat(await pseudo(app, name, '::before', 'left'));
   expect(await left('C') - await left('A')).toBe(14);
   expect(await left('B')).toBe(await left('C'));
   expect(await left('G')).toBe(await left('A'));
@@ -102,13 +118,16 @@ test('the line has 4 px of space on each side, which belongs to the rows: no gap
   // (the pointer away from the list)
   await app.mouse.move(10, 300);
   // top to bottom: C, B, its two effect rows, A, Background: each one's box, the line above it and its background
-  const rows = await app.evaluate(() => [...document.querySelectorAll<HTMLElement>('.layers-list > *')].map(r => {
-    const b = r.getBoundingClientRect(), s = getComputedStyle(r), line = getComputedStyle(r, '::before');
-    return {
-      top: b.top, bottom: b.bottom, borderTop: parseFloat(s.borderTopWidth), borderBottom: parseFloat(s.borderBottomWidth),
-      line: line.content === 'none' ? null : parseFloat(line.top), clip: s.backgroundClip,
-    };
-  }));
+  const rows = await app.evaluate(async () => {
+    await window.__photopane.settle();
+    return [...document.querySelectorAll<HTMLElement>('.layers-list > *')].map(r => {
+      const b = r.getBoundingClientRect(), s = getComputedStyle(r), line = getComputedStyle(r, '::before');
+      return {
+        top: b.top, bottom: b.bottom, borderTop: parseFloat(s.borderTopWidth), borderBottom: parseFloat(s.borderBottomWidth),
+        line: line.content === 'none' ? null : parseFloat(line.top), clip: s.backgroundClip,
+      };
+    });
+  });
   expect(rows).toHaveLength(6);
   // each next to the one before it: no gap
   for (let i = 1; i < rows.length; i++) expect(rows[i].top).toBeCloseTo(rows[i - 1].bottom, 1);
@@ -122,7 +141,8 @@ test('the line has 4 px of space on each side, which belongs to the rows: no gap
   for (const r of [c, b, fx2, a]) expect(r.clip).toBe('padding-box');
   // a pointer anywhere from the bottom of a block to the top of the next row is over a row (the one above the line or
   // the one below it), never over the list between them
-  const hits = await app.evaluate(() => {
+  const hits = await app.evaluate(async () => {
+    await window.__photopane.settle();
     const out: string[] = [], list = document.querySelector('.layers-list')!, x = list.getBoundingClientRect().left + 120;
     for (const r of document.querySelectorAll<HTMLElement>('.layers-list > .lrow:not(:first-child)')) {
       const top = r.getBoundingClientRect().top;

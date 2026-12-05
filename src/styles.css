@@ -351,21 +351,31 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .layers-top-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 /* it takes what is left; below about 80 px the opacity and the lock go to a second row */
 .blend-select { flex: 1 1 80px; min-width: 0; }
-.layers-list { flex: 1; overflow-y: auto; padding: 4px 0; min-height: 80px; border-top: 1px solid var(--sep); }
-.lrow { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 8px 0 2px; border-radius: 6px; margin: 1px 0; user-select: none; position: relative; }
-.lrow:hover { background: var(--fill); }
-.lrow.on { background: var(--fill-active); }
-.lrow.sel { background: var(--fill-hover); }
+/* --sep-air: the space on each side of the line between layers (below) */
+.layers-list { --sep-air: 4px; flex: 1; overflow-y: auto; padding: calc(5px - 1px - var(--sep-air)) 0 calc(5px - var(--sep-air)); min-height: 80px; border-top: 1px solid var(--sep); }
+/* a row is 40 px of content (its background, with rounded corners) and, above it, a transparent border: the line between
+   layers and the space below it; the end of a layer's block (its row, or the last of its effects) has the space above
+   the next line as a transparent border below it. So the space is part of the rows (a click, a hover, a drag over it
+   goes to a row), and nothing moves when the line is hidden. (The background stays inside the borders: the rows' and
+   the effect rows' backgrounds are set as background-color, which keeps the clip; the vertical radii take the borders
+   in, so its corners stay 6 px.) */
+.lrow { display: flex; align-items: center; gap: 6px; height: calc(41px + var(--sep-air)); padding: 0 8px 0 2px; border-top: calc(1px + var(--sep-air)) solid transparent; background-clip: padding-box; border-radius: 6px / calc(7px + var(--sep-air)) calc(7px + var(--sep-air)) 6px 6px; user-select: none; position: relative; }
+.lrow.end { height: calc(41px + 2 * var(--sep-air)); border-bottom: var(--sep-air) solid transparent; border-bottom-left-radius: 6px calc(6px + var(--sep-air)); border-bottom-right-radius: 6px calc(6px + var(--sep-air)); }
+.lrow:hover { background-color: var(--fill); }
+.lrow.on { background-color: var(--fill-active); }
+.lrow.sel { background-color: var(--fill-hover); }
 .lrow.hidden .lthumb, .lrow.hidden .lrow-name { opacity: 0.4; }
 /* a line between layers, so that a layer and the effects listed under it read as one block: above every row but the
-   first, in the gap between the rows, from where the row's content starts (after the eye, and the indent of a layer
-   in a group); none beside a selected or hovered row, whose background marks it. (In :where, so that they give way
-   to a drag's drop line, drawn in the same place.) */
-:where(.lrow:not(:first-child))::before { content: ''; position: absolute; left: calc(38px + var(--indent, 0px)); right: 6px; top: -1px; height: 1px; background: var(--sep); pointer-events: none; }
+   first, at the top of its border (see .lrow), from where the row's content starts (after the eye, and the indent of
+   a layer in a group); none beside a selected or hovered row, whose background marks it. (In :where, so that they
+   give way to a drag's drop line, drawn in the same place.) */
+:where(.lrow:not(:first-child))::before { content: ''; position: absolute; left: calc(38px + var(--indent, 0px)); right: 6px; top: calc(-1px - var(--sep-air)); height: 1px; background: var(--sep); pointer-events: none; }
 :where(.lrow.on, .lrow.sel, .lrow:hover, .lrow.on + .lrow, .lrow.sel + .lrow, .lrow:hover + .lrow, .lrow.drop-below + .lrow)::before { background: none; }
 .lrow.drop-above::before, .lrow.drop-below::after { content: ''; position: absolute; left: 8px; right: 8px; height: 2px; background: var(--accent); border-radius: 2px; }
-.lrow.drop-above::before { top: -2px; }
-.lrow.drop-below::after { bottom: -2px; }
+/* (on the line between layers; below a row with its effects listed under it, between the row and them) */
+.lrow.drop-above::before { top: calc(-1.5px - var(--sep-air)); }
+.lrow.drop-below::after { bottom: -1px; }
+.lrow.end.drop-below::after { bottom: calc(-1.5px - var(--sep-air)); }
 .lrow.drop-into { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .lrow-eye { border: 0; background: none; color: var(--text2); width: 24px; height: 24px; border-radius: 5px; display: flex; align-items: center; justify-content: center; flex: none; }
 .lrow-eye:hover { color: var(--text); }
@@ -662,7 +672,9 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .lrow-fx { display: inline-flex; align-items: center; gap: 1px; border: 0; background: none; color: var(--text2); padding: 2px 3px; border-radius: 4px; font-style: italic; font-weight: 600; font-size: calc(11px + var(--text-d)); }
 .lrow-fx:hover { background: var(--fill-hover); color: var(--text); }
 .lfx-row { display: flex; align-items: center; gap: 4px; height: calc(22px + var(--line-d)); padding-right: 8px; color: var(--text2); font-size: calc(11.5px + var(--text-d)); user-select: none; border-radius: 5px; }
-.lfx-row:hover { background: var(--fill); color: var(--text); }
+.lfx-row:hover { background-color: var(--fill); color: var(--text); }
+/* the last of a layer's effects: the space above the next line is its own (see .lrow.end) */
+.lfx-row.end { height: calc(22px + var(--line-d) + var(--sep-air)); border-bottom: var(--sep-air) solid transparent; background-clip: padding-box; border-bottom-left-radius: 5px calc(5px + var(--sep-air)); border-bottom-right-radius: 5px calc(5px + var(--sep-air)); }
 .lfx-row.head .lfx-label { color: var(--text3); }
 .lfx-row.off .lfx-label { opacity: 0.45; }
 .lrow-eye.sm { width: 22px; height: 20px; }

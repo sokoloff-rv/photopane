@@ -216,7 +216,8 @@ test.describe('text size', () => {
     expect(await width(app, '.dlg')).toBeCloseTo(420, 0);
     expect(await width(app, '.dlg .form-row > label')).toBeCloseTo(110, 0);
     expect(await height(app, '.dlg .num-box')).toBeCloseTo(24, 0);
-    expect(await height(app, '.lrow')).toBeCloseTo(40, 0);
+    // (a layer's row: its content and background, without the space around the line between layers above and below it)
+    expect(await app.locator('.lrow').first().evaluate(e => e.clientHeight)).toBe(40);
   });
 
   test('a size kept from before is on the page before the app\'s script runs, so that it is laid out once', async ({ page }) => {

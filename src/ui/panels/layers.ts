@@ -79,6 +79,9 @@ export class LayersPanel extends Panel {
             const l = children[i];
             this.list.append(this.row(d, l, depth, ids, chains.get(l)));
             if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
+            // the end of the layer's block (its row, or the last of its effects): the space above the line between
+            // layers is its own (styles.css)
+            this.list.lastElementChild!.classList.add('end');
             if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
           }
         };

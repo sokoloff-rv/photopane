@@ -90,3 +90,49 @@ test('the line starts at the indent of a layer in a group, and is not drawn besi
   await app.mouse.move(10, 300);
   await expect.poll(() => above(app)).toEqual(['E:', 'D:', 'G:line', 'C:line', 'B:', 'A:', 'Background:line']);
 });
+
+test('the line has 4 px of space on each side, which belongs to the rows: no gap between them to click or drop into', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 60, height: 40 });
+    await pp.addLayer({ name: 'A', fill: '#c00' });
+    await pp.addLayer({ name: 'B', fill: '#0c0', effects: { stroke: [{ enabled: true, size: 2 }] } });
+    await pp.addLayer({ name: 'C', fill: '#00c' });
+  });
+  // (the pointer away from the list)
+  await app.mouse.move(10, 300);
+  // top to bottom: C, B, its two effect rows, A, Background: each one's box, the line above it and its background
+  const rows = await app.evaluate(() => [...document.querySelectorAll<HTMLElement>('.layers-list > *')].map(r => {
+    const b = r.getBoundingClientRect(), s = getComputedStyle(r), line = getComputedStyle(r, '::before');
+    return {
+      top: b.top, bottom: b.bottom, borderTop: parseFloat(s.borderTopWidth), borderBottom: parseFloat(s.borderBottomWidth),
+      line: line.content === 'none' ? null : parseFloat(line.top), clip: s.backgroundClip,
+    };
+  }));
+  expect(rows).toHaveLength(6);
+  // each next to the one before it: no gap
+  for (let i = 1; i < rows.length; i++) expect(rows[i].top).toBeCloseTo(rows[i - 1].bottom, 1);
+  // the rows of B's block (B, its effects) end with the space above the line; a layer's row begins with the line and
+  // the space below it; the line is the top pixel of that border
+  const [c, b, fx1, fx2, a, bg] = rows;
+  expect([c.borderBottom, b.borderBottom, fx1.borderBottom, fx2.borderBottom, a.borderBottom, bg.borderBottom]).toEqual([4, 0, 0, 4, 4, 4]);
+  for (const r of [c, b, a, bg]) expect(r.borderTop).toBe(5);
+  for (const r of [b, a, bg]) expect(r.line).toBe(-5);
+  // (the background of a row, selected or under the pointer, stays inside the border: the space stays clear)
+  for (const r of [c, b, fx2, a]) expect(r.clip).toBe('padding-box');
+  // a pointer anywhere from the bottom of a block to the top of the next row is over a row (the one above the line or
+  // the one below it), never over the list between them
+  const hits = await app.evaluate(() => {
+    const out: string[] = [], list = document.querySelector('.layers-list')!, x = list.getBoundingClientRect().left + 120;
+    for (const r of document.querySelectorAll<HTMLElement>('.layers-list > .lrow:not(:first-child)')) {
+      const top = r.getBoundingClientRect().top;
+      for (let y = top - 4.5; y < top + 5; y++) {
+        const at = document.elementFromPoint(x, y)?.closest('.lrow, .lfx-row');
+        out.push(at ? (at.classList.contains('lrow') ? 'row' : 'fx') + (y < top ? '-above' : '-below') : 'gap');
+      }
+    }
+    return out;
+  });
+  expect(hits.filter(h => h === 'gap')).toEqual([]);
+  expect(hits.filter(h => h.endsWith('-below') && !h.startsWith('row'))).toEqual([]);
+});

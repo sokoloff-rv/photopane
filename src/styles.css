@@ -855,6 +855,7 @@ html.app-titlebar .dlg-overlay:not(.side):not(.pass) .dlg { max-height: calc(100
 .crop-presets { display: flex; flex-direction: column; gap: 6px; }
 .crop-presets .form-row { gap: 6px; }
 .crop-presets .form-row > .num { flex: none; width: calc(64px * var(--text-k)); }
+.crop-presets .form-row > .text-input:not(.num) { flex: 1 1 auto; min-width: calc(200px * var(--text-k)); }
 .crop-presets .form-row > .select, .crop-presets .form-row > .icon-btn { flex: none; }
 .crop-presets .form-row > .muted { flex: none; width: 8px; text-align: center; }
 .ai-balance { display: flex; align-items: center; gap: 4px; min-height: calc(22px + var(--line-d)); }

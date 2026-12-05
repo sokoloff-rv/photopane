@@ -62,7 +62,7 @@ function customPresets(): CropPreset[] {
 function allPresets(): CropPreset[] { return [...RATIOS, ...PIXEL_PRESETS, ...customPresets()]; }
 
 /**
- * The fields of a saved preset, for New preset and Edit presets: its type, width and height (arithmetic works in
+ * The fields of a saved preset, for Create New Preset and Edit Presets: its type, width and height (arithmetic works in
  * them) and name. Another type keeps the proportions: a size in pixels becomes its smallest ratio, a ratio a size
  * 1920 px on its longer side (numbers that large already stay). `read` gives the preset, or null with the field
  * that is not a valid size selected. `short`: the type's names as in the options bar's unit list.
@@ -562,7 +562,10 @@ export class CropTool extends Tool<CropOpts> {
         if (!this.ratio()) { this.turnFrame(); return; }
         this.set('portrait', !this.o.portrait); this.fitRatio();
       }),
-      this.preset()?.custom ? iconButton('trash', t('opt.cropDelete'), () => this.deletePreset()) : null,
+      ...(this.preset()?.custom ? [
+        iconButton('pencil', t('opt.cropEdit'), () => this.editPresetsDialog()),
+        iconButton('trash', t('opt.cropDelete'), () => this.deletePreset()),
+      ] : []),
       // with a ratio in the fields, the frame's size in pixels next to them
       r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
       sep(),
@@ -598,7 +601,7 @@ export class CropTool extends Tool<CropOpts> {
     return s;
   }
 
-  /** Ratios, sizes in pixels, the user's own presets, "New preset…" and (with presets of one's own) "Edit presets…". */
+  /** Ratios, sizes in pixels, the user's own presets, "Create New Preset" and (with presets of one's own) "Edit Presets". */
   private presetSelect() {
     const lab = (x: CropPreset) => x.value === 'free' ? t('opt.ratioFree') : x.value === 'orig' ? t('opt.ratioOrig') : x.label;
     const custom = customPresets();
@@ -677,7 +680,7 @@ export class CropTool extends Tool<CropOpts> {
     const addBtn = el('button', { class: 'btn' }, t('opt.cropAdd'));
     addBtn.addEventListener('click', () => { const r = add({ kind: 'ratio', w: 3, h: 2 }, -1); render(); r.w.focus(); r.w.select(); });
     openDialog({
-      title: t('opt.cropEditTitle'), body: list, width: 520, extraButtons: [addBtn],
+      title: t('opt.cropEditTitle'), body: list, width: 680, extraButtons: [addBtn],
       onOk: () => {
         const next: SavedPreset[] = [];
         for (const r of rows) { const p = r.read(); if (!p) return false; next.push(p); }

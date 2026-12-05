@@ -6,7 +6,7 @@ import {
   Lasso, CornerLeftDown, SquarePlus, Link, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowLeftRight,
   TextAlignStart, TextAlignCenter, TextAlignEnd, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, Ruler, Magnet, RotateCw, RotateCcw,
-  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, RefreshCw, Info,
+  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, RefreshCw, Info, Pencil,
 } from 'lucide';
 
 type IconNode = Parameters<typeof createElement>[0];
@@ -53,7 +53,7 @@ const lucideMap: Record<string, IconNode> = {
   alignL: TextAlignStart, alignC: TextAlignCenter, alignR: TextAlignEnd,
   layAlignL: AlignStartVertical, layAlignCX: AlignCenterVertical, layAlignR: AlignEndVertical,
   layAlignT: AlignStartHorizontal, layAlignCY: AlignCenterHorizontal, layAlignB: AlignEndHorizontal,
-  ruler: Ruler, magnet: Magnet, rotCW: RotateCw, rotCCW: RotateCcw, refresh: RefreshCw, info: Info,
+  ruler: Ruler, magnet: Magnet, rotCW: RotateCw, rotCCW: RotateCcw, refresh: RefreshCw, info: Info, pencil: Pencil,
 };
 
 export function icon(name: string, size = 18): HTMLElement {

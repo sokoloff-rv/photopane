@@ -1,4 +1,4 @@
-import { test, expect, pixel, pixels, difference, layerContent, drag, clickAt, quartersFile, QUARTERS, expectColor } from './helpers';
+import { test, expect, pixel, pixels, difference, layerContent, drag, clickAt, quartersFile, QUARTERS, expectColor, dialog } from './helpers';
 import type { Page } from '@playwright/test';
 
 /** A layer whose every pixel has its own colour, as RGBA of w × h. */
@@ -239,5 +239,48 @@ test.describe('Crop', () => {
     await app.keyboard.press('Enter');
     await expect.poll(() => app.evaluate(() => window.__photopane.document().width)).toBe(before.h);
     expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: before.h, height: before.w });
+  });
+
+  test('saved crop presets show Edit Presets beside Delete, use updated labels, and give the name field generous width', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
+    await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'free' }));
+
+    const preset = app.locator('.optionsbar select.crop-preset');
+    const editBtn = app.locator('.optionsbar button[aria-label="Edit Presets"]');
+    const delBtn = app.locator('.optionsbar button[aria-label="Delete preset"]');
+
+    // menu label without ellipsis; no Edit or Delete button for Free or built-in presets
+    await expect(preset.locator('option[value="__new"]')).toHaveText('Create New Preset');
+    await expect(editBtn).toHaveCount(0);
+    await expect(delBtn).toHaveCount(0);
+    await preset.selectOption('16:9');
+    await expect(editBtn).toHaveCount(0);
+    await expect(delBtn).toHaveCount(0);
+
+    // create a saved preset
+    await preset.selectOption('__new');
+    const createDlg = dialog(app, 'New crop preset');
+    await createDlg.locator('input.text-input:not(.num)').fill('Social cover banner');
+    await createDlg.locator('.btn.primary').click();
+    await expect(createDlg).toHaveCount(0);
+
+    // with the saved preset selected, both Edit Presets (pencil) and Delete (trash) appear, and Edit Presets is in the menu
+    await expect(preset.locator('option[value="__edit"]')).toHaveText('Edit Presets');
+    await expect(editBtn).toHaveCount(1);
+    await expect(delBtn).toHaveCount(1);
+
+    // clicking the pencil opens the Edit Presets dialog with a wide name field
+    await editBtn.click();
+    const editDlg = dialog(app, 'Crop presets');
+    const nameInput = editDlg.locator('.crop-presets input.text-input:not(.num)').first();
+    await expect(nameInput).toHaveValue('Social cover banner');
+    const box = (await nameInput.boundingBox())!;
+    expect(box.width, `name field width ${box.width}`).toBeGreaterThanOrEqual(240);
+
+    // renaming via the dialog updates the selected preset
+    await nameInput.fill('Wide cover');
+    await editDlg.locator('.btn.primary').click();
+    await expect(editDlg).toHaveCount(0);
+    await expect(preset.locator('option:checked')).toContainText('Wide cover');
   });
 });

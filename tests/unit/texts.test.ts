@@ -9,4 +9,9 @@ describe('interface texts', () => {
   it('Help → Check for Updates has no ellipsis: it checks at once, with nothing to fill in first', () => {
     expect(both('cmd.checkUpdates')).toEqual(['Проверить обновления', 'Check for Updates']);
   });
+
+  it('Crop preset menu actions have no ellipses and match both languages', () => {
+    expect(both('opt.cropNew')).toEqual(['Создать новый набор', 'Create New Preset']);
+    expect(both('opt.cropEdit')).toEqual(['Редактировать наборы', 'Edit Presets']);
+  });
 });

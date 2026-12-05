@@ -51,7 +51,10 @@ function inSight(v: View, side: Side) {
 
 const dir = (side: Side) => ({ dx: side === 'right' ? 1 : side === 'left' ? -1 : 0, dy: side === 'down' ? 1 : side === 'up' ? -1 : 0 });
 
-/** Drags the picture towards a side with real mouse input until it moves no more (Space held: the temporary Hand). */
+/**
+ * Drags the picture towards a side with real mouse input until it moves no more (Space held: the temporary Hand). Each
+ * drag goes across most of the view, so that a few reach any edge.
+ */
 async function dragTo(page: Page, side: Side, space = false) {
   const { dx, dy } = dir(side);
   let last = '';
@@ -61,32 +64,44 @@ async function dragTo(page: Page, side: Side, space = false) {
     if (now === last) return;
     last = now;
     const cx = v.screen.left + v.screen.w / 2, cy = v.screen.top + v.screen.h / 2;
-    const step = Math.min(v.screen.w, v.screen.h) / 3;
+    const sx = dx * v.screen.w * 0.8, sy = dy * v.screen.h * 0.8;
     if (space) await page.keyboard.down('Space');
-    await page.mouse.move(cx - dx * step / 2, cy - dy * step / 2);
+    await page.mouse.move(cx - sx / 2, cy - sy / 2);
     await page.mouse.down();
-    await page.mouse.move(cx + dx * step / 2, cy + dy * step / 2, { steps: 4 });
+    await page.mouse.move(cx + sx / 2, cy + sy / 2, { steps: 2 });
     await page.mouse.up();
     if (space) await page.keyboard.up('Space');
   }
 }
 
-/** Scrolls the picture towards a side with the mouse wheel (Shift + wheel for sideways) until it moves no more. */
-async function wheelTo(page: Page, side: Side, o: { shift?: boolean; delta?: number } = {}) {
+/** Puts the pointer in the middle of the view (where the wheel is turned). */
+async function pointToMiddle(page: Page) {
+  const v = await view(page);
+  await page.mouse.move(v.screen.left + v.screen.w / 2, v.screen.top + v.screen.h / 2);
+}
+
+/**
+ * Scrolls the picture towards a side with the mouse wheel (Shift + wheel for sideways), in steps longer than the
+ * picture and the view together, so that the first one overshoots any limit and the next shows it moves no further:
+ * two wheel events in all (a turn of the wheel waits for the page in WebKit, slowly on Linux).
+ */
+async function wheelTo(page: Page, side: Side, o: { shift?: boolean } = {}) {
   const { dx, dy } = dir(side);
-  const d = o.delta ?? 120;
-  const v0 = await view(page);
-  await page.mouse.move(v0.screen.left + v0.screen.w / 2, v0.screen.top + v0.screen.h / 2);
+  await pointToMiddle(page);
+  if (o.shift) await page.keyboard.down('Shift');
   let last = '';
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 6; i++) {
     const v = await view(page);
     const now = `${v.x},${v.y}`;
-    if (now === last) return;
+    if (now === last) break;
     last = now;
+    const d = Math.ceil(v.w + v.h + v.area.w + v.area.h);
     // (the wheel scrolls the content: a wheel turned down moves the picture up)
-    if (o.shift) { await page.keyboard.down('Shift'); await page.mouse.wheel(0, -dx * d); await page.keyboard.up('Shift'); }
+    if (o.shift) await page.mouse.wheel(0, -dx * d);
     else await page.mouse.wheel(-dx * d, -dy * d);
+    await page.evaluate(() => window.__photopane.settle());
   }
+  if (o.shift) await page.keyboard.up('Shift');
 }
 
 const near = (a: number, b: number, what: string) => expect(Math.abs(a - b), `${what}: ${a} instead of ${b}`).toBeLessThanOrEqual(1);
@@ -108,11 +123,18 @@ test.describe('moving the picture in the view', () => {
         await wheelTo(app, side, { shift: true });
         near(inSight(await view(app), side), KEEP, `Shift + wheel towards the ${side}`);
       }
-      // small steps, as a touchpad gives them
-      for (const side of ['down', 'left'] as const) {
-        await wheelTo(app, side, { delta: 40 });
-        near(inSight(await view(app), side), KEEP, `small wheel steps towards the ${side}`);
-      }
+      // small steps along both axes at once, as a touchpad gives them: from the bottom left corner 3 steps of 12 px away
+      // from it, then 4 of 10 px back, the last of which stops at the limit (64 px in sight, not 60: so the poll below
+      // is met only once the last step has come and been held)
+      await wheelTo(app, 'left');
+      await wheelTo(app, 'down');
+      await pointToMiddle(app);
+      // (how far, at most, the picture is from having `n` px in sight at the left and at the bottom)
+      const offBy = async (n: number) => { const v = await view(app); return Math.max(Math.abs(inSight(v, 'left') - n), Math.abs(inSight(v, 'down') - n)); };
+      for (let i = 0; i < 3; i++) await app.mouse.wheel(-12, 12);
+      await expect.poll(() => offBy(KEEP + 36), 'small steps away from the corner').toBeLessThanOrEqual(1);
+      for (let i = 0; i < 4; i++) await app.mouse.wheel(10, -10);
+      await expect.poll(() => offBy(KEEP), 'small steps back to the corner').toBeLessThanOrEqual(1);
       // the temporary Hand, at 33 % and 400 %
       for (const zoom of [0.3333, 4]) {
         await app.evaluate(z => window.__photopane.app.viewport.setDeviceZoom(z), zoom);

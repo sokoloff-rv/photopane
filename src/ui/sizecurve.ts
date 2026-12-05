@@ -1,5 +1,5 @@
 /**
- * The slider scale for sizes (brush, eraser, stamp, healing, retouch brushes, text size), as in Photoshop:
+ * The slider scale for sizes (brush, eraser, stamp, healing, retouch brushes, text size):
  * 200 px at 80 % of the track and the largest size at its end.
  *
  * Up to 200 px the size grows almost evenly (a slight acceleration), so every pixel of the track moves the

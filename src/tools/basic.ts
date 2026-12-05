@@ -103,7 +103,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
   readonly iconName = 'move';
   readonly key = 'V';
-  // an arrow with the move badge (as in Photoshop), not the plain pointer: shows that dragging moves the layer
+  // an arrow with the move badge, not the plain pointer: shows that dragging moves the layer
   cursor = arrowBadgeCursor('move');
   private start: { x: number; y: number } | null = null;
   private items: ReturnType<typeof movable> = [];
@@ -129,7 +129,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     // (not for an arrow key, which has no place: it picked the layer in the corner)
     if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
       const hit = pickLayerAt(e.x, e.y);
-      // grabbing one of the layers selected in the panel moves them all, as in Photoshop
+      // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
       if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
     }
@@ -139,7 +139,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     this.moved = false;
     (this as any)._d = null;
     // the layers selected in the panel (a group stands for its layers): with a selection, its pixels move on each of
-    // them, as in Photoshop; a type layer among them moves whole (its pixels are drawn from the text)
+    // them; a type layer among them moves whole (its pixels are drawn from the text)
     const chosen: Layer[] = [];
     const addLayer = (x: Layer) => { if (x.isGroup) x.children.forEach(addLayer); else if (!chosen.includes(x)) chosen.push(x); };
     const panelSel = app.layersPanel.selected();
@@ -151,7 +151,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const sel = d.selection;
       const p = sel.piece();
       const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
-      // The pieces the move of this History step put down still float, as in Photoshop: moved again with the
+      // The pieces the move of this History step put down still float: moved again with the
       // selection it left (after an undo or redo too), each is lifted off what it covered, which shows again, so a
       // piece moved several times leaves one hole, where it was first taken from, not one at every place it lay.
       // (Only while its layer is as that move left it there.)

@@ -177,7 +177,7 @@ export class Viewport {
     const pad = 48;
     const a = this.area();
     let z = Math.min((a.w - pad) / d.width, (a.h - pad) / d.height);
-    // 100% = one image pixel per physical screen pixel (like Photoshop), regardless of Windows scaling
+    // 100% = one image pixel per physical screen pixel, regardless of Windows scaling
     if (onlyShrink) z = Math.min(z, 1 / this.dpr);
     // prefer exact 100% over a slightly smaller zoom when only the decorative margin is in the way
     if (z < 1 / this.dpr && d.width / this.dpr <= a.w - 4 && d.height / this.dpr <= a.h - 4) z = 1 / this.dpr;
@@ -190,7 +190,7 @@ export class Viewport {
     app.update('view');
   }
 
-  /** Zoom as Photoshop shows it: image pixels per physical screen pixel. */
+  /** Zoom in device pixels: image pixels per physical screen pixel. */
   deviceZoom(): number { return (this.doc?.zoom ?? 1) * this.dpr; }
   setDeviceZoom(z: number, sx?: number, sy?: number) { this.setZoom(z / this.dpr, sx, sy); }
 

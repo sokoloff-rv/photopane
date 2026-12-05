@@ -1,6 +1,6 @@
 /**
  * Image → Apply Image («Внешний канал»): a layer, the merged picture or one of their channels blended onto
- * the active layer. The blend modes are those of Photoshop's Apply Image, with Add and Subtract taking a scale
+ * the active layer. The blend modes are the usual Apply Image set, with Add and Subtract taking a scale
  * and an offset (frequency separation: the blurred copy subtracted, scale 2, offset 128). The selection limits
  * the result. Computed on the GPU (instant while the settings change); `applyImageCpu` is the same maths for
  * machines without WebGL2.

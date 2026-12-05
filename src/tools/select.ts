@@ -9,7 +9,7 @@ import { snapPoint, clearSmart } from '../core/snap';
 import type { Doc } from '../core/document';
 import type { HistoryEntry } from '../core/history';
 
-/** Selection mode from modifiers at the start of an operation (Photoshop conventions). */
+/** Selection mode from modifiers at the start of an operation (Shift adds, Alt subtracts, both intersect). */
 export function modeFromEvent(e: { shift: boolean; alt: boolean }, def: SelMode): SelMode {
   if (e.shift && e.alt) return 'intersect';
   if (e.shift) return 'add';
@@ -28,7 +28,7 @@ export function modeButtons(value: SelMode, onChange: (m: SelMode) => void) {
 
 /**
  * Arrow keys with a selection tool move the selection outline (not the pixels) by a pixel, with Shift by
- * ten, as Photoshop's Nudge Outline; each press is a step in History.
+ * ten; each press is a step in History.
  */
 export function nudgeSelection(e: KeyboardEvent): boolean {
   const k = e.key;

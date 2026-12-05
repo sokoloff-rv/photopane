@@ -117,7 +117,7 @@ function fitSubmenu(row: HTMLElement, sub: HTMLElement) {
   if (over > 0) sub.style.marginTop = -Math.min(over, s.top - 4) + 'px';
 }
 
-/** Brush size / hardness popover (Photoshop shows a brush picker on right click). */
+/** Brush size / hardness popover (a right click with a brush tool). */
 /** Sliders for every brush-like tool option, in the order the options bar shows them. */
 const BRUSH_SLIDERS: { key: string; label: string; min: number; max: number; unit: string }[] = [
   { key: 'size', label: 'opt.size', min: 1, max: MAX_BRUSH_SIZE, unit: 'px' },
@@ -209,7 +209,7 @@ export function selectionMenu(): CtxItem[] {
   ];
 }
 
-/** Right click in the canvas: context menu depending on the tool, like Photoshop. */
+/** Right click in the canvas: context menu depending on the tool. */
 export function openCanvasContextMenu(e: MouseEvent, pe: PEvent) {
   const d = app.doc;
   if (!d || app.tool.busy()) return;

@@ -328,7 +328,7 @@ function textFrom(l: PsdLayer): TextData | null {
   const uniform = Math.abs(tr[1]) < 1e-4 && Math.abs(tr[2]) < 1e-4 && Math.abs(tr[0] - tr[3]) < 1e-4;
   const scale = uniform ? (Math.abs(tr[3]) || 1) : 1;
   const baseFontSize = (tx.style?.fontSize ?? psRuns.find(r => r.style.fontSize)?.style.fontSize) ?? 12;
-  /** Photoshop character style (base style + run overrides) → our style. */
+  /** PSD character style (base style + run overrides) → our style. */
   const charStyle = (over: any): CharStyle => {
     const st = { ...(tx.style || {}), ...(over || {}) };
     const fs = st.fontSize ?? baseFontSize;

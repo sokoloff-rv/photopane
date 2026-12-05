@@ -251,7 +251,7 @@ export class TextTool extends Tool<TextOpts> {
       return;
     }
     if (this.isNew || JSON.stringify(l.text) !== this.before) {
-      // name new layers after their content (like Photoshop)
+      // name new layers after their content
       if (this.isNew) l.name = l.text.text.split('\n')[0].slice(0, 32) || l.name;
       app.commit('h.text');
     }

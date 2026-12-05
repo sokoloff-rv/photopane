@@ -14,7 +14,7 @@ import type { Doc } from '../core/document';
 import { ApplyImageGpu, ApplyParams, ApplyChannel, ApplyMode, APPLY_MODES, applyImageCpu } from '../core/applyimage';
 
 /**
- * Normal blending at first: the window shows its result at once, and Multiply (Photoshop's first mode) with the
+ * Normal blending at first: the window shows its result at once, and Multiply with the
  * merged picture darkened the whole image the moment the window opened, which read as the window dimming it.
  */
 const DEFAULTS: ApplyParams = { channel: 'rgb', invert: false, mode: 'normal', opacity: 1, scale: 1, offset: 0, preserveTransparency: true };

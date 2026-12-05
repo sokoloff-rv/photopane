@@ -197,7 +197,7 @@ export class App {
         if (asking) return;
         asking = true;
         try {
-          // as Photoshop quits: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
+          // quitting: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
           this.tool.finish();
           if (this.tool.busy()) return;
           // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
@@ -371,7 +371,7 @@ export class App {
   }
 
   /**
-   * A document with unsaved changes, before it closes: shown, and asked about as Photoshop asks, Save being the
+   * A document with unsaved changes, before it closes: shown, and asked about, Save being the
    * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
    * may close: saved, or not to be saved.
    */
@@ -592,7 +592,7 @@ export class App {
   private rasterAsking = false;
 
   /**
-   * A pixel operation hit a type layer. Like Photoshop, ask before rasterizing: it is usually a mistake
+   * A pixel operation hit a type layer. Ask before rasterizing: it is usually a mistake
    * (the wrong layer is selected). After confirmation the layer is rasterized as its own history step and
    * the command that asked is run again; a tool action (brush stroke…) is simply repeated by the user.
    */

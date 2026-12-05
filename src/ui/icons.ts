@@ -74,7 +74,7 @@ export function icon(name: string, size = 18): HTMLElement {
   return wrap;
 }
 
-/* ---------- tool cursors (icon with a white halo, like Photoshop) ---------- */
+/* ---------- tool cursors (icon with a white halo) ---------- */
 function nodeMarkup(node: IconNode): string {
   return (node as any[]).map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
 }
@@ -96,7 +96,7 @@ export function iconCursor(name: string, hx: number, hy: number, fallback = 'cro
   return c;
 }
 
-/** Photoshop-style cursor: small arrow (hotspot at its tip) with a tool badge at the lower right. */
+/** Badge cursor: small arrow (hotspot at its tip) with a tool badge at the lower right. */
 export function arrowBadgeCursor(badge: string): string {
   const key = 'arrow|' + badge;
   let c = cursorCache.get(key);

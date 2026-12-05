@@ -490,7 +490,7 @@ export class BlurGalleryTool extends Tool {
       g.fillStyle = h.id.startsWith('pin') && h.id === 'pin' + this.selPin ? '#fff' : 'rgba(20,20,20,.65)';
       g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
       if (big) {
-        // the blur ring, as on Photoshop pins: drag along it to change the blur
+        // the blur ring around a pin: drag along it to change the blur
         const blur = this.getBlur(h.id);
         const active = this.ringHover === h.id || this.drag?.what === 'ring:' + h.id;
         const end = -Math.PI / 2 + Math.PI * 2 * Math.min(1, blur / RING_TURN);

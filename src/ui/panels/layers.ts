@@ -21,7 +21,7 @@ export class LayersPanel extends Panel {
   private bottom: HTMLElement;
   private multi = new WeakMap<Doc, Set<number>>();
   private thumbTimer = 0;
-  /** Layers whose effects list is expanded (Photoshop shows it under the layer). */
+  /** Layers whose effects list is expanded (shown under the layer). */
   private fxOpen = new Set<number>();
   private fxSeen = new Set<number>();
   private dragId = -1;
@@ -112,7 +112,7 @@ export class LayersPanel extends Panel {
   private renderBottom() {
     this.bottom.innerHTML = '';
     /**
-     * Each button: its click, and what a layer dragged onto it does (as in Photoshop: onto the bin deletes it,
+     * Each button: its click, and what a layer dragged onto it does (onto the bin deletes it,
      * onto New Layer or Duplicate copies it, onto the folder groups it, onto the mask button adds a mask).
      * The name shows as the toolbar's quick tooltip, above the button.
      */

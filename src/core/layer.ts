@@ -141,7 +141,7 @@ export interface CharStyle {
   weight?: number;
   /** Original PostScript font name from PSD (exact face, written back to PSD) */
   psName?: string;
-  /** Photoshop synthetic bold flag from PSD */
+  /** Synthetic (faux) bold flag from PSD */
   fauxBold?: boolean;
   /** Strikethrough line */
   strike?: boolean;
@@ -167,11 +167,11 @@ export interface TextData {
   ay: number;
   /** Original pixels from PSD are shown until the text is edited */
   psdPixels?: boolean;
-  /** Text frame reported by Photoshop (document coords), used while psdPixels is true */
+  /** Text frame stored in the PSD (document coords), used while psdPixels is true */
   psdFrame?: { x: number; y: number; w: number; h: number };
   /** @deprecated kept for old documents */
   mixedStyles?: boolean;
-  /** Vertical glyph scale (Photoshop "vertical scale"), 1 = 100% */
+  /** Vertical glyph scale (PSD "vertical scale"), 1 = 100% */
   vScale?: number;
   weight?: number;
   psName?: string;
@@ -180,7 +180,7 @@ export interface TextData {
   caps?: boolean;
   /** Per-character styles (absent = the whole layer uses the base fields above) */
   runs?: StyleRun[];
-  /** Linear transform of the text (rotation / skew / non-uniform scale, as in Photoshop) applied around a pivot:
+  /** Linear transform of the text (rotation / skew / non-uniform scale) applied around a pivot:
    *  point text — the first baseline at the anchor; box text — (ax + dx, ay + dy). */
   tf?: { m: [number, number, number, number]; dx: number; dy: number } | null;
 }

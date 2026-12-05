@@ -135,7 +135,7 @@ export function invert(src: Uint8ClampedArray, dst: Uint8ClampedArray) {
 
 export function desaturate(src: Uint8ClampedArray, dst: Uint8ClampedArray) {
   for (let i = 0; i < src.length; i += 4) {
-    // Photoshop's Desaturate uses lightness ((max+min)/2)
+    // Desaturate uses lightness ((max+min)/2)
     const mx = Math.max(src[i], src[i + 1], src[i + 2]), mn = Math.min(src[i], src[i + 1], src[i + 2]);
     const v = (mx + mn) / 2;
     dst[i] = dst[i + 1] = dst[i + 2] = v; dst[i + 3] = src[i + 3];
@@ -372,7 +372,7 @@ export function enhance(p: EnhanceParams, s: { w: number; h: number; ox: number;
   const sat = 1 + p.saturation / 100, vib = p.vibrance / 100 * 1.3;
   const wr = 1 + p.warmth / 100 * 0.12, wb = 1 - p.warmth / 100 * 0.12, tg = 1 - p.tint / 100 * 0.1;
   const sharp = p.sharpness / 100 * 1.6, clar = p.clarity / 100 * 0.7;
-  // hue: shift around the colour wheel in HSL, as Photoshop's Hue (red +120° → pure green)
+  // hue: shift around the colour wheel in HSL (red +120° → pure green)
   const hshift = ((p.hue % 360) + 360) % 360 / 360;
   // skin tone (Google Photos-like): only skin-coloured pixels move, towards pink (−) or golden/tan (+)
   const skin = p.skin / 100;

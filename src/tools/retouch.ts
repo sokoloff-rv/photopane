@@ -851,7 +851,7 @@ export class StampTool extends Tool<StampOpts> {
 
   /**
    * Before painting (source chosen, pointer over the image): what the stamp would put down, shown under the
-   * brush circle as in Photoshop, so the patch can be lined up before clicking.
+   * brush circle, so the patch can be lined up before clicking.
    */
   private drawPreview(g: CanvasRenderingContext2D) {
     const v = app.viewport, d = app.doc;

@@ -257,7 +257,7 @@ export class Selection {
 
   /**
    * Closed contours along the selection edge (threshold 50%), as flat [x0,y0,x1,y1,...] arrays of pixel-corner
-   * coordinates. Continuous loops let the marching ants flow around the perimeter like in Photoshop.
+   * coordinates. Continuous loops let the marching ants flow around the perimeter.
    */
   get contours(): Int32Array[] {
     if (this._contours) return this._contours;
@@ -332,7 +332,7 @@ export class Selection {
 
   /**
    * The outline the marching ants show: the whole selection's, the part moved beyond the document's edges
-   * included (drawn over the area around the picture, as in Photoshop), not only what is left inside.
+   * included (drawn over the area around the picture), not only what is left inside.
    */
   get outline(): Int32Array[] {
     if (!this.outside) return this.contours;

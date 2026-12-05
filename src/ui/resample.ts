@@ -1,7 +1,7 @@
 /**
  * Sharp downscaling for the canvas view. Chrome's drawImage uses a bilinear filter for every
- * imageSmoothingQuality, which visibly softens the picture at zooms like 97% or 66%. Photoshop shows
- * such zooms crisply, so the view is resampled here with a Catmull-Rom (bicubic) kernel on the GPU.
+ * imageSmoothingQuality, which visibly softens the picture at zooms like 97% or 66%. Such zooms
+ * should look crisp, so the view is resampled here with a Catmull-Rom (bicubic) kernel on the GPU.
  */
 import { gpuAllowed } from '../core/util';
 

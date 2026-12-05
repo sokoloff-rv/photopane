@@ -327,7 +327,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
 }
 
 /**
- * A document with unsaved changes is about to close: Save (the default, on Enter, as in Photoshop: closing with
+ * A document with unsaved changes is about to close: Save (the default, on Enter: closing with
  * Enter keeps the work), Don't Save, or Cancel.
  */
 export function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {

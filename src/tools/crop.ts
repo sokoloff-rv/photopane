@@ -557,8 +557,9 @@ export class CropTool extends Tool<CropOpts> {
       this.presetSelect(),
       this.sizeFields(),
       iconButton('leftright', t('opt.swapRatio'), () => {
-        // typed numbers are swapped themselves; a preset turns
+        // typed numbers are swapped themselves; a preset turns; with no constraint the frame itself turns
         if (this.o.ratio === 'custom') { this.setCustom(this.o.customKind, this.o.customH, this.o.customW); return; }
+        if (!this.ratio()) { this.turnFrame(); return; }
         this.set('portrait', !this.o.portrait); this.fitRatio();
       }),
       this.preset()?.custom ? iconButton('trash', t('opt.cropDelete'), () => this.deletePreset()) : null,
@@ -693,6 +694,23 @@ export class CropTool extends Tool<CropOpts> {
         app.update('options');
       },
     });
+  }
+
+  /**
+   * The free frame (or, with none, the whole picture) turned: its width and height swapped about its centre, so the
+   * width and height fields, which show its size, swap too. Moved back inside the picture along a side it fits in.
+   */
+  private turnFrame() {
+    const d = app.doc;
+    if (!d) return;
+    const r = this.rect ?? { x: 0, y: 0, w: d.width, h: d.height };
+    const w = r.h, h = r.w;
+    const place = (centre: number, size: number, room: number) => {
+      const at = centre - size / 2;
+      return size <= room ? Math.min(Math.max(at, 0), room - size) : at;
+    };
+    this.rect = roundRect({ x: place(r.x + r.w / 2, w, d.width), y: place(r.y + r.h / 2, h, d.height), w, h });
+    app.update('overlay', 'options');
   }
 
   private deletePreset() {

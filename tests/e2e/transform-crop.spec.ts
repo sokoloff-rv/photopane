@@ -203,4 +203,41 @@ test.describe('Crop', () => {
     expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: 100, height: 75, selection: null });
     expectColor(await pixel(app, 50, 30), QUARTERS.green, 0);
   });
+
+  test('Swap orientation in Free mode swaps the width and height fields and turns the frame', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
+    await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'free' }));
+    const fields = () => app.locator('.optionsbar .crop-size input.num-input').evaluateAll(es => es.map(e => (e as HTMLInputElement).value));
+    const rect = () => app.evaluate(() => (window.__photopane.app.tool as unknown as { rect: { x: number; y: number; w: number; h: number } | null }).rect);
+    const swap = app.locator('.optionsbar button[aria-label="Swap orientation"]');
+
+    await expect.poll(fields).toEqual(['200', '120']);
+    await swap.click();
+    await expect.poll(fields).toEqual(['120', '200']);
+    expect(await rect()).toEqual({ x: 40, y: -40, w: 120, h: 200 });
+    expect(await app.locator('.optionsbar select.crop-preset').inputValue()).toBe('free');
+
+    // swapping back restores the original frame
+    await swap.click();
+    await expect.poll(fields).toEqual(['200', '120']);
+    expect(await rect()).toEqual({ x: 0, y: 0, w: 200, h: 120 });
+
+    // a smaller frame inside the picture turns about its centre, stays inside, and applies as turned
+    // (View > Snap off: the frame's edge would stick to the middle of the picture while dragged)
+    await app.evaluate(() => window.__photopane.run('snap'));
+    await clickAt(app, 100, 60);
+    await app.keyboard.press('Escape');
+    await drag(app, [20, 20], [120, 70]);
+    await app.evaluate(() => window.__photopane.settle());
+    const before = (await rect())!;
+    expect(Math.abs(before.w - 100) <= 1 && Math.abs(before.h - 50) <= 1, JSON.stringify(before)).toBe(true);
+    await swap.click();
+    await expect.poll(fields).toEqual([String(before.h), String(before.w)]);
+    const after = (await rect())!;
+    expect([after.w, after.h]).toEqual([before.h, before.w]);
+    expect(after.x >= 0 && after.y >= 0 && after.x + after.w <= 200 && after.y + after.h <= 120, JSON.stringify(after)).toBe(true);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().width)).toBe(before.h);
+    expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: before.h, height: before.w });
+  });
 });

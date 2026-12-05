@@ -221,7 +221,7 @@ function swatchKey(e: KeyboardEvent): boolean {
 }
 
 /**
- * The limits of moving the picture changed (Overscroll turned off): each picture is brought back
+ * The limits of moving the picture changed (Workspace scrolling turned off): each picture is brought back
  * within them, the one shown at once, the others when they are shown again (relaid out as for another pane size).
  */
 function viewLimitsChanged() {

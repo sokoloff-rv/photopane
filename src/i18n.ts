@@ -464,7 +464,7 @@ const D: Record<string, [string, string]> = {
   'prefs.checker.light': ['Светлая', 'Light'],
   'prefs.checker.medium': ['Средняя', 'Medium'],
   'prefs.checker.dark': ['Тёмная', 'Dark'],
-  'prefs.overscroll': ['Прокрутка рабочей области', 'Overscroll'],
+  'prefs.overscroll': ['Прокрутка рабочей области', 'Workspace scrolling'],
   'prefs.wheelZoom': ['Масштабирование колёсиком мыши', 'Zoom with scroll wheel'],
   'prefs.history': ['Шагов в истории', 'History steps'],
   'prefs.gpu': ['Аппаратное ускорение', 'Hardware acceleration'],

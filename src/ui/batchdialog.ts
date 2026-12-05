@@ -7,6 +7,7 @@ import { el } from '../core/util';
 import { t, tn } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { checkbox, select, segmented } from './controls';
+import { icon } from './icons';
 import { busy, collectSpending, keySettings, upscaleCanvas, upscaleProblem, upscaleTooBig, upscaleModelId, isLocalUpscale, subjectMatte } from './aidialogs';
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
@@ -113,7 +114,8 @@ export function batchDialog() {
   const enlarge = sub('', checkbox(t('batch.enlarge'), ops.enlarge, v => { ops.enlarge = v; }));
   const longRow = row(checkbox(t('batch.longSide'), ops.resize, v => { ops.resize = v; update(); }), longOpts);
   const adjOpts = [{ value: '', label: t('batch.noAdjust') }, { value: '__auto', label: t('batch.auto') }, ...adjustPresets().map(p => ({ value: p.name, label: p.name }))];
-  const adjustRow = row(t('batch.adjust'), opts(select(adjOpts, ops.adjust, v => { ops.adjust = v; })));
+  const adjInfo = el('span', { class: 'ai-svc-info batch-info', title: t('batch.adjustHint'), 'data-tip-pos': 'right' }, icon('info', 14));
+  const adjustRow = row(t('batch.adjust'), opts(select(adjOpts, ops.adjust, v => { ops.adjust = v; }), adjInfo));
 
   /* ----- saving ----- */
   const quality = numberInput(el('input', { class: 'text-input sm batch-num', value: ops.quality }) as HTMLInputElement, 10, 100);
@@ -196,7 +198,7 @@ export function batchDialog() {
 
   openDialog({
     // the size field is one option among several: none of them takes the focus on opening
-    title: t('cmd.batch'), body, width: 560, okLabel: t('batch.run'), autoFocus: false,
+    title: t('cmd.batch'), body, width: 640, okLabel: t('batch.run'), autoFocus: false,
     onOk: async () => {
       if (!src) { toast(t('batch.noSource'), 'error'); return false; }
       if (!ops.upscale && !ops.removeBg && !ops.resize && !ops.adjust && ops.format === 'same') { toast(t('batch.nothing'), 'error'); return false; }

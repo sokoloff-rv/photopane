@@ -18,4 +18,13 @@ describe('interface texts', () => {
   it('About Support button label matches both languages', () => {
     expect(both('about.support')).toEqual(['Поддержать', 'Support']);
   });
+
+  it('Batch processing resize labels and correction preset hint match both languages', () => {
+    expect(both('batch.longSide')).toEqual(['Уменьшить по длинной стороне', 'Reduce by the long side']);
+    expect(both('batch.enlarge')).toEqual(['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it']);
+    expect(both('batch.adjustHint')).toEqual([
+      'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
+      'You can choose one of the presets made earlier in Image → Correction',
+    ]);
+  });
 });

@@ -131,4 +131,29 @@ test.describe('batch processing: one real picture', () => {
     expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
     expect((await decode(app, png)).width).toBe(100);
   });
+
+  test('Batch Processing shows the updated resize labels and the info hint beside Correction', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const dlg = dialog(app, 'Batch Processing');
+    await expect(dlg.locator('.check', { hasText: 'Reduce by the long side' })).toBeVisible();
+    await expect(dlg.locator('.check', { hasText: 'If the original is smaller, enlarge it' })).toBeVisible();
+    const info = dlg.locator('.batch-info');
+    await expect(info).toBeVisible();
+    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets made earlier in Image → Correction');
+
+    // Russian labels and tooltip
+    await app.keyboard.press('Escape');
+    await expect(dlg).toHaveCount(0);
+    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const ruDlg = dialog(app, 'Пакетная обработка');
+    await expect(ruDlg.locator('.check', { hasText: 'Уменьшить по длинной стороне' })).toBeVisible();
+    await expect(ruDlg.locator('.check', { hasText: 'Если исходное изображение меньше, то увеличить' })).toBeVisible();
+    await expect(ruDlg.locator('.batch-info')).toHaveAttribute(
+      'data-tip',
+      'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
+    );
+  });
 });

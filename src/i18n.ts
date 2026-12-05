@@ -174,7 +174,6 @@ const D: Record<string, [string, string]> = {
   'opt.sampleCont': ['Образец: непрерывно', 'Sampling: continuous'],
   'opt.sampleOnce': ['Образец: однократно', 'Sampling: once'],
   'opt.aligned': ['Выравн.', 'Aligned'],
-  'opt.showSource': ['Показывать источник', 'Show source'],
   'cmd.hslMixer': ['HSL-микшер', 'HSL Mixer'],
   'cmd.toning': ['Тонирование', 'Toning'],
   'hsl.red': ['Красный', 'Red'],

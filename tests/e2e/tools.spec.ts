@@ -1,4 +1,4 @@
-import { test, expect, clickAt, dialog, paste, quartersFile, b64, unb64, decode } from './helpers';
+import { test, expect, clickAt, dialog, paste, quartersFile, QUARTERS, expectColor, pixel, b64, unb64, decode } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
 
 test.describe('polygonal lasso', () => {
@@ -173,5 +173,39 @@ test.describe('Adjust sliders', () => {
     const contrast = await trackOf('Contrast');
     expect(contrast).toContain('linear-gradient');
     expect(contrast).toBe(brightness);
+  });
+});
+
+test.describe('Clone Stamp', () => {
+  test('has no Show source option, ignores a saved showSource setting, and clones pixels normally', async ({ app }) => {
+    // saved settings from an earlier version carrying showSource: true
+    await app.addInitScript(() => {
+      localStorage.setItem('pp.settings', JSON.stringify({ tools: { stamp: { size: 42, showSource: true } } }));
+    });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
+    await app.evaluate(() => window.__photopane.setTool('stamp'));
+
+    // saved size is kept, saved showSource is dropped
+    const opts = await app.evaluate(() => ({ ...window.__photopane.app.tool.o }));
+    expect(opts).toMatchObject({ size: 42 });
+    expect('showSource' in opts).toBe(false);
+
+    // neither the options bar nor the right-click brush popover has Show source
+    await expect(app.locator('.optionsbar .check')).toHaveText(['Aligned', 'Sample All Layers']);
+    const mid = await app.evaluate(() => window.__photopane.toScreen(100, 60));
+    await app.mouse.click(mid.x, mid.y, { button: 'right' });
+    await expect(app.locator('.ctx-pop .ctx-check')).toHaveText(['Aligned', 'Sample All Layers']);
+    await app.keyboard.press('Escape');
+
+    // Alt+click in the red quarter, then click in the yellow quarter clones red pixels there
+    await app.keyboard.down('Alt');
+    await clickAt(app, 40, 30);
+    await app.keyboard.up('Alt');
+    await clickAt(app, 150, 90);
+    await app.evaluate(() => window.__photopane.settle());
+    expectColor(await pixel(app, 150, 90), QUARTERS.red, 4, 'cloned red pixel');
   });
 });

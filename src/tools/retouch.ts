@@ -720,7 +720,7 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
 }
 
 /* ---------------- Clone stamp ---------------- */
-interface StampOpts { size: number; hardness: number; opacity: number; flow: number; aligned: boolean; allLayers: boolean; showSource: boolean }
+interface StampOpts { size: number; hardness: number; opacity: number; flow: number; aligned: boolean; allLayers: boolean }
 
 export class StampTool extends Tool<StampOpts> {
   readonly id = 'stamp';
@@ -734,7 +734,14 @@ export class StampTool extends Tool<StampOpts> {
   private dabCanvas = createCanvas(1, 1);
   private strokeStart: { x: number; y: number } | null = null;
 
-  constructor() { super({ size: 60, hardness: 50, opacity: 100, flow: 100, aligned: true, allLayers: false, showSource: true }); }
+  constructor() { super({ size: 60, hardness: 50, opacity: 100, flow: 100, aligned: true, allLayers: false }); }
+
+  override loadOptions(saved: any) {
+    if (!saved) return;
+    const rest = { ...saved };
+    delete rest.showSource;
+    super.loadOptions(rest);
+  }
 
   brushSize() { return this.o.size; }
 
@@ -742,7 +749,7 @@ export class StampTool extends Tool<StampOpts> {
     if (e.alt) {
       this.source = { x: e.x, y: e.y }; this.offset = null;
       toast(t('stamp.sourceSet'), 'info', 1200);
-      // with the source marker hidden, a short cross at the sampled point still shows that it was taken
+      // a short cross at the sampled point shows that it was taken
       this.flashUntil = performance.now() + 700;
       setTimeout(() => app.update('overlay'), 720);
       app.update('overlay');
@@ -813,64 +820,17 @@ export class StampTool extends Tool<StampOpts> {
   private resultCanvas = createCanvas(1, 1);
 
   overlay(g: CanvasRenderingContext2D) {
-    // the source marker can be hidden to see the picture under it better: the brush then shows only what a
-    // click would put down, with a small cross where it comes from; just after Alt+click a bigger cross
-    // flashes at the sampled point
-    if (this.o.showSource === false) {
-      this.drawResult(g);
-      if (this.source && performance.now() < this.flashUntil) {
-        const v = app.viewport, p = v.toScreen(this.source.x, this.source.y);
-        g.save();
-        g.beginPath(); g.moveTo(p.x - 8, p.y); g.lineTo(p.x + 8, p.y); g.moveTo(p.x, p.y - 8); g.lineTo(p.x, p.y + 8);
-        g.strokeStyle = 'rgba(0,0,0,.65)'; g.lineWidth = 3; g.stroke();
-        g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke();
-        g.restore();
-      }
-      return;
+    // before painting, the brush shows what a click would put down, with a small cross where it comes from;
+    // just after Alt+click a bigger cross flashes at the sampled point
+    this.drawResult(g);
+    if (this.source && performance.now() < this.flashUntil) {
+      const v = app.viewport, p = v.toScreen(this.source.x, this.source.y);
+      g.save();
+      g.beginPath(); g.moveTo(p.x - 8, p.y); g.lineTo(p.x + 8, p.y); g.moveTo(p.x, p.y - 8); g.lineTo(p.x, p.y + 8);
+      g.strokeStyle = 'rgba(0,0,0,.65)'; g.lineWidth = 3; g.stroke();
+      g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke();
+      g.restore();
     }
-    const v = app.viewport;
-    this.drawPreview(g);
-    let p: { x: number; y: number } | null = null;
-    if (this.session && this.offset) {
-      const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-      p = { x: cur.x + this.offset.x, y: cur.y + this.offset.y };
-    } else if (this.source && !this.offset) p = this.source;
-    else if (this.source && this.offset && this.o.aligned && v.pointer.inside) {
-      const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-      p = { x: cur.x + this.offset.x, y: cur.y + this.offset.y };
-    }
-    if (!p) return;
-    const s = v.toScreen(p.x, p.y);
-    g.save();
-    g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 3;
-    g.beginPath(); g.moveTo(s.x - 7, s.y); g.lineTo(s.x + 7, s.y); g.moveTo(s.x, s.y - 7); g.lineTo(s.x, s.y + 7); g.stroke();
-    g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke();
-    g.beginPath(); g.arc(s.x, s.y, (this.o.size * app.doc!.zoom) / 2, 0, Math.PI * 2); g.setLineDash([3, 3]); g.stroke();
-    g.restore();
-  }
-
-  /**
-   * Before painting (source chosen, pointer over the image): what the stamp would put down, shown under the
-   * brush circle, so the patch can be lined up before clicking.
-   */
-  private drawPreview(g: CanvasRenderingContext2D) {
-    const v = app.viewport, d = app.doc;
-    if (this.session || !this.source || !d || !v.pointer.inside) return;
-    const l = d.active;
-    if (!l || l.isGroup) return;
-    const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-    const src = this.nextSource(cur, this.source);
-    const all = this.o.allLayers || d.editMask;
-    const img: CanvasImageSource = all ? d.composite() : l.canvas;
-    const ox = all ? 0 : l.x, oy = all ? 0 : l.y;
-    const r = this.o.size / 2, z = d.zoom;
-    const p = v.toScreen(cur.x, cur.y);
-    g.save();
-    g.beginPath(); g.arc(p.x, p.y, r * z, 0, Math.PI * 2); g.clip();
-    g.globalAlpha = 0.7;
-    g.imageSmoothingEnabled = z < 1;
-    g.drawImage(img, src.x - r - ox, src.y - r - oy, 2 * r, 2 * r, p.x - r * z, p.y - r * z, 2 * r * z, 2 * r * z);
-    g.restore();
   }
 
   /** Where a click with the pointer at `cur` takes its pixels from. */
@@ -880,10 +840,9 @@ export class StampTool extends Tool<StampOpts> {
   }
 
   /**
-   * With the source marker hidden (before painting, source chosen, pointer over the image): exactly what a
-   * click would put down under the brush, with its hardness, opacity and flow, cut to the selection and the
-   * picture, and a small cross where it comes from. Quieter than the marker's preview, which shows the whole
-   * patch at 70 % with a hard edge to line it up. Only the brush's own area is sampled, as for one dab.
+   * Before painting (source chosen, pointer over the image): exactly what a click would put down under the brush,
+   * with its hardness, opacity and flow, cut to the selection and the picture, and a small cross where it comes from.
+   * Only the brush's own area is sampled, as for one dab.
    */
   private drawResult(g: CanvasRenderingContext2D) {
     const v = app.viewport, d = app.doc;
@@ -944,7 +903,6 @@ export class StampTool extends Tool<StampOpts> {
       sep(),
       checkbox(t('opt.aligned'), this.o.aligned, v => { this.set('aligned', v); this.offset = null; }),
       checkbox(t('opt.allLayers'), this.o.allLayers, v => this.set('allLayers', v)),
-      checkbox(t('opt.showSource'), this.o.showSource !== false, v => { this.set('showSource', v); app.update('overlay'); }),
     ];
   }
 }

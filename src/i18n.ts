@@ -801,7 +801,7 @@ const D: Record<string, [string, string]> = {
   'guide.nothing': ['Ничего не найдено', 'Nothing found'],
   'cmd.shortcuts': ['Горячие клавиши', 'Keyboard Shortcuts'],
   'cmd.about': ['О программе', 'About PhotoPane'],
-  'cmd.reportProblem': ['Сообщить о проблеме…', 'Report a Problem…'],
+  'cmd.reportProblem': ['Сообщить о проблеме', 'Report a Problem'],
   'cmd.checkUpdates': ['Проверить обновления', 'Check for Updates'],
   'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for updates at start'],
   'upd.title': ['Обновление PhotoPane', 'PhotoPane Update'],

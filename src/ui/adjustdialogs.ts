@@ -103,7 +103,7 @@ export function adjustDialog(opts: {
 /**
  * The tracks of the sliders show where each way leads, in muted greys and colours that read on a dark or a light
  * window. The light sliders go from a dark grey to a light one (darker ↔ lighter), the vignette's amount the other
- * way (lighter ↔ darker edges); Contrast and the detail sliders stay plain. The colour sliders: cooler ↔ warmer,
+ * way (lighter ↔ darker edges); the detail sliders stay plain. The colour sliders: cooler ↔ warmer,
  * greener ↔ more magenta, greyer ↔ more colourful, pinker ↔ more golden skin; Hue shows what red turns into (the
  * colours of a picture all turn the same way round the colour wheel). The middle, where the slider changes nothing,
  * is muted: grey, a plain skin colour for Skin tone, red (the colour it starts from) for Hue.
@@ -114,7 +114,7 @@ export const TRACK_GREY = '#7a7a7a';
 const tones = `linear-gradient(90deg, ${TRACK_DARK}, ${TRACK_LIGHT})`;
 const colorful = `linear-gradient(90deg, ${TRACK_GREY}, #74808c 50%, #4a8fc0 62%, #46a77c 75%, #bfb043 88%, #cc5a43)`;
 const TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
-  exposure: tones, brightness: tones, highlights: tones, shadows: tones, whites: tones, blacks: tones,
+  exposure: tones, brightness: tones, contrast: tones, highlights: tones, shadows: tones, whites: tones, blacks: tones,
   vignette: `linear-gradient(90deg, ${TRACK_LIGHT}, ${TRACK_DARK})`,
   warmth: 'linear-gradient(90deg, #4677c8, #848484 50%, #cfab3d)',
   tint: 'linear-gradient(90deg, #4a9c4f, #848484 50%, #b453b0)',

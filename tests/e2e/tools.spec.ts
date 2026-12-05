@@ -157,3 +157,21 @@ test.describe('batch processing: one real picture', () => {
     );
   });
 });
+
+test.describe('Adjust sliders', () => {
+  test('Contrast has the same dark-to-light grey track gradient as the other Light sliders', async ({ app }) => {
+    await app.evaluate(async () => {
+      await window.__photopane.newDocument({ width: 100, height: 100 });
+      await window.__photopane.run('enhance');
+    });
+    const dlg = dialog(app, 'Adjust');
+    const trackOf = (label: string) => dlg
+      .locator('.slider-row', { has: app.locator('label', { hasText: new RegExp(`^${label}$`) }) })
+      .locator('input.range')
+      .evaluate(e => getComputedStyle(e).backgroundImage);
+    const brightness = await trackOf('Brightness');
+    const contrast = await trackOf('Contrast');
+    expect(contrast).toContain('linear-gradient');
+    expect(contrast).toBe(brightness);
+  });
+});

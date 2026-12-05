@@ -388,12 +388,12 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .lthumb.target { box-shadow: 0 0 0 1.5px var(--text); }
 .lthumb.mask.off { opacity: 0.35; }
 .lrow-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
-.lrow-name .ico { color: var(--text3); }
+/* the icons before a layer's name: T for a text layer, a lock for one whose transparency is locked */
+.lrow-name .ico { color: var(--text3); flex: none; }
 .lrow-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .lrow-fx { font-style: italic; font-weight: 600; color: var(--text2); font-size: calc(11px + var(--text-d)); }
-.lrow-lock { color: var(--text3); display: flex; }
-/* the chain of a linked layer that moves with the selected ones (as the lock beside it), and the place kept for it on
-   a row that shows it at other times (lrow-slot) */
+/* the chain of a linked layer that moves with the selected ones; lrow-slot: the place kept, unseen, for the chain or
+   the fx button at the end of a linked layer's row, so that they stand in columns (layers.ts, row) */
 .lrow-link { color: var(--text3); display: flex; }
 .lrow-slot { display: flex; visibility: hidden; }
 /* colour labels of layers and groups (data-lc): a backing under the row's eye, a dot beside each choice of the menu */
@@ -669,7 +669,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .text-input-proxy { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; margin: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; white-space: pre; z-index: 1; }
 
 /* effects listed under a layer */
-.lrow-fx { display: inline-flex; align-items: center; gap: 1px; border: 0; background: none; color: var(--text2); padding: 2px 3px; border-radius: 4px; font-style: italic; font-weight: 600; font-size: calc(11px + var(--text-d)); }
+.lrow-fx, .lrow-fx-slot { display: inline-flex; align-items: center; gap: 1px; border: 0; background: none; color: var(--text2); padding: 2px 3px; border-radius: 4px; font-style: italic; font-weight: 600; font-size: calc(11px + var(--text-d)); }
 .lrow-fx:hover { background: var(--fill-hover); color: var(--text); }
 .lfx-row { display: flex; align-items: center; gap: 4px; height: calc(22px + var(--line-d)); padding-right: 8px; color: var(--text2); font-size: calc(11.5px + var(--text-d)); user-select: none; border-radius: 5px; }
 .lfx-row:hover { background-color: var(--fill); color: var(--text); }

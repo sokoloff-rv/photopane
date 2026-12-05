@@ -214,13 +214,16 @@ export class LayersPanel extends Panel {
       });
       r.append(mt);
     }
-    const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null, el('span', {}, l.name));
+    // before the name: what kind of layer it is (T: text), then a lock for a layer whose transparency is locked
+    const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null,
+      l.lockAlpha ? Object.assign(icon('lock', 12), { className: 'ico lrow-lock' }) : null, el('span', {}, l.name));
     r.append(this.renaming?.id === l.id ? this.renaming.input : name);
+    let fx: HTMLElement | null = null;
     if (listedEffects(l.effects)) {
       // expanded by default the first time a layer with effects is shown
       if (!this.fxSeen.has(l.id)) { this.fxSeen.add(l.id); this.fxOpen.add(l.id); }
       const open = this.fxOpen.has(l.id);
-      const fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
+      fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
       fx.addEventListener('click', e => {
         e.stopPropagation();
         if (open) this.fxOpen.delete(l.id); else this.fxOpen.add(l.id);
@@ -229,14 +232,16 @@ export class LayersPanel extends Panel {
         // were taken by the system as a double click and opened Layer Style
         if (this.isDouble(`fx:${l.id}:button`, e)) this.openStyle(d, l);
       });
-      r.append(fx);
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
-    // (the place kept for a chain not shown: the buttons before it stay where they are when the selection changes, and
-    // a double click begun on one does not end on another)
+    // the end of the row, two columns counted from the right edge: the fx button, and the chain left of it. A linked
+    // layer always keeps the place of its chain, unseen (lrow-slot), so that nothing on the row moves when it comes or
+    // goes with the selection (see chainRows), and, without effects, the place of the fx button (the same button,
+    // unseen: as wide at every text size), so that its chain stands in the column. Other rows keep no place.
     if (chain) r.append(chain === 'none' ? el('span', { class: 'lrow-slot' }, icon('chain', 12))
       : el('span', { class: 'lrow-link', title: t(CHAIN_TIPS[chain]) }, icon('chain', 12)));
-    if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
+    if (fx) r.append(fx);
+    else if (chain) r.append(el('span', { class: 'lrow-slot lrow-fx-slot' }, el('span', {}, 'fx'), icon('chevronRight', 11)));
     r.addEventListener('click', e => {
       // (a click in the name being typed places the cursor there)
       if (e.target === this.renaming?.input) return;

@@ -193,13 +193,63 @@ test.describe('the chain in the Layers panel', () => {
     await row(app, 'B').click();
     await expect.poll(() => chained(app)).toEqual([]);
     const a = await fxAt(app, 'A'), g = await fxAt(app, 'G');
-    // A selected: the chains of A and of G (C inside it) come, the fx buttons stay
+    const place = (await row(app, 'A').locator('.lrow-slot').boundingBox())!;
+    // A selected: the chains of A and of G (C inside it) come, the fx buttons stay, A's chain where its place was
     await row(app, 'A').click({ position: { x: 150, y: 20 } });
     await expect.poll(() => chained(app)).toEqual(['G', 'A']);
     expect(await fxAt(app, 'A')).toBe(a);
     expect(await fxAt(app, 'G')).toBe(g);
+    expect((await row(app, 'A').locator('.lrow-link').boundingBox())!.x).toBe(place.x);
     // a row that never shows a chain has no place kept for it
     await expect(row(app, 'B').locator('.lrow-slot, .lrow-link')).toHaveCount(0);
+  });
+
+  test('the fx buttons and the chains stand in columns: fx at the end of every row, the chain left of it; a lock goes before the name', async ({ app }) => {
+    // A, B, E and F linked; A, C, F and the group G with a style; D (a text layer) and E with their transparency
+    // locked; F in G
+    await picture(app, ['F', 'A', 'B', 'C', 'D', 'E'], [['A', 'B', 'E', 'F']]);
+    await group(app, 'G', ['F'], true);
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, by = (n: string) => d.layers.find(x => x.name === n)!;
+      for (const n of ['A', 'C', 'F', 'G']) by(n).effects.stroke[0].enabled = true;
+      for (const n of ['D', 'E']) by(n).lockAlpha = true;
+      // (shown as a text layer: its row is all that is looked at)
+      by('D').kind = 'text';
+      pp.app.update('layers');
+      await pp.settle();
+    });
+    await row(app, 'A').click();
+    await expect.poll(() => chained(app)).toEqual(['E', 'B', 'A', 'F']);
+    /** Where each row's icon of this kind is (its left edge and width), by the row's name. */
+    const at = (what: string) => app.evaluate(sel => Object.fromEntries([...document.querySelectorAll('.lrow')].flatMap(r => {
+      const e = r.querySelector(sel)?.getBoundingClientRect();
+      return e ? [[r.querySelector('.lrow-name')!.textContent!, [e.left, e.width]]] : [];
+    })), what);
+    const fx = await at('.lrow-fx'), chain = await at('.lrow-link');
+    expect(Object.keys(fx).sort()).toEqual(['A', 'C', 'F', 'G']);
+    expect(Object.keys(chain).sort()).toEqual(['A', 'B', 'E', 'F']);
+    // one column each, the fx buttons all as wide (the same button), the chain left of fx; the row's end after fx
+    const one = (m: Record<string, number[]>) => new Set(Object.values(m).map(v => v.join())).size;
+    expect([one(fx), one(chain)]).toEqual([1, 1]);
+    const [fxX, fxW] = fx.A, [chainX, chainW] = chain.A;
+    expect(chainX + chainW).toBeLessThan(fxX);
+    const end = await row(app, 'A').evaluate(r => { const b = r.getBoundingClientRect(); return b.right - parseFloat(getComputedStyle(r).paddingRight); });
+    expect(fxX + fxW).toBeCloseTo(end, 0);
+
+    // the lock: right before the name (after the T of a text layer), muted as the T; nothing kept at the end of the row
+    // for it
+    const before = (name: string) => row(app, name).locator('.lrow-name').evaluate(n => [...n.children].map(c =>
+      c.classList.contains('lrow-lock') ? 'lock' : c.classList.contains('ico') ? 'icon' : c.textContent));
+    expect(await before('D')).toEqual(['icon', 'lock', 'D']);
+    expect(await before('E')).toEqual(['lock', 'E']);
+    expect(await before('C')).toEqual(['C']);
+    const look = (sel: string) => row(app, 'D').locator(sel).first().evaluate(e => { const b = e.getBoundingClientRect(); return [getComputedStyle(e).color, b.width, b.height]; });
+    expect(await look('.lrow-name > .lrow-lock')).toEqual(await look('.lrow-name > .ico:not(.lrow-lock)'));
+    await expect(row(app, 'D').locator('.lrow-slot, .lrow-fx, .lrow-link')).toHaveCount(0);
+    // (E, linked, without effects: its chain, and the place of an fx button)
+    await expect(row(app, 'E').locator('.lrow-slot.lrow-fx-slot')).toHaveCount(1);
+    // a row with nothing at its end leaves the room to its name
+    await expect(row(app, 'Background').locator('.lrow-slot, .lrow-fx, .lrow-link')).toHaveCount(0);
   });
 });
 

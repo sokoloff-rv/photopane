@@ -12,6 +12,7 @@ import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
+import { panLimits } from './panlimits';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
 
@@ -194,41 +195,22 @@ export class Viewport {
   deviceZoom(): number { return (this.doc?.zoom ?? 1) * this.dpr; }
   setDeviceZoom(z: number, sx?: number, sy?: number) { this.setZoom(z / this.dpr, sx, sy); }
 
-  /**
-   * While the picture fits in the view it stays exactly centred; once it is larger it can be moved,
-   * but not pushed out of sight (a small margin past its edges).
-   */
   /** The part of the pane where the picture is visible (the rulers cover a band at the top and left). */
   private area() {
     const r = app.settings.rulers ? RB : 0;
     return { x: r, y: r, w: this.w - r, h: this.h - r };
   }
 
+  /**
+   * As soon as the picture does not fit entirely in the view (with Settings → Workspace scrolling, always) it can be
+   * moved past any edge until a 64-pixel strip of it is left in sight; otherwise it stays exactly centred (see
+   * panLimits).
+   */
   private constrainPan(d: Doc | null = this.doc) {
     if (!d || this.w < 10 || this.h < 10) return;
-    const m = 32;
-    const a = this.area();
-    const iw = d.width * d.zoom, ih = d.height * d.zoom;
-    // centred while the whole picture is visible; as soon as any edge is hidden (even by a pixel) it can be
-    // moved in both directions: along a side that does not fit up to a little past its edges, along a side
-    // that fits within the free space
-    const overflow = iw > a.w || ih > a.h;
-    // Settings → Overscroll: any picture, even a small one, can be pushed far past every edge of the view, until
-    // only a strip of `keep` screen pixels of it is left in sight (all of it when it is smaller), so it is never
-    // lost. 64 px: plainly seen at any zoom, while the rest of the view is free to work at the picture's far edge
-    // or corner. (Never tighter than the usual limits of a picture larger than the view, which a very narrow
-    // view could make them.)
-    const over = app.settings.overscroll === true;
-    const keep = 64;
-    const axis = (pan: number, start: number, size: number, len: number) => {
-      const k = Math.min(keep, len, size);
-      return over ? clamp(pan, Math.min(start + k - len, start + size - len - m), Math.max(start + size - k, start + m))
-        : len > size ? clamp(pan, start + size - len - m, start + m)
-        : !overflow ? start + (size - len) / 2
-        : clamp(pan, start - m, start + size - len + m);
-    };
-    d.panX = axis(d.panX, a.x, a.w, iw);
-    d.panY = axis(d.panY, a.y, a.h, ih);
+    const r = panLimits(this.area(), d.width * d.zoom, d.height * d.zoom, app.settings.overscroll === true);
+    d.panX = clamp(d.panX, r.x.min, r.x.max);
+    d.panY = clamp(d.panY, r.y.min, r.y.max);
   }
 
   /** Keep the view within bounds and align the image to physical pixels so 100% is perfectly sharp. */

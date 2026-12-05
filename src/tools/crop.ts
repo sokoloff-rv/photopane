@@ -121,6 +121,8 @@ export class CropTool extends Tool<CropOpts> {
   private rect: Rect | null = null;
   private docId = -1;
   private drag: { mode: 'new' | 'move' | 'handle'; h?: [number, number]; start: P; r: Rect } | null = null;
+  /** Last free-mode orientation swap, so turning back before editing restores the exact frame without drift. */
+  private swapped: { doc: number; from: Rect; to: Rect } | null = null;
 
   constructor() { super({ ratio: 'free', portrait: false, deletePixels: true, fill: 'transparent', customKind: 'ratio', customW: 3, customH: 2 }); }
 
@@ -129,6 +131,7 @@ export class CropTool extends Tool<CropOpts> {
     const d = app.doc;
     this.rect = d ? { x: 0, y: 0, w: d.width, h: d.height } : null;
     this.docId = d?.id ?? -1;
+    this.swapped = null;
     // start with the largest centered frame of the chosen aspect ratio
     if (d && this.ratio()) this.fitRatio();
     app.update('overlay', 'options');
@@ -137,7 +140,7 @@ export class CropTool extends Tool<CropOpts> {
   private ensure() { if (!app.doc) return false; if (this.docId !== app.doc.id) this.reset(); return true; }
 
   /** Remove the crop frame (Esc / Cancel); a new one can be drawn by dragging. */
-  private clear() { this.rect = null; this.drag = null; app.update('overlay', 'options'); }
+  private clear() { this.rect = null; this.drag = null; this.swapped = null; app.update('overlay', 'options'); }
 
   private preset(): CropPreset | undefined {
     if (this.o.ratio === 'custom') {
@@ -702,17 +705,29 @@ export class CropTool extends Tool<CropOpts> {
   /**
    * The free frame (or, with none, the whole picture) turned: its width and height swapped about its centre, so the
    * width and height fields, which show its size, swap too. Moved back inside the picture along a side it fits in.
+   * Turning again before moving or resizing the frame restores the previous frame verbatim, avoiding edge-clamp
+   * shifts and half-pixel rounding drift.
    */
   private turnFrame() {
     const d = app.doc;
     if (!d) return;
+    const same = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+    if (this.rect && this.swapped && this.swapped.doc === d.id && same(this.rect, this.swapped.to)) {
+      const { from, to } = this.swapped;
+      this.rect = { ...from };
+      this.swapped = { doc: d.id, from: to, to: from };
+      app.update('overlay', 'options');
+      return;
+    }
     const r = this.rect ?? { x: 0, y: 0, w: d.width, h: d.height };
     const w = r.h, h = r.w;
     const place = (centre: number, size: number, room: number) => {
       const at = centre - size / 2;
       return size <= room ? Math.min(Math.max(at, 0), room - size) : at;
     };
-    this.rect = roundRect({ x: place(r.x + r.w / 2, w, d.width), y: place(r.y + r.h / 2, h, d.height), w, h });
+    const next = roundRect({ x: place(r.x + r.w / 2, w, d.width), y: place(r.y + r.h / 2, h, d.height), w, h });
+    this.swapped = { doc: d.id, from: { ...r }, to: { ...next } };
+    this.rect = next;
     app.update('overlay', 'options');
   }
 

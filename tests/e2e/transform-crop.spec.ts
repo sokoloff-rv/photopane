@@ -241,6 +241,34 @@ test.describe('Crop', () => {
     expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: before.h, height: before.w });
   });
 
+  test('two orientation swaps in Free mode restore the exact frame at an edge and with odd dimensions', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
+    await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'free' }));
+    const setRect = (r: { x: number; y: number; w: number; h: number }) => app.evaluate(async r => {
+      (window.__photopane.app.tool as unknown as { rect: typeof r }).rect = r;
+      window.__photopane.app.update('overlay', 'options');
+      await window.__photopane.settle();
+    }, r);
+    const rect = () => app.evaluate(() => (window.__photopane.app.tool as unknown as { rect: { x: number; y: number; w: number; h: number } | null }).rect);
+    const swap = app.locator('.optionsbar button[aria-label="Swap orientation"]');
+
+    // 100 × 60 flush with the top edge: stays inside on first turn, returns verbatim on second
+    const edge = { x: 50, y: 0, w: 100, h: 60 };
+    await setRect(edge);
+    await swap.click();
+    await expect.poll(rect).toEqual({ x: 70, y: 0, w: 60, h: 100 });
+    await swap.click();
+    await expect.poll(rect).toEqual(edge);
+
+    // 101 × 50 in the middle of the canvas: no half-pixel rounding drift after two turns
+    const odd = { x: 50, y: 35, w: 101, h: 50 };
+    await setRect(odd);
+    await swap.click();
+    await expect.poll(() => rect().then(r => [r?.w, r?.h])).toEqual([50, 101]);
+    await swap.click();
+    await expect.poll(rect).toEqual(odd);
+  });
+
   test('saved crop presets show Edit Presets beside Delete, use updated labels, and give the name field generous width', async ({ app }) => {
     await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
     await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'free' }));

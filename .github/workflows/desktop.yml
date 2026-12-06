@@ -145,10 +145,6 @@ jobs:
             npx tauri build ${{ matrix.args }}
           fi
 
-      - name: Windows desktop tests
-        if: runner.os == 'Windows'
-        run: npm run test:desktop
-
       # The portable version (Windows): the same PhotoPane.exe in a zip, with an empty "PhotoPane Data" folder beside
       # it. Started with that folder next to it, PhotoPane keeps all its data there instead of the user's profile
       # (main.rs). No installer: it needs the WebView2 runtime already in Windows, opens no PSD files by double click

@@ -50,6 +50,7 @@ export class Viewport {
   welcome: HTMLElement;
   w = 0; h = 0; dpr = 1;
   pointer: { sx: number; sy: number; inside: boolean } = { sx: 0, sy: 0, inside: false };
+  private cursorMods = { shift: false, alt: false, ctrl: false };
   private antsPhase = 0;
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
@@ -557,13 +558,15 @@ export class Viewport {
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
     if (!d) return;
+    if (this.active && app.tool.cursorAt) this.updateCursorStyle();
     // marching ants: thin black/white dashes flowing along continuous contours,
     // drawn in device pixels and snapped to the pixel grid so they stay crisp on HiDPI screens
     if (!d.selection) this.ants = null;
     if (d.selection && !app.hideSelection) {
       const k = this.dpr;
       const z = d.zoom * k;
-      const ox = (d.panX + app.selOffset.x * d.zoom) * k, oy = (d.panY + app.selOffset.y * d.zoom) * k;
+      const offset = this.active ? app.selOffset : { x: 0, y: 0 };
+      const ox = (d.panX + offset.x * d.zoom) * k, oy = (d.panY + offset.y * d.zoom) * k;
       const sel = d.selection, W = g.canvas.width, H = g.canvas.height;
       let ac = this.ants;
       if (!ac || ac.sel !== sel || ac.z !== z || ac.ox !== ox || ac.oy !== oy || ac.w !== W || ac.h !== H) {
@@ -709,16 +712,35 @@ export class Viewport {
   /* ---------- cursor ---------- */
   isPanTool() { return app.spaceDown || app.tool.id === 'hand'; }
 
-  updateCursor() {
+  private updateCursorStyle() {
     // no picture (the welcome screen): the usual arrow; a brush hid it to draw its circle, and with nothing
     // to draw on there was no circle either, so the pointer vanished over the empty area
+    const tool = app.tool;
+    const { sx, sy, inside } = this.pointer;
+    const { shift, alt, ctrl } = this.cursorMods;
     const c = !this.doc ? 'default'
-      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : app.tool.brushSize() > 0 ? 'none' : app.tool.cursor;
-    this.overlay.style.cursor = c;
+      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : tool.brushSize() > 0 ? 'none'
+      : inside && this.active && tool.cursorAt ? tool.cursorAt({ ...this.toDoc(sx, sy), shift, alt, ctrl }) : tool.cursor;
+    if (this.overlay.style.cursor !== c) this.overlay.style.cursor = c;
+  }
+
+  updateCursor() {
+    this.updateCursorStyle();
     this.renderOverlay();
   }
 
+  /** Selection modes can change under a stationary pointer when a modifier is pressed or released. */
+  updateCursorModifiers(e?: KeyboardEvent) {
+    this.cursorMods = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
+    if (app.tool.cursorAt) this.updateCursorStyle();
+  }
+
   /* ---------- input ---------- */
+  private trackPointer(pe: PEvent) {
+    this.pointer.sx = pe.sx; this.pointer.sy = pe.sy; this.pointer.inside = true;
+    this.cursorMods = pe;
+  }
+
   ev(e: PointerEvent | MouseEvent): PEvent {
     const r = this.overlay.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -751,6 +773,7 @@ export class Viewport {
     }
     if (e.button !== 0) return;
     const pe = this.ev(e);
+    this.trackPointer(pe);
     const d = this.doc;
     // the colour picker's eyedropper reads the image, so it works from Gradient Map and Layer Style too
     if (app.colorPick) { this.dragging = 'pick'; this.pickAt(pe); return; }
@@ -770,11 +793,12 @@ export class Viewport {
     }
     this.dragging = 'tool';
     app.tool.down(pe);
+    if (app.tool.cursorAt) this.updateCursorStyle();
   }
 
   private onMove(e: PointerEvent) {
     const pe = this.ev(e);
-    this.pointer.sx = pe.sx; this.pointer.sy = pe.sy; this.pointer.inside = true;
+    this.trackPointer(pe);
     if (!this.doc || !this.active) return;
     app.statusbar.setCursor({ x: pe.x, y: pe.y });
     if (this.dragging === 'pan') {
@@ -814,7 +838,11 @@ export class Viewport {
     const was = this.dragging;
     this.dragging = null;
     try { this.overlay.releasePointerCapture(e.pointerId); } catch {}
-    if (was === 'tool' && this.doc) app.tool.up(this.ev(e));
+    if (was === 'tool' && this.doc) {
+      const pe = this.ev(e);
+      this.cursorMods = pe;
+      app.tool.up({ ...pe, cancelled: e.type === 'pointercancel' });
+    }
     if (was === 'guide' && this.guideDrag && this.doc) {
       const pe = this.ev(e);
       const g = this.guideDrag;

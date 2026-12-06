@@ -171,7 +171,10 @@ export class App {
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
     setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
-    window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
+    window.addEventListener('blur', () => {
+      this.viewport.updateCursorModifiers();
+      if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
+    });
     // drag & drop files: onto the canvas they become layers, elsewhere they open as documents
     installFileDrop(this.root);
     // File → Open Recent: the files opened or saved before
@@ -670,6 +673,7 @@ export class App {
   }
 
   private onKeyDown(e: KeyboardEvent) {
+    this.viewport.updateCursorModifiers(e);
     if (dialogOpen()) return;
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
@@ -726,6 +730,7 @@ export class App {
   }
 
   private onKeyUp(e: KeyboardEvent) {
+    this.viewport.updateCursorModifiers(e);
     if (e.code === 'Space' && this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
     this.tool.keyup(e);
   }

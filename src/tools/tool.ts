@@ -7,7 +7,10 @@ export interface PEvent {
   button: number;
   pressure: number;
   pen: boolean;
+  cancelled?: boolean;
 }
+
+export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>;
 
 export abstract class Tool<O extends Record<string, any> = Record<string, any>> {
   abstract readonly id: string;
@@ -15,6 +18,7 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   /** Shortcut key (KeyboardEvent.code letter). Tools with the same key cycle with Shift. */
   readonly key: string = '';
   cursor = 'crosshair';
+  cursorAt?(p: PointerPosition): string;
   /** Not yet implemented — button visible but shows a "coming soon" note. */
   implemented = true;
   o: O;

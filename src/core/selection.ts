@@ -28,6 +28,13 @@ export class Selection {
   get width() { return this.mask.width; }
   get height() { return this.mask.height; }
 
+  /** Whether the point is inside the marching ants, including the shape of holes and soft edges. */
+  contains(x: number, y: number): boolean {
+    const b = this.bounds;
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+      && this.alpha()[Math.floor(y) * this.width + Math.floor(x)] >= 128;
+  }
+
   /** Wraps a mask canvas; returns null when empty. The canvas must not be modified afterwards. */
   static fromMask(mask: HTMLCanvasElement): Selection | null {
     const b = alphaBounds(mask, 0);

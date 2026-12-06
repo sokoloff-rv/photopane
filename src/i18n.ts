@@ -59,6 +59,7 @@ const D: Record<string, [string, string]> = {
   'opt.swapRatio': ['Поменять ориентацию', 'Swap orientation'],
   'opt.cropCustomValues': ['Свои значения', 'Custom values'],
   'h.nudgeSel': ['Сдвиг выделения', 'Nudge Selection'],
+  'h.moveSel': ['Перемещение выделения', 'Move Selection'],
   'opt.cropUnitRatio': ['пропорции', 'ratio'],
   'opt.cropUnitPx': ['пиксели', 'pixels'],
   'opt.cropWidth': ['Ширина', 'Width'],

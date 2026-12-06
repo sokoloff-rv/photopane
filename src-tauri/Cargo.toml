@@ -1,6 +1,6 @@
 [package]
 name = "photopane"
-version = "0.8.2"
+version = "0.9.0"
 description = "PhotoPane — a lightweight image editor"
 license = "AGPL-3.0-or-later"
 edition = "2021"

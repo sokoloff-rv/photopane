@@ -1,4 +1,4 @@
-import { test, expect, clickAt, dialog, paste, quartersFile, QUARTERS, expectColor, pixel, b64, unb64, decode } from './helpers';
+import { test, expect, clickAt, drag, dialog, paste, quartersFile, QUARTERS, expectColor, pixel, b64, unb64, decode } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
 
 test.describe('polygonal lasso', () => {
@@ -208,4 +208,54 @@ test.describe('Clone Stamp', () => {
     await app.evaluate(() => window.__photopane.settle());
     expectColor(await pixel(app, 150, 90), QUARTERS.red, 4, 'cloned red pixel');
   });
+
+  for (const stroke of ['hard click', 'soft drag'] as const) {
+    test(`keeps fine colour detail at fractional zoom with a ${stroke}`, async ({ app }) => {
+      const soft = stroke === 'soft drag';
+      await app.evaluate(async soft => {
+        const pp = window.__photopane;
+        const c = document.createElement('canvas');
+        c.width = 180; c.height = 104;
+        const g = c.getContext('2d')!;
+        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        for (let y = 16; y < 88; y++) {
+          for (let x = 12; x < 78; x++) {
+            g.fillStyle = ['#dc2828', '#28b450', '#2850dc', '#f0d020'][(y % 2) * 2 + x % 2];
+            g.fillRect(x, y, 1, 1);
+          }
+        }
+        await pp.openFile(c.toDataURL().split(',')[1], 'stamp-pattern.png');
+        await pp.setTool('stamp', { size: 30, hardness: soft ? 0 : 100, opacity: 100, flow: 100 });
+        pp.app.viewport.setDeviceZoom(3.525);
+        await pp.settle();
+      }, soft);
+
+      const source = [31.45, 40.55] as const;
+      const start: [number, number] = [121.55, 40.42];
+      await app.keyboard.down('Alt');
+      await clickAt(app, ...source);
+      await app.keyboard.up('Alt');
+
+      if (soft) {
+        await drag(app, start, [151.55, 40.42]);
+      } else {
+        const pointer = await app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), start);
+        await app.mouse.move(pointer.x, pointer.y);
+        const preview = await app.evaluate(async () => {
+          const pp = window.__photopane, v = pp.app.viewport;
+          await pp.settle();
+          const p = v.toScreen(121.5, 40.5), g = v.overlay.getContext('2d')!;
+          return [...g.getImageData(Math.floor(p.x * v.dpr), Math.floor(p.y * v.dpr), 1, 1).data];
+        });
+        expectColor(preview, await pixel(app, 31, 40), 3, 'preview pixel');
+        await clickAt(app, ...start);
+      }
+
+      await app.evaluate(() => window.__photopane.settle());
+      const x = soft ? 135 : 120;
+      for (const [px, py] of [[x, 40], [x + 1, 40], [x, 41], [x + 1, 41]]) {
+        expectColor(await pixel(app, px, py), await pixel(app, px - 90, py), 3, `cloned pixel (${px}, ${py})`);
+      }
+    });
+  }
 });

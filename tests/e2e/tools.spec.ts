@@ -1,5 +1,4 @@
-import { test, expect, clickAt, drag, dialog, paste, quartersFile, QUARTERS, expectColor, pixel, b64, unb64, decode } from './helpers';
-import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+import { test, expect, clickAt, drag, dialog, paste, quartersFile, QUARTERS, expectColor, pixel } from './helpers';
 
 test.describe('polygonal lasso', () => {
   test('pressing and releasing the middle button keeps the points placed, and pastes nothing', async ({ app }) => {
@@ -105,56 +104,6 @@ test.describe('windows with numeric fields', () => {
     await expect(dlg).toBeVisible();
     expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: 400, height: 300 });
     expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new']);
-  });
-});
-
-test.describe('batch processing: one real picture', () => {
-  test('a JPEG is reduced to the long side with its metadata and resolution kept; another format is written as that format', async ({ app }) => {
-    const src = withSegment(unb64(await quartersFile(app, 200, 120, 'image/jpeg')), exifSegment({ orientation: 1, ppi: 240 }));
-    const out = await app.evaluate(async b => {
-      const pp = window.__photopane, { processImage, BATCH_DEFAULTS } = pp.internals.batch;
-      const ops = { ...BATCH_DEFAULTS, resize: true, long: 100 };
-      const jpeg = await processImage(pp.bytes(b), 'photo.JPG', ops);
-      const png = await processImage(pp.bytes(b), 'photo.JPG', { ...ops, format: 'png' as const });
-      return { jpeg: { name: jpeg.name, data: pp.base64(jpeg.data) }, png: { name: png.name, data: pp.base64(png.data) } };
-    }, b64(src));
-    expect(out.jpeg.name).toBe('photo.JPG');
-    const jpeg = unb64(out.jpeg.data);
-    const d = await decode(app, jpeg, [[10, 10], [90, 50]]);
-    expect([d.width, d.height]).toEqual([100, 60]);
-    expect(Math.abs(d.colors[0][0] - 224) < 16 && d.colors[0][2] < 60, `red quarter: ${d.colors[0]}`).toBe(true);
-    const meta = readExifSegment(findExif(jpeg)!);
-    expect([meta.make, meta.ppi, meta.nextIfd]).toEqual(['PhotoPane Test Camera', 240, 0]);
-
-    expect(out.png.name).toBe('photo.png');
-    const png = unb64(out.png.data);
-    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
-    expect((await decode(app, png)).width).toBe(100);
-  });
-
-  test('Batch Processing shows the updated resize labels and the info hint beside Correction', async ({ app }) => {
-    await app.evaluate(() => window.__photopane.run('batch'));
-    const dlg = dialog(app, 'Batch Processing');
-    await expect(dlg.locator('.check', { hasText: 'Reduce by the long side' })).toBeVisible();
-    await expect(dlg.locator('.check', { hasText: 'If the original is smaller, enlarge it' })).toBeVisible();
-    const info = dlg.locator('.batch-info');
-    await expect(info).toBeVisible();
-    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets saved earlier in Image → Adjust');
-
-    // Russian labels and tooltip
-    await app.keyboard.press('Escape');
-    await expect(dlg).toHaveCount(0);
-    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); });
-    await app.reload();
-    await app.waitForFunction(() => !!window.__photopane);
-    await app.evaluate(() => window.__photopane.run('batch'));
-    const ruDlg = dialog(app, 'Пакетная обработка');
-    await expect(ruDlg.locator('.check', { hasText: 'Уменьшить по длинной стороне' })).toBeVisible();
-    await expect(ruDlg.locator('.check', { hasText: 'Если исходное изображение меньше, то увеличить' })).toBeVisible();
-    await expect(ruDlg.locator('.batch-info')).toHaveAttribute(
-      'data-tip',
-      'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
-    );
   });
 });
 

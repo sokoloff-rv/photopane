@@ -1,0 +1,151 @@
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test, expect, dialog, quartersFile, b64, unb64, decode, expectColor, QUARTERS } from './helpers';
+import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+
+test.describe('batch processing: one real picture', () => {
+  test('a JPEG is reduced to the long side with its metadata and resolution kept; another format is written as that format', async ({ app }) => {
+    const src = withSegment(unb64(await quartersFile(app, 200, 120, 'image/jpeg')), exifSegment({ orientation: 1, ppi: 240 }));
+    const out = await app.evaluate(async b => {
+      const pp = window.__photopane, { processImage, BATCH_DEFAULTS } = pp.internals.batch;
+      const ops = { ...BATCH_DEFAULTS, resize: true, long: 100 };
+      const jpeg = await processImage(pp.bytes(b), 'photo.JPG', ops);
+      const png = await processImage(pp.bytes(b), 'photo.JPG', { ...ops, format: 'png' as const });
+      return { jpeg: { name: jpeg.name, data: pp.base64(jpeg.data) }, png: { name: png.name, data: pp.base64(png.data) } };
+    }, b64(src));
+    expect(out.jpeg.name).toBe('photo.JPG');
+    const jpeg = unb64(out.jpeg.data);
+    const d = await decode(app, jpeg, [[10, 10], [90, 50]]);
+    expect([d.width, d.height]).toEqual([100, 60]);
+    expect(Math.abs(d.colors[0][0] - 224) < 16 && d.colors[0][2] < 60, `red quarter: ${d.colors[0]}`).toBe(true);
+    const meta = readExifSegment(findExif(jpeg)!);
+    expect([meta.make, meta.ppi, meta.nextIfd]).toEqual(['PhotoPane Test Camera', 240, 0]);
+
+    expect(out.png.name).toBe('photo.png');
+    const png = unb64(out.png.data);
+    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect((await decode(app, png)).width).toBe(100);
+  });
+
+  test('Batch Processing shows the updated resize labels and the info hint beside Correction', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const dlg = dialog(app, 'Batch Processing');
+    await expect(dlg.locator('.check', { hasText: 'Reduce by the long side' })).toBeVisible();
+    await expect(dlg.locator('.check', { hasText: 'If the original is smaller, enlarge it' })).toBeVisible();
+    const info = dlg.locator('.batch-info');
+    await expect(info).toBeVisible();
+    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets saved earlier in Image → Adjust');
+
+    // Russian labels and tooltip
+    await app.keyboard.press('Escape');
+    await expect(dlg).toHaveCount(0);
+    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const ruDlg = dialog(app, 'Пакетная обработка');
+    await expect(ruDlg.locator('.check', { hasText: 'Уменьшить по длинной стороне' })).toBeVisible();
+    await expect(ruDlg.locator('.check', { hasText: 'Если исходное изображение меньше, то увеличить' })).toBeVisible();
+    await expect(ruDlg.locator('.batch-info')).toHaveAttribute(
+      'data-tip',
+      'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
+    );
+  });
+});
+
+test('Batch Processing resizes a folder into a separate folder, keeping originals and existing results', async ({ app }, testInfo) => {
+  const source = testInfo.outputPath('Photos');
+  const output = join(source, 'processed');
+  await mkdir(output, { recursive: true });
+  const originals = {
+    'landscape.png': unb64(await quartersFile(app, 64, 48)),
+    'portrait.png': unb64(await quartersFile(app, 48, 64)),
+  };
+  for (const [name, data] of Object.entries(originals)) await writeFile(join(source, name), data);
+  await writeFile(join(output, 'landscape.png'), originals['landscape.png']);
+  await writeFile(join(source, 'ignored.txt'), 'not an image');
+
+  // The browser cannot drive the system picker. Return handles backed by the test's own filesystem directory.
+  const filePath = (destination: boolean, name: string) => {
+    if (!/^[a-z]+(?: \(\d+\))?\.png$/.test(name)) throw new Error(`Unexpected batch file name: ${name}`);
+    return join(destination ? output : source, name);
+  };
+  await app.exposeFunction('readBatchFile', async (destination: boolean, name: string) => {
+    try {
+      return (await readFile(filePath(destination, name))).toString('base64');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  });
+  await app.exposeFunction('writeBatchFile', (destination: boolean, name: string, data: string) =>
+    writeFile(filePath(destination, name), unb64(data)));
+  const entries = (await readdir(source, { withFileTypes: true })).map(e => ({ name: e.name, isFile: e.isFile() }));
+  await app.evaluate(entries => {
+    const disk = window as unknown as {
+      readBatchFile(destination: boolean, name: string): Promise<string | null>;
+      writeBatchFile(destination: boolean, name: string, data: string): Promise<void>;
+    };
+    const read = async (destination: boolean, name: string) => {
+      const data = await disk.readBatchFile(destination, name);
+      if (data === null) throw new DOMException(name, 'NotFoundError');
+      return data;
+    };
+    const file = (destination: boolean, name: string) => ({
+      kind: 'file',
+      async getFile() {
+        const data = await read(destination, name);
+        return new File([window.__photopane.bytes(data) as BlobPart], name);
+      },
+      async createWritable() {
+        let bytes: Uint8Array;
+        return {
+          async write(data: Uint8Array) { bytes = data; },
+          async close() { await disk.writeBatchFile(destination, name, window.__photopane.base64(bytes)); },
+        };
+      },
+    });
+    const folder = {
+      name: 'Photos',
+      async *entries() {
+        for (const { name, isFile } of entries) yield [name, isFile ? file(false, name) : { kind: 'directory' }];
+      },
+      async getDirectoryHandle(name: string, options: { create: boolean }) {
+        if (name !== 'processed' || !options.create) throw new Error(`Unexpected output folder: ${name}`);
+        return {
+          async getFileHandle(name: string, options?: { create: boolean }) {
+            if (!options?.create) await read(true, name);
+            return file(true, name);
+          },
+        };
+      },
+    };
+    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => folder });
+  }, entries);
+
+  await app.getByRole('button', { name: 'File', exact: true }).click();
+  await app.locator('.menu.open .mi-label', { hasText: /^Batch Processing/ }).click();
+  const batch = dialog(app, 'Batch Processing');
+  await batch.getByRole('button', { name: 'Choose folder' }).click();
+  await expect(batch.getByText('Folder "Photos": 2 images')).toBeVisible();
+  await expect(batch.getByText('Files will be saved to: Photos/processed')).toBeVisible();
+  const size = batch.locator('.batch-row', { hasText: 'Reduce by the long side' }).getByRole('textbox');
+  await size.fill('32');
+  await size.press('Tab');
+  await batch.getByRole('button', { name: 'Process', exact: true }).click();
+  await expect(app.locator('.toast', { hasText: 'Done — 2 images processed' })).toBeVisible();
+
+  expect((await readdir(output)).sort()).toEqual(['landscape (2).png', 'landscape.png', 'portrait.png']);
+  for (const [name, bytes] of Object.entries(originals)) {
+    expect(await readFile(join(source, name))).toEqual(bytes);
+  }
+  expect(await readFile(join(output, 'landscape.png'))).toEqual(originals['landscape.png']);
+  const landscape = await decode(app, await readFile(join(output, 'landscape (2).png')), [[4, 4], [27, 19]]);
+  const portrait = await decode(app, await readFile(join(output, 'portrait.png')), [[4, 4], [19, 27]]);
+  expect([landscape.width, landscape.height]).toEqual([32, 24]);
+  expect([portrait.width, portrait.height]).toEqual([24, 32]);
+  for (const image of [landscape, portrait]) {
+    expectColor(image.colors[0], QUARTERS.red);
+    expectColor(image.colors[1], QUARTERS.yellow);
+  }
+});

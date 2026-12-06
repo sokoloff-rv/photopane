@@ -5,8 +5,14 @@ import { t } from '../i18n';
 import { PEvent } from '../tools/tool';
 import { ctx2d, readPixels } from '../core/util';
 import { prettyKey } from './menubar';
+import { icon } from './icons';
 
-export type CtxItem = '-' | { cmd: string; label?: string } | { label: string; run: () => void; checked?: boolean };
+/**
+ * A context menu's item: a command (`key`: a shortcut shown beside it that belongs to another command — Delete for
+ * Delete Layer, Edit → Clear's), an action (`dot`: a layer colour label's name, shown as a dot in its colour before the
+ * label), a submenu, or a separator.
+ */
+export type CtxItem = '-' | { cmd: string; label?: string; key?: string } | { label: string; run: () => void; checked?: boolean; dot?: string } | { label: string; sub: CtxItem[] };
 
 let current: HTMLElement | null = null;
 /** The button that opened the popup: clicking it again closes the popup (instead of reopening it). */
@@ -42,9 +48,13 @@ function place(node: HTMLElement, x: number, y: number) {
   current = node;
   // dialogs leave Esc to an open popup
   document.body.dataset.popup = '1';
+  // Esc closes it from the moment it shows (pressed right away on a busy page, it came before a timer and was lost;
+  // it is opened from a click or a right click, and a key that made one has passed the window already); a press
+  // outside it and the window losing focus close it only from the next moment on, so that what opened it does not
+  window.addEventListener('keydown', onKey, true);
   setTimeout(() => {
+    if (current !== node) return;
     document.addEventListener('pointerdown', onOutside, true);
-    window.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', closeContextMenu);
   }, 0);
 }
@@ -61,29 +71,57 @@ export function showPopup(node: HTMLElement, x: number, y: number, from?: HTMLEl
 
 export function showContextMenu(x: number, y: number, items: CtxItem[]) {
   closeContextMenu();
-  const list = el('div', { class: 'menu-drop ctx-menu' });
+  const list = menuList(items, 'menu-drop ctx-menu');
+  if (!list.children.length) return;
+  place(list, x, y);
+}
+
+function menuList(items: CtxItem[], cls: string): HTMLElement {
+  const list = el('div', { class: cls });
   for (const it of items) {
     if (it === '-') { if (list.lastElementChild && !list.lastElementChild.classList.contains('menu-sep')) list.append(el('div', { class: 'menu-sep' })); continue; }
-    let label: string, run: () => void, enabled = true, key = '', checked = false;
+    if ('sub' in it) {
+      const child = menuList(it.sub, 'menu-drop sub');
+      if (!child.children.length) continue;
+      const row = el('div', { class: 'menu-item has-sub' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, it.label), icon('chevronRight', 14));
+      row.append(child);
+      // (to the left of the menu and higher up where the window has no room for it: the Layers panel is at its edge)
+      row.addEventListener('mouseenter', () => fitSubmenu(row, child));
+      list.append(row);
+      continue;
+    }
+    let label: string, run: () => void, enabled = true, key = '', checked = false, dot: string | undefined;
     if ('cmd' in it) {
       const c = app.commands.get(it.cmd);
       if (!c) continue;
       label = t(it.label || c.label || 'cmd.' + it.cmd);
       enabled = !c.enabled || c.enabled();
-      key = c.keys?.[0] ? prettyKey(c.keys[0]) : '';
+      const k = it.key ?? c.keys?.[0];
+      key = k ? prettyKey(k) : '';
       run = () => app.run(it.cmd);
-    } else { label = it.label; run = it.run; checked = !!it.checked; }
+    } else { label = it.label; run = it.run; checked = !!it.checked; dot = it.dot; }
     const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },
-      el('span', { class: 'mi-check' }, checked ? '✓' : ''), el('span', { class: 'mi-label' }, label), el('span', { class: 'mi-key' }, key));
+      el('span', { class: 'mi-check' }, checked ? '✓' : ''),
+      dot !== undefined ? el('span', { class: 'lc-dot', 'data-lc': dot }) : null,
+      el('span', { class: 'mi-label' }, label), el('span', { class: 'mi-key' }, key));
     row.addEventListener('click', () => { if (!enabled) return; closeContextMenu(); run(); });
     list.append(row);
   }
   while (list.lastElementChild?.classList.contains('menu-sep')) list.lastElementChild.remove();
-  if (!list.children.length) return;
-  place(list, x, y);
+  return list;
 }
 
-/** Brush size / hardness popover (Photoshop shows a brush picker on right click). */
+/** A submenu just shown: beside its row on the side with room for it, within the window's height. */
+function fitSubmenu(row: HTMLElement, sub: HTMLElement) {
+  sub.classList.remove('left');
+  sub.style.marginTop = '';
+  const r = row.getBoundingClientRect(), s = sub.getBoundingClientRect();
+  if (s.right > window.innerWidth - 4 && r.left - s.width >= 4) sub.classList.add('left');
+  const over = s.bottom - (window.innerHeight - 4);
+  if (over > 0) sub.style.marginTop = -Math.min(over, s.top - 4) + 'px';
+}
+
+/** Brush size / hardness popover (a right click with a brush tool). */
 /** Sliders for every brush-like tool option, in the order the options bar shows them. */
 const BRUSH_SLIDERS: { key: string; label: string; min: number; max: number; unit: string }[] = [
   { key: 'size', label: 'opt.size', min: 1, max: MAX_BRUSH_SIZE, unit: 'px' },
@@ -95,7 +133,6 @@ const BRUSH_SLIDERS: { key: string; label: string; min: number; max: number; uni
 ];
 const BRUSH_CHECKS: { key: string; label: string }[] = [
   { key: 'pressure', label: 'opt.pressure' }, { key: 'aligned', label: 'opt.aligned' }, { key: 'allLayers', label: 'opt.allLayers' },
-  { key: 'showSource', label: 'opt.showSource' },
 ];
 
 /**
@@ -175,7 +212,7 @@ export function selectionMenu(): CtxItem[] {
   ];
 }
 
-/** Right click in the canvas: context menu depending on the tool, like Photoshop. */
+/** Right click in the canvas: context menu depending on the tool. */
 export function openCanvasContextMenu(e: MouseEvent, pe: PEvent) {
   const d = app.doc;
   if (!d || app.tool.busy()) return;

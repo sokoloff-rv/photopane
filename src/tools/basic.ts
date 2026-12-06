@@ -1,7 +1,7 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer, hasEffects } from '../core/layer';
+import { Layer, hasEffects, newRasterLayer } from '../core/layer';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
@@ -9,11 +9,13 @@ import { css, RGB } from '../core/color';
 import { floodMask, coverageToImageData } from '../core/fill';
 import { previews } from '../core/render';
 import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
-import { applyBuffer, sampleColor } from './paint';
+import { applyBuffer, compositeStroke, sampleColor } from './paint';
 import { snap45 } from './select';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { collectTargets, snapRect, clearSmart, Targets, snapEnabled } from '../core/snap';
-import { layerBounds } from '../core/ops';
+import { layerBounds, cloneLayer } from '../core/ops';
+import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
+import { withLinked, relinkCopies } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect } from '../core/util';
 
@@ -97,11 +99,11 @@ export function pickLayerAt(x: number, y: number): Layer | null {
   return null;
 }
 
-export class MoveTool extends Tool<MoveOpts> {
+export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
   readonly iconName = 'move';
   readonly key = 'V';
-  // an arrow with the move badge (as in Photoshop), not the plain pointer: shows that dragging moves the layer
+  // an arrow with the move badge, not the plain pointer: shows that dragging moves the layer
   cursor = arrowBadgeCursor('move');
   private start: { x: number; y: number } | null = null;
   private items: ReturnType<typeof movable> = [];
@@ -127,7 +129,7 @@ export class MoveTool extends Tool<MoveOpts> {
     // (not for an arrow key, which has no place: it picked the layer in the corner)
     if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
       const hit = pickLayerAt(e.x, e.y);
-      // grabbing one of the layers selected in the panel moves them all, as in Photoshop
+      // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
       if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
     }
@@ -137,7 +139,7 @@ export class MoveTool extends Tool<MoveOpts> {
     this.moved = false;
     (this as any)._d = null;
     // the layers selected in the panel (a group stands for its layers): with a selection, its pixels move on each of
-    // them, as in Photoshop; a type layer among them moves whole (its pixels are drawn from the text)
+    // them; a type layer among them moves whole (its pixels are drawn from the text)
     const chosen: Layer[] = [];
     const addLayer = (x: Layer) => { if (x.isGroup) x.children.forEach(addLayer); else if (!chosen.includes(x)) chosen.push(x); };
     const panelSel = app.layersPanel.selected();
@@ -149,7 +151,7 @@ export class MoveTool extends Tool<MoveOpts> {
       const sel = d.selection;
       const p = sel.piece();
       const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
-      // The pieces the move of this History step put down still float, as in Photoshop: moved again with the
+      // The pieces the move of this History step put down still float: moved again with the
       // selection it left (after an undo or redo too), each is lifted off what it covered, which shows again, so a
       // piece moved several times leaves one hole, where it was first taken from, not one at every place it lay.
       // (Only while its layer is as that move left it there.)
@@ -173,10 +175,11 @@ export class MoveTool extends Tool<MoveOpts> {
       for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
       this.startBounds = sb;
     } else {
-      // every layer selected in the panel moves together (Ctrl/Shift+click there), as in Photoshop
-      // (a selected group stands for its layers, the active one among them)
+      // every layer selected in the panel moves together (Ctrl/Shift+click there), and so do the layers linked with
+      // them (a selected group stands for its layers, the active one among them); selected pixels, above, move on the
+      // selected layers only
       const sel = app.layersPanel.selected();
-      this.layers = sel.length ? sel : [l];
+      this.layers = withLinked(sel.length ? sel : [l], d.layers);
       this.items = this.layers.flatMap(movable);
       let b: Rect | null = null;
       if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
@@ -189,6 +192,60 @@ export class MoveTool extends Tool<MoveOpts> {
       this.startBounds = b;
     }
     this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
+    // dragged onto another document's tab, the layers are copied there (layerdrag.ts)
+    if (e.button === 0) dragLayersToTabs(d, this);
+  }
+
+  /**
+   * For a drag that left for another document (layerdrag.ts): the dragged layers copied as they were before the
+   * drag, or the lifted pixels of each layer as a new layer, in their order; the move here is undone.
+   */
+  takeCopies(): { layers: Layer[]; label: string } | null {
+    if (!this.start) return null;
+    const d = app.doc!;
+    const out: { src: Layer; copy: Layer }[] = this.floats.map(f => {
+      const n = newRasterLayer(f.layer.name, f.canvas.width, f.canvas.height, f.x, f.y);
+      n.content.ctx.drawImage(f.canvas, 0, 0);
+      // (under the layer's name, with its colour label)
+      n.color = f.layer.color;
+      return { src: f.layer, copy: n };
+    });
+    const pieces = out.length;
+    const whole = this.wholeLayers();
+    this.cancel();
+    for (const l of whole) out.push({ src: l, copy: cloneLayer(l) });
+    // (layers linked with each other stay linked there, in a link group of their own)
+    relinkCopies(out.slice(pieces).map(o => [o.src, o.copy]));
+    const order = d.layers;
+    out.sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
+    // a clipped layer stays clipped only when the layer its clipping rests on (the nearest unclipped one below it)
+    // comes along, below it
+    const base = (l: Layer) => { const s = l.parent!.children; let k = s.indexOf(l) - 1; while (k > 0 && s[k].clipped) k--; return s[k]; };
+    out.forEach((o, i) => { if (o.copy.clipped && !out.slice(0, i).some(p => p.src === base(o.src))) o.copy.clipped = false; });
+    return out.length ? { layers: out.map(o => o.copy), label: pieces ? 'h.paste' : 'cmd.duplicate' } : null;
+  }
+
+  /** The copies into the current document, above its active layer: centred, or at the same place (Shift); one step. */
+  placeCopies(copies: Layer[], samePlace: boolean, label: string) {
+    const d = app.doc;
+    if (!d) return;
+    if (!samePlace) {
+      let b: Rect | null = null;
+      for (const c of copies) { const r = layerBounds(c); if (r) b = unionRect(b, r); }
+      const dx = b ? Math.round((d.width - b.w) / 2 - b.x) : 0, dy = b ? Math.round((d.height - b.h) / 2 - b.y) : 0;
+      if (dx || dy) for (const c of copies) { for (const it of movable(c)) { it.s.x = it.x + dx; it.s.y = it.y + dy; } touchAll(c); }
+    }
+    // (each next one right above the one before: an open group among them takes nothing in)
+    copies.forEach((c, i) => {
+      if (!i) { d.add(c); return; }
+      const prev = copies[i - 1], p = prev.parent!;
+      p.children.splice(p.children.indexOf(prev) + 1, 0, c);
+      c.parent = p;
+      d.setActive(c);
+    });
+    // (several: all of them selected, to be moved on together)
+    if (copies.length > 1) app.layersPanel.setSelected(d, copies); else app.layersPanel.clearMulti();
+    app.commit(label);
   }
 
   move(e: PEvent) {
@@ -350,6 +407,9 @@ export class MoveTool extends Tool<MoveOpts> {
   }
 
   busy() { return !!this.start; }
+
+  // another tool taken during a drag that left for another document's tab: nothing is copied
+  deactivate() { stopLayerDrag(); super.deactivate(); }
 
   keydown(e: KeyboardEvent) {
     const k = e.key;
@@ -568,6 +628,8 @@ export class GradientTool extends Tool<GradOpts> {
   /** document-sized canvases reused for every move of a drag (allocating two per move was most of its cost) */
   private buf: HTMLCanvasElement | null = null;
   private scratch: HTMLCanvasElement | null = null;
+  /** the gradient at the size of the canvas the preview is drawn on (see showPreview) */
+  private pbuf: HTMLCanvasElement | null = null;
 
   constructor() { super({ type: 'linear', colors: 'fgbg', reverse: false, opacity: 100 }); }
 
@@ -576,7 +638,9 @@ export class GradientTool extends Tool<GradOpts> {
     if (!this.target) return;
     const d = app.doc!;
     this.target.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
-    this.backup = cloneCanvas(this.target.surface.canvas);
+    // (a layer stays as it is until release, the gradient only shown over it: only a mask, filled on every move, needs
+    // its pixels kept to start from again and to be put back)
+    this.backup = this.target.isMask ? cloneCanvas(this.target.surface.canvas) : null;
     this.a = { x: e.x, y: e.y };
     this.b = { x: e.x, y: e.y };
   }
@@ -584,24 +648,22 @@ export class GradientTool extends Tool<GradOpts> {
   move(e: PEvent) {
     if (!this.a) return;
     this.b = e.shift ? snap45(this.a, { x: e.x, y: e.y }) : { x: e.x, y: e.y };
-    this.render();
+    // On a layer the gradient is only shown while it is dragged, drawn where the picture is composited (on a large
+    // photo, at the size the screen shows it); it goes into the layer, at full size, once on release. Filling the whole
+    // layer at full size on every mouse move made the drag lag. (A mask is filled as before.)
+    if (this.target && !this.target.isMask) { this.showPreview(); app.update('canvas'); }
+    else this.render();
   }
 
-  private render() {
-    const d = app.doc!, a = this.a!, b = this.b!, tg = this.target!;
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 1) return;
-    if (!this.buf || this.buf.width !== d.width || this.buf.height !== d.height) { this.buf = createCanvas(d.width, d.height); this.scratch = createCanvas(d.width, d.height); }
-    const buf = this.buf;
-    const g = ctx2d(buf);
-    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
-    g.clearRect(0, 0, d.width, d.height);
+  /** The gradient from a to b on g (in document coordinates); true when it replaces a mask's values (see render). */
+  private paint(g: CanvasRenderingContext2D, a: { x: number; y: number }, b: { x: number; y: number }, isMask: boolean): boolean {
     const gr = this.o.type === 'linear'
       ? g.createLinearGradient(a.x, a.y, b.x, b.y)
       : g.createRadialGradient(a.x, a.y, 0, a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y));
     let c0 = css(app.fg), c1 = this.o.colors === 'fgbg' ? css(app.bg) : css(app.fg, 0);
     // on a mask, foreground to background replaces the mask's values; foreground to transparent paints the
     // foreground's grey fading out, like a brush, so that the mask stays as it was where it is transparent
-    const replace = tg.isMask && this.o.colors === 'fgbg';
+    const replace = isMask && this.o.colors === 'fgbg';
     if (replace) {
       // masks: encode gray as alpha of white
       const g0 = (app.fg.r * 0.299 + app.fg.g * 0.587 + app.fg.b * 0.114) / 255;
@@ -611,6 +673,51 @@ export class GradientTool extends Tool<GradOpts> {
     if (this.o.reverse) [c0, c1] = [c1, c0];
     gr.addColorStop(0, c0); gr.addColorStop(1, c1);
     g.fillStyle = gr;
+    return replace;
+  }
+
+  /**
+   * The layer with the gradient on it, as render() will put it there, drawn instead of the layer while it is dragged:
+   * at the resolution of the canvas it is drawn on (render.ts previews, in document coordinates).
+   */
+  private showPreview() {
+    const tg = this.target!, l = tg.layer;
+    if (previews.has(l.id)) return;
+    previews.set(l.id, g => {
+      g.drawImage(l.canvas, l.x, l.y);
+      const d = app.doc, a = this.a, b = this.b;
+      if (!d || !a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 1) return;
+      const W = g.canvas.width, H = g.canvas.height;
+      if (!this.pbuf || this.pbuf.width !== W || this.pbuf.height !== H) this.pbuf = createCanvas(W, H);
+      const pg = ctx2d(this.pbuf);
+      pg.setTransform(1, 0, 0, 1, 0, 0);
+      pg.globalCompositeOperation = 'source-over'; pg.globalAlpha = 1;
+      pg.clearRect(0, 0, W, H);
+      pg.setTransform(g.getTransform());
+      this.paint(pg, a, b, false);
+      pg.fillRect(0, 0, d.width, d.height);
+      if (d.selection) { pg.globalCompositeOperation = 'destination-in'; pg.drawImage(d.selection.mask, 0, 0); }
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      compositeStroke(g, this.pbuf, tg, 'paint', this.o.opacity / 100, app.fg);
+      g.restore();
+    });
+  }
+
+  private hidePreview() {
+    if (this.target) previews.delete(this.target.layer.id);
+    this.pbuf = null;
+  }
+
+  private render() {
+    const d = app.doc!, a = this.a!, b = this.b!, tg = this.target!;
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 1) return;
+    if (!this.buf || this.buf.width !== d.width || this.buf.height !== d.height) { this.buf = createCanvas(d.width, d.height); this.scratch = null; }
+    const buf = this.buf;
+    const g = ctx2d(buf);
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+    g.clearRect(0, 0, d.width, d.height);
+    const replace = this.paint(g, a, b, tg.isMask);
     g.fillRect(0, 0, d.width, d.height);
     if (replace) {
       // replace mask values within selection
@@ -627,13 +734,15 @@ export class GradientTool extends Tool<GradOpts> {
       sg.globalCompositeOperation = 'source-over';
       sg.globalAlpha = 1;
       tg.layer.touch();
-    } else applyBuffer(tg, buf, 0, 0, this.o.opacity / 100, app.fg, this.backup!, this.scratch!);
+    } else applyBuffer(tg, buf, 0, 0, this.o.opacity / 100, app.fg, this.backup ?? undefined, tg.isMask ? (this.scratch ??= createCanvas(d.width, d.height)) : undefined);
     app.update('canvas');
   }
 
   up() {
     if (!this.a) return;
     const moved = this.b && Math.hypot(this.b.x - this.a.x, this.b.y - this.a.y) >= 1;
+    this.hidePreview();
+    if (moved && this.target && !this.target.isMask) this.render();
     this.a = null;
     if (moved && this.target) {
       const d = app.doc!;
@@ -646,12 +755,13 @@ export class GradientTool extends Tool<GradOpts> {
   }
 
   cancel() {
+    this.hidePreview();
     if (this.a && this.backup && this.target) {
       const g = this.target.surface.ctx;
       g.globalCompositeOperation = 'copy'; g.drawImage(this.backup, 0, 0); g.globalCompositeOperation = 'source-over';
       this.target.layer.touch();
-      app.update('canvas');
     }
+    if (this.a) app.update('canvas');
     this.a = null;
     this.backup = this.buf = this.scratch = null;
   }

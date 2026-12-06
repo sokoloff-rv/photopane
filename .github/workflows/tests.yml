@@ -1,0 +1,72 @@
+name: Tests
+
+# Checks every push and pull request: the type check, the unit tests (Vitest) and the browser tests (Playwright,
+# in Chromium and WebKit). Nothing here needs a video card or the network beyond installing the packages and
+# the browsers. Changes of the documentation alone are not checked.
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'notes/**']
+  pull_request:
+    paths-ignore: ['**.md', 'notes/**']
+
+permissions:
+  contents: read
+
+# several quick pushes to a branch: only the latest run goes on
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # a pull request from a branch of this repository is checked by its push already: only those from forks run here
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      # the browsers are kept between runs, under the version of Playwright that asks for them
+      # (and under the runner's image: browsers built for one Ubuntu image are not restored onto another)
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - name: Browsers from the cache
+        id: browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}-chromium-webkit
+      - name: Install the browsers
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium webkit
+      # (the browsers come from the cache; the system libraries they need do not)
+      - name: Install the browsers' system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium webkit
+
+      - name: Browser tests
+        run: npm run test:e2e
+
+      - name: Keep the report of failed browser tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore

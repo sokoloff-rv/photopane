@@ -1,12 +1,23 @@
 import { RGB, rgbToHsv, hsvToRgb, rgbToHex, hexToRgb, css } from '../core/color';
 import { el, clamp } from '../core/util';
 import { t } from '../i18n';
-import { openDialog } from './dialog';
+import { openDialog, onDialogClose } from './dialog';
+import { numberInput } from './numexpr';
 import { app } from '../app';
 
 const RECENT_KEY = 'pp.recentColors';
 
-export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) => void) {
+/** Cancels the picker that is open (there is one at a time). */
+let cancelOpen: (() => void) | null = null;
+
+/**
+ * `from`: what was clicked to open it. A picker opened from a window (Layer Style, Fill) is cancelled when that window
+ * closes: its colour would otherwise land in a layer the window no longer edits, with no step in the history.
+ */
+export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) => void, from?: Element) {
+  // a picker already open is cancelled (with several open, a click on the image went to the last one only, and
+  // closing any of them stopped the sampling for all)
+  cancelOpen?.();
   let { h, s, v } = rgbToHsv(initial);
   const sv = el('canvas', { class: 'cp-sv', width: 256, height: 256 }) as HTMLCanvasElement;
   const hue = el('canvas', { class: 'cp-hue', width: 20, height: 256 }) as HTMLCanvasElement;
@@ -17,12 +28,14 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   oldSw.addEventListener('click', () => setRgb(initial));
   const inputs: Record<string, HTMLInputElement> = {};
   const field = (k: string, label: string, max: number, unit = '') => {
-    const i = el('input', { class: 'text-input sm', type: 'number', min: 0, max }) as HTMLInputElement;
+    const i = numberInput(el('input', { class: 'text-input sm' }) as HTMLInputElement, 0, max);
     inputs[k] = i;
     i.addEventListener('input', () => fromInputs(k));
+    // once typed, the field shows the value taken (a whole number, within its range)
+    i.addEventListener('change', () => sync());
     return el('label', { class: 'cp-field' }, el('span', {}, label), i, el('span', { class: 'muted' }, unit));
   };
-  const hex = el('input', { class: 'text-input', maxLength: 7, style: { width: '84px' } }) as HTMLInputElement;
+  const hex = el('input', { class: 'text-input', maxLength: 7, style: { width: 'calc(84px * var(--text-k, 1))' } }) as HTMLInputElement;
   hex.addEventListener('change', () => { const c = hexToRgb(hex.value); if (c) setRgb(c); });
 
   let recent: string[] = [];
@@ -93,11 +106,17 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   drawHue();
   sync();
 
-  // while the picker is open, clicking the image samples a color (like Photoshop)
-  app.colorPick = c => setRgb(c);
+  // while the picker is open, clicking the image samples a color
+  const pick = (c: RGB) => setRgb(c);
+  app.colorPick = pick;
   app.viewport.updateCursor();
-  const stopPick = () => { app.colorPick = null; app.viewport.updateCursor(); };
-  openDialog({
+  let unhook = () => {};
+  const stopPick = () => {
+    if (cancelOpen === cancel) cancelOpen = null;
+    unhook();
+    if (app.colorPick === pick) { app.colorPick = null; app.viewport.updateCursor(); }
+  };
+  const dlg = openDialog({
     title, body, width: 520, passthrough: true,
     onCancel: stopPick,
     onOk: () => {
@@ -109,4 +128,8 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
       onPick(c);
     },
   });
+  const cancel = () => { stopPick(); dlg.close(); };
+  cancelOpen = cancel;
+  const owner = from?.closest('.dlg');
+  if (owner) unhook = onDialogClose(owner, cancel);
 }

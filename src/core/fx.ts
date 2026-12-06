@@ -478,7 +478,7 @@ export function invertMix(src: Buf, dst: Buf, _w: number, _h: number, amount: nu
   mixBack(src, dst, amount);
 }
 
-/** Desaturate with a strength: Photoshop's lightness ((max + min) / 2), as the instant command. */
+/** Desaturate with a strength: lightness ((max + min) / 2), as the instant command. */
 export function desaturateMix(src: Buf, dst: Buf, _w: number, _h: number, amount: number) {
   for (let i = 0; i < src.length; i += 4) {
     const mx = Math.max(src[i], src[i + 1], src[i + 2]), mn = Math.min(src[i], src[i + 1], src[i + 2]);

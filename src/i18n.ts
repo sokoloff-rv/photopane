@@ -12,26 +12,35 @@ const D: Record<string, [string, string]> = {
   'file.images': ['Изображения', 'Images'],
   'app.error': ['Ошибка', 'Error'],
   'app.openFailed': ['Не удалось открыть файл', 'Could not open file'],
+  'tabs.newTab': ['Новая вкладка', 'New Tab'],
+  // files dragged into the window: the hint in the zone they go to
+  'drop.open': ['Открыть в новой вкладке', 'Open in a new tab'],
+  'drop.openMany': ['Открыть в новых вкладках', 'Open in new tabs'],
+  'drop.openHere': ['Открыть', 'Open'],
+  'drop.layer': ['Добавить на новый слой', 'Add to a new layer'],
+  'drop.layers': ['Добавить на новые слои', 'Add to new layers'],
   'app.saved': ['Сохранено', 'Saved'],
   'app.copied': ['Скопировано', 'Copied'],
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
   'app.groupSelected': ['Действие недоступно для группы', 'Not available for a group'],
+  'app.mergeHidden': ['Объединить можно только видимые слои', 'Only visible layers can be merged'],
   'app.emptyArea': ['Выделенная область пуста', 'Selected area is empty'],
   'app.rasterizeAsk': ['Чтобы продолжить, текстовый слой нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слой?', 'This text layer needs to be rasterized first, and it won\'t be editable as text afterward. Rasterize it?'],
 
   // stage 2
   'tool.transform': ['Свободное трансформирование', 'Free Transform'],
-  'hint.transform': ['Углы масштабируют (Shift — свободно, Alt — от центра), снаружи — поворот, Ctrl+угол — искажение, Ctrl+Alt+Shift+угол — перспектива. Enter — применить, Esc — отмена', 'Drag corners to scale (Shift: free, Alt: from center), outside to rotate, Ctrl+corner to distort, Ctrl+Alt+Shift+corner for perspective. Enter to apply, Esc to cancel'],
+  'hint.transform': ['Углы масштабируют (Shift — свободно, Alt — от центра, цепочка — и стороны пропорционально), снаружи — поворот, Ctrl+угол — искажение, Ctrl+Alt+Shift+угол — перспектива. Enter — применить, Esc — отмена', 'Drag corners to scale (Shift: free, Alt: from center, chain link: sides in proportion too), outside to rotate, Ctrl+corner to distort, Ctrl+Alt+Shift+corner for perspective. Enter to apply, Esc to cancel'],
   'hint.transformKeys': ['Ctrl — искажение, Ctrl+Alt+Shift — перспектива', 'Ctrl: distort, Ctrl+Alt+Shift: perspective'],
   'opt.distortMode': ['Режим искажения', 'Distort mode'],
   'opt.angle': ['Угол', 'Angle'],
+  'opt.keepRatio': ['Сохранять пропорции', 'Keep proportions'],
   'opt.apply': ['Применить', 'Apply'],
   'hint.crop': ['Тяните края рамки (Shift сохраняет пропорции). Enter — кадрировать, Esc — сбросить рамку', 'Drag the frame edges (hold Shift to keep proportions). Press Enter to crop or Esc to clear the frame'],
   'hint.perspCrop': ['Перетащите углы рамки на края объекта и нажмите Enter', 'Drag the four corners onto the object\'s edges, then press Enter'],
   'opt.ratioFree': ['Свободно', 'Free'],
   'opt.ratioOrig': ['Исходные пропорции', 'Original ratio'],
-  'opt.cropNew': ['Новый набор…', 'New preset…'],
+  'opt.cropNew': ['Создать новый набор', 'Create New Preset'],
   'opt.cropNewTitle': ['Новый набор кадрирования', 'New crop preset'],
   'opt.cropKind': ['Тип', 'Type'],
   'opt.cropKindRatio': ['Пропорции', 'Aspect ratio'],
@@ -41,9 +50,16 @@ const D: Record<string, [string, string]> = {
   'opt.cropName': ['Необязательно', 'Optional'],
   'opt.cropCustom': ['Свой', 'Custom'],
   'opt.cropDelete': ['Удалить набор', 'Delete preset'],
+  'opt.cropEdit': ['Редактировать наборы', 'Edit Presets'],
+  'opt.cropEditTitle': ['Наборы кадрирования', 'Crop presets'],
+  'opt.cropAdd': ['Добавить набор', 'Add preset'],
+  'opt.cropNone': ['Своих наборов нет', 'No presets of your own'],
+  'opt.cropUp': ['Переместить выше', 'Move up'],
+  'opt.cropDown': ['Переместить ниже', 'Move down'],
   'opt.swapRatio': ['Поменять ориентацию', 'Swap orientation'],
   'opt.cropCustomValues': ['Свои значения', 'Custom values'],
   'h.nudgeSel': ['Сдвиг выделения', 'Nudge Selection'],
+  'h.moveSel': ['Перемещение выделения', 'Move Selection'],
   'opt.cropUnitRatio': ['пропорции', 'ratio'],
   'opt.cropUnitPx': ['пиксели', 'pixels'],
   'opt.cropWidth': ['Ширина', 'Width'],
@@ -88,14 +104,17 @@ const D: Record<string, [string, string]> = {
   'dlg.current': ['Сейчас', 'Current'],
   'dlg.scale': ['Масштаб', 'Scale'],
   'dlg.constrain': ['Сохранять пропорции', 'Constrain proportions'],
+  'dlg.resolution': ['Разрешение', 'Resolution'],
+  'dlg.ppi': ['пикс./дюйм', 'px/in'],
+  'dlg.resolutionTip': ['Плотность для печати, которая сохраняется в файле: пиксели при её изменении не пересчитываются', 'The print density saved with the file: changing it does not resample the pixels'],
   'dlg.resample': ['Ресамплинг', 'Resample'],
   'dlg.rs.auto': ['Автоматически', 'Automatic'],
   'dlg.rs.bicubic': ['Бикубическая (плавные градиенты)', 'Bicubic (smooth gradients)'],
   'dlg.rs.bilinear': ['Билинейная', 'Bilinear'],
   'dlg.rs.nearest': ['По соседним пикселям (чёткие края)', 'Nearest neighbor (hard edges)'],
-  'dlg.relative': ['Относительно', 'Relative'],
   'dlg.anchor': ['Расположение', 'Anchor'],
   'dlg.extension': ['Цвет расширения', 'Extension color'],
+  'dlg.tooBig': ['Слишком большое изображение: {0} пикс. ({1} Мп). Можно не больше {2} пикс. по стороне и {3} Мп по площади.', 'The image would be too large: {0} px ({1} MP). The maximum is {2} px per side and {3} MP in total.'],
   'dlg.cw': ['По часовой стрелке', 'Clockwise'],
   'dlg.ccw': ['Против часовой стрелки', 'Counter clockwise'],
 
@@ -156,7 +175,6 @@ const D: Record<string, [string, string]> = {
   'opt.sampleCont': ['Образец: непрерывно', 'Sampling: continuous'],
   'opt.sampleOnce': ['Образец: однократно', 'Sampling: once'],
   'opt.aligned': ['Выравн.', 'Aligned'],
-  'opt.showSource': ['Показывать источник', 'Show source'],
   'cmd.hslMixer': ['HSL-микшер', 'HSL Mixer'],
   'cmd.toning': ['Тонирование', 'Toning'],
   'hsl.red': ['Красный', 'Red'],
@@ -178,25 +196,33 @@ const D: Record<string, [string, string]> = {
   'tone.balance': ['Тени ← → Света', 'Shadows ← → Highlights'],
   'cmd.batch': ['Пакетная обработка', 'Batch Processing'],
   'cmd.print': ['Печать…', 'Print…'],
-  'batch.source': ['Изображения', 'Images'],
+  'batch.files': ['Файлы', 'Files'],
   'batch.pickFolder': ['Выбрать папку', 'Choose folder'],
   'batch.pickFiles': ['Выбрать файлы', 'Choose files'],
   'batch.noSource': ['Выберите папку или файлы', 'Choose a folder or files'],
   'batch.noImages': ['Здесь нет изображений JPEG, PNG или WebP', 'No JPEG, PNG or WebP images here'],
   'batch.folderInfo': ['Папка «{0}»: изображений — {1}', 'Folder "{0}": {1} images'],
   'batch.filesInfo': ['Выбрано файлов: {0}', '{0} files chosen'],
-  'batch.actions': ['Что сделать', 'What to do'],
-  'batch.resize': ['Уменьшить', 'Downsize'],
-  'batch.fitInto': ['вписать в', 'to fit'],
+  'batch.processing': ['Обработка', 'Processing'],
+  'batch.upscale': ['Увеличить разрешение', 'Upscale'],
+  'batch.removeBg': ['Удалить фон', 'Remove background'],
+  'batch.costFile': ['{0}: {1} за файл', '{0}: {1} per file'],
+  'batch.costTotal': ['{0}: {1} за файл, всего {2}', '{0}: {1} per file, {2} in all'],
+  'batch.topazPrice': ['Topaz Labs: стоимость каждого файла зависит от его размера', 'Topaz Labs: each file is priced by its size'],
+  'batch.longSide': ['Уменьшить по длинной стороне', 'Reduce by the long side'],
+  'batch.enlarge': ['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it'],
   'batch.px': ['пикс.', 'px'],
   'batch.adjust': ['Коррекция', 'Adjust'],
+  'batch.adjustHint': ['Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция', 'You can choose one of the presets saved earlier in Image → Adjust'],
   'batch.noAdjust': ['Без коррекции', 'No correction'],
   'batch.auto': ['Авто', 'Auto'],
   'batch.format': ['Формат', 'Format'],
   'batch.sameFormat': ['Как у исходника', 'Keep format'],
   'batch.quality': ['качество', 'quality'],
   'batch.keepExif': ['Сохранить метаданные', 'Keep metadata'],
+  'batch.jpegNoAlpha': ['В JPEG нет прозрачности: фон будет белым', 'JPEG has no transparency: the background will be white'],
   'batch.save': ['Сохранение', 'Saving'],
+  'batch.dest': ['Куда', 'Save to'],
   'batch.toFolder': ['В отдельную папку', 'To a separate folder'],
   'batch.overwrite': ['Заменить оригиналы', 'Replace originals'],
   'batch.processed': ['обработанные', 'processed'],
@@ -213,6 +239,9 @@ const D: Record<string, [string, string]> = {
   'batch.stopped': ['Остановлено — обработано изображений: {0}', 'Stopped — {0} images processed'],
   'batch.noOverwrite': ['Файлы GIF и BMP сохраняются как PNG, поэтому их нельзя перезаписать поверх оригинала — выберите отдельную папку', 'GIF and BMP files are saved as PNG and can\'t overwrite the originals — choose a separate folder instead'],
   'batch.doneErrors': ['Обработано: {0}. Не удалось: {1}.', 'Processed: {0}. Failed: {1}.'],
+  'batch.stoppedErrors': ['Остановлено. Обработано: {0}. Не удалось: {1}.', 'Stopped. Processed: {0}. Failed: {1}.'],
+  'batch.moreErrors': ['…и ещё {0}', '…and {0} more'],
+  'batch.writeFailed': ['Не удалось сохранить файл: {0}', 'Couldn\'t save the file: {0}'],
   'opt.font': ['Шрифт', 'Font'],
   'gf.google': ['Google Fonts', 'Google Fonts'],
   'gf.system': ['Системные шрифты', 'System fonts'],
@@ -260,6 +289,7 @@ const D: Record<string, [string, string]> = {
   'adj.sec.color': ['Цвет', 'Color'],
   'adj.sec.detail': ['Детали', 'Detail'],
   'adj.sec.vignette': ['Виньетка', 'Vignette'],
+  'adj.exposure': ['Экспозиция', 'Exposure'],
   'adj.brightness': ['Яркость', 'Brightness'],
   'adj.contrast': ['Контраст', 'Contrast'],
   'adj.highlights': ['Светлые участки', 'Highlights'],
@@ -284,7 +314,7 @@ const D: Record<string, [string, string]> = {
   'adj.red': ['Красный', 'Red'],
   'adj.green': ['Зелёный', 'Green'],
   'adj.blue': ['Синий', 'Blue'],
-  'adj.curvesHint': ['Клик добавляет точку, перетаскивание за край удаляет её', 'Click to add a point, or drag a point off the graph to remove it'],
+  'adj.curvesHint': ['Клик добавляет точку; удалить её можно перетаскиванием за край или клавишей Delete', 'Click to add a point; drag it off the graph or press Delete to remove it'],
   'adj.hue': ['Цветовой тон', 'Hue'],
   'adj.amount': ['Эффект', 'Amount'],
   'adj.threshold': ['Порог', 'Threshold'],
@@ -308,6 +338,33 @@ const D: Record<string, [string, string]> = {
   'fx.colorOverlay': ['Наложение цвета', 'Color Overlay'],
   'fx.gradientOverlay': ['Наложение градиента', 'Gradient Overlay'],
   'fx.dropShadow': ['Тень', 'Drop Shadow'],
+  'fx.innerShadow': ['Внутренняя тень', 'Inner Shadow'],
+  'fx.innerGlow': ['Внутреннее свечение', 'Inner Glow'],
+  'fx.outerGlow': ['Внешнее свечение', 'Outer Glow'],
+  'fx.fillOpacity': ['Непрозрачность заливки', 'Fill Opacity'],
+  'fx.fillHint': ['Непрозрачность пикселей самого слоя: эффекты стиля остаются как есть', 'Opacity of the layer\'s own pixels: its effects stay as they are'],
+  'fx.choke': ['Стягивание', 'Choke'],
+  'fx.range': ['Диапазон', 'Range'],
+  'fx.technique': ['Метод', 'Technique'],
+  'fx.softer': ['Мягкий', 'Softer'],
+  'fx.precise': ['Точный', 'Precise'],
+  'fx.source': ['Источник', 'Source'],
+  'fx.edge': ['От краёв', 'Edge'],
+  'fx.center': ['Из центра', 'Center'],
+  'fx.knockout': ['Скрывать тень под слоем', 'Layer Knocks Out Shadow'],
+  'fx.add': ['Добавить ещё один такой эффект', 'Add another effect of this kind'],
+  'fx.remove': ['Удалить этот эффект', 'Delete this effect'],
+  'fx.satin': ['Глянец', 'Satin'],
+  'fx.invert': ['Инвертировать', 'Invert'],
+  'fx.fillType': ['Тип обводки', 'Fill Type'],
+  'fx.angleGradient': ['Угловой', 'Angle'],
+  'fx.reflected': ['Зеркальный', 'Reflected'],
+  'fx.diamond': ['Ромбовидный', 'Diamond'],
+  'fx.location': ['Позиция', 'Location'],
+  'fx.removeStop': ['Удалить точку', 'Delete stop'],
+  'fx.gradHint': ['Щелчок над полосой добавляет точку непрозрачности, под ней — точку цвета. Точку можно перетащить, а оттащив от полосы — убрать', 'Click above the strip to add an opacity stop, below it to add a color stop. Drag a stop to move it, or away from the strip to remove it'],
+  'fx.highlightMode': ['Режим подсветки', 'Highlight Mode'],
+  'fx.shadowMode': ['Режим тени', 'Shadow Mode'],
   'fx.blendMode': ['Режим', 'Blend Mode'],
   'fx.distance': ['Смещение', 'Distance'],
   'fx.spread': ['Размах', 'Spread'],
@@ -329,6 +386,7 @@ const D: Record<string, [string, string]> = {
   'fx.clear': ['Очистить', 'Clear'],
   'dlg.keepExif': ['Сохранить метаданные (дата, камера, GPS)', 'Keep metadata (date, camera, GPS)'],
   'dlg.noExif': ['в исходном файле нет метаданных', 'no metadata in the source file'],
+  'dlg.exifKeptOwn': ['Метаданные файла (дата, камера, GPS) сохранятся', 'The file keeps its metadata (date, camera, GPS)'],
   'dlg.fmt.psd': ['PSD — со слоями', 'PSD — with layers'],
 
   'text.mixed': ['В этом текстовом слое из PSD несколько стилей — при редактировании применится первый', 'This PSD text layer uses multiple styles — editing will apply the first one'],
@@ -360,6 +418,12 @@ const D: Record<string, [string, string]> = {
   'cmd.new': ['Создать', 'New'],
   'cmd.newFromClipboard': ['Создать из буфера обмена', 'New from Clipboard'],
   'cmd.open': ['Открыть', 'Open'],
+  'cmd.openRecent': ['Недавние файлы', 'Open Recent'],
+  'cmd.clearRecent': ['Очистить список', 'Clear Recent'],
+  'recent.none': ['Нет недавних файлов', 'No recent files'],
+  'recent.remove': ['Убрать из списка', 'Remove from the list'],
+  'recent.missing': ['Файл «{0}» не найден, он убран из списка', '"{0}" was not found and has been removed from the list'],
+  'recent.denied': ['Браузер не дал доступа к файлу «{0}»', 'The browser did not allow access to "{0}"'],
   'cmd.place': ['Поместить', 'Place'],
   'cmd.save': ['Сохранить', 'Save'],
   'cmd.saveAs': ['Сохранить как', 'Save As'],
@@ -381,7 +445,33 @@ const D: Record<string, [string, string]> = {
   'cmd.rotateLayerCCW': ['Поворот на 90° против часовой', 'Rotate 90° Counter Clockwise'],
   'cmd.flipLayerH': ['Отразить по горизонтали', 'Flip Horizontal'],
   'cmd.flipLayerV': ['Отразить по вертикали', 'Flip Vertical'],
-  'cmd.settings': ['Настройки ИИ', 'AI Settings'],
+  'cmd.settings': ['Настройки', 'Settings'],
+  'prefs.title': ['Настройки', 'Settings'],
+  'prefs.general': ['Основные', 'General'],
+  'prefs.workspace': ['Рабочая область', 'Workspace'],
+  'prefs.performance': ['Производительность', 'Performance'],
+  'prefs.ai': ['ИИ', 'AI'],
+  'prefs.language': ['Язык', 'Language'],
+  'prefs.theme': ['Тема', 'Theme'],
+  'prefs.theme.dark': ['Тёмная', 'Dark'],
+  'prefs.theme.grey': ['Серая', 'Gray'],
+  'prefs.theme.light': ['Светлая', 'Light'],
+  'prefs.textSize': ['Размер текста', 'Text size'],
+  'prefs.textSize.normal': ['Обычный', 'Normal'],
+  'prefs.textSize.large': ['Увеличенный', 'Large'],
+  'prefs.textSize.xlarge': ['Крупный', 'Extra large'],
+  'prefs.textSize.sample': ['Аа', 'Aa'],
+  'prefs.checker': ['Сетка прозрачности', 'Transparency grid'],
+  'prefs.checker.light': ['Светлая', 'Light'],
+  'prefs.checker.medium': ['Средняя', 'Medium'],
+  'prefs.checker.dark': ['Тёмная', 'Dark'],
+  'prefs.overscroll': ['Прокрутка рабочей области', 'Workspace scrolling'],
+  'prefs.wheelZoom': ['Масштабирование колёсиком мыши', 'Zoom with scroll wheel'],
+  'prefs.history': ['Шагов в истории', 'History steps'],
+  'prefs.gpu': ['Аппаратное ускорение', 'Hardware acceleration'],
+  'prefs.reset': ['Сбросить все настройки', 'Reset All Settings'],
+  'prefs.resetAsk': ['Вернуть все настройки к исходным? Сбросятся параметры инструментов, основной и фоновый цвета, язык, тема, размер текста, расположение окон и панелей и значения, которые запоминают окна. Загруженные модели ИИ, ключи облачных сервисов и сохранённые пресеты останутся.', 'Reset all settings to their defaults? Tool options, foreground and background colors, the language, the theme, the text size, the window and panel layout, and the values dialogs remember are reset. Downloaded AI models, cloud service API keys, and saved presets are kept.'],
+  'prefs.resetDone': ['Настройки сброшены', 'Settings have been reset'],
 
   'cmd.enhance': ['Коррекция', 'Adjust'],
   'cmd.levels': ['Уровни', 'Levels'],
@@ -481,6 +571,8 @@ const D: Record<string, [string, string]> = {
   'cmd.newGroup': ['Новая группа', 'New Group'],
   'cmd.groupLayers': ['Сгруппировать слои', 'Group Layers'],
   'cmd.ungroup': ['Разгруппировать', 'Ungroup Layers'],
+  'cmd.linkLayers': ['Связать слои', 'Link Layers'],
+  'cmd.unlinkLayers': ['Отвязать слои', 'Unlink Layers'],
   'cmd.duplicate': ['Создать дубликат слоя', 'Duplicate Layer'],
   'cmd.layerViaCopy': ['Новый слой копированием', 'Layer via Copy'],
   'cmd.layerViaCut': ['Новый слой вырезанием', 'Layer via Cut'],
@@ -503,6 +595,7 @@ const D: Record<string, [string, string]> = {
   'cmd.sendBack': ['На задний план', 'Send to Back'],
   'cmd.lockAlpha': ['Закрепить прозрачные пиксели', 'Lock Transparent Pixels'],
   'cmd.mergeDown': ['Объединить с предыдущим', 'Merge Down'],
+  'cmd.mergeLayers': ['Объединить слои', 'Merge Layers'],
   'cmd.mergeVisible': ['Объединить видимые', 'Merge Visible'],
   'cmd.stampVisible': ['Свести видимые в новый слой', 'Stamp Visible'],
   'cmd.flatten': ['Выполнить сведение', 'Flatten Image'],
@@ -583,13 +676,12 @@ const D: Record<string, [string, string]> = {
   'opt.extendAi': ['Дорисовать через ИИ', 'Fill in with AI'],
   'cmd.outpaint': ['Дорисовка ИИ', 'AI generative fill'],
   'ai.outpaintLayer': ['Дорисовка ИИ', 'AI fill'],
-  'ai.needKey': ['Нужен API-ключ {0} — добавьте его в настройках ИИ', 'A {0} API key is required — add it in AI Settings'],
+  'ai.needKey': ['Нужен API-ключ {0} — добавьте его в настройках', 'A {0} API key is required — add it in Settings'],
   'ai.keys': ['Ключи облачных сервисов', 'Cloud service keys'],
   'ai.intro': ['Локальные модели работают на вашем компьютере без ключей и интернета. Облачные сервисы подключаются по желанию через ваши API-ключи.', 'Local models run on your computer without keys or internet access. Cloud services are optional and use your own API keys.'],
   'ai.localModels': ['Локальные модели', 'Local models'],
   'ai.cloudServices': ['Облачные сервисы', 'Cloud services'],
-  'ai.localIntro': ['Работают на компьютере без ключей и интернета — скачиваются один раз, с вашего согласия, при первом запуске или заранее здесь.', 'Run offline on your computer without keys — downloaded once, after you agree, on first use or ahead of time here.'],
-  'ai.cloudIntro': ['Подключаются по желанию через ваши API-ключи. Ключи хранятся только на этом компьютере.', 'Optional cloud services using your own API keys. Keys never leave this computer.'],
+  'ai.keysKept': ['Ключи хранятся только на этом компьютере.', 'Keys are stored only on this computer.'],
   'ai.role.upscale': ['Увеличение разрешения', 'Upscaling'],
   'ai.role.subject': ['Удаление фона и выделение объектов', 'Background removal & subject selection'],
   'ai.role.fill': ['Заливка с учётом содержимого', 'Content-aware fill'],
@@ -610,11 +702,12 @@ const D: Record<string, [string, string]> = {
   'ai.model.lama': ['LaMa (заливка с учётом содержимого)', 'LaMa (content-aware fill)'],
   'ai.modelDownloadTitle': ['Загрузка модели', 'Model download'],
   'ai.modelDownloadText': ['Для этого нужна локальная модель {0} ({1} МБ). Она скачается один раз, а дальше будет работать без интернета.', 'This needs the local {0} model ({1} MB). It is downloaded once and then works offline.'],
+  'ai.modelsDownloadText': ['Для этого нужны локальные модели: {0}. Они скачаются один раз, а дальше будут работать без интернета.', 'This needs the local models {0}. They are downloaded once and then work offline.'],
   'ai.modelDownloadOk': ['Скачать', 'Download'],
   'ai.show': ['Показать', 'Show'],
   'ai.hide': ['Скрыть', 'Hide'],
-  'ai.stabilityUse': ['Stability AI позволяет удалять фон, выделять объекты, дорисовывать изображение при кадрировании и увеличивать разрешение изображения (2x и 4x).', 'Stability AI lets you remove backgrounds, select subjects, extend the picture when cropping and upscale images (2x and 4x).'],
-  'ai.topazUse': ['Topaz Labs является альтернативной моделью для увеличения разрешения изображения (2x и 4x). Обычно даёт лучший результат, чем Stability AI, а также поддерживает апскейлинг изображений в изначально высоком разрешении.', 'Topaz Labs is an alternative model for upscaling images (2x and 4x). It usually gives better results than Stability AI and can also upscale images that are high-resolution to begin with.'],
+  'ai.stabilityUse': ['Удаление фона, выделение объектов, дорисовка при кадрировании и увеличение разрешения (2x и 4x).', 'Background removal, subject selection, extending the picture when cropping, and upscaling (2x and 4x).'],
+  'ai.topazUse': ['Увеличение разрешения (2x и 4x). Обычно получается лучше, чем у Stability AI, и справляется даже со снимками в высоком разрешении.', 'Upscaling (2x and 4x). Usually better than Stability AI, and it also works on images that are already high-resolution.'],
   'ai.upscaleDefault': ['Увеличение разрешения по умолчанию', 'Default upscaler'],
   'ai.engine': ['Способ', 'Engine'],
   'ai.externalApi': ['{0} (внешний API)', '{0} (external API)'],
@@ -634,6 +727,7 @@ const D: Record<string, [string, string]> = {
   'ai.subjectNotFound': ['Не удалось выделить объект на изображении', 'No subject could be detected in the image'],
   'ai.err.modelNotAgreed': ['Модель не скачана — запустите действие ещё раз, чтобы скачать её', 'The model is not downloaded — run the action again to download it'],
   'ai.err.modelDownload': ['Не удалось загрузить модель — проверьте подключение к интернету', 'Couldn\'t download the model — check your internet connection'],
+  'ai.err.modelBroken': ['Файл модели был повреждён и удалён — запустите действие ещё раз, чтобы скачать модель заново', 'The model file was damaged and has been removed — run the action once more to download it again'],
   'ai.cloudFlatten': ['Все слои будут сведены в один.', 'Layers will be flattened.'],
   'ai.topazModel.small': ['Модель Topaz: Low Resolution — подобрана для небольшого изображения', 'Topaz model: Low Resolution — chosen for a small image'],
   'ai.topazModel.sharp': ['Модель Topaz: High Fidelity — снимок уже резкий, модель бережно сохранит детали', 'Topaz model: High Fidelity — the photo is already sharp, so fine detail is preserved'],
@@ -645,7 +739,7 @@ const D: Record<string, [string, string]> = {
   'ai.outpaintRatio': ['Часть снимка внутри рамки слишком вытянутая ({0} : 1), а Stability AI принимает не больше 2,5 : 1. Захватите рамкой чуть больше изображения по короткой стороне.', 'The image area inside the frame is too narrow ({0} : 1) — Stability AI supports up to 2.5 : 1. Include a bit more of the image along the short side.'],
   'ai.outpaintRatioWhole': ['Изображение слишком вытянутое ({0} : 1) — для дорисовки Stability AI принимает пропорции не длиннее 2,5 : 1.', 'This image is too narrow ({0} : 1) — Stability AI supports aspect ratios up to 2.5 : 1 for generative fill.'],
   'ai.outpaintSmall': ['Область исходного снимка внутри рамки слишком мала для такого расширения — нужно хотя бы 64 px по каждой стороне.', 'The image area inside the frame is too small for this much extension — at least 64 px on each side is required.'],
-  'ai.err.key': ['ключ не принят — проверьте его в настройках ИИ', 'the API key was rejected — check it in AI Settings'],
+  'ai.err.key': ['ключ не принят — проверьте его в настройках', 'the API key was rejected — check it in Settings'],
   'ai.changedMeanwhile': ['Пока шёл запрос, документ изменился, поэтому результат не применён', 'The document changed while the request was running, so the result wasn\'t applied'],
   'ai.err.access': ['у этого ключа нет доступа к нужной функции или модели: {0}', 'this API key doesn\'t have access to that feature or model: {0}'],
   'ai.err.credits': ['на аккаунте недостаточно кредитов', 'your account is out of credits'],
@@ -702,17 +796,18 @@ const D: Record<string, [string, string]> = {
   'cmd.snap': ['Привязка', 'Snap'],
   'cmd.showGuides': ['Направляющие', 'Guides'],
   'cmd.clearGuides': ['Удалить направляющие', 'Clear Guides'],
-  'cmd.language': ['Язык: English', 'Language: Русский'],
   'cmd.guide': ['Обучение', 'Learn PhotoPane'],
   'guide.title': ['Обучение', 'Learn PhotoPane'],
   'guide.search': ['Поиск по справке', 'Search the guide'],
   'guide.nothing': ['Ничего не найдено', 'Nothing found'],
   'cmd.shortcuts': ['Горячие клавиши', 'Keyboard Shortcuts'],
   'cmd.about': ['О программе', 'About PhotoPane'],
-  'cmd.checkUpdates': ['Проверить обновления…', 'Check for Updates…'],
-  'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for Updates at Start'],
+  'cmd.reportProblem': ['Сообщить о проблеме', 'Report a Problem'],
+  'cmd.checkUpdates': ['Проверить обновления', 'Check for Updates'],
+  'cmd.autoUpdate': ['Проверять обновления при запуске', 'Check for updates at start'],
   'upd.title': ['Обновление PhotoPane', 'PhotoPane Update'],
   'upd.text': ['Вышла версия {0}, у вас {1}. Обновление скачается и установится, а PhotoPane перезапустится.', 'Version {0} is out; you have {1}. The update is downloaded and installed, and PhotoPane starts again.'],
+  'upd.portable': ['Вышла версия {0}, у вас {1}. Портативная версия не обновляется сама: скачайте её архив на странице выпуска, закройте PhotoPane и замените PhotoPane.exe новым. Настройки и скачанные модели останутся в папке «PhotoPane Data».', 'Version {0} is out; you have {1}. The portable version does not update itself: download its zip from the release page, close PhotoPane and replace PhotoPane.exe with the new one. Your settings and downloaded models stay in the "PhotoPane Data" folder.'],
   'upd.whatsNew': ['Что нового в этой версии', 'What\'s new in this version'],
   'upd.install': ['Обновить', 'Update'],
   'upd.later': ['Позже', 'Later'],
@@ -721,8 +816,10 @@ const D: Record<string, [string, string]> = {
   'upd.installing': ['Установка обновления…', 'Installing the update…'],
   'upd.failed': ['Не удалось установить версию {0} автоматически. Её можно скачать со страницы выпуска и установить вручную.', 'Version {0} could not be installed automatically. You can download it from the release page and install it yourself.'],
   'upd.download': ['Открыть страницу выпуска', 'Open the Release Page'],
-  'upd.latest': ['У вас последняя версия PhotoPane ({0})', 'You have the latest version of PhotoPane ({0})'],
-  'upd.checkFailed': ['Не удалось проверить обновления — проверьте подключение к интернету', 'Couldn\'t check for updates — check your internet connection'],
+  'upd.checking': ['Проверка обновлений…', 'Checking for updates…'],
+  'upd.latest': ['У вас последняя версия PhotoPane ({0}).', 'You have the latest version of PhotoPane ({0}).'],
+  'upd.testBuild': ['Это тестовая сборка PhotoPane ({0}). Обновление придёт с выходом версии {1}.', 'This is a test build of PhotoPane ({0}). The update will come with the release of version {1}.'],
+  'upd.checkFailed': ['Не удалось проверить обновления. Проверьте подключение к интернету и попробуйте ещё раз.', 'Couldn\'t check for updates. Check your internet connection and try again.'],
 
   // tools
   'tool.move': ['Перемещение', 'Move'],
@@ -754,7 +851,8 @@ const D: Record<string, [string, string]> = {
 
   'hint.move': ['Перетаскивайте слой по холсту. Ctrl выбирает слой под курсором, стрелки сдвигают на 1 px (с Shift — на 10 px)', 'Drag to move the layer. Hold Ctrl to pick a layer under the cursor, or use arrow keys to nudge 1 px (Shift: 10 px)'],
   'hint.marquee': ['Shift добавляет, Alt вычитает, Shift+Alt пересекает. При рисовании Shift держит пропорции, Alt рисует от центра', 'Shift adds, Alt subtracts, Shift+Alt intersects. While dragging, hold Shift for a square/circle or Alt to draw from the center'],
-  'hint.lasso': ['Обычное — обведите от руки, прямолинейное — по кликам, магнитное — ведите вдоль края. Ctrl правит точку, Enter или двойной клик замыкают, Backspace убирает точку, Esc отменяет', 'Freehand: drag around; polygonal: click corners; magnetic: guide along an edge. Hold Ctrl to adjust a point, press Enter or double-click to close, Backspace to undo a point, Esc to cancel'],
+  'hint.lasso': ['Обычное — обведите от руки, прямолинейное — по кликам, магнитное — ведите вдоль края. Ctrl правит точку, Enter или двойной клик замыкают, Backspace или Ctrl+Z убирает точку, Esc отменяет', 'Freehand: drag around; polygonal: click corners; magnetic: guide along an edge. Hold Ctrl to adjust a point, press Enter or double-click to close, Backspace or Ctrl+Z to undo a point, Esc to cancel'],
+  'hint.lassoReopen': ['Ctrl+Z — снова открыть только что замкнутый контур и продолжить его, клик — начать новый', 'Press Ctrl+Z to reopen the outline you just closed and continue it, or click to start a new one'],
   'hint.wand': ['Кликните по области похожего цвета. Shift добавляет к выделению, Alt вычитает', 'Click an area of similar color. Hold Shift to add to the selection, or Alt to subtract'],
   'hint.eyedropper': ['Клик выбирает основной цвет, Alt+клик — фоновый', 'Click to pick the foreground color, or Alt+click for the background color'],
   'hint.brush': ['[ и ] меняют размер, Shift+[ и ] — жёсткость. Shift+клик рисует прямую, Alt включает пипетку', 'Use [ and ] for size, Shift+[ and ] for hardness. Shift+click draws a straight line; hold Alt to sample a color'],
@@ -806,6 +904,12 @@ const D: Record<string, [string, string]> = {
   'layers.fx': ['Стиль слоя', 'Layer style'],
   'layers.delete': ['Удалить слой', 'Delete layer'],
   'layers.duplicate': ['Дубликат слоя', 'Duplicate layer'],
+  'layers.link': ['Связать слои', 'Link layers'],
+  'layers.unlink': ['Отвязать слои', 'Unlink layers'],
+  'layers.linked': ['Связан с другими слоями: они перемещаются и трансформируются вместе', 'Linked with other layers: they are moved and transformed together'],
+  'layers.linkedMoves': ['Связан и перемещается вместе с выбранным слоем', 'Linked, and moves with the selected layer'],
+  'layers.linkedInside': ['Внутри есть связанный слой, который перемещается вместе с выбранным', 'Contains a linked layer that moves with the selected one'],
+  'layers.selectLinked': ['Выделить связанные слои', 'Select Linked Layers'],
   'layers.layer': ['Слой', 'Layer'],
   'layers.groupName': ['Группа', 'Group'],
   'layers.background': ['Фон', 'Background'],
@@ -814,6 +918,16 @@ const D: Record<string, [string, string]> = {
   'layers.maskThumb': ['Клик — рисовать на маске, Shift+клик — временно отключить', 'Click to edit mask, Shift+click to toggle it off'],
   'layers.thumb': ['Ctrl+клик выделяет непрозрачные пиксели слоя', 'Ctrl+click to select the layer\'s pixels'],
   'layers.clipped': ['Обтравочная маска', 'Clipping mask'],
+  // a layer's colour label (the context menu's Color submenu)
+  'layers.color': ['Цвет', 'Color'],
+  'layers.color.none': ['Без цвета', 'None'],
+  'layers.color.red': ['Красный', 'Red'],
+  'layers.color.orange': ['Оранжевый', 'Orange'],
+  'layers.color.yellow': ['Жёлтый', 'Yellow'],
+  'layers.color.green': ['Зелёный', 'Green'],
+  'layers.color.blue': ['Синий', 'Blue'],
+  'layers.color.violet': ['Фиолетовый', 'Violet'],
+  'layers.color.gray': ['Серый', 'Gray'],
 
   // history labels
   'h.open': ['Открыть', 'Open'],
@@ -829,6 +943,7 @@ const D: Record<string, [string, string]> = {
   'h.rename': ['Переименовать слой', 'Rename Layer'],
   'h.reorder': ['Порядок слоёв', 'Layer Order'],
   'h.visibility': ['Видимость слоя', 'Layer Visibility'],
+  'h.layerColor': ['Цвет слоя', 'Layer Color'],
   'h.paste': ['Вставить', 'Paste'],
   'h.place': ['Поместить', 'Place'],
 
@@ -856,7 +971,6 @@ const D: Record<string, [string, string]> = {
   'dlg.ok': ['OK', 'OK'],
   'dlg.cancel': ['Отмена', 'Cancel'],
   'dlg.create': ['Создать', 'Create'],
-  'dlg.close': ['Закрыть', 'Close'],
   'dlg.new.title': ['Новый документ', 'New Document'],
   'dlg.name': ['Имя', 'Name'],
   'dlg.width': ['Ширина', 'Width'],
@@ -880,6 +994,34 @@ const D: Record<string, [string, string]> = {
   'dlg.exportOk': ['Экспортировать', 'Export'],
   'dlg.saveHint': ['Документ останется связан с этим файлом — Ctrl+S будет сохранять изменения прямо в него.', 'The document stays linked to this file, so Ctrl+S will save right back into it.'],
   'dlg.exportHint': ['Сохраняет отдельную копию для публикации или отправки, не меняя исходный документ.', 'Saves a separate copy for sharing or publishing without changing your open document.'],
+  // Ctrl+S into a JPEG, PNG, WebP or PDF of a document with layers
+  'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],
+  'dlg.flatten.ok': ['Свести и сохранить', 'Flatten and Save'],
+  'dlg.flatten.saveAs': ['Сохранить как…', 'Save As…'],
+  // Save As of a document opened from a PSD with what PhotoPane does not keep: the warning and what would be lost
+  // (listed after a colon); the copy is offered under app.compareCopy
+  'dlg.psdLosses': ['В этом PSD есть то, что PhotoPane не сохранит: {0}. Сохраните документ копией — исходный файл останется как был.', 'This PSD has things PhotoPane can\'t save: {0}. Save the document as a copy so the original file stays as it is.'],
+  'psd.loss.adjustment': ['корректирующие слои', 'adjustment layers'],
+  'psd.loss.fill': ['слои-заливки', 'fill layers'],
+  'psd.loss.shape': ['фигуры', 'shapes'],
+  'psd.loss.vectorMask': ['векторные маски', 'vector masks'],
+  'psd.loss.smart': ['смарт-объекты', 'smart objects'],
+  'psd.loss.blend': ['некоторые режимы наложения', 'some blend modes'],
+  'psd.loss.blendIf': ['диапазоны наложения', 'blending ranges'],
+  'psd.loss.fx': ['некоторые эффекты слоёв', 'some layer effects'],
+  'psd.loss.glowGradient': ['градиент свечения', 'glow gradients'],
+  'psd.loss.textWarp': ['деформация текста', 'text warp'],
+  'psd.loss.textVertical': ['вертикальный текст', 'vertical text'],
+  'psd.loss.maskEdge': ['растушёвка и плотность масок', 'mask feather and density'],
+  'psd.loss.linkOff': ['отключённые связи слоёв', 'disabled layer links'],
+  'psd.loss.artboard': ['монтажные области', 'artboards'],
+  'psd.loss.alpha': ['альфа-каналы', 'alpha channels'],
+  'psd.loss.bits16': ['16 бит на канал', '16 bits per channel'],
+  'psd.loss.bits32': ['32 бита на канал', '32 bits per channel'],
+  'psd.loss.cmyk': ['режим CMYK', 'CMYK mode'],
+  'psd.loss.gray': ['режим оттенков серого', 'Grayscale mode'],
+  'psd.loss.indexed': ['индексированные цвета', 'indexed colors'],
+  'psd.loss.bitmap': ['битовый режим', 'Bitmap mode'],
   'app.exported': ['Экспортировано', 'Exported'],
   'fmt.hint.psd': ['Сохраняет все слои, маски, стили и редактируемый текст — лучший вариант, чтобы продолжить работу позже.', 'Keeps all layers, masks, styles, and editable text — best when you plan to keep editing later.'],
   'fmt.hint.jpeg': ['Подходит для фотографий: небольшой размер файла, без прозрачности.', 'Best for photos: compact file size, no transparency.'],
@@ -903,6 +1045,11 @@ const D: Record<string, [string, string]> = {
   'sc.colors': ['X меняет основной и фоновый цвета местами, D сбрасывает к чёрному и белому', 'Press X to swap foreground and background colors, or D to reset to black and white'],
   'about.kind': ['Растровый редактор изображений', 'Raster image editor'],
   'about.version': ['Версия {0}', 'Version {0}'],
+  // a test build of the coming release (src/version.ts): its label, and its mark beside the name in the menu bar
+  'build.beta': ['{0} beta, сборка {1} · {2}', '{0} beta, build {1} · {2}'],
+  'build.mark': ['beta {0}', 'beta {0}'],
+  'build.dev': ['{0} dev', '{0} dev'],
+  'build.devMark': ['dev', 'dev'],
   'about.copyright': ['© 2026 Роман Соколов', 'Copyright © 2026 Roman Sokolov'],
   'about.licenseText': ['Свободная программа по лицензии GNU AGPL v3.0 или новее. Предоставляется без каких-либо гарантий.', 'Free software licensed under the GNU AGPL v3.0 or later. Provided with no warranty.'],
   'about.source': ['Исходный код — ', 'Source code — '],
@@ -910,9 +1057,12 @@ const D: Record<string, [string, string]> = {
   'about.thirdParty': ['Сторонние библиотеки', 'Third-party licenses'],
   'about.licenseTitle': ['Лицензия GNU AGPL v3.0', 'GNU AGPL v3.0 License'],
   'about.thirdPartyTitle': ['Лицензии сторонних библиотек', 'Third-Party Licenses'],
+  'about.support': ['Поддержать', 'Support'],
 };
 
-let lang: Lang = (localStorage.getItem('pp.lang') as Lang) || (navigator.language.startsWith('ru') ? 'ru' : 'en');
+/** The language PhotoPane starts in until one is chosen: the system's. */
+const systemLang = (): Lang => (navigator.language.startsWith('ru') ? 'ru' : 'en');
+let lang: Lang = (localStorage.getItem('pp.lang') as Lang) || systemLang();
 
 export function getLang(): Lang { return lang; }
 
@@ -943,6 +1093,12 @@ export function setLang(l: Lang) {
   if (from !== l) retranslateOpen(from, l);
 }
 
+/** Settings → Reset All Settings: the system's language, as none had been chosen. */
+export function resetLang() {
+  setLang(systemLang());
+  try { localStorage.removeItem('pp.lang'); } catch {}
+}
+
 /**
  * Windows that are open while the language changes (Adjust, Levels, filters…) were built with the old texts.
  * Every text and tooltip in them that is a known phrase is replaced by the same phrase in the new language,
@@ -951,7 +1107,11 @@ export function setLang(l: Lang) {
 function retranslateOpen(from: Lang, to: Lang) {
   const a = from === 'ru' ? 0 : 1, b = to === 'ru' ? 0 : 1;
   const map = new Map<string, string>();
-  for (const e of Object.values(D)) if (!e[a].includes('{') && !map.has(e[a])) map.set(e[a], e[b]);
+  // (the texts as t() gives them: on a Mac with its key symbols)
+  for (const e of Object.values(D)) {
+    const x = keyLabels(e[a]);
+    if (!x.includes('{') && !map.has(x)) map.set(x, keyLabels(e[b]));
+  }
   const swap = (s: string): string | null => {
     const k = s.trim();
     const v = k ? map.get(k) : undefined;
@@ -970,9 +1130,50 @@ function retranslateOpen(from: Lang, to: Lang) {
     // option texts of selects are text nodes too (covered above); a number field's unit and value stay
   }
 }
+/**
+ * A Mac (or an iPad with a keyboard), in a browser or the desktop app: its keyboard has ⌘ and ⌥, and the editor
+ * takes ⌘ for Ctrl (see App.comboFromEvent).
+ */
+export const isMac = (() => {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return /mac|iphone|ipad|ipod/i.test(nav.userAgentData?.platform || nav.platform || nav.userAgent);
+})();
+
+/** The Mac's symbols of the modifier keys, in the order it writes them (⌥⇧⌘S). */
+const MAC_MODS: [string, string][] = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
+/**
+ * Keys after modifiers drawn by their symbols on a Mac (⌘↩, ⌥⌫). Delete too is ⌫: the delete key every Mac keyboard
+ * has is Backspace, which the commands on Delete take as well.
+ */
+const MAC_KEYS: Record<string, string> = { Enter: '↩', Backspace: '⌫', Delete: '⌫' };
+/**
+ * Key notation in a text: modifiers (Ctrl, Alt, Shift, joined by +) as whole words (not the Shift of «Tilt-Shift»),
+ * then, after a +, the key (F5, a letter or digit, a sign such as = [ ;) or a word («click», «клик», «угол», Enter).
+ */
+const KEY_RE = /(^|[^\p{L}\p{N}-])((?:Ctrl|Alt|Shift)(?:\+(?:Ctrl|Alt|Shift))*)(?![\p{L}\p{N}])(?:\+(F\d{1,2}(?![\p{L}\p{N}])|\p{L}+|\p{N}(?![\p{L}\p{N}])|[^\s\p{L}\p{N}]))?/gu;
+
+/**
+ * The key names in a text as the system writes them: on a Mac «Ctrl+Shift+S» becomes «⇧⌘S», «Alt+клик» «⌥-клик»,
+ * «Ctrl+Enter» «⌘↩» and a lone «Shift» «⇧»; elsewhere the text stays as it is. Every text from t() goes through it,
+ * as do the menus' shortcuts, the Shortcuts window and Learn.
+ */
+export function keyLabels(s: string): string {
+  if (!isMac || !/Ctrl|Alt|Shift/.test(s)) return s;
+  return s.replace(KEY_RE, (_m, pre: string, chain: string, key?: string) => {
+    const mods = chain.split('+');
+    const sym = MAC_MODS.filter(([n]) => mods.includes(n)).map(([, c]) => c).join('');
+    if (!key) return pre + sym;
+    if (MAC_KEYS[key]) return pre + sym + MAC_KEYS[key];
+    // a word (a click, a corner) is joined by a hyphen: «⌥-клик», «⌘-corner»; a key follows the symbols
+    return pre + sym + (/^\p{L}{2,}$/u.test(key) ? '-' : '') + key;
+  });
+}
+
 export function t(key: string, ...args: (string | number)[]): string {
   const e = D[key];
-  let s = e ? e[lang === 'ru' ? 0 : 1] : key;
-  args.forEach((a, i) => { s = s.replace(`{${i}}`, String(a)); });
-  return s;
+  // (the keys in the text itself, not in the values put into it: a file name stays as it is)
+  const s = e ? keyLabels(e[lang === 'ru' ? 0 : 1]) : key;
+  if (!args.length) return s;
+  // in one pass, each value as it is: a file name with «$&» or «{1}» in it is not read as a pattern
+  return s.replace(/\{(\d+)\}/g, (m, i: string) => (+i < args.length ? String(args[+i]) : m));
 }

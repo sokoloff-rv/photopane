@@ -251,7 +251,7 @@ export class TextTool extends Tool<TextOpts> {
       return;
     }
     if (this.isNew || JSON.stringify(l.text) !== this.before) {
-      // name new layers after their content (like Photoshop)
+      // name new layers after their content
       if (this.isNew) l.name = l.text.text.split('\n')[0].slice(0, 32) || l.name;
       app.commit('h.text');
     }
@@ -272,6 +272,14 @@ export class TextTool extends Tool<TextOpts> {
   busy() { return !!this.editing; }
 
   keydown(e: KeyboardEvent) {
+    // the text being edited keeps Backspace and Delete when its box has lost the keyboard (a click in the Layers
+    // panel): the box gets the keyboard back, and no layer is deleted
+    if (this.editing && (e.key === 'Backspace' || e.key === 'Delete')) {
+      this.ta?.focus({ preventScroll: true });
+      this.restartBlink();
+      app.update('overlay');
+      return true;
+    }
     if (e.key === 'Enter' && !this.editing) {
       const l = app.doc?.active;
       if (l?.kind === 'text') { this.edit(l); return true; }

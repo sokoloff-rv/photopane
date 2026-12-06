@@ -54,7 +54,8 @@ export class HealTool extends Tool<HealOpts> {
     const s = this.target!.surface, g = ctx2d(this.mask!);
     const r = this.o.size / 2, lx = x - s.x, ly = y - s.y;
     const hard = this.o.hardness / 100;
-    const gr = g.createRadialGradient(lx, ly, r * hard, lx, ly, r);
+    // (at 100 % the two circles of the gradient would be the same, and such a gradient paints nothing)
+    const gr = g.createRadialGradient(lx, ly, r * Math.min(hard, 0.99), lx, ly, r);
     gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = gr;
     g.beginPath(); g.arc(lx, ly, r, 0, Math.PI * 2); g.fill();
@@ -94,7 +95,8 @@ export class HealTool extends Tool<HealOpts> {
       }
     }
     const img = readPixels(s.canvas, rx, ry, rw, rh);
-    const r = healPixels(img.data, rw, rh, mask);
+    // (transparent pixels locked: only the colours heal, each pixel keeps its alpha)
+    const r = healPixels(img.data, rw, rh, mask, tg.layer.lockAlpha);
     if (r) {
       s.ctx.putImageData(img, rx, ry, r.x, r.y, r.w, r.h);
       s.markDirty({ x: rx + r.x, y: ry + r.y, w: r.w, h: r.h });

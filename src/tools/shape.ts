@@ -11,7 +11,7 @@ import { createCanvas, ctx2d } from '../core/util';
 
 type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circle', triangle: 'shapeTriangle', line: 'line' };
-/** `layer`: where a shape is drawn, the layer selected in the Layers panel (as Photoshop's Pixels mode) or a new one */
+/** `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one */
 interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number; layer: 'current' | 'new' }
 
 const counters: Record<ShapeKind, number> = { rect: 1, ellipse: 1, triangle: 1, line: 1 };
@@ -103,8 +103,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
     const x = Math.floor(Math.min(k.x0, k.x1)) - pad, y = Math.floor(Math.min(k.y0, k.y1)) - pad;
     const w = Math.ceil(Math.abs(k.x1 - k.x0)) + pad * 2 + 1, h = Math.ceil(Math.abs(k.y1 - k.y0)) + pad * 2 + 1;
     const kind = this.o.kind;
-    // "Current layer": on the layer selected in the Layers panel (or its mask being edited), as Photoshop draws a
-    // shape in pixels, so several shapes can share a layer; within the selection, keeping a locked transparency,
+    // "Current layer": on the layer selected in the Layers panel (or its mask being edited), drawn
+    // in pixels, so several shapes can share a layer; within the selection, keeping a locked transparency,
     // as a brush does. A new layer when that one cannot take pixels (a group, type) or does not show, or when
     // "New layer" is chosen.
     const l0 = this.o.layer === 'new' ? null : d.active;

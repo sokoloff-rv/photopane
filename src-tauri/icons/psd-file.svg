@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="3.01" stdDeviation="4.27" flood-color="#000" flood-opacity="0.2"/></filter>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f0f0f2"/></linearGradient>
+  </defs>
+  <!-- the page: its outline (a pixel of grey round it), then the paper -->
+  <path d="M44,12 H162 L220,70 V236 Q220,244 212,244 H44 Q36,244 36,236 V20 Q36,12 44,12 Z" fill="#b2b2b9" filter="url(#s)"/>
+  <path d="M44,13 H161.59 L219,70.41 V236 Q219,243 212,243 H44 Q37,243 37,236 V20 Q37,13 44,13 Z" fill="url(#paper)"/>
+  <!-- the folded corner -->
+  <path d="M162,12 V70 H220 Z" fill="#b2b2b9"/>
+  <path d="M163,14.41 V69 H217.59 Z" fill="#dcdce1"/>
+  <!-- PhotoPane's mark -->
+  <rect x="112.86" y="84.86" width="59.14" height="59.14" rx="13.19" fill="none" stroke="#26262b" stroke-opacity="0.55" stroke-width="7.39"/><rect x="84" y="56" width="66" height="66" rx="14.85" fill="#26262b"/>
+  <!-- the PSD label -->
+  <rect x="52" y="166" width="152" height="54" rx="7.56" fill="#0a84ff"/><text x="128" y="193" dy="0.355em" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-weight="700" font-size="40" letter-spacing="1.2" fill="#ffffff">PSD</text>
+</svg>

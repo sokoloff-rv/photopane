@@ -3,7 +3,7 @@ import { el, createCanvas, ctx2d, cloneCanvas } from '../core/util';
 import { t, tn, fmtNum } from '../i18n';
 import { openDialog, toast, busy } from './dialog';
 export { busy };
-import { select, iconButton, segmented } from './controls';
+import { select, iconButton } from './controls';
 import { icon } from './icons';
 import { Layer, hasEffects } from '../core/layer';
 import type { Doc } from '../core/document';
@@ -24,6 +24,7 @@ import {
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
 import { confirmModelDownload } from './modeldownload';
+import { settingsDialog } from './settings';
 import type { MattingModel } from '../ai/matting';
 
 /* ---------------- credits ---------------- */
@@ -40,12 +41,20 @@ const withoutName = (s: Service, e: unknown) => {
 
 /** the spending shown in the open AI settings, redrawn as a charge is recorded */
 let usageView: (() => void) | null = null;
+/** the charges of a batch being processed, by service: summed up at its end instead of said one by one */
+let collected: Map<Service, { prices: Promise<number | null>[]; key: string }> | null = null;
 
 // every charge said as it happens, with what is left on the key it was made with (a cancelled request is charged
 // too, the service has done it). The balances are asked at once, the notices given in the order of the charges.
 const said: Record<Service, Promise<void>> = { stability: Promise.resolve(), topaz: Promise.resolve() };
 onSpent((s, price, key) => {
   usageView?.();
+  if (collected) {
+    const c = collected.get(s) ?? { prices: [], key };
+    c.prices.push(price); c.key = key;
+    collected.set(s, c);
+    return;
+  }
   // (the balance after the price: Topaz has charged by the time it is known)
   const both = price.then(async credits => ({ credits, b: await within(accountBalance(s, key)).catch(() => null) }));
   said[s] = said[s].then(() => both).then(({ credits, b }) => {
@@ -54,6 +63,27 @@ onSpent((s, price, key) => {
     toast(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`, 'info', 5000);
   });
 });
+
+/**
+ * The cloud charges made from now on (a batch): recorded as always, but not said one by one, nor the balance asked
+ * after each. `end()` gives a line for each service charged, what was spent and what is left (asked once).
+ */
+export function collectSpending(): { end(): Promise<string[]> } {
+  const mine: NonNullable<typeof collected> = collected = new Map();
+  return {
+    async end() {
+      if (collected === mine) collected = null;
+      const lines: string[] = [];
+      for (const [s, c] of mine) {
+        const known = (await Promise.all(c.prices)).filter((n): n is number => n != null);
+        const b = await within(accountBalance(s, c.key)).catch(() => null);
+        const what = known.length ? t('ai.spent', tn('ai.credits', known.reduce((a, n) => a + n, 0))) : t('ai.spentUnknown');
+        lines.push(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`);
+      }
+      return lines;
+    },
+  };
+}
 
 /**
  * Before a cloud operation that has no window of its own: where the picture goes, what it costs and what is left
@@ -80,30 +110,39 @@ export function confirmCloud(title: string, s: Service, price: number): Promise<
 async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
   try { return await fn(); }
   catch (e: any) {
-    if (e instanceof NeedKeyError) { toast(t('ai.needKey', e.service === 'stability' ? 'Stability AI' : 'Topaz Labs'), 'error', 4000); aiSettingsDialog(undefined, 'cloud'); }
+    if (e instanceof NeedKeyError) { toast(t('ai.needKey', e.service === 'stability' ? 'Stability AI' : 'Topaz Labs'), 'error', 4000); keySettings(e.service); }
     else { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000); }
     return null;
   }
 }
 
 /* ---------------- settings ---------------- */
-type SettingsTab = 'local' | 'cloud';
+/**
+ * A service's API key is missing: Edit → Settings, scrolled to the cloud services with that key's field focused.
+ * `onClosed`: the window that asked shows what changed.
+ */
+export function keySettings(s: Service, onClosed?: () => void) {
+  settingsDialog({ key: s, onClose: onClosed });
+}
 
 /**
- * AI Settings (`Ctrl+K`): two compact tabs — Local models (cache & pre-download) and Cloud services
- * (API keys, balances, spending). `initialTab`: pass `'cloud'` when opened due to a missing API key.
+ * The AI group of the settings: Local models (cache & pre-download) and Cloud services (API keys, balances,
+ * spending), one under the other. The keys are kept as they are typed. The balances are asked for only once
+ * `loadBalances` is called (the cloud services shown). `refresh` draws anew what depends on the language or the
+ * settings (the list of models, the spending, the balances once asked for); `close` stops the downloads.
  */
-export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab = 'local') {
-  const s = aiSettings();
-  let tab: SettingsTab = initialTab;
-  const keyInput = (v: string | undefined, ph: string) => {
+export function aiSettingsPane() {
+  const keyInput = (v: string | undefined, ph: string, save: (v: string | undefined) => void) => {
     const i = el('input', { class: 'text-input', type: 'password', value: v || '', placeholder: ph, autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
     i.addEventListener('keydown', e => e.stopPropagation());
+    i.addEventListener('input', () => { save(i.value.trim() || undefined); app.saveSettings(); });
     const eye = el('button', { class: 'btn sm', type: 'button' }, t('ai.show'));
     eye.addEventListener('click', () => { i.type = i.type === 'password' ? 'text' : 'password'; eye.textContent = i.type === 'password' ? t('ai.show') : t('ai.hide'); });
     return { i, row: el('div', { class: 'ai-key' }, i, eye) };
   };
-  const st = keyInput(s.stabilityKey, 'sk-…'), tz = keyInput(s.topazKey, '');
+  // (the settings object asked anew each time: Reset All Settings may have replaced it)
+  const st = keyInput(aiSettings().stabilityKey, 'sk-…', v => { aiSettings().stabilityKey = v; });
+  const tz = keyInput(aiSettings().topazKey, '', v => { aiSettings().topazKey = v; });
 
   // live balance under each key
   const balanceLine = (svc: Service, input: HTMLInputElement) => {
@@ -129,11 +168,15 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
       text.className = 'muted'; text.textContent = t('ai.balanceLoading');
     });
     input.addEventListener('change', () => { clearTimeout(wait); load(); });
-    load();
-    return line;
+    // (asked for once the cloud services are shown: until then only whether there is a key to show it for)
+    line.style.display = input.value.trim() ? '' : 'none';
+    text.className = 'muted';
+    text.textContent = t('ai.balanceLoading');
+    return { line, load };
   };
+  const stBalance = balanceLine('stability', st.i), tzBalance = balanceLine('topaz', tz.i);
 
-  // --- Local models tab: grouped by task, with cached state, pre-download and delete ---
+  // --- Local models: grouped by task, with cached state, pre-download and delete ---
   const downloads = new Map<ModelId, { ac: AbortController; pct: number }>();
   const modelGroups = el('div', { class: 'ai-model-groups' });
   const cacheFoot = el('div', { class: 'ai-cache-foot sm' });
@@ -215,15 +258,16 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
       cacheFoot.append(clearBtn);
     }
   };
-  void renderModels();
+  // (the list has its height once the cache is looked through)
+  const ready = renderModels();
 
   const localPane = el('div', { class: 'ai-pane' },
-    el('div', { class: 'muted sm ai-pane-note' }, t('ai.localIntro')),
+    el('div', { class: 'prefs-sub' }, t('ai.localModels')),
     modelGroups,
     cacheFoot);
 
-  // --- Cloud services tab: keys, balances, spending ---
-  let period = s.usagePeriod ?? '30';
+  // --- Cloud services: keys, balances, spending ---
+  let period = aiSettings().usagePeriod ?? '30';
   const usage = el('div', { class: 'ai-usage sm' });
   const showUsage = () => {
     usage.innerHTML = '';
@@ -242,56 +286,67 @@ export function aiSettingsDialog(onSaved?: () => void, initialTab: SettingsTab =
         el('span', { class: 'ai-svc-name' }, name),
         el('span', { class: 'ai-svc-info' }, icon('info', 14))));
 
+  const periodSelect = select([{ value: '7', label: t('ai.period.7') }, { value: '30', label: t('ai.period.30') }, { value: 'all', label: t('ai.period.all') }], period, v => {
+    period = v as typeof period;
+    aiSettings().usagePeriod = period;
+    app.saveSettings();
+    showUsage();
+  });
   const cloudPane = el('div', { class: 'ai-pane' },
-    el('div', { class: 'muted sm ai-pane-note' }, t('ai.cloudIntro')),
-    el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, balanceLine('stability', st.i)),
-    el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, balanceLine('topaz', tz.i)),
+    el('div', { class: 'prefs-sub' }, t('ai.cloudServices')),
+    el('div', { class: 'muted sm' }, t('ai.keysKept')),
+    el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, stBalance.line),
+    el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, tzBalance.line),
     el('div', { class: 'ai-usage-head' },
       el('div', { class: 'adj-section' }, t('ai.usage')),
-      select([{ value: '7', label: t('ai.period.7') }, { value: '30', label: t('ai.period.30') }, { value: 'all', label: t('ai.period.all') }], period, v => { period = v as typeof period; showUsage(); })),
+      periodSelect),
     usage);
 
-  const syncTabs = () => {
-    localPane.style.display = tab === 'local' ? '' : 'none';
-    cloudPane.style.display = tab === 'cloud' ? '' : 'none';
-  };
-  const tabs = segmented<SettingsTab>([
-    { value: 'local', label: t('ai.localModels'), title: t('ai.localModels') },
-    { value: 'cloud', label: t('ai.cloudServices'), title: t('ai.cloudServices') },
-  ], tab, v => { tab = v; syncTabs(); });
-  tabs.classList.add('ai-tabs');
-  syncTabs();
-
-  const cleanup = () => {
-    closed = true;
-    usageView = null;
-    for (const dl of downloads.values()) dl.ac.abort();
-    downloads.clear();
-  };
-
-  const body = el('div', { class: 'form ai-settings' }, tabs, localPane, cloudPane);
-  openDialog({
-    title: t('cmd.settings'), body, width: 430, autoFocus: initialTab === 'cloud',
-    onOk: () => {
-      s.stabilityKey = st.i.value.trim() || undefined;
-      s.topazKey = tz.i.value.trim() || undefined;
-      s.usagePeriod = period;
-      app.saveSettings();
-      app.update('all');
-      cleanup();
-      onSaved?.();
+  let balancesAsked = false;
+  return {
+    el: el('div', { class: 'ai-settings' }, localPane, cloudPane) as HTMLElement,
+    /** the cloud services' part (shown, it asks for the balances) */
+    cloud: cloudPane,
+    /** the list of models drawn: the cloud services are in their place below it */
+    ready,
+    /** the field of a service's key (opened for a missing one) */
+    keyField: (s: Service) => (s === 'stability' ? st.i : tz.i),
+    /** asks the services for the balances of the keys given (once; Refresh and a changed key ask again) */
+    loadBalances() {
+      if (balancesAsked) return;
+      balancesAsked = true;
+      stBalance.load(); tzBalance.load();
     },
-    onCancel: cleanup,
-  });
+    refresh(balances = false) {
+      period = aiSettings().usagePeriod ?? '30';
+      periodSelect.value = period;
+      showUsage();
+      void renderModels();
+      if (balances && balancesAsked) { stBalance.load(); tzBalance.load(); }
+    },
+    close() {
+      closed = true;
+      usageView = null;
+      for (const dl of downloads.values()) dl.ac.abort();
+      downloads.clear();
+    },
+  };
 }
 
 /* ---------------- upscale ---------------- */
 const MAX_SIDE = 16384, MAX_PX = 120e6;
-const isLocalUpscale = (e: UpscaleEngine) => e === 'local' || e === 'localPhoto';
-const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
+export const isLocalUpscale = (e: UpscaleEngine) => e === 'local' || e === 'localPhoto';
+export const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
   e === 'localPhoto' ? (scale === 2 ? 'realplksr2' : 'realplksr4') : 'esrgan';
+/** A w × h picture enlarged `scale` times would be too large for a canvas. */
+export const upscaleTooBig = (w: number, h: number, scale: number) =>
+  w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
 
-async function upscaleCanvas(
+/**
+ * A picture enlarged by the engine (the Upscale window, batch processing): what it is doing and its progress said
+ * through `ui`; null when cancelled (a cloud request is not stopped: it is charged by then). Errors are thrown.
+ */
+export async function upscaleCanvas(
   src: HTMLCanvasElement,
   scale: 2 | 4,
   engine: UpscaleEngine,
@@ -312,6 +367,8 @@ async function upscaleCanvas(
   ui.set(t('ai.sending', NAME[engine]));
   // Stability takes at most 10 MiB a request (WebP or JPEG beyond that); Topaz takes no WebP, and no such limit
   const blob = engine === 'stability' ? await sendableBlob(src) : await canvasBlob(src);
+  // (cancelled while the file was being made: nothing is sent)
+  if (cancelled()) return null;
   if (engine === 'stability') {
     const why = upscaleProblem('stability', src.width, src.height);
     if (why) throw new Error(why);
@@ -339,13 +396,13 @@ function cloudFlattens(d: Doc): boolean {
   if (d.root.children.length !== 1) return true;
   const l = d.root.children[0];
   if (l.isGroup) return true;
-  return l.kind === 'text' || !!l.mask || !l.visible || l.opacity !== 1 || l.blend !== 'normal' || hasEffects(l.effects)
+  return l.kind === 'text' || !!l.mask || !l.visible || l.opacity !== 1 || l.fillOpacity !== 1 || l.blend !== 'normal' || hasEffects(l.effects)
     || l.x !== 0 || l.y !== 0 || l.canvas.width !== d.width || l.canvas.height !== d.height;
 }
 
 /** The result too large for a canvas: the document's for the cloud, every layer's for the local model. */
 function sizeProblem(d: Doc, engine: UpscaleEngine, scale: number): string | null {
-  const big = (w: number, h: number) => w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
+  const big = (w: number, h: number) => upscaleTooBig(w, h, scale);
   if (big(d.width, d.height)) return t('ai.tooBig');
   // the local model enlarges every surface the resize makes, layers, text as drawn and masks, kept beyond the
   // canvas by a crop too (the cloud flattens to the document first)
@@ -353,7 +410,7 @@ function sizeProblem(d: Doc, engine: UpscaleEngine, scale: number): string | nul
   return null;
 }
 
-function upscaleProblem(engine: UpscaleEngine, w: number, h: number): string | null {
+export function upscaleProblem(engine: UpscaleEngine, w: number, h: number): string | null {
   if (engine !== 'stability') return null;
   const u = STABILITY.upscale, size = `${w} × ${h}`;
   if (Math.min(w, h) < u.minSide) return t('ai.stabilityTooSmall', size);
@@ -459,7 +516,7 @@ export function upscaleDialog() {
       // no key yet: the settings, and this window shows the price once one is given (before OK can send)
       if (!isLocalUpscale(engine) && !hasKey(engine as Service)) {
         toast(t('ai.needKey', NAME[engine as Service]), 'error', 4000);
-        aiSettingsDialog(refresh, 'cloud');
+        keySettings(engine as Service, refresh);
         return false;
       }
       // (Enter reaches here even while OK is off)
@@ -568,8 +625,11 @@ function limitSize(c: HTMLCanvasElement, maxPx = STABILITY.removeBg.maxPx, minSi
   return { c: o, k };
 }
 
-/** Alpha of the subject (document-sized canvas whose alpha is the mask): local ONNX or Stability AI. */
-async function subjectAlpha(
+/**
+ * Alpha of the subject (a canvas of the picture's size whose alpha is the mask): local ONNX or Stability AI. Null
+ * when cancelled; errors are thrown (batch processing lists them with their files).
+ */
+export async function subjectMatte(
   src: HTMLCanvasElement,
   engine: SubjectEngine,
   busyLabel: string,
@@ -581,20 +641,26 @@ async function subjectAlpha(
     const mb = modelSizeMb(model);
     ui.note(t(LOCAL_MODELS[model].nameKey));
     const { localSubjectAlpha } = await import('../ai/matting');
-    return guarded(() => localSubjectAlpha(
+    return localSubjectAlpha(
       src, model,
       (stage, p) => ui.set(stage === 'download' ? t('ai.downloadingMb', mb) : busyLabel, p),
       signal,
-    ));
+    );
   }
   const { c } = limitSize(src);
   ui.set(t('ai.sending', NAME.stability));
-  const res = await guarded(async () => blobCanvas(await stabilityRemoveBg(await sendableBlob(c))));
-  if (!res) return null;
+  const blob = await sendableBlob(c);
+  // (cancelled while the file was being made: nothing is sent)
+  if (signal?.aborted) return null;
+  const res = await blobCanvas(await stabilityRemoveBg(blob));
   const out = createCanvas(src.width, src.height);
   const g = ctx2d(out); g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, src.width, src.height);
   return out;
 }
+
+/** The same for a document: a missing key opens the settings, errors become a toast (null then). */
+const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: string, ui: ReturnType<typeof busy>, signal?: AbortSignal) =>
+  guarded(() => subjectMatte(src, engine, busyLabel, ui, signal));
 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or
@@ -655,7 +721,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     onOk: async () => {
       if (engine === 'stability' && !hasKey('stability')) {
         toast(t('ai.needKey', NAME.stability), 'error', 4000);
-        aiSettingsDialog(refresh, 'cloud');
+        keySettings('stability', refresh);
         return false;
       }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
@@ -788,9 +854,14 @@ export async function outpaintAfterCrop(before: HTMLCanvasElement, r: Frame) {
   if (sw !== iw || sh !== ih) { src = createCanvas(sw, sh); const g = ctx2d(src); g.imageSmoothingQuality = 'high'; g.drawImage(inner, 0, 0, sw, sh); }
   const ui = busy(t('ai.sending', NAME.stability));
   ui.note(costText(STABILITY_PRICE.outpaint));
+  // (the crop's History step: a change made meanwhile adds one)
+  const step0 = d.history.entries[d.history.index];
   try {
     const res = await guarded(async () => blobCanvas(await stabilityOutpaint(await sendableBlob(src), ext)));
     if (!res) return;
+    // (closed, or changed meanwhile: the result, made for the picture as it was cropped, is not put on another)
+    if (!app.docs.includes(d)) return;
+    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     // on top of the others: Stability redraws the whole frame a little, the old picture's edges too, so under
     // the old layers its result showed their hard edge instead of its smooth join
     const l = new Layer('raster', t('ai.outpaintLayer'), d.width, d.height);

@@ -2,7 +2,8 @@ import { Doc, cloneDoc, forgetLayerRead } from './core/document';
 import { RGB, BLACK, WHITE } from './core/color';
 import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
-import { el } from './core/util';
+import { el, setGpuAllowed } from './core/util';
+import { HISTORY_STEPS, setHistoryLimit } from './core/history';
 import { t, setLang, getLang } from './i18n';
 import { Tool } from './tools/tool';
 import { createTools } from './tools';
@@ -18,11 +19,18 @@ import { LayersPanel } from './ui/panels/layers';
 import { installPanelResizers } from './ui/panels/panel';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
-import { initDesktop } from './io/desktop';
+import { initDesktop, reportUnsaved } from './io/desktop';
+import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, nudgeSideDialog } from './ui/dialog';
-import { handlePaste, openFiles, saveDoc } from './io/files';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
+import { handlePaste, saveDoc } from './io/files';
+import { closeContextMenu } from './ui/contextmenu';
+import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
+import { forgetSharp } from './ui/resample';
+import { emptyPool } from './core/render';
+import { onThemeChange } from './ui/theme';
+import { showBuildInTitle } from './version';
 
 export interface Command {
   id: string;
@@ -49,8 +57,15 @@ export class App {
   tools!: Tool[];
   tool!: Tool;
   commands = new Map<string, Command>();
-  clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number } | null = null;
-  lastSelection: Selection | null = null;
+  /** what was copied, where, from a document of what size and resolution */
+  clipboard: { canvas: HTMLCanvasElement; x: number; y: number; docW: number; docH: number; ppi: number } | null = null;
+  /**
+   * The selection last dropped in each picture (Select → Reselect brings it back there only); lastSelection: the
+   * current picture's.
+   */
+  readonly lastSelections = new WeakMap<Doc, Selection>();
+  get lastSelection(): Selection | null { return (this.doc && this.lastSelections.get(this.doc)) ?? null; }
+  set lastSelection(s: Selection | null) { if (this.doc) { if (s) this.lastSelections.set(this.doc, s); else this.lastSelections.delete(this.doc); } }
   /** Offset applied when drawing selection ants (move tool preview). */
   selOffset = { x: 0, y: 0 };
   /** Hide marching ants (selection is being transformed). */
@@ -84,10 +99,17 @@ export class App {
     try { this.settings = JSON.parse(localStorage.getItem('pp.settings') || '{}'); } catch { this.settings = {}; }
     if (this.settings.fg) this.fg = this.settings.fg;
     if (this.settings.bg) this.bg = this.settings.bg;
+    // (the mouse wheel's mode was a choice of two: 'zoom' is Zoom with scroll wheel turned on)
+    if ('wheel' in this.settings) { if (this.settings.wheel === 'zoom') this.settings.wheelZoom = true; delete this.settings.wheel; }
+    // Edit → Settings → Performance
+    setGpuAllowed(this.settings.gpu !== false);
+    setHistoryLimit(this.settings.historySteps ?? HISTORY_STEPS.def);
   }
 
   init() {
     setLang(getLang());
+    // another theme (Settings): the rulers, drawn in its colours, anew
+    onThemeChange(() => this.update('view'));
     installEffects();
     this.tools = createTools();
     for (const tl of this.tools) tl.loadOptions(this.settings.tools?.[tl.id]);
@@ -111,6 +133,8 @@ export class App {
     this.viewport = this.viewportA = new Viewport(viewportEl);
     this.viewportB = new Viewport(viewportElB);
     this.menubar = new MenuBar(menubarEl);
+    // (a test build, the dev server: the window's title says which)
+    showBuildInTitle();
     this.toolbar = new Toolbar(toolbarEl);
     this.optionsbar = new OptionsBar(optionsEl);
     this.statusbar = new StatusBar(statusEl);
@@ -123,7 +147,22 @@ export class App {
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
-    window.addEventListener('paste', e => handlePaste(e));
+    // Linux: letting go of the middle button pastes the text last selected anywhere in the system, as a paste event.
+    // Outside a text field (where it still pastes) it is no paste: the wheel pressed to move the picture pasted
+    // PhotoPane's clipboard as a new layer, and finished what the tool had under way (a lasso's points were gone).
+    // The release is cancelled, which stops that paste; a paste that comes with it all the same is ignored.
+    let middleUp = false;
+    const noMiddlePaste = (e: MouseEvent) => {
+      if (e.button !== 1 || (e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      e.preventDefault();
+      middleUp = true;
+      setTimeout(() => { middleUp = false; });
+    };
+    window.addEventListener('pointerup', noMiddlePaste, true);
+    window.addEventListener('mouseup', noMiddlePaste, true);
+    // (a paste from the keyboard comes after its key press, the middle button's never does: a press ends the wait at once)
+    window.addEventListener('keydown', () => { middleUp = false; }, true);
+    window.addEventListener('paste', e => { if (middleUp) e.preventDefault(); else handlePaste(e); });
     // the browser's own menu (Reload, Save page as, Print the window, Share a link) makes no sense in the editor;
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
@@ -132,21 +171,14 @@ export class App {
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
     setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
-    window.addEventListener('blur', () => { if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); } });
-    // drag & drop files
-    // only files from outside show the drop frame (a layer dragged in the Layers panel is not a file)
-    this.root.addEventListener('dragover', e => { if (!e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); this.root.classList.add('dropping'); });
-    this.root.addEventListener('dragleave', e => { if (e.target === this.root || !this.root.contains(e.relatedTarget as Node)) this.root.classList.remove('dropping'); });
-    this.root.addEventListener('drop', e => {
-      e.preventDefault();
-      this.root.classList.remove('dropping');
-      // a correction window previews on the current layer: finish it first
-      if (sideDialogOpen()) { nudgeSideDialog(); return; }
-      // a transform under way is applied first, as for a command (Alt+drop places a layer over it)
-      if (this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
-      const files = [...(e.dataTransfer?.files || [])];
-      if (files.length) openFiles(files, !!this.doc && e.altKey ? 'place' : 'open');
+    window.addEventListener('blur', () => {
+      this.viewport.updateCursorModifiers();
+      if (this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
     });
+    // drag & drop files: onto the canvas they become layers, elsewhere they open as documents
+    installFileDrop(this.root);
+    // File → Open Recent: the files opened or saved before
+    initRecent();
 
     this.tool.activate();
     this.update('all');
@@ -159,15 +191,26 @@ export class App {
       const win = getCurrentWindow();
       let asking = false;
       await win.onCloseRequested(async e => {
+        // the busy screen up: the first close asked shakes its card and waits (what it shows, a batch writing files,
+        // a paid cloud request, an update, is not dropped by a slip from Minimize beside ×); asked again, it closes
+        // as usual, the questions coming above the screen (an operation that hangs cannot keep the app open)
+        if (busyHoldsClose()) { e.preventDefault(); return; }
         if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
         e.preventDefault();
         if (asking) return;
         asking = true;
         try {
-          // as Photoshop quits: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
+          // quitting: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
           this.tool.finish();
           if (this.tool.busy()) return;
-          for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return;
+          // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
+          // over it, Image Size say, works on the picture shown)
+          const was = this.doc;
+          const go = await aboveBusy(async () => {
+            for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+            return true;
+          });
+          if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return; }
           await win.destroy();
         } finally { asking = false; }
       });
@@ -187,6 +230,19 @@ export class App {
   update(...flags: UpdateFlag[]) {
     for (const f of flags) this.pending.add(f);
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
+    // (each change of a picture's saved state comes with an update; told at once, not in the next frame, which a
+    // window out of sight may not get)
+    reportUnsaved(this.docs.some(d => d.dirty) || !!this.tool?.busy());
+  }
+
+  /**
+   * What waits for the next frame (see update) done now: afterwards nothing is left to draw. For the test access
+   * (testhooks.ts), so that what it reads is the picture and the panels as they are drawn, whether or not frames come.
+   */
+  flushPending() {
+    if (!this.raf) return;
+    cancelAnimationFrame(this.raf);
+    this.flush();
   }
 
   /** Document area changed by paint strokes since the last frame (redrawn on its own, see paintDirty). */
@@ -227,6 +283,7 @@ export class App {
     if (all || p.has('layers')) this.layersPanel.render();
     if (all || p.has('history')) this.historyPanel.render();
     if (all || p.has('tabs')) this.tabs.render();
+    else if (canvas || p.has('view')) this.tabs.refreshZoom();
     if (all || p.has('options')) { this.optionsbar.render(); this.toolbar.render(); }
     if (all || p.has('colors')) this.toolbar.renderColors();
     if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render();
@@ -236,12 +293,65 @@ export class App {
   /** Re-render everything after a language change. */
   relocalize() {
     this.menubar.render();
+    showBuildInTitle();
     this.update('all');
+    // (the Learn window's module is loaded only with it: imported here, it would load with the editor)
+    void import('./ui/guide').then(m => m.relocalizeGuide());
   }
 
   /* ---------------- documents ---------------- */
+  /**
+   * The empty tab "+" opens (the start screen, as with no picture): its place among the documents' tabs, before
+   * docs[newTabAt]; null when there is none. One at most: it is shown when no document is (doc is null), the next
+   * picture opened or created then takes its place; switching to another tab keeps it, as in a browser.
+   */
+  newTabAt: number | null = null;
+  /** The empty tab is the one shown. */
+  get newTabActive() { return this.newTabAt !== null && !this.doc; }
+
+  /** The tabs in their order: the documents, and null for the empty tab. */
+  tabOrder(): (Doc | null)[] {
+    const o: (Doc | null)[] = [...this.docs];
+    if (this.newTabAt !== null) o.splice(this.newTabAt, 0, null);
+    return o;
+  }
+
+  /** The same tabs put in another order (dragged on the tab bar). */
+  setTabOrder(o: (Doc | null)[]) {
+    this.docs.splice(0, this.docs.length, ...o.filter((d): d is Doc => !!d));
+    const i = o.indexOf(null);
+    this.newTabAt = i < 0 ? null : i;
+    this.update('tabs');
+  }
+
+  /** A document into the tabs at this index of docs (the empty tab stays after it when it was there). */
+  private insertDoc(doc: Doc, at: number) {
+    this.docs.splice(at, 0, doc);
+    if (this.newTabAt !== null && at <= this.newTabAt) this.newTabAt++;
+  }
+
+  /** "+": the empty tab, made if there is none, is shown. */
+  openNewTab() {
+    if (!this.docs.length) return;   // (with no picture the start screen shows anyway, and no tabs)
+    if (this.newTabAt === null) this.newTabAt = this.docs.length;
+    this.setDoc(null);
+    this.update('all');
+  }
+
+  /** The empty tab's ×: it goes (nothing to save); shown, it gives way to the tab after it, else the one before. */
+  closeNewTab() {
+    const i = this.newTabAt;
+    if (i === null) return;
+    const shown = this.newTabActive;
+    this.newTabAt = null;
+    if (shown) this.setDoc(this.docs[Math.min(i, this.docs.length - 1)] ?? null);
+    this.update('all');
+  }
+
   addDoc(doc: Doc, historyLabel = 'h.open') {
-    this.docs.push(doc);
+    // the empty tab, when it is the one shown, gives its place to the new picture
+    if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
+    else this.insertDoc(doc, this.docs.length);
     doc.history.push(historyLabel);
     this.setDoc(doc);
     this.viewport.fit(true);
@@ -264,7 +374,7 @@ export class App {
   }
 
   /**
-   * A document with unsaved changes, before it closes: shown, and asked about as Photoshop asks, Save being the
+   * A document with unsaved changes, before it closes: shown, and asked about, Save being the
    * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
    * may close: saved, or not to be saved.
    */
@@ -282,14 +392,23 @@ export class App {
   async closeDoc(doc: Doc) {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
+    if (!this.docs.includes(doc)) return;
     if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
     if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
+    // (closed meanwhile, while the question was open: nothing more to close)
+    if (!this.docs.includes(doc)) return;
     forgetLayerRead();
+    forgetSharp();
+    emptyPool();
     if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
     if (doc === this.doc) this.tool.cancel();
-    const i = this.docs.indexOf(doc);
+    const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
-    if (this.doc === doc) { this.doc = null; this.setDoc(this.docs[Math.min(i, this.docs.length - 1)] || null); }
+    if (this.newTabAt !== null && this.newTabAt > i) this.newTabAt--;
+    // (no picture left: the start screen, without tabs)
+    if (!this.docs.length) this.newTabAt = null;
+    // the tab after it is shown, else the one before (the empty tab, maybe)
+    if (this.doc === doc) { const o = this.tabOrder(); this.doc = null; this.setDoc(o[Math.min(k, o.length - 1)] ?? null); }
     // setDoc(null) changes nothing when the last picture closes (doc is already null): the pointer here
     this.viewport.updateCursor();
     this.update('all');
@@ -306,7 +425,7 @@ export class App {
     this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
-    this.docs.splice(this.docs.indexOf(a) + 1, 0, b);
+    this.insertDoc(b, this.docs.indexOf(a) + 1);
     this.split = { a, b };
     this.viewportA.bound = a;
     this.viewportB.bound = b;
@@ -401,11 +520,16 @@ export class App {
     this.update('canvas', 'layers', 'history', 'overlay', 'tabs');
   }
 
-  /** Record a history step for the current document (or the one a long operation started on). */
-  commit(label: string, d: Doc | null = this.doc) {
+  /**
+   * Record a history step for the current document (or the one a long operation started on). `shown`: the picture on
+   * screen is already as the step leaves it (a brush stroke, composited and drawn part by part as it was painted):
+   * composited and drawn again as a whole, it cost a pause after every stroke on a large picture.
+   */
+  commit(label: string, d: Doc | null = this.doc, shown = false) {
     if (!d) return;
     d.history.push(label);
     d.dirty = true;
+    if (shown && d === this.doc) { this.update('layers', 'history', 'tabs'); return; }
     // composited anew when drawn: the current picture would be anyway, and another one (the other side of
     // Compare, or the one left by Compare's pane switch) must not keep a cached preview
     d.invalidate();
@@ -471,7 +595,7 @@ export class App {
   private rasterAsking = false;
 
   /**
-   * A pixel operation hit a type layer. Like Photoshop, ask before rasterizing: it is usually a mistake
+   * A pixel operation hit a type layer. Ask before rasterizing: it is usually a mistake
    * (the wrong layer is selected). After confirmation the layer is rasterized as its own history step and
    * the command that asked is run again; a tool action (brush stroke…) is simply repeated by the user.
    */
@@ -493,7 +617,9 @@ export class App {
   register(c: Command) { this.commands.set(c.id, c); }
 
   /** Commands that only change the view: available while correction/filter windows are open. */
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'language', 'metadata', 'checkUpdates', 'autoUpdate']);
+  // (the settings too: the language changes with correction windows open, and a transform under way waits; and
+  // clearing the recent files list, which touches no picture)
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',
@@ -547,10 +673,12 @@ export class App {
   }
 
   private onKeyDown(e: KeyboardEvent) {
+    this.viewport.updateCursorModifiers(e);
     if (dialogOpen()) return;
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
+    if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }
@@ -562,6 +690,10 @@ export class App {
       if (c.keys?.includes(combo)) {
         if (combo === 'Ctrl+V') return; // handled by the paste event
         e.preventDefault();
+        // (Delete held down takes one layer, not one after another; erasing a selection again changes nothing)
+        if (e.repeat && c.id === 'clear' && !this.doc?.selection) return;
+        // an open popup menu goes, as the menu bar's does: its items were made for what was there before
+        closeContextMenu();
         this.run(c.id);
         return;
       }
@@ -593,11 +725,12 @@ export class App {
       this.update('options', 'overlay');
     } else if (/^[0-9]$/.test(key)) {
       const o = this.tool.o as any;
-      if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options'); }
+      if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options', 'overlay'); }
     }
   }
 
   private onKeyUp(e: KeyboardEvent) {
+    this.viewport.updateCursorModifiers(e);
     if (e.code === 'Space' && this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
     this.tool.keyup(e);
   }

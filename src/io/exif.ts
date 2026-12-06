@@ -12,19 +12,25 @@ export function extractExif(buf: ArrayBuffer): Uint8Array | null {
     if (marker === 0xe1 && b[p + 4] === 0x45 && b[p + 5] === 0x78 && b[p + 6] === 0x69 && b[p + 7] === 0x66) {
       const seg = b.slice(p, p + 2 + len);
       resetOrientation(seg);
-      return seg;
+      return dropThumbnail(seg);
     }
     p += 2 + len;
   }
   return null;
 }
 
-/** Pixels are already rotated on import, so the Orientation tag must become 1 (normal). */
-function resetOrientation(seg: Uint8Array) {
+/** Reading the TIFF structure of an Exif segment, in its byte order. */
+function tiffOf(seg: Uint8Array) {
   const tiff = 10; // FF E1 len(2) "Exif\0\0"
   const le = seg[tiff] === 0x49;
   const u16 = (o: number) => (le ? seg[o] | (seg[o + 1] << 8) : (seg[o] << 8) | seg[o + 1]);
   const u32 = (o: number) => (le ? (seg[o] | (seg[o + 1] << 8) | (seg[o + 2] << 16) | (seg[o + 3] << 24)) >>> 0 : ((seg[o] << 24) | (seg[o + 1] << 16) | (seg[o + 2] << 8) | seg[o + 3]) >>> 0);
+  return { tiff, le, u16, u32 };
+}
+
+/** Pixels are already rotated on import, so the Orientation tag must become 1 (normal). */
+function resetOrientation(seg: Uint8Array) {
+  const { tiff, le, u16, u32 } = tiffOf(seg);
   const ifd0 = tiff + u32(tiff + 4);
   if (ifd0 + 2 > seg.length) return;
   const n = u16(ifd0);
@@ -36,6 +42,72 @@ function resetOrientation(seg: Uint8Array) {
       return;
     }
   }
+}
+
+/** Bytes per value of each TIFF type (BYTE, ASCII, SHORT, LONG, RATIONAL…); an unknown type counts 1. */
+const TYPE_SIZE = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
+
+/**
+ * The byte ranges in use besides the thumbnail: the segment's header, IFD0 and the IFDs it leads to (Exif, GPS,
+ * Interop), their directories and every value stored outside them (the MakerNote among them).
+ */
+function usedRanges(seg: Uint8Array, ifd0: number): [number, number][] {
+  const { tiff, u16, u32 } = tiffOf(seg);
+  const used: [number, number][] = [[0, tiff + 8]];
+  const seen = new Set<number>();
+  const walk = (ifd: number, depth: number) => {
+    if (depth > 4 || seen.has(ifd) || ifd + 2 > seg.length) return;
+    seen.add(ifd);
+    const n = u16(ifd);
+    used.push([ifd, ifd + 2 + n * 12 + 4]);
+    for (let i = 0; i < n; i++) {
+      const e = ifd + 2 + i * 12;
+      if (e + 12 > seg.length) return;
+      const tag = u16(e), size = (TYPE_SIZE[u16(e + 2)] ?? 1) * u32(e + 4), at = tiff + u32(e + 8);
+      if (size > 4) used.push([at, at + size]);
+      if (tag === 0x8769 || tag === 0x8825 || tag === 0xa005) walk(at, depth + 1);
+    }
+  };
+  walk(ifd0, 0);
+  return used;
+}
+
+/**
+ * The thumbnail (IFD1) shows the picture as it was taken, before any cropping or retouching: it is unlinked from
+ * IFD0 and its bytes are wiped; when it ends the segment (as cameras write it), it is cut off. Nothing else moves,
+ * so the offsets of the other tags and values stay as they were.
+ */
+function dropThumbnail(seg: Uint8Array): Uint8Array {
+  const { tiff, u16, u32 } = tiffOf(seg);
+  if (tiff + 8 > seg.length) return seg;
+  const ifd0 = tiff + u32(tiff + 4);
+  if (ifd0 + 2 > seg.length) return seg;
+  // the offset of the next IFD, after IFD0's entries
+  const link = ifd0 + 2 + u16(ifd0) * 12;
+  if (link + 4 > seg.length) return seg;
+  const next = u32(link);
+  seg.fill(0, link, link + 4);
+  const ifd1 = tiff + next;
+  if (!next || ifd1 + 2 > seg.length) return seg;
+  let start = 0, size = 0;
+  for (let i = 0, n = u16(ifd1); i < n; i++) {
+    const e = ifd1 + 2 + i * 12;
+    if (e + 12 > seg.length) break;
+    const tag = u16(e);
+    if (tag === 0x0201) start = tiff + u32(e + 8);      // JPEGInterchangeFormat
+    else if (tag === 0x0202) size = u32(e + 8);         // JPEGInterchangeFormatLength
+  }
+  if (!size || start >= seg.length) return seg;
+  const end = Math.min(seg.length, start + size);
+  // (bytes other metadata uses too, in a damaged segment or a preview shared with the MakerNote: only unlinked)
+  if (usedRanges(seg, ifd0).some(([a, b]) => a < end && b > start)) return seg;
+  seg.fill(0, start, end);
+  // (a value stored after the thumbnail takes more than 4 bytes; fewer are padding)
+  if (seg.length - end > 4) return seg;
+  const out = seg.slice(0, start);
+  const len = out.length - 2;
+  out[2] = len >> 8; out[3] = len & 0xff;
+  return out;
 }
 
 export async function insertExif(jpeg: Blob, exif: Uint8Array): Promise<Blob> {

@@ -6,6 +6,8 @@ import { showPopup, closeContextMenu } from './contextmenu';
 import { icon } from './icons';
 import { adjustPresets, saveAdjustPreset, deleteAdjustPreset } from '../core/presets';
 import { checkbox, select } from './controls';
+import { evalNumber } from './numexpr';
+import { onThemeChange, themeColor, ink } from './theme';
 import {
   DetailCache, enhance, EnhanceParams, ENHANCE_DEFAULTS, autoEnhanceParams, applyLUTs,
 } from '../core/adjust';
@@ -15,20 +17,32 @@ import { AdjustChain, PixelFn, StageCtx } from '../core/adjustchain';
 import { GpuStageDesc } from '../core/gpuchain';
 
 /* ---------------- controls ---------------- */
-export interface SliderSpec { key: string; label: string; min: number; max: number; def: number; step?: number; unit?: string }
+export interface SliderSpec {
+  key: string; label: string; min: number; max: number; def: number; step?: number; unit?: string;
+  /** A gradient for the track that shows what the slider does (the colour sliders of Adjust). */
+  track?: string;
+}
 
 export function sliderRow(spec: SliderSpec, value: number, onInput: (v: number) => void) {
   const range = el('input', { type: 'range', class: 'range' + (spec.min < 0 ? ' bipolar' : ''), min: spec.min, max: spec.max, step: spec.step ?? 1, value }) as HTMLInputElement;
   const val = el('input', { class: 'slider-val', value: String(value) + (spec.unit || '') }) as HTMLInputElement;
   const label = el('label', { title: t('adj.resetHint') }, spec.label);
-  const set = (v: number) => { v = clamp(v, spec.min, spec.max); range.value = String(v); val.value = String(v) + (spec.unit || ''); onInput(v); };
+  if (spec.track) range.style.background = spec.track;
+  let cur = value;
+  const show = (v: number) => { cur = v; range.value = String(v); val.value = String(v) + (spec.unit || ''); };
+  const set = (v: number) => { v = clamp(v, spec.min, spec.max); show(v); onInput(v); };
   range.addEventListener('input', () => set(parseFloat(range.value)));
-  val.addEventListener('change', () => { const v = parseFloat(val.value); if (!isNaN(v)) set(v); });
+  // a typed number or arithmetic («4*2»), to the slider's step (whole numbers stay whole); anything else is put back
+  const step = spec.step ?? 1, dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
+  val.addEventListener('change', () => {
+    const v = evalNumber(val.value);
+    if (v === null) show(cur); else set(+(Math.round(v / step) * step).toFixed(dec));
+  });
   val.addEventListener('keydown', e => e.stopPropagation());
   label.addEventListener('dblclick', () => set(spec.def));
   range.addEventListener('dblclick', () => set(spec.def));
   const row = el('div', { class: 'slider-row' }, label, val, range) as unknown as HTMLElement & { set(v: number): void };
-  row.set = (v: number) => { range.value = String(v); val.value = String(v) + (spec.unit || ''); };
+  row.set = show;
   return row;
 }
 
@@ -51,6 +65,8 @@ export function adjustDialog(opts: {
   alpha?: boolean;
   /** Called when the window closes (OK or Cancel). */
   onClose?: () => void;
+  /** Keys the window takes for itself (see DialogOptions.keys); true when handled. */
+  keys?: (e: KeyboardEvent) => boolean;
 }) {
   const key = opts.label.replace(/^cmd\./, '');
   let keepA = opts.alpha ? !!app.settings.fltKeepAlpha : false;
@@ -69,7 +85,7 @@ export function adjustDialog(opts: {
   opts.body.prepend(el('div', { class: 'adj-foot adj-foot-wrap adj-top' }, ...rows, ...(opts.extra || [])));
   let closing = false;
   openDialog({
-    title: opts.title, body: opts.body, width: opts.width || 340, side: true, sideKey: key, chain: true,
+    title: opts.title, body: opts.body, width: opts.width || 340, side: true, sideKey: key, chain: true, keys: opts.keys,
     onOk: async () => {
       if (closing) return false;
       closing = true;
@@ -84,6 +100,43 @@ export function adjustDialog(opts: {
 }
 
 /* ---------------- Enhance / Vignette ---------------- */
+/**
+ * The tracks of the sliders show where each way leads, in muted greys and colours that read on a dark or a light
+ * window. The light sliders go from a dark grey to a light one (darker ↔ lighter), the vignette's amount the other
+ * way (lighter ↔ darker edges); the detail sliders stay plain. The colour sliders: cooler ↔ warmer,
+ * greener ↔ more magenta, greyer ↔ more colourful, pinker ↔ more golden skin; Hue shows what red turns into (the
+ * colours of a picture all turn the same way round the colour wheel). The middle, where the slider changes nothing,
+ * is muted: grey, a plain skin colour for Skin tone, red (the colour it starts from) for Hue.
+ */
+const TRACK_DARK = '#454545', TRACK_LIGHT = '#9c9c9c';
+/** The grey at the colourless end of a saturation track (also in the HSL mixer and Toning). */
+export const TRACK_GREY = '#7a7a7a';
+const tones = `linear-gradient(90deg, ${TRACK_DARK}, ${TRACK_LIGHT})`;
+const colorful = `linear-gradient(90deg, ${TRACK_GREY}, #74808c 50%, #4a8fc0 62%, #46a77c 75%, #bfb043 88%, #cc5a43)`;
+const TRACKS: Partial<Record<keyof EnhanceParams, string>> = {
+  exposure: tones, brightness: tones, contrast: tones, highlights: tones, shadows: tones, whites: tones, blacks: tones,
+  vignette: `linear-gradient(90deg, ${TRACK_LIGHT}, ${TRACK_DARK})`,
+  warmth: 'linear-gradient(90deg, #4677c8, #848484 50%, #cfab3d)',
+  tint: 'linear-gradient(90deg, #4a9c4f, #848484 50%, #b453b0)',
+  saturation: colorful,
+  vibrance: colorful,
+  skin: 'linear-gradient(90deg, #c97a92, #b49282 50%, #cc9b48)',
+  hue: 'linear-gradient(90deg, hsl(180,50%,50%), hsl(240,50%,58%) 16.7%, hsl(300,50%,52%) 33.3%, hsl(0,55%,52%) 50%, hsl(60,50%,48%) 66.7%, hsl(120,45%,45%) 83.3%, hsl(180,50%,50%))',
+};
+
+/** The blocks of the Adjust window the user folded (Light, Color…), kept in the settings. */
+const foldedBlocks = () => new Set<string>(Array.isArray(app.settings.enhanceFolded) ? app.settings.enhanceFolded : []);
+
+/** View → Reset layout: every block of the Adjust window unfolded, in the open window too. */
+export function unfoldAdjustBlocks() {
+  delete app.settings.enhanceFolded;
+  app.saveSettings();
+  document.querySelectorAll('.adj-group.collapsed').forEach(g => {
+    g.classList.remove('collapsed');
+    g.querySelector('.adj-group-head')?.setAttribute('aria-expanded', 'true');
+  });
+}
+
 export function enhanceDialog(vignetteOnly = false) {
   const p: EnhanceParams = { ...ENHANCE_DEFAULTS };
   if (vignetteOnly) p.vignette = 40;
@@ -93,33 +146,67 @@ export function enhanceDialog(vignetteOnly = false) {
   /** Name of the preset the sliders show (until one is moved). */
   let current: string | null = null;
   const forgetPreset = () => { if (current) { current = null; app.update('options'); } };
-  const section = (title: string, specs: SliderSpec[]) => {
-    body.append(el('div', { class: 'adj-section' }, title));
-    for (const spec of specs) {
-      const row = sliderRow(spec, (p as any)[spec.key], v => { (p as any)[spec.key] = v; refresh(); forgetPreset(); });
-      rows.push({ spec, row });
-      body.append(row);
-    }
+  // the blocks fold with a click on their title (or Enter / Space on it), remembered for the next time; the
+  // sliders of a folded block keep their values and keep working, and a dot by its title tells that some of them
+  // were moved
+  const groups: { box: HTMLElement; specs: SliderSpec[] }[] = [];
+  const markChanged = () => { for (const g of groups) g.box.classList.toggle('changed', g.specs.some(s => (p as any)[s.key] !== s.def)); };
+  /** The sliders show the settings after Reset, Auto or a preset. */
+  const showAll = () => { rows.forEach(r => r.row.set((p as any)[r.spec.key])); markChanged(); refresh(); };
+  // a block unfolded at the bottom: the window stays on screen and its sliders come into view
+  const reveal = (box: HTMLElement) => {
+    const card = body.closest('.dlg') as HTMLElement | null;
+    if (card?.style.position === 'fixed' && card.getBoundingClientRect().bottom > window.innerHeight) card.style.top = Math.max(0, window.innerHeight - card.offsetHeight) + 'px';
+    const sc = body.closest('.dlg-body');
+    if (!sc) return;
+    const b = box.getBoundingClientRect(), s = sc.getBoundingClientRect();
+    if (b.bottom > s.bottom) sc.scrollTop += Math.min(b.bottom - s.bottom, b.top - s.top);
   };
-  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0): SliderSpec => ({ key, label: t('adj.' + key), min, max, def });
+  const section = (id: string, title: string, specs: SliderSpec[]) => {
+    const made = specs.map(spec => {
+      const row = sliderRow(spec, (p as any)[spec.key], v => { (p as any)[spec.key] = v; markChanged(); refresh(); forgetPreset(); });
+      rows.push({ spec, row });
+      return row;
+    });
+    // (the Vignette window has this block alone: nothing to fold)
+    if (vignetteOnly) { body.append(el('div', { class: 'adj-section' }, title), ...made); return; }
+    const head = el('button', { type: 'button', class: 'adj-section adj-group-head' }, el('span', {}, title), el('span', { class: 'adj-group-dot' }), icon('chevronDown', 14));
+    const box = el('div', { class: 'adj-group' }, head, el('div', { class: 'adj-group-body' }, ...made));
+    const fold = (on: boolean) => { box.classList.toggle('collapsed', on); head.setAttribute('aria-expanded', String(!on)); };
+    fold(foldedBlocks().has(id));
+    head.addEventListener('click', e => {
+      const on = !box.classList.contains('collapsed');
+      fold(on);
+      // (read again: Reset layout may have unfolded them all since the window opened)
+      const folded = foldedBlocks();
+      if (on) folded.add(id); else folded.delete(id);
+      app.settings.enhanceFolded = [...folded];
+      app.saveSettings();
+      if (!on) reveal(box);
+      // a mouse click leaves no focus on the title (Chrome and the Windows app focus a clicked button): Enter
+      // afterwards is the window's OK, not another fold; Enter or Space on the title keeps it focused
+      if (e.detail) head.blur();
+    });
+    groups.push({ box, specs });
+    body.append(box);
+  };
+  const S = (key: keyof EnhanceParams, min = -100, max = 100, def = 0, step?: number): SliderSpec => ({ key, label: t('adj.' + key), min, max, def, step, track: TRACKS[key] });
   if (!vignetteOnly) {
-    section(t('adj.sec.light'), [S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
-    section(t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);
-    section(t('adj.sec.detail'), [S('sharpness', 0, 100), S('clarity', -100, 100), S('grain', 0, 100)]);
+    section('light', t('adj.sec.light'), [S('exposure', -5, 5, 0, 0.05), S('brightness'), S('contrast'), S('highlights'), S('shadows'), S('whites'), S('blacks')]);
+    section('color', t('adj.sec.color'), [S('saturation'), S('vibrance'), S('warmth'), S('tint'), S('skin'), S('hue', -180, 180)]);
+    section('detail', t('adj.sec.detail'), [S('sharpness', 0, 100), S('clarity', -100, 100), S('grain', 0, 100)]);
   }
-  section(t('adj.sec.vignette'), [S('vignette'), S('vigMidpoint', 0, 100, 50), S('vigRoundness', -100, 100, 0), S('vigFeather', 0, 100, 50)]);
+  section('vignette', t('adj.sec.vignette'), [S('vignette'), S('vigMidpoint', 0, 100, 50), S('vigRoundness', -100, 100, 0), S('vigFeather', 0, 100, 50)]);
   const reset = el('button', { class: 'btn sm' }, t('adj.reset'));
   reset.addEventListener('click', () => {
     Object.assign(p, ENHANCE_DEFAULTS);
     if (vignetteOnly) p.vignette = 40;
-    rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-    refresh();
+    showAll();
   });
   // presets: saved sets of all the sliders, applied in one click
   const applyAll = (q: Partial<EnhanceParams>) => {
     Object.assign(p, ENHANCE_DEFAULTS, q);
-    rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-    refresh();
+    showAll();
   };
   // presets live in the options bar while Adjust is open, to keep the window itself compact
   const openPresets = (presetBtn: HTMLElement) => {
@@ -150,7 +237,7 @@ export function enhanceDialog(vignetteOnly = false) {
     });
     menu.append(save);
     const r = presetBtn.getBoundingClientRect();
-    menu.style.minWidth = Math.max(220, r.width) + 'px';
+    menu.style.minWidth = `max(${r.width}px, calc(220px * var(--text-k, 1)))`;
     showPopup(menu, r.left, r.bottom + 4, presetBtn);
   };
   const presetBar = () => {
@@ -165,8 +252,7 @@ export function enhanceDialog(vignetteOnly = false) {
     const r0 = res;
     r0?.input(data => {
       Object.assign(p, autoEnhanceParams(data, r0.chain.w, r0.chain.h, r0.sel, p));
-      rows.forEach(r => r.row.set((p as any)[r.spec.key]));
-      refresh();
+      showAll();
       forgetPreset();
     });
   });
@@ -201,7 +287,7 @@ function drawHistogram(c: HTMLCanvasElement, h: Histogram, ch: 'rgb' | 'r' | 'g'
   let max = 1;
   const sorted = [...arr].sort((a, b) => b - a);
   max = Math.max(1, sorted[2] || sorted[0]);
-  g.fillStyle = ch === 'r' ? 'rgba(255,90,90,.75)' : ch === 'g' ? 'rgba(90,220,120,.75)' : ch === 'b' ? 'rgba(90,150,255,.8)' : 'rgba(220,220,225,.55)';
+  g.fillStyle = ch === 'r' ? 'rgba(255,90,90,.75)' : ch === 'g' ? 'rgba(90,220,120,.75)' : ch === 'b' ? 'rgba(90,150,255,.8)' : ink(0.5);
   g.beginPath();
   g.moveTo(0, H);
   for (let i = 0; i < 256; i++) g.lineTo((i / 255) * W, H - Math.min(1, arr[i] / max) * (H - 4));
@@ -226,17 +312,24 @@ export function levelsDialog() {
   let hist: Histogram = histogram(new Uint8ClampedArray(0));
   let refresh = () => {};
   const L = () => chs[ch];
+  // the tracks stick out by a handle's half (PAD) on each side of the histogram, whose 0…255 they share
+  const PAD = 5;
   const drawTrack = (c: HTMLCanvasElement, handles: { v: number; color: string }[], gradient: boolean) => {
     const dpr = window.devicePixelRatio || 1;
-    const W = c.clientWidth || 280, H = 16;
-    c.width = W * dpr; c.height = H * dpr;
+    const CW = c.clientWidth || 290, H = 16;
+    c.width = CW * dpr; c.height = H * dpr;
     const g = c.getContext('2d')!;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (gradient) { const gr = g.createLinearGradient(0, 0, W, 0); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#fff'); g.fillStyle = gr; g.fillRect(0, 2, W, 4); }
+    g.setTransform(dpr, 0, 0, dpr, PAD * dpr, 0);
+    const W = CW - 2 * PAD;
+    // (the bar framed, the handles outlined in the theme's colours: the white ones stay seen on a light window)
+    if (gradient) {
+      const gr = g.createLinearGradient(0, 0, W, 0); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#fff'); g.fillStyle = gr; g.fillRect(0, 2, W, 4);
+      g.strokeStyle = ink(0.2); g.lineWidth = 1; g.strokeRect(0.5, 1.5, W - 1, 5);
+    }
     for (const h of handles) {
       const x = (h.v / 255) * W;
       g.beginPath(); g.moveTo(x, 6); g.lineTo(x - 5, 15); g.lineTo(x + 5, 15); g.closePath();
-      g.fillStyle = h.color; g.fill(); g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = h.color; g.fill(); g.strokeStyle = themeColor('--handle-edge'); g.lineWidth = 1; g.stroke();
     }
   };
   const midPos = (l: LevelsCh) => l.inB + (l.inW - l.inB) * Math.pow(0.5, l.gamma);
@@ -253,7 +346,7 @@ export function levelsDialog() {
       c.setPointerCapture(e.pointerId);
       const r = c.getBoundingClientRect();
       const l = L();
-      const val = (ev: PointerEvent) => clamp(((ev.clientX - r.left) / r.width) * 255, 0, 255);
+      const val = (ev: PointerEvent) => clamp(((ev.clientX - r.left - PAD) / (r.width - 2 * PAD)) * 255, 0, 255);
       const v0 = val(e);
       const cands = isIn ? [['inB', l.inB], ['mid', midPos(l)], ['inW', l.inW]] as const : [['outB', l.outB], ['outW', l.outW]] as const;
       let which = cands[0][0] as string, best = 1e9;
@@ -277,13 +370,15 @@ export function levelsDialog() {
   const body = el('div', { class: 'adj' }, el('div', { class: 'form-row' }, el('span', { class: 'muted' }, t('adj.channel')), chSel), hc, inTrack, info, el('div', { style: { height: '8px' } }), outTrack, outInfo);
   const lutFor = (l: LevelsCh) => levelsLUT(l.inB, l.inW, l.gamma, l.outB, l.outW);
   const luts = () => { const m = lutFor(chs.rgb); return [composeLUT(m, lutFor(chs.r)), composeLUT(m, lutFor(chs.g)), composeLUT(m, lutFor(chs.b))]; };
+  // (the histogram is drawn in the theme's colours)
+  const offTheme = onThemeChange(() => redraw());
   const res = adjustDialog({
-    title: t('cmd.levels'), body, width: 320, label: 'cmd.levels',
+    title: t('cmd.levels'), body, width: 320, label: 'cmd.levels', onClose: () => offTheme(),
     compute: () => { const [r, g, b] = luts(); return (src, dst) => applyLUTs(src, dst, r, g, b); },
     gpu: () => { const [r, g, b] = luts(); return { kind: 'lut', r, g, b }; },
     extra: [el('div', { style: { flex: '1' } }), autoBtn],
   });
-  if (!res) return;
+  if (!res) { offTheme(); return; }
   refresh = res.refresh;
   res.input(data => { hist = histogram(data, res.sel); redraw(); });
   autoBtn.addEventListener('click', () => {
@@ -316,18 +411,18 @@ export function curvesDialog() {
     // histogram
     const arr = ch === 'rgb' ? hist.l : hist[ch];
     const max = Math.max(1, [...arr].sort((a, b) => b - a)[2]);
-    g.fillStyle = 'rgba(255,255,255,0.08)';
+    g.fillStyle = ink(0.08);
     g.beginPath(); g.moveTo(0, SZ);
     for (let i = 0; i < 256; i++) g.lineTo((i / 255) * SZ, SZ - Math.min(1, arr[i] / max) * SZ * 0.9);
     g.lineTo(SZ, SZ); g.fill();
     // grid
-    g.strokeStyle = 'rgba(255,255,255,0.1)'; g.lineWidth = 1;
+    g.strokeStyle = ink(0.1); g.lineWidth = 1;
     g.beginPath();
     for (let i = 1; i < 4; i++) { const v = Math.round((i / 4) * SZ) + 0.5; g.moveTo(v, 0); g.lineTo(v, SZ); g.moveTo(0, v); g.lineTo(SZ, v); }
     g.stroke();
-    g.beginPath(); g.moveTo(0, SZ); g.lineTo(SZ, 0); g.strokeStyle = 'rgba(255,255,255,0.18)'; g.stroke();
+    g.beginPath(); g.moveTo(0, SZ); g.lineTo(SZ, 0); g.strokeStyle = ink(0.18); g.stroke();
     // other channels faint
-    const color = (c: Ch) => c === 'r' ? '#ff6b6b' : c === 'g' ? '#5cd68a' : c === 'b' ? '#6aa0ff' : '#f2f2f2';
+    const color = (c: Ch) => c === 'r' ? '#ff6b6b' : c === 'g' ? '#5cd68a' : c === 'b' ? '#6aa0ff' : themeColor('--text');
     const drawCurve = (c: Ch, alpha: number) => {
       const lut = curveLUT(curves[c]);
       g.beginPath();
@@ -339,8 +434,8 @@ export function curvesDialog() {
     curves[ch].forEach((p, i) => {
       const q = toPx(p);
       g.beginPath(); g.rect(q.x - 4, q.y - 4, 8, 8);
-      g.fillStyle = i === sel ? '#fff' : 'rgba(30,30,30,1)'; g.fill();
-      g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = i === sel ? themeColor('--text-hi') : themeColor('--raised'); g.fill();
+      g.strokeStyle = themeColor('--text-hi'); g.lineWidth = 1; g.stroke();
     });
     const sp = curves[ch][sel];
     info.textContent = sp ? `${t('adj.input')}: ${Math.round(sp.x)}   ${t('adj.output')}: ${Math.round(sp.y)}` : t('adj.curvesHint');
@@ -371,22 +466,28 @@ export function curvesDialog() {
     const up = () => { cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerup', up); };
     cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', up);
   });
-  cv.addEventListener('keydown', e => {
-    if ((e.key === 'Delete' || e.key === 'Backspace') && sel > 0 && sel < curves[ch].length - 1) { curves[ch].splice(sel, 1); sel = -1; redraw(); refresh(); e.stopPropagation(); }
-  });
+  // Delete or Backspace takes out the chosen point while the curve has the keyboard (after a click on it); the
+  // window's keys go through it (a listener on the curve itself never hears them)
+  const removePoint = (e: KeyboardEvent) => {
+    if ((e.key !== 'Delete' && e.key !== 'Backspace') || document.activeElement !== cv || !(sel > 0 && sel < curves[ch].length - 1)) return false;
+    curves[ch].splice(sel, 1); sel = -1; redraw(); refresh();
+    return true;
+  };
   cv.tabIndex = 0;
   const chSel = select<Ch>([{ value: 'rgb', label: 'RGB' }, { value: 'r', label: t('adj.red') }, { value: 'g', label: t('adj.green') }, { value: 'b', label: t('adj.blue') }], 'rgb', v => { ch = v; sel = -1; redraw(); });
   const reset = el('button', { class: 'btn sm' }, t('adj.reset'));
   reset.addEventListener('click', () => { curves.rgb = base(); curves.r = base(); curves.g = base(); curves.b = base(); sel = -1; redraw(); refresh(); });
   const body = el('div', { class: 'adj' }, el('div', { class: 'form-row' }, el('span', { class: 'muted' }, t('adj.channel')), chSel), cv, info);
   const luts = () => { const m = curveLUT(curves.rgb); return [composeLUT(m, curveLUT(curves.r)), composeLUT(m, curveLUT(curves.g)), composeLUT(m, curveLUT(curves.b))]; };
+  // (the curve and its grid are drawn in the theme's colours)
+  const offTheme = onThemeChange(() => redraw());
   const res = adjustDialog({
-    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves',
+    title: t('cmd.curves'), body, width: 320, label: 'cmd.curves', onClose: () => offTheme(), keys: removePoint,
     compute: () => { const [r, g, b] = luts(); return (src, dst) => applyLUTs(src, dst, r, g, b); },
     gpu: () => { const [r, g, b] = luts(); return { kind: 'lut', r, g, b }; },
     extra: [el('div', { style: { flex: '1' } }), reset],
   });
-  if (!res) return;
+  if (!res) { offTheme(); return; }
   refresh = res.refresh;
   redraw();
   res.input(data => { hist = histogram(data, res.sel); redraw(); });

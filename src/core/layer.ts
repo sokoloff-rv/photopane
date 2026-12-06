@@ -1,4 +1,5 @@
 import { RGB, BLACK, WHITE } from './color';
+import { GradientStop, OpacityStop, GradientStyle, opaque } from './gradient';
 import { createCanvas, ctx2d, Rect, uid } from './util';
 
 export type BlendMode =
@@ -24,42 +25,111 @@ export function compositeOp(b: BlendMode): GlobalCompositeOperation {
 }
 
 /* ---------------- Layer effects (layer style) ---------------- */
-export interface GradientStop { color: RGB; pos: number }
+export type { GradientStop, OpacityStop, GradientStyle } from './gradient';
+/** A glow's edge: soft — blurred, precise — following the shape's outline by distance. */
+export type GlowTechnique = 'softer' | 'precise';
+/** What every effect has. `_hidden`: turned off with its eye in the Layers panel (still listed there). */
+export interface FxBase { enabled: boolean; _hidden?: boolean }
+/** `knockout`: the shadow is not seen under the layer's own shape (with a transparent fill it shows only outside). */
+export interface DropShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; spread: number; blend: BlendMode; knockout: boolean }
+/** A shadow cast inside the shape by its edges. `choke`: the part of the size kept solid, % (as a shadow's spread). */
+export interface InnerShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; choke: number; blend: BlendMode }
+/** `range`: the part of the glow's falloff that is drawn, % (less: a firmer glow, more: a fainter one). */
+export interface OuterGlowFx extends FxBase { color: RGB; opacity: number; size: number; spread: number; range: number; technique: GlowTechnique; blend: BlendMode }
+/** `source`: the glow comes in from the edges, or out of the middle towards them. */
+export interface InnerGlowFx extends FxBase { color: RGB; opacity: number; size: number; choke: number; range: number; technique: GlowTechnique; source: 'edge' | 'center'; blend: BlendMode }
+/** A gradient of a style: colors and opacity, how it lies over the shape (aligned to its bounds). */
+export interface FxGradient { stops: GradientStop[]; alpha: OpacityStop[]; type: GradientStyle; angle: number; scale: number; reverse: boolean }
+/** `fill`: a stroke of one color or of a gradient (its colors along the gradient laid over the shape). */
+export interface StrokeFx extends FxBase {
+  color: RGB; size: number; position: 'outside' | 'inside' | 'center'; opacity: number; blend: BlendMode;
+  fill: 'color' | 'gradient'; gradient: FxGradient;
+}
+export interface BevelFx extends FxBase {
+  style: 'inner' | 'outer' | 'emboss' | 'pillow'; depth: number; direction: 'up' | 'down';
+  size: number; soften: number; angle: number; altitude: number;
+  highlightColor: RGB; highlightOpacity: number; highlightBlend: BlendMode; shadowColor: RGB; shadowOpacity: number; shadowBlend: BlendMode;
+}
+/** A curve mapping an effect's strength (0..255) to how it is drawn, as files keep it; `curved`: a smooth point. */
+export interface Contour { name: string; curve: { x: number; y: number; curved?: boolean }[] }
+/**
+ * Satin: shading inside the shape from two copies of it moved apart along the angle and blurred, where they differ
+ * (inverted: where they agree). `contour`: from a file, kept and followed (absent: straight).
+ */
+export interface SatinFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; invert: boolean; blend: BlendMode; contour?: Contour }
+export interface ColorOverlayFx extends FxBase { color: RGB; opacity: number; blend: BlendMode }
+export interface GradientOverlayFx extends FxBase, FxGradient { opacity: number; blend: BlendMode }
+
+/**
+ * A layer's style. The kinds that can be added several times (strokes, shadows, overlays) are lists, never empty,
+ * the first of them on top.
+ */
 export interface LayerEffects {
-  dropShadow: { enabled: boolean; color: RGB; opacity: number; angle: number; distance: number; size: number; spread: number; blend: BlendMode };
-  stroke: { enabled: boolean; color: RGB; size: number; position: 'outside' | 'inside' | 'center'; opacity: number; blend: BlendMode };
-  bevel: {
-    enabled: boolean; style: 'inner' | 'outer' | 'emboss' | 'pillow'; depth: number; direction: 'up' | 'down';
-    size: number; soften: number; angle: number; altitude: number;
-    highlightColor: RGB; highlightOpacity: number; shadowColor: RGB; shadowOpacity: number;
+  dropShadow: DropShadowFx[];
+  innerShadow: InnerShadowFx[];
+  outerGlow: OuterGlowFx;
+  innerGlow: InnerGlowFx;
+  satin: SatinFx;
+  stroke: StrokeFx[];
+  bevel: BevelFx;
+  colorOverlay: ColorOverlayFx[];
+  gradientOverlay: GradientOverlayFx[];
+}
+
+/** The effects in the order they are listed (the Layer Style window, the Layers panel): from the top one down. */
+export const FX_KINDS = ['bevel', 'stroke', 'innerShadow', 'innerGlow', 'satin', 'colorOverlay', 'gradientOverlay', 'outerGlow', 'dropShadow'] as const;
+export type FxKind = typeof FX_KINDS[number];
+/** The kinds a layer can have several of, and how many at most. */
+export const MULTI_KINDS: readonly FxKind[] = ['stroke', 'innerShadow', 'colorOverlay', 'gradientOverlay', 'dropShadow'];
+export const MAX_OF_KIND = 10;
+
+/** The effects of a kind on a layer, top one first (a single one for the kinds that do not repeat). */
+export function fxOf(e: LayerEffects, k: FxKind): FxBase[] {
+  const v = e[k];
+  return Array.isArray(v) ? v : [v];
+}
+
+const GLOW: RGB = { r: 255, g: 255, b: 190 };
+/** Black to white, opaque, left to right across the shape. */
+export const defaultGradient = (): FxGradient => ({
+  stops: [{ color: { ...BLACK }, pos: 0 }, { color: { ...WHITE }, pos: 1 }], alpha: opaque(), type: 'linear', angle: 90, scale: 100, reverse: false,
+});
+
+/** A new effect of a kind with its usual settings (turned off). */
+export function defaultEffect<K extends FxKind>(k: K): LayerEffects[K] extends (infer T)[] ? T : LayerEffects[K] {
+  const fx: { [P in FxKind]: () => any } = {
+    dropShadow: () => ({ enabled: false, color: { ...BLACK }, opacity: 0.75, angle: 120, distance: 5, size: 5, spread: 0, blend: 'multiply', knockout: true }),
+    innerShadow: () => ({ enabled: false, color: { ...BLACK }, opacity: 0.75, angle: 120, distance: 5, size: 5, choke: 0, blend: 'multiply' }),
+    outerGlow: () => ({ enabled: false, color: { ...GLOW }, opacity: 0.75, size: 5, spread: 0, range: 50, technique: 'softer', blend: 'screen' }),
+    innerGlow: () => ({ enabled: false, color: { ...GLOW }, opacity: 0.75, size: 5, choke: 0, range: 50, technique: 'softer', source: 'edge', blend: 'screen' }),
+    satin: () => ({ enabled: false, color: { ...BLACK }, opacity: 0.5, angle: 19, distance: 11, size: 14, invert: true, blend: 'multiply' }),
+    stroke: () => ({ enabled: false, color: { r: 0, g: 0, b: 0 }, size: 3, position: 'outside', opacity: 1, blend: 'normal', fill: 'color', gradient: defaultGradient() }),
+    bevel: () => ({
+      enabled: false, style: 'inner', depth: 100, direction: 'up', size: 5, soften: 0, angle: 120, altitude: 30,
+      highlightColor: { ...WHITE }, highlightOpacity: 0.75, highlightBlend: 'screen', shadowColor: { ...BLACK }, shadowOpacity: 0.75, shadowBlend: 'multiply',
+    }),
+    colorOverlay: () => ({ enabled: false, color: { r: 255, g: 0, b: 0 }, opacity: 1, blend: 'normal' }),
+    gradientOverlay: () => ({ enabled: false, ...defaultGradient(), opacity: 1, blend: 'normal' }),
   };
-  colorOverlay: { enabled: boolean; color: RGB; opacity: number; blend: BlendMode };
-  gradientOverlay: { enabled: boolean; stops: GradientStop[]; opacity: number; angle: number; type: 'linear' | 'radial'; reverse: boolean; scale: number; blend: BlendMode };
+  return fx[k]();
 }
 
 export function defaultEffects(): LayerEffects {
   return {
-    dropShadow: { enabled: false, color: { ...BLACK }, opacity: 0.75, angle: 120, distance: 5, size: 5, spread: 0, blend: 'multiply' },
-    stroke: { enabled: false, color: { r: 0, g: 0, b: 0 }, size: 3, position: 'outside', opacity: 1, blend: 'normal' },
-    bevel: {
-      enabled: false, style: 'inner', depth: 100, direction: 'up', size: 5, soften: 0, angle: 120, altitude: 30,
-      highlightColor: { ...WHITE }, highlightOpacity: 0.75, shadowColor: { ...BLACK }, shadowOpacity: 0.75,
-    },
-    colorOverlay: { enabled: false, color: { r: 255, g: 0, b: 0 }, opacity: 1, blend: 'normal' },
-    gradientOverlay: {
-      enabled: false, stops: [{ color: { ...BLACK }, pos: 0 }, { color: { ...WHITE }, pos: 1 }],
-      opacity: 1, angle: 90, type: 'linear', reverse: false, scale: 100, blend: 'normal',
-    },
+    dropShadow: [defaultEffect('dropShadow')], innerShadow: [defaultEffect('innerShadow')],
+    outerGlow: defaultEffect('outerGlow'), innerGlow: defaultEffect('innerGlow'), satin: defaultEffect('satin'),
+    stroke: [defaultEffect('stroke')], bevel: defaultEffect('bevel'),
+    colorOverlay: [defaultEffect('colorOverlay')], gradientOverlay: [defaultEffect('gradientOverlay')],
   };
 }
 
 export function hasEffects(e: LayerEffects): boolean {
-  return e.dropShadow.enabled || e.stroke.enabled || e.bevel.enabled || e.colorOverlay.enabled || e.gradientOverlay.enabled;
+  return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled));
 }
 
 /** Has effects to list in the Layers panel (enabled or temporarily hidden with the eye). */
 export function listedEffects(e: LayerEffects): boolean {
-  return (['dropShadow', 'stroke', 'bevel', 'colorOverlay', 'gradientOverlay'] as const).some(k => e[k].enabled || (e[k] as any)._hidden);
+  return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled || f._hidden));
 }
 
 /* ---------------- Text ---------------- */
@@ -71,7 +141,7 @@ export interface CharStyle {
   weight?: number;
   /** Original PostScript font name from PSD (exact face, written back to PSD) */
   psName?: string;
-  /** Photoshop synthetic bold flag from PSD */
+  /** Synthetic (faux) bold flag from PSD */
   fauxBold?: boolean;
   /** Strikethrough line */
   strike?: boolean;
@@ -97,11 +167,11 @@ export interface TextData {
   ay: number;
   /** Original pixels from PSD are shown until the text is edited */
   psdPixels?: boolean;
-  /** Text frame reported by Photoshop (document coords), used while psdPixels is true */
+  /** Text frame stored in the PSD (document coords), used while psdPixels is true */
   psdFrame?: { x: number; y: number; w: number; h: number };
   /** @deprecated kept for old documents */
   mixedStyles?: boolean;
-  /** Vertical glyph scale (Photoshop "vertical scale"), 1 = 100% */
+  /** Vertical glyph scale (PSD "vertical scale"), 1 = 100% */
   vScale?: number;
   weight?: number;
   psName?: string;
@@ -110,7 +180,7 @@ export interface TextData {
   caps?: boolean;
   /** Per-character styles (absent = the whole layer uses the base fields above) */
   runs?: StyleRun[];
-  /** Linear transform of the text (rotation / skew / non-uniform scale, as in Photoshop) applied around a pivot:
+  /** Linear transform of the text (rotation / skew / non-uniform scale) applied around a pivot:
    *  point text — the first baseline at the anchor; box text — (ax + dx, ay + dy). */
   tf?: { m: [number, number, number, number]; dx: number; dy: number } | null;
 }
@@ -175,12 +245,24 @@ export class Surface {
   }
 
   replace(canvas: HTMLCanvasElement, x: number, y: number) {
+    // A canvas drawn through a transform (Free Transform, a flip or turn) keeps it on its context: whatever draws
+    // on the layer later works in its plain pixels (History clearing a tile cleared the mirrored one, leaving a
+    // ghost copy after an undo)
+    canvas.getContext('2d')?.setTransform(1, 0, 0, 1, 0, 0);
     this.canvas = canvas; this.x = x; this.y = y; this.dirty = 'all';
   }
 }
 
 /* ---------------- Layer ---------------- */
 export type LayerKind = 'raster' | 'text' | 'group';
+
+/**
+ * A colour label of a layer or group in the Layers panel, kept in PSD files. The menu offers LABEL_COLORS; the rest
+ * come from files that have them and are kept as they are.
+ */
+export type LayerColor = 'none' | 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'violet' | 'gray' | 'seafoam' | 'indigo' | 'magenta' | 'fuchsia';
+export const LABEL_COLORS: readonly LayerColor[] = ['none', 'red', 'orange', 'yellow', 'green', 'blue', 'violet', 'gray'];
+export const LAYER_COLORS: readonly LayerColor[] = [...LABEL_COLORS, 'seafoam', 'indigo', 'magenta', 'fuchsia'];
 
 export interface LayerMask extends Surface { enabled: boolean }
 
@@ -191,6 +273,11 @@ export class Layer {
   content: Surface;
   visible = true;
   opacity = 1;
+  /**
+   * Opacity of the layer's own pixels only (0–1): its effects (stroke, shadows, glows, overlays) stay as they are.
+   * Text with a 0 fill and a stroke shows only its outlines. (Not used by groups.)
+   */
+  fillOpacity = 1;
   blend: BlendMode = 'normal';
   clipped = false;
   lockAlpha = false;
@@ -200,6 +287,13 @@ export class Layer {
   children: Layer[] = [];
   parent: Layer | null = null;
   expanded = true;
+  /** The colour label in the Layers panel (it changes nothing in the picture). */
+  color: LayerColor = 'none';
+  /**
+   * The link group the layer or group is in (0: none): linked layers move and transform together. In force only
+   * while another layer of the document has it too (see core/links.ts). Kept in PSD files.
+   */
+  link = 0;
   /** Incremented on any visual change (for thumbnails and render caches). */
   version = 0;
 

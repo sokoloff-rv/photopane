@@ -2,8 +2,9 @@ import { app, PaintTarget } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { DabPath, StrokeSession, brushTip } from './paint';
-import { cloneCanvas, createCanvas, ctx2d, Rect, rectUnion } from '../core/util';
-import { rgbToHsl, hslToRgb } from '../core/color';
+import { cloneCanvas, createCanvas, ctx2d, Point, Rect, rectInt, rectUnion } from '../core/util';
+import { stampOffset } from './stampgeometry';
+import { rgbToHsl, hslToRgb, WHITE } from '../core/color';
 import { numberField, checkbox, select, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { toast } from '../ui/dialog';
@@ -16,6 +17,18 @@ const falloff = (d: number, h: number) => {
   const x = (d - h) / (1 - h);
   return 1 - x * x * (3 - 2 * x);
 };
+
+/**
+ * Transparent pixels locked: each pixel of `d` (a brush's result) gets back its alpha from `before`; one the
+ * brush left empty keeps its colour too. Straight colour, as ImageData holds it.
+ */
+export function keepAlpha(d: Uint8ClampedArray, before: Uint8ClampedArray) {
+  for (let p = 3; p < d.length; p += 4) {
+    if (d[p] === before[p]) continue;
+    if (!d[p]) { d[p - 3] = before[p - 3]; d[p - 2] = before[p - 2]; d[p - 1] = before[p - 1]; }
+    d[p] = before[p];
+  }
+}
 
 /* ---------------- pixel brushes (operate directly on pixels per dab) ---------------- */
 interface PixOpts { size: number; hardness: number; strength: number; [k: string]: any }
@@ -37,6 +50,11 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
    * the dabs and results are drawn by shaders. Null: the CPU does the stroke.
    */
   protected gpu: GpuRetouch | null = null;
+  /**
+   * The video card lost the stroke's context and the CPU took it over, from the layer as it was then: the
+   * pixels from before the stroke are gone, so Escape keeps what was painted (as a step of its own).
+   */
+  private fellBack = false;
   private moveRect: Rect | null = null;
   protected changed(r: Rect) { this.moveRect = rectUnion(this.moveRect, r); this.total = rectUnion(this.total, r); }
   protected margin = 0;
@@ -52,16 +70,10 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     tg.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.target = tg;
     const kind = this.gpuKind();
-    this.gpu = kind ? GpuRetouch.begin(tg.surface, d.width, d.height, d.selection, kind) : null;
+    this.gpu = kind ? GpuRetouch.begin(tg.surface, d.width, d.height, d.selection, kind, tg.layer.lockAlpha) : null;
+    this.fellBack = false;
     if (this.gpu) { this.backup = null; this.work = null; this.sel = null; }
-    else {
-      // the dabs read the stroke's starting pixels: a CPU canvas, so the first read does not wait for the GPU
-      this.backup = createCanvas(tg.surface.w, tg.surface.h);
-      this.backup.getContext('2d', { willReadFrequently: true })!.drawImage(tg.surface.canvas, 0, 0);
-      this.work = createCanvas(tg.surface.w, tg.surface.h).getContext('2d', { willReadFrequently: true })!;
-      this.work.drawImage(this.backup, 0, 0);
-      this.sel = d.selection ? d.selection.alpha() : null;
-    }
+    else this.cpuCopies();
     this.moveRect = null;
     this.total = null;
     this.path = new DabPath(() => Math.max(1, this.o.size * this.spacing()));
@@ -71,25 +83,57 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     this.flush();
   }
 
+  /** The CPU's copies of the layer the dabs read and write, and the selection's strength per pixel. */
+  private cpuCopies() {
+    const tg = this.target!, d = app.doc!;
+    // the dabs read the stroke's starting pixels: a CPU canvas, so the first read does not wait for the GPU
+    this.backup = createCanvas(tg.surface.w, tg.surface.h);
+    this.backup.getContext('2d', { willReadFrequently: true })!.drawImage(tg.surface.canvas, 0, 0);
+    this.work = createCanvas(tg.surface.w, tg.surface.h).getContext('2d', { willReadFrequently: true })!;
+    this.work.drawImage(this.backup, 0, 0);
+    this.sel = d.selection ? d.selection.alpha() : null;
+  }
+
+  /**
+   * The video card's context was lost during the stroke (a driver reset): the rest of the stroke is done on the
+   * CPU, from the layer as it is now. What the dabs since the last pointer move drew on the video card is lost.
+   */
+  private gpuLost() {
+    if (!this.gpu || !this.target || !this.gpu.lost) return;
+    this.gpu = null;
+    this.fellBack = true;
+    this.moveRect = null;
+    this.cpuCopies();
+    this.cpuResume();
+  }
+
+  /** What the CPU needs to go on with a stroke the video card began (see gpuLost). */
+  protected cpuResume() {}
+
   protected spacing() { return 0.15; }
   protected start(_e: PEvent) {}
 
   /** What the video card does for this brush (null: the CPU only). */
   protected gpuKind(): RetouchKind | null { return null; }
   /** The settings the video card draws a pointer move's area with. */
-  protected gpuParams(): PresentParams { return { kind: this.gpuKind()! }; }
+  protected gpuParams(): PresentParams { return { kind: this.gpuKind()!, strength: this.o.strength / 100 }; }
   /** One dab on the video card (Blur, Smudge; the coverage brushes have their own dab()). */
   protected gpuDab(_x: number, _y: number) {}
-  /** A dab's centre (surface pixels) and its area, `m` pixels wider; null when it misses the surface. */
+  /**
+   * A dab's centre (surface pixels) and its area, `m` pixels wider, within the picture and the selection's
+   * bounds (nothing else changes); null when it misses them.
+   */
   protected dabArea(x: number, y: number, m: number) {
-    const s = this.target!.surface, r = this.o.size / 2, lx = x - s.x, ly = y - s.y;
-    const x0 = Math.max(0, Math.floor(lx - r) - m), y0 = Math.max(0, Math.floor(ly - r) - m);
-    const x1 = Math.min(s.w, Math.ceil(lx + r) + m), y1 = Math.min(s.h, Math.ceil(ly + r) + m);
+    const s = this.target!.surface, d = app.doc!, r = this.o.size / 2, lx = x - s.x, ly = y - s.y;
+    const b = d.selection?.bounds ?? { x: 0, y: 0, w: d.width, h: d.height };
+    const x0 = Math.max(0, b.x - s.x, Math.floor(lx - r) - m), y0 = Math.max(0, b.y - s.y, Math.floor(ly - r) - m);
+    const x1 = Math.min(s.w, b.x + b.w - s.x, Math.ceil(lx + r) + m), y1 = Math.min(s.h, b.y + b.h - s.y, Math.ceil(ly + r) + m);
     return x1 > x0 && y1 > y0 ? { lx, ly, r, x0, y0, x1, y1 } : null;
   }
 
   move(e: PEvent) {
     if (!this.target) return;
+    this.gpuLost();
     for (const p of this.path!.to(e.x, e.y, e.pressure)) this.dab(p.x, p.y);
     this.endMove();
     this.flush();
@@ -100,14 +144,18 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 
   up() {
     if (!this.target) return;
-    if (this.total) this.target.surface.markDirty(this.total);
+    const changed = this.total;
+    if (changed) this.target.surface.markDirty(changed);
     this.target = null;
     this.work = null; this.backup = null;
     this.gpu?.end(); this.gpu = null;
-    app.commit(this.label);
+    // a stroke that changed nothing (off the picture, outside the selection) is no step in History
+    if (changed) app.commit(this.label);
   }
 
   cancel() {
+    // the pixels from before the stroke went with the video card's lost context: what was painted stays
+    if (this.target && (this.fellBack || this.gpu?.lost)) { this.up(); return; }
     if (this.target && this.gpu) {
       // the layer as it was, from the copy on the video card
       if (this.total) this.gpu.present(this.total, 'orig', this.target.surface.ctx);
@@ -128,11 +176,12 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 
   /** The area the last pointer move changed goes from the working copy into the layer and onto the screen. */
   private flush() {
+    this.gpuLost();
     const r = this.moveRect, tg = this.target;
     if (!r || !tg || (!this.work && !this.gpu)) return;
     this.moveRect = null;
     const s = tg.surface;
-    if (this.gpu) this.gpu.present(r, this.gpuParams(), s.ctx);
+    if (this.gpu) { if (!this.gpu.present(r, this.gpuParams(), s.ctx)) { this.gpuLost(); return; } }
     else s.ctx.putImageData(this.work!.getImageData(r.x, r.y, r.w, r.h), r.x, r.y);
     tg.layer.touch();
     let fx = false;
@@ -171,7 +220,10 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
       if (wt > 0) any = true;
     }
     if (!any) return;
+    // (transparent pixels locked: each keeps its alpha; the work copy keeps it too, so the next dabs read it)
+    const before = this.target!.layer.lockAlpha ? img.data.slice() : null;
     this.op(img, weights, w, h, x0, y0, lx, ly);
+    if (before) keepAlpha(img.data, before);
     this.work!.putImageData(img, x0, y0);
     this.changed({ x: x0, y: y0, w, h });
   }
@@ -187,13 +239,6 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 }
 
 /* ---------- Blur / Sharpen ---------- */
-function boxAvg(d: Uint8ClampedArray, w: number, h: number, i: number, j: number, c: number, rad: number) {
-  let s = 0, n = 0;
-  for (let yy = Math.max(0, j - rad); yy <= Math.min(h - 1, j + rad); yy++)
-    for (let xx = Math.max(0, i - rad); xx <= Math.min(w - 1, i + rad); xx++) { s += d[(yy * w + xx) * 4 + c]; n++; }
-  return s / n;
-}
-
 export class BlurTool extends PixelBrush<PixOpts> {
   readonly id: string = 'blur';
   readonly iconName: string = 'blur';
@@ -208,14 +253,26 @@ export class BlurTool extends PixelBrush<PixOpts> {
     this.gpu!.blurDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.o.strength / 100, a.x0, a.y0, a.x1, a.y1);
     this.changed({ x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 });
   }
+  /** The 5×5 average, as colour × alpha (as Smudge mixes), so transparent neighbours do not darken an edge. */
   protected op(img: ImageData, wt: Float32Array, w: number, h: number) {
     const src = img.data.slice();
     const d = img.data;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const k = wt[j * w + i];
       if (!k) continue;
-      const p = (j * w + i) * 4;
-      for (let c = 0; c < 4; c++) d[p + c] = src[p + c] + (boxAvg(src, w, h, i, j, c, 2) - src[p + c]) * k * 0.6;
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let yy = Math.max(0, j - 2); yy <= Math.min(h - 1, j + 2); yy++)
+        for (let xx = Math.max(0, i - 2); xx <= Math.min(w - 1, i + 2); xx++) {
+          const q = (yy * w + xx) * 4, qa = src[q + 3];
+          r += src[q] * qa; g += src[q + 1] * qa; b += src[q + 2] * qa; a += qa; n++;
+        }
+      const p = (j * w + i) * 4, a0 = src[p + 3], f = k * 0.6;
+      const A = a0 + (a / n - a0) * f;
+      if (A <= 0) { d[p] = d[p + 1] = d[p + 2] = d[p + 3] = 0; continue; }
+      d[p] = (src[p] * a0 + (r / n - src[p] * a0) * f) / A;
+      d[p + 1] = (src[p + 1] * a0 + (g / n - src[p + 1] * a0) * f) / A;
+      d[p + 2] = (src[p + 2] * a0 + (b / n - src[p + 2] * a0) * f) / A;
+      d[p + 3] = A;
     }
   }
   options() { return [...this.baseOptions(), sep(), numberField({ label: t('opt.strength'), value: this.o.strength, min: 1, max: 100, unit: '%', onChange: v => this.set('strength', v) })]; }
@@ -285,18 +342,28 @@ export class SmudgeTool extends PixelBrush<PixOpts> {
 
 /* ---------- brushes with a stroke coverage (Dodge / Burn, Sharpen, Color Replacement) ---------- */
 abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
-  /** Stroke coverage per surface pixel (0..1, already scaled by exposure). */
+  /** Stroke coverage per surface pixel (0..1; the strength or exposure scales it when the pixels are computed). */
   protected cov: Float32Array | null = null;
+  /**
+   * The dabs of a stroke lie over one another as a paint brush's do (covered + dab × (1 − covered)), so a soft
+   * brush fills its circle as the stroke goes on; in a selection, up to its strength at the pixel. False: the
+   * strongest dab stays (Color Replacement, whose dabs carry their own tolerance).
+   */
+  protected buildUp = true;
   protected covW = 0;
   /** Area whose coverage changed since the pixels were last updated (surface coordinates). */
   protected dirty: { x0: number; y0: number; x1: number; y1: number } | null = null;
   protected start(_e?: PEvent) {
     this.dirty = null;
-    if (this.gpu) return;   // the coverage is a texture on the video card
+    if (!this.gpu) this.newCoverage();   // (on the video card the coverage is a texture)
+  }
+  private newCoverage() {
     const s = this.target!.surface;
     this.covW = s.w;
     this.cov = new Float32Array(s.w * s.h);
   }
+  /** (the coverage so far went with the video card: the rest of the stroke starts a new one, from the layer as it is) */
+  protected cpuResume() { this.dirty = null; this.newCoverage(); }
 
   /** Color Replacement: the sample (surface pixel) and tolerance its dabs keep to on the video card. */
   protected gpuReplace(): { sample: [number, number] | null; tol: number } | undefined { return undefined; }
@@ -313,15 +380,15 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
   }
 
   /**
-   * Like Photoshop, one stroke changes a pixel by at most the exposure: overlapping dabs only extend the
-   * stroke's coverage, and the result is always computed from the pixels as they were before the stroke.
-   * So a dab only updates the coverage; the pixels of all dabs of a pointer move are computed once.
+   * One stroke changes a pixel by at most the exposure (strength): overlapping dabs only add to the stroke's
+   * coverage, and the result is always computed from the pixels as they were before the stroke. So a dab
+   * only updates the coverage; the pixels of all dabs of a pointer move are computed once.
    */
   protected dab(x: number, y: number) {
     if (this.gpu) {
       const a = this.dabArea(x, y, 0);
       if (!a) return;
-      this.gpu.covDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.o.strength / 100, a.x0, a.y0, a.x1, a.y1, this.gpuReplace());
+      this.gpu.covDab(a.lx, a.ly, a.r, this.o.hardness / 100, this.buildUp, a.x0, a.y0, a.x1, a.y1, this.gpuReplace());
       const dr = this.dirty;
       this.dirty = dr ? { x0: Math.min(dr.x0, a.x0), y0: Math.min(dr.y0, a.y0), x1: Math.max(dr.x1, a.x1), y1: Math.max(dr.y1, a.y1) } : { x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1 };
       return;
@@ -333,8 +400,9 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
     const x0 = Math.max(0, Math.floor(lx - r)), y0 = Math.max(0, Math.floor(ly - r));
     const x1 = Math.min(s.w, Math.ceil(lx + r)), y1 = Math.min(s.h, Math.ceil(ly + r));
     if (x1 <= x0 || y1 <= y0) return;
-    const hard = this.o.hardness / 100, str = this.o.strength / 100;
+    const hard = this.o.hardness / 100, over = this.buildUp;
     const cov = this.cov!, CW = this.covW, sel = this.sel;
+    let any = false;
     this.beginDab(x0, y0, x1, y1);
     for (let py = y0; py < y1; py++) {
       const dy = (py + 0.5 - ly) * ir, docY = py + s.y;
@@ -345,13 +413,18 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
         if (dist2 >= 1) continue;
         const docX = px + s.x;
         if (docX < 0 || docX >= d.width) continue;
-        let wt = falloff(Math.sqrt(dist2), hard) * str;
-        if (sel) wt *= sel[docY * d.width + docX] / 255;
-        wt = this.dabWeight(px, py, wt);
-        const ci = py * CW + px;
-        if (wt > cov[ci]) cov[ci] = wt;
+        let wt = falloff(Math.sqrt(dist2), hard);
+        const sv = sel ? sel[docY * d.width + docX] / 255 : 1;
+        // (the selection limits the stroke, not each dab: built up, the dabs reach its strength there, no more)
+        wt = this.dabWeight(px, py, over ? wt : wt * sv);
+        if (wt <= 0) continue;
+        const ci = py * CW + px, c0 = cov[ci];
+        if (over) { if (c0 < sv) { cov[ci] = c0 + wt * (sv - c0); any = true; } }
+        else if (wt > c0) { cov[ci] = wt; any = true; }
       }
     }
+    // (the stroke's coverage grew nowhere: nothing to compute, nothing changed)
+    if (!any) return;
     const dr = this.dirty;
     this.dirty = dr ? { x0: Math.min(dr.x0, x0), y0: Math.min(dr.y0, y0), x1: Math.max(dr.x1, x1), y1: Math.max(dr.y1, y1) } : { x0, y0, x1, y1 };
   }
@@ -364,13 +437,13 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
     const w = dr.x1 - dr.x0, h = dr.y1 - dr.y0;
     const img = this.work!.getImageData(dr.x0, dr.y0, w, h);
     const orig = this.backup!.getContext('2d')!.getImageData(dr.x0, dr.y0, w, h).data;
-    const d = img.data, cov = this.cov!, CW = this.covW;
+    const d = img.data, cov = this.cov!, CW = this.covW, str = this.o.strength / 100;
     this.prepareTone();
     for (let j = 0, p = 0; j < h; j++) {
       const row = (dr.y0 + j) * CW + dr.x0;
       for (let i = 0; i < w; i++, p += 4) {
         const c = cov[row + i];
-        if (c) this.tone(orig, d, p, c);
+        if (c) this.tone(orig, d, p, c * str);
       }
     }
     this.work!.putImageData(img, dr.x0, dr.y0);
@@ -385,7 +458,7 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
   /** A dab's coverage at a pixel, before it joins the stroke's coverage (Color Replacement adds its tolerance). */
   protected dabWeight(_px: number, _py: number, wt: number) { return wt; }
 
-  /** One pixel: `orig` as before the stroke, `d` gets the result, `c` the stroke's coverage there. */
+  /** One pixel: `orig` as before the stroke, `d` gets the result, `c` the stroke's coverage there × the strength. */
   protected tone(_orig: Uint8ClampedArray, _d: Uint8ClampedArray, _p: number, _c: number) {}
 
   protected op() { /* pixels are computed per pointer move in endMove() */ }
@@ -397,6 +470,23 @@ abstract class CoverageBrush<O extends PixOpts> extends PixelBrush<O> {
 type Range = 'shadows' | 'midtones' | 'highlights';
 interface DBOpts extends PixOpts { range: Range }
 
+/**
+ * Dodge and Burn move each colour channel along a tone curve, so a darkened colour comes out deeper and richer
+ * and a lightened one paler, as on a print exposed longer or shorter (scaling the colour by its brightness
+ * instead left darkened skin grey, like soot). `e` is the stroke's coverage × the exposure. All the curves keep
+ * black and white where they are and never reach past them, so nothing is clipped:
+ *  - midtones: a gamma curve (v^1.45 darkens, v^(1/2) lightens at full exposure);
+ *  - shadows and highlights: the change is weighted towards that end of the scale and fades out at the other.
+ */
+function toneCurve(v: number, e: number, dodge: boolean, range: Range): number {
+  if (range === 'midtones') return Math.pow(v, dodge ? 1 / (1 + e) : 1 + 0.45 * e);
+  const u = 1 - v;
+  if (range === 'shadows') return dodge ? v + 1.5 * e * v * u * u * u : v * (1 - 0.6 * e * u * u);
+  return dodge ? v + 0.8 * e * u * v * v : v * (1 - 0.3 * e * v * v);
+}
+/** Of the colour a lightened pixel would lose, the share Dodge keeps (so light areas do not wash out). */
+const DODGE_KEEPS = 0.2;
+
 export class DodgeTool extends CoverageBrush<DBOpts> {
   readonly id: string = 'dodge';
   readonly iconName: string = 'dodge';
@@ -406,34 +496,28 @@ export class DodgeTool extends CoverageBrush<DBOpts> {
   constructor(defaults?: any) { super(defaults ?? { size: 80, hardness: 0, strength: 50, range: 'midtones' }); }
   protected gpuKind(): RetouchKind | null { return 'tone'; }
   protected gpuParams(): PresentParams {
-    return { kind: 'tone', dodge: this.dir > 0, range: this.o.range === 'shadows' ? 0 : this.o.range === 'highlights' ? 2 : 1 };
+    return { kind: 'tone', strength: this.o.strength / 100, dodge: this.dir > 0, range: this.o.range === 'shadows' ? 0 : this.o.range === 'highlights' ? 2 : 1 };
   }
 
-  protected tone(orig: Uint8ClampedArray, d: Uint8ClampedArray, p: number, c: number) {
+  /**
+   * The strongest and the weakest channel follow the curve; the middle one keeps its place between them, so
+   * the hue stays exactly. Burn never leaves a colour less saturated than it was (darkening the highlights
+   * would: their curve pulls the channels together).
+   */
+  protected tone(orig: Uint8ClampedArray, d: Uint8ClampedArray, p: number, e: number) {
     const range = this.o.range, dodge = this.dir > 0;
-    {
-      {
-        const r = orig[p] / 255, g = orig[p + 1] / 255, b = orig[p + 2] / 255;
-        const L = 0.299 * r + 0.587 * g + 0.114 * b;
-        const a = c * 0.5;
-        let L2: number;
-        if (range === 'midtones') {
-          // dodge lifts with a gamma curve; burn uses its mirror image, which darkens the midtones as much
-          // but the shadows far less (L^(1+a) ran dark areas to black within a couple of strokes)
-          L2 = dodge ? Math.pow(L, 1 / (1 + a)) : 1 - Math.pow(1 - L, 1 / (1 + a * 0.8));
-        } else {
-          const tw = range === 'shadows' ? (1 - L) * (1 - L) : L * L;
-          L2 = dodge ? L + (1 - L) * a * tw * 0.8 : L - L * a * tw * 0.8;
-        }
-        // protect tones: scale the colour with the luminance so hue and saturation stay
-        let R: number, G: number, B: number;
-        if (L > 1e-4) { const k = L2 / L; R = r * k; G = g * k; B = b * k; }
-        else R = G = B = L2;
-        const mx = Math.max(R, G, B);
-        if (mx > 1) { const t = (mx - 1) / (mx - L2 || 1); R += (L2 - R) * t; G += (L2 - G) * t; B += (L2 - B) * t; }
-        d[p] = R * 255; d[p + 1] = G * 255; d[p + 2] = B * 255;
-      }
+    const r = orig[p] / 255, g = orig[p + 1] / 255, b = orig[p + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const MX = toneCurve(mx, e, dodge, range);
+    let MN = toneCurve(mn, e, dodge, range);
+    if (mx > 0) {
+      // (the weakest channel as it would be with the colour's saturation kept)
+      const keep = mn * MX / mx;
+      MN = dodge ? MN + (keep - MN) * DODGE_KEEPS : Math.min(MN, keep);
     }
+    if (mx <= mn) { d[p] = d[p + 1] = d[p + 2] = MX * 255; return; }
+    const k = (MX - MN) / (mx - mn);
+    d[p] = (MN + (r - mn) * k) * 255; d[p + 1] = (MN + (g - mn) * k) * 255; d[p + 2] = (MN + (b - mn) * k) * 255;
   }
 
   options() {
@@ -517,7 +601,7 @@ export class SharpenTool extends CoverageBrush<PixOpts> {
     const w = dr.x1 - dr.x0, h = dr.y1 - dr.y0;
     const img = this.work!.getImageData(dr.x0, dr.y0, w, h);
     const d = img.data, cov = this.cov!, CW = this.covW;
-    const AMOUNT = 3, GRAIN = 3, OVER = 3;
+    const AMOUNT = 3, GRAIN = 3, OVER = 3, str = this.o.strength / 100;
     for (let j = 0; j < h; j++) {
       const ey = dr.y0 + j - ey0, row = (dr.y0 + j) * CW + dr.x0;
       for (let i = 0; i < w; i++) {
@@ -541,7 +625,7 @@ export class SharpenTool extends CoverageBrush<PixOpts> {
         // a little past the neighbours (crisper), never far (halos, specks)
         const over = Math.min(OVER, (hi - lo) * 0.1);
         const y2 = Math.min(hi + over, Math.max(lo - over, y + detail * AMOUNT));
-        const delta = (y2 - y) * c, p = e * 4, q = (j * w + i) * 4;
+        const delta = (y2 - y) * c * str, p = e * 4, q = (j * w + i) * 4;
         d[q] = orig[p] + delta; d[q + 1] = orig[p + 1] + delta; d[q + 2] = orig[p + 2] + delta;
       }
     }
@@ -569,6 +653,7 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
   /** Where the sample was taken (surface pixel): the video card reads the colour there. */
   private samplePos: [number, number] | null = null;
   private toneArgs = { tol: 0, fh: 0, fs: 0 };
+  protected buildUp = false;
   constructor() { super({ size: 40, hardness: 60, strength: 100, tolerance: 30, sampling: 'continuous' }); }
   protected start(e?: PEvent) { super.start(); this.sample = null; this.samplePos = null; if (e) this.takeSample(e.x, e.y); }
   /** The colour to replace, from the picture before the stroke; off the layer the last sample stays. */
@@ -585,10 +670,15 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
     if (this.o.sampling === 'continuous') this.takeSample(x, y);
     super.dab(x, y);
   }
+  protected cpuResume() {
+    super.cpuResume();
+    const sp = this.samplePos;
+    if (sp) { const p = this.backup!.getContext('2d')!.getImageData(sp[0], sp[1], 1, 1).data; this.sample = [p[0], p[1], p[2]]; }
+  }
   protected gpuKind(): RetouchKind | null { return 'replace'; }
   protected gpuParams(): PresentParams {
     const [fgH, fgS] = rgbToHsl(app.fg.r / 255, app.fg.g / 255, app.fg.b / 255);
-    return { kind: 'replace', fgH, fgS };
+    return { kind: 'replace', strength: this.o.strength / 100, fgH, fgS };
   }
   protected gpuReplace() { return { sample: this.samplePos, tol: this.o.tolerance * 2.55 }; }
   /**
@@ -631,21 +721,28 @@ export class ReplaceTool extends CoverageBrush<CROpts> {
 }
 
 /* ---------------- Clone stamp ---------------- */
-interface StampOpts { size: number; hardness: number; opacity: number; flow: number; aligned: boolean; allLayers: boolean; showSource: boolean }
+interface StampOpts { size: number; hardness: number; opacity: number; flow: number; aligned: boolean; allLayers: boolean }
 
 export class StampTool extends Tool<StampOpts> {
   readonly id = 'stamp';
   readonly iconName = 'stamp';
   readonly key = 'S';
-  private source: { x: number; y: number } | null = null;
-  private offset: { x: number; y: number } | null = null;
+  private source: Point | null = null;
+  private offset: Point | null = null;
   private session: StrokeSession | null = null;
   private snap: { c: HTMLCanvasElement; x: number; y: number } | null = null;
   private path: DabPath | null = null;
   private dabCanvas = createCanvas(1, 1);
   private strokeStart: { x: number; y: number } | null = null;
 
-  constructor() { super({ size: 60, hardness: 50, opacity: 100, flow: 100, aligned: true, allLayers: false, showSource: true }); }
+  constructor() { super({ size: 60, hardness: 50, opacity: 100, flow: 100, aligned: true, allLayers: false }); }
+
+  override loadOptions(saved: any) {
+    if (!saved) return;
+    const rest = { ...saved };
+    delete rest.showSource;
+    super.loadOptions(rest);
+  }
 
   brushSize() { return this.o.size; }
 
@@ -653,7 +750,7 @@ export class StampTool extends Tool<StampOpts> {
     if (e.alt) {
       this.source = { x: e.x, y: e.y }; this.offset = null;
       toast(t('stamp.sourceSet'), 'info', 1200);
-      // with the source marker hidden, a short cross at the sampled point still shows that it was taken
+      // a short cross at the sampled point shows that it was taken
       this.flashUntil = performance.now() + 700;
       setTimeout(() => app.update('overlay'), 720);
       app.update('overlay');
@@ -663,7 +760,7 @@ export class StampTool extends Tool<StampOpts> {
     const target = app.paintTarget();
     if (!target) return;
     const d = app.doc!;
-    if (!this.offset || !this.o.aligned) this.offset = { x: this.source.x - e.x, y: this.source.y - e.y };
+    this.offset = this.offsetAt(e, this.source);
     if (this.o.allLayers || target.isMask) this.snap = { c: cloneCanvas(d.composite()), x: 0, y: 0 };
     else this.snap = { c: cloneCanvas(target.layer.canvas), x: target.layer.x, y: target.layer.y };
     this.session = new StrokeSession(target, 'paint', this.o.opacity / 100, app.fg);
@@ -690,83 +787,113 @@ export class StampTool extends Tool<StampOpts> {
   busy() { return !!this.session; }
 
   private dab(x: number, y: number) {
-    const s = this.session!, sn = this.snap!, off = this.offset!;
-    const D = this.o.size;
-    const tip = brushTip(Math.min(D, 1000), this.o.hardness / 100, { r: 255, g: 255, b: 255 });
-    const size = tip.width * (D / Math.max(1, tip.width - 2));
-    const n = Math.ceil(size);
-    if (this.dabCanvas.width !== n || this.dabCanvas.height !== n) { this.dabCanvas.width = n; this.dabCanvas.height = n; }
-    const g = ctx2d(this.dabCanvas);
-    g.globalCompositeOperation = 'copy';
-    g.drawImage(sn.c, -(x + off.x - size / 2 - sn.x), -(y + off.y - size / 2 - sn.y));
-    g.globalCompositeOperation = 'destination-in';
-    g.drawImage(tip, 0, 0, size, size);
-    g.globalCompositeOperation = 'source-over';
+    const s = this.session!;
+    const bounds = this.cutDab(this.dabCanvas, this.snap!, x, y, this.offset!, 1);
     const surf = s.target.surface;
+    s.touched(bounds);
     s.sg.globalAlpha = this.o.flow / 100;
-    s.sg.drawImage(this.dabCanvas, x - surf.x - size / 2, y - surf.y - size / 2);
-    s.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
-  }
-
-  private flashUntil = 0;
-
-  overlay(g: CanvasRenderingContext2D) {
-    // the source marker can be hidden to see the picture under it better; just after Alt+click a cross
-    // still flashes at the sampled point
-    if (this.o.showSource === false) {
-      if (this.source && performance.now() < this.flashUntil) {
-        const v = app.viewport, p = v.toScreen(this.source.x, this.source.y);
-        g.save();
-        g.beginPath(); g.moveTo(p.x - 8, p.y); g.lineTo(p.x + 8, p.y); g.moveTo(p.x, p.y - 8); g.lineTo(p.x, p.y + 8);
-        g.strokeStyle = 'rgba(0,0,0,.65)'; g.lineWidth = 3; g.stroke();
-        g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke();
-        g.restore();
-      }
-      return;
-    }
-    const v = app.viewport;
-    this.drawPreview(g);
-    let p: { x: number; y: number } | null = null;
-    if (this.session && this.offset) {
-      const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-      p = { x: cur.x + this.offset.x, y: cur.y + this.offset.y };
-    } else if (this.source && !this.offset) p = this.source;
-    else if (this.source && this.offset && this.o.aligned && v.pointer.inside) {
-      const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-      p = { x: cur.x + this.offset.x, y: cur.y + this.offset.y };
-    }
-    if (!p) return;
-    const s = v.toScreen(p.x, p.y);
-    g.save();
-    g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 3;
-    g.beginPath(); g.moveTo(s.x - 7, s.y); g.lineTo(s.x + 7, s.y); g.moveTo(s.x, s.y - 7); g.lineTo(s.x, s.y + 7); g.stroke();
-    g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke();
-    g.beginPath(); g.arc(s.x, s.y, (this.o.size * app.doc!.zoom) / 2, 0, Math.PI * 2); g.setLineDash([3, 3]); g.stroke();
-    g.restore();
+    s.sg.drawImage(this.dabCanvas, bounds.x - surf.x, bounds.y - surf.y);
   }
 
   /**
-   * Before painting (source chosen, pointer over the image): what the stamp would put down, shown under the
-   * brush circle as in Photoshop, so the patch can be lined up before clicking.
+   * One dab at (x, y), drawn into `c`: the pixels of `src` (whose corner is at `src.x`, `src.y` in the
+   * document) `off` away, cut to the brush tip. Only the brush's own area is drawn. `k` < 1 makes the dab that
+   * much smaller (the preview of a big brush, or at a small zoom). Returns the bounds in document pixels.
    */
-  private drawPreview(g: CanvasRenderingContext2D) {
+  private cutDab(c: HTMLCanvasElement, src: { c: CanvasImageSource; x: number; y: number }, x: number, y: number, off: Point, k: number): Rect {
+    const D = this.o.size;
+    const tip = brushTip(Math.min(D, 1000), this.o.hardness / 100, WHITE);
+    const size = tip.width * (D / Math.max(1, tip.width - 2));
+    const left = x - size / 2, top = y - size / 2;
+    // Keep the sampled pixels and the dab buffer on the pixel grid. The tip can still follow a fractional pointer.
+    const bounds = rectInt({ x: left, y: top, w: size, h: size });
+    const w = Math.ceil(bounds.w * k), h = Math.ceil(bounds.h * k);
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
+    const g = ctx2d(c);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(src.c, src.x - bounds.x - off.x, src.y - bounds.y - off.y);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(tip, left - bounds.x, top - bounds.y, size, size);
+    g.globalCompositeOperation = 'source-over';
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    return bounds;
+  }
+
+  private flashUntil = 0;
+  private resultCanvas = createCanvas(1, 1);
+
+  overlay(g: CanvasRenderingContext2D) {
+    // before painting, the brush shows what a click would put down, with a small cross where it comes from;
+    // just after Alt+click a bigger cross flashes at the sampled point
+    this.drawResult(g);
+    if (this.source && performance.now() < this.flashUntil) {
+      const v = app.viewport, p = v.toScreen(this.source.x, this.source.y);
+      g.save();
+      g.beginPath(); g.moveTo(p.x - 8, p.y); g.lineTo(p.x + 8, p.y); g.moveTo(p.x, p.y - 8); g.lineTo(p.x, p.y + 8);
+      g.strokeStyle = 'rgba(0,0,0,.65)'; g.lineWidth = 3; g.stroke();
+      g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke();
+      g.restore();
+    }
+  }
+
+  /** Aligned strokes keep the previous offset. Other strokes start at the chosen source pixel. */
+  private offsetAt(cur: Point, source: Point): Point {
+    return this.o.aligned && this.offset ? this.offset : stampOffset(source, cur);
+  }
+
+  /**
+   * Before painting (source chosen, pointer over the image): exactly what a click would put down under the brush,
+   * with its hardness, opacity and flow, cut to the selection and the picture, and a small cross where it comes from.
+   * Only the brush's own area is sampled, as for one dab.
+   */
+  private drawResult(g: CanvasRenderingContext2D) {
     const v = app.viewport, d = app.doc;
     if (this.session || !this.source || !d || !v.pointer.inside) return;
+    const cur = v.toDoc(v.pointer.sx, v.pointer.sy), off = this.offsetAt(cur, this.source);
     const l = d.active;
-    if (!l || l.isGroup) return;
-    const cur = v.toDoc(v.pointer.sx, v.pointer.sy);
-    // aligned: the same offset as the last stroke; otherwise the next stroke starts at the source point
-    const src = this.offset && this.o.aligned ? { x: cur.x + this.offset.x, y: cur.y + this.offset.y } : this.source;
-    const all = this.o.allLayers || d.editMask;
-    const img: CanvasImageSource = all ? d.composite() : l.canvas;
-    const ox = all ? 0 : l.x, oy = all ? 0 : l.y;
-    const r = this.o.size / 2, z = d.zoom;
-    const p = v.toScreen(cur.x, cur.y);
+    // (a layer mask is painted with the main colour, not with the source's pixels: no result to show)
+    if (l && !l.isGroup && l.kind !== 'text' && !(d.editMask && l.mask)) {
+      const z = d.zoom, c = this.resultCanvas;
+      // at the picture's resolution, so it is what a click paints pixel for pixel; at twice the screen's when
+      // zoomed far out, and never over 512 px across (a very big brush is shown a little soft, not slowly)
+      const k = Math.min(1, 2 * v.deviceZoom(), 512 / this.o.size);
+      const src = this.o.allLayers ? { c: d.composite(), x: 0, y: 0 } : { c: l.canvas, x: l.x, y: l.y };
+      const { x: x0, y: y0 } = this.cutDab(c, src, cur.x, cur.y, off, k);
+      if (d.selection) {
+        const cg = ctx2d(c);
+        cg.setTransform(k, 0, 0, k, 0, 0);
+        cg.globalCompositeOperation = 'destination-in';
+        cg.drawImage(d.selection.mask, -x0, -y0);
+        cg.globalCompositeOperation = 'source-over';
+        cg.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      // (transparent pixels locked: the stroke paints only where the layer has pixels)
+      if (l.lockAlpha) {
+        const cg = ctx2d(c);
+        cg.setTransform(k, 0, 0, k, 0, 0);
+        cg.globalCompositeOperation = 'destination-in';
+        cg.drawImage(l.canvas, l.x - x0, l.y - y0);
+        cg.globalCompositeOperation = 'source-over';
+        cg.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      const p = v.toScreen(x0, y0), o = v.toScreen(0, 0), w = (c.width / k) * z;
+      g.save();
+      g.beginPath(); g.rect(o.x, o.y, d.width * z, d.height * z); g.clip();
+      g.globalAlpha = (this.o.opacity / 100) * (this.o.flow / 100);
+      g.imageSmoothingEnabled = v.deviceZoom() < 2 || k < 1;
+      // (a good filter only to shrink it: enlarging with it is slow for a big brush)
+      g.imageSmoothingQuality = w < c.width ? 'high' : 'low';
+      g.drawImage(c, p.x, p.y, w, (c.height / k) * z);
+      g.restore();
+    }
+    const at = this.o.aligned && this.offset ? { x: cur.x + off.x, y: cur.y + off.y } : this.source;
+    const s = v.toScreen(at.x, at.y);
     g.save();
-    g.beginPath(); g.arc(p.x, p.y, r * z, 0, Math.PI * 2); g.clip();
-    g.globalAlpha = 0.7;
-    g.imageSmoothingEnabled = z < 1;
-    g.drawImage(img, src.x - r - ox, src.y - r - oy, 2 * r, 2 * r, p.x - r * z, p.y - r * z, 2 * r * z, 2 * r * z);
+    g.beginPath(); g.moveTo(s.x - 4, s.y); g.lineTo(s.x + 4, s.y); g.moveTo(s.x, s.y - 4); g.lineTo(s.x, s.y + 4);
+    g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 2.5; g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1; g.stroke();
     g.restore();
   }
 
@@ -780,7 +907,6 @@ export class StampTool extends Tool<StampOpts> {
       sep(),
       checkbox(t('opt.aligned'), this.o.aligned, v => { this.set('aligned', v); this.offset = null; }),
       checkbox(t('opt.allLayers'), this.o.allLayers, v => this.set('allLayers', v)),
-      checkbox(t('opt.showSource'), this.o.showSource !== false, v => { this.set('showSource', v); app.update('overlay'); }),
     ];
   }
 }

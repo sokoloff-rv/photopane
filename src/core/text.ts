@@ -187,7 +187,7 @@ function runsWithOffsets(t: TextData) {
 }
 
 /** Lay out text (wrapping box text), with per-run fonts. Point text: first baseline = ascent of the first line,
- *  each following baseline moves down by the largest leading on that line (like Photoshop). */
+ *  each following baseline moves down by the largest leading on that line. */
 export function layoutText(t: TextData): TextLayout {
   const text = t.text;
   const runs = runsWithOffsets(t);
@@ -402,7 +402,7 @@ export function renderTextLayer(l: Layer) {
 
 /**
  * Apply a document-space affine transform to a type layer while keeping the text editable
- * (Photoshop's free transform / rotate / flip on type). Uniform scale is baked into the font sizes;
+ * (free transform / rotate / flip on type). Uniform scale is baked into the font sizes;
  * rotation, skew, mirroring and non-uniform scale stay in the text matrix.
  */
 export function transformText(l: Layer, M: DOMMatrix) {
@@ -418,7 +418,7 @@ export function transformText(l: Layer, M: DOMMatrix) {
   let dx = t.tf?.dx ?? 0, dy = t.tf?.dy ?? 0;
   t.psdPixels = false;
   delete t.psdFrame;
-  // bake a uniform scale (rotation / reflection with equal axes) into the type size, like Photoshop's size field
+  // bake a uniform scale (rotation / reflection with equal axes) into the type size, as the size field shows it
   const s = Math.sqrt(Math.abs(a * d - b * c));
   const ortho = s > 1e-6 && Math.abs((a * a + b * b) / (s * s) - 1) < 1e-3 && Math.abs((c * c + d * d) / (s * s) - 1) < 1e-3 && Math.abs((a * c + b * d) / (s * s)) < 1e-3;
   if (ortho && Math.abs(s - 1) > 1e-6) {

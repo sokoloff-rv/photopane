@@ -1,6 +1,6 @@
 /**
- * Batch processing: the same simple operations on many images (resize to fit, Auto or a saved Adjust preset,
- * format conversion), saved into a separate folder or over the originals.
+ * Batch processing: the same operations on many images (AI upscaling and background removal, the long side made a
+ * given size, Auto or a saved Adjust preset, format conversion), saved into a separate folder or over the originals.
  *
  * Files are read and written through Tauri in the desktop app (paths) and through the File System Access API
  * in the browser (handles).
@@ -10,11 +10,19 @@ import { GpuChain } from '../core/gpuchain';
 import { findAdjustPreset } from '../core/presets';
 import { resampleSharp } from '../ui/resample';
 import { extractExif, insertExif } from './exif';
+import { readPpi, withPpi } from './resolution';
+import { hasWebGpu } from '../ai/models';
+import type { UpscaleEngine, SubjectEngine } from '../ai/cloud';
 import { t } from '../i18n';
 
 export type BatchFormat = 'same' | 'jpeg' | 'png' | 'webp';
 export interface BatchOps {
-  resize: boolean; maxW: number; maxH: number;
+  /** AI upscaling `scale` times, the first step */
+  upscale: boolean; scale: 2 | 4; upscaleEngine: UpscaleEngine;
+  /** AI background removal (transparent), after the upscaling */
+  removeBg: boolean; bgEngine: SubjectEngine;
+  /** the longer side made `long` px, the other in proportion; a picture with a shorter one is enlarged only with `enlarge` */
+  resize: boolean; long: number; enlarge: boolean;
   /** '' = no correction, '__auto' = Auto, else a preset name */
   adjust: string;
   format: BatchFormat;
@@ -23,13 +31,51 @@ export interface BatchOps {
   /** true: replace the originals; false: a separate folder */
   overwrite: boolean;
 }
-export const BATCH_DEFAULTS: BatchOps = { resize: true, maxW: 2000, maxH: 2000, adjust: '', format: 'same', quality: 90, keepExif: true, overwrite: false };
+export const BATCH_DEFAULTS: BatchOps = {
+  upscale: false, scale: 2, upscaleEngine: 'local', removeBg: false, bgEngine: 'local',
+  resize: true, long: 2000, enlarge: false, adjust: '', format: 'same', quality: 90, keepExif: true, overwrite: false,
+};
+
+const UPSCALE_ENGINES: UpscaleEngine[] = ['local', 'localPhoto', 'topaz', 'stability'];
+const SUBJECT_ENGINES: SubjectEngine[] = ['local', 'localFast', 'stability'];
+
+/**
+ * The options remembered (`app.settings.batch`), with the defaults for what is missing: the local models (the
+ * lighter background remover without WebGPU), and the long side of the frame pictures were fitted into before.
+ */
+export function batchOps(saved: Record<string, any> | undefined): BatchOps {
+  const o: BatchOps & Record<string, any> = { ...BATCH_DEFAULTS, bgEngine: hasWebGpu() ? 'local' : 'localFast', ...(saved || {}) };
+  // (0.8 fitted them into maxW × maxH, only reducing: the frame's longer side is the long side now)
+  if (saved && saved.long === undefined && (saved.maxW > 0 || saved.maxH > 0)) o.long = Math.max(saved.maxW || 0, saved.maxH || 0);
+  delete o.maxW; delete o.maxH;
+  if (o.scale !== 4) o.scale = 2;
+  if (!UPSCALE_ENGINES.includes(o.upscaleEngine)) o.upscaleEngine = 'local';
+  if (!SUBJECT_ENGINES.includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
+  if (!(o.long >= 16)) o.long = BATCH_DEFAULTS.long;
+  return o;
+}
+
+/**
+ * The AI steps, given by the window (they say what they are doing); null from one: the batch was cancelled meanwhile.
+ * Errors are thrown, and listed with their file.
+ */
+export interface BatchAi {
+  upscale(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
+  /** a canvas of the picture's size whose alpha is the subject */
+  matte(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
+}
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
 const MIME: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const EXT: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: '.jpg', png: '.png', webp: '.webp' };
 
 export interface BatchItem { name: string; read(): Promise<Uint8Array>; write(data: Uint8Array, name: string): Promise<void> }
+/** The separate folder the results go into. */
+export interface BatchOutput {
+  /** a file (or folder) of this name is there already, e.g. from an earlier run */
+  taken(name: string): Promise<boolean>;
+  write(data: Uint8Array, name: string): Promise<void>;
+}
 export interface BatchSource {
   /** a whole folder, or some files of a folder */
   kind: 'folder' | 'files';
@@ -38,8 +84,8 @@ export interface BatchSource {
   items: BatchItem[];
   /** Where a separate output folder goes (for the summary line). */
   outLabel: string;
-  /** Prepare the separate output folder; returns a writer into it. */
-  openOutput(): Promise<(data: Uint8Array, name: string) => Promise<void>>;
+  /** Prepare the separate output folder. */
+  openOutput(): Promise<BatchOutput>;
 }
 
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
@@ -58,6 +104,8 @@ async function pickTauri(kind: 'folder' | 'files', processed: string): Promise<B
   const { open } = await import('@tauri-apps/plugin-dialog');
   const fs = await import('@tauri-apps/plugin-fs');
   const path = await import('@tauri-apps/api/path');
+  // (a failed write leaves an original as it was, and no broken file in the separate folder)
+  const { writeFileSafely } = await import('./safewrite');
   let dir: string;
   let files: string[];
   if (kind === 'folder') {
@@ -80,14 +128,17 @@ async function pickTauri(kind: 'folder' | 'files', processed: string): Promise<B
     return {
       name,
       read: () => fs.readFile(p),
-      write: async (data: Uint8Array, outName: string) => fs.writeFile(await path.join(await path.dirname(p), outName), data),
+      write: async (data: Uint8Array, outName: string) => writeFileSafely(await path.join(await path.dirname(p), outName), data),
     };
   }));
   return {
     kind, folder, items, outLabel: outDir,
     openOutput: async () => {
       await fs.mkdir(outDir, { recursive: true });
-      return async (data, name) => fs.writeFile(await path.join(outDir, name), data);
+      return {
+        taken: async name => fs.exists(await path.join(outDir, name)),
+        write: async (data, name) => writeFileSafely(await path.join(outDir, name), data),
+      };
     },
   };
 }
@@ -108,10 +159,7 @@ async function pickBrowser(kind: 'folder' | 'files', processed: string): Promise
       const outName = processed;
       return {
         kind, folder: dir.name, items, outLabel: `${dir.name}/${outName}`,
-        openOutput: async () => {
-          const out = await dir.getDirectoryHandle(outName, { create: true });
-          return async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data);
-        },
+        openOutput: async () => dirOutput(await dir.getDirectoryHandle(outName, { create: true })),
       };
     }
     if (!w.showOpenFilePicker) return null;
@@ -123,8 +171,7 @@ async function pickBrowser(kind: 'folder' | 'files', processed: string): Promise
       // picked files give no access to their folder: ask where the separate folder may go
       openOutput: async () => {
         const dir = await w.showDirectoryPicker({ mode: 'readwrite' });
-        const out = await dir.getDirectoryHandle(processed, { create: true });
-        return async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data);
+        return dirOutput(await dir.getDirectoryHandle(processed, { create: true }));
       },
     };
   } catch (e: any) {
@@ -144,6 +191,19 @@ function handleItem(name: string, h: any): BatchItem {
   };
 }
 
+/** The separate folder in the browser (a directory handle). */
+function dirOutput(out: any): BatchOutput {
+  return {
+    // (asked without creating: a free name is not found; a folder of that name is taken too)
+    taken: name => out.getFileHandle(name).then(() => true, (e: any) => {
+      if (e?.name === 'NotFoundError') return false;
+      if (e?.name === 'TypeMismatchError') return true;
+      throw e;
+    }),
+    write: async (data, name) => writeHandle(await out.getFileHandle(name, { create: true }), data),
+  };
+}
+
 async function writeHandle(h: any, data: Uint8Array) {
   const ws = await h.createWritable();
   await ws.write(data);
@@ -155,21 +215,49 @@ async function writeHandle(h: any, data: Uint8Array) {
 const formatOf = (name: string): Exclude<BatchFormat, 'same'> =>
   /\.jpe?g$/i.test(name) ? 'jpeg' : /\.webp$/i.test(name) ? 'webp' : 'png';
 
-/** Process one image; returns the encoded file and its name. */
-export async function processImage(bytes: Uint8Array, name: string, ops: BatchOps): Promise<{ data: Uint8Array; name: string }> {
+const aborted = () => new DOMException('Aborted', 'AbortError');
+
+/**
+ * Process one image; returns the encoded file and its name. The steps, in this order: AI upscaling, background
+ * removal, the long side, the correction, the format.
+ */
+export async function processImage(bytes: Uint8Array, name: string, ops: BatchOps, ai?: BatchAi): Promise<{ data: Uint8Array; name: string }> {
   const srcFmt = formatOf(name);
   const fmt = ops.overwrite || ops.format === 'same' ? srcFmt : ops.format;
-  const bmp = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' } as any);
+  // (a damaged file: said in the interface's language, not the browser's)
+  const bmp = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' } as any)
+    .catch(() => { throw new Error(t('app.openFailed')); });
+  // the print resolution the file states (72 when none, as Export writes it), kept in the JPEG or PNG made of it
+  const ppi = readPpi(bytes.slice(0, 1 << 20).buffer) ?? 72;
   let c = document.createElement('canvas');
   c.width = bmp.width; c.height = bmp.height;
   c.getContext('2d')!.drawImage(bmp, 0, 0);
   bmp.close();
-  // fit inside maxW × maxH (never enlarged)
-  if (ops.resize && (c.width > ops.maxW || c.height > ops.maxH)) {
-    const k = Math.min(ops.maxW / c.width, ops.maxH / c.height);
+  // the upscaling first, from the pixels of the file (with the background already removed, the network would blend
+  // the black left around the subject into its edges)
+  if (ops.upscale && ai) {
+    const u = await ai.upscale(c);
+    if (!u) throw aborted();
+    c = u;
+  }
+  // the background removed before the size changes: the model looks at a 1024 px copy, which a picture reduced
+  // first (to 800 px) would give less detail
+  if (ops.removeBg && ai) {
+    const a = await ai.matte(c);
+    if (!a) throw aborted();
+    const g = c.getContext('2d')!;
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(a, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'source-over';
+  }
+  // the longer side made `long` (a shorter one enlarged only when asked)
+  const side = Math.max(c.width, c.height);
+  if (ops.resize && (side > ops.long || (ops.enlarge && side < ops.long))) {
+    const k = ops.long / side;
     const dw = Math.max(1, Math.round(c.width * k)), dh = Math.max(1, Math.round(c.height * k));
     const out = document.createElement('canvas');
-    if (!resampleSharp(c, dw, dh, out)) {
+    // (the sharp resampling is made for reducing: an enlarged picture is drawn with the browser's smooth filter)
+    if (k > 1 || !resampleSharp(c, dw, dh, out)) {
       out.width = dw; out.height = dh;
       const g = out.getContext('2d')!;
       g.imageSmoothingQuality = 'high';
@@ -203,41 +291,75 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
     const exif = extractExif(bytes.slice().buffer);
     if (exif) blob = await insertExif(blob, exif);
   }
+  blob = await withPpi(blob, ppi);
   // the same format keeps the file name (and its extension spelling); another one gets its extension
   const outName = fmt === srcFmt && formatOf(name) === fmt && !/\.(gif|bmp)$/i.test(name) ? name : name.replace(/\.[^.]+$/, '') + EXT[fmt];
   return { data: new Uint8Array(await blob.arrayBuffer()), name: outName };
 }
 
-/** Run the batch; `progress(done, total, name)`; `cancelled()` stops between files. Returns the errors. */
-export async function runBatch(src: BatchSource, ops: BatchOps, progress: (done: number, total: number, name: string) => void, cancelled: () => boolean): Promise<{ done: number; errors: { name: string; message: string }[] }> {
+/**
+ * Run the batch, writing into `out` (the separate folder, opened by the caller) or over the originals (null);
+ * `progress(index, total, name)` before each file; `cancelled()` stops between files, and inside an AI step that
+ * gives up (that file is left). An error with a file is listed and the next one goes on, unless it is not about
+ * the file (a cloud service refusing the key or the account, or out of reach): every other file would fail the
+ * same way; nor does it go on after a result that could not be written when a cloud service is paid for each file.
+ * `stopped`: files were left.
+ */
+export async function runBatch(
+  src: BatchSource, ops: BatchOps, out: BatchOutput | null,
+  progress: (index: number, total: number, name: string) => void, cancelled: () => boolean, ai?: BatchAi,
+): Promise<{ done: number; errors: { name: string; message: string }[]; stopped: boolean }> {
   const errors: { name: string; message: string }[] = [];
-  const write = ops.overwrite ? null : await src.openOutput();
-  /** names written into the separate folder (a.jpg and a.png both as JPEG must not overwrite each other) */
+  /**
+   * names written into the separate folder: nothing there is overwritten, neither a file of this run (a.jpg and
+   * a.png both as JPEG) nor one already there (the results of an earlier run): « (2)», « (3)»… added
+   */
   const used = new Set<string>();
-  const unique = (name: string) => {
+  const unique = async (name: string) => {
     const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
     let n = name;
-    for (let k = 2; used.has(n.toLowerCase()); k++) n = `${stem} (${k})${ext}`;
+    for (let k = 2; used.has(n.toLowerCase()) || (await out?.taken(n)); k++) n = `${stem} (${k})${ext}`;
     used.add(n.toLowerCase());
     return n;
   };
-  let done = 0;
-  for (const it of src.items) {
+  /** a step sends every file to a cloud service, which charges for it */
+  const paid = (ops.upscale && (ops.upscaleEngine === 'topaz' || ops.upscaleEngine === 'stability')) || (ops.removeBg && ops.bgEngine === 'stability');
+  let done = 0, i = 0;
+  const total = src.items.length;
+  for (; i < total; i++) {
+    const it = src.items[i];
     if (cancelled()) break;
-    progress(done, src.items.length, it.name);
+    progress(i, total, it.name);
     try {
       // over the originals a file keeps its name; GIF and BMP are saved as PNG, which would be a new file
-      if (!write && /\.(gif|bmp)$/i.test(it.name)) throw new Error(t('batch.noOverwrite'));
-      const r = await processImage(await it.read(), it.name, ops);
-      if (write) await write(r.data, unique(r.name)); else await it.write(r.data, r.name);
+      if (!out && /\.(gif|bmp)$/i.test(it.name)) throw new Error(t('batch.noOverwrite'));
+      const r = await processImage(await it.read(), it.name, ops, ai);
+      // (cancelled while it was being made, e.g. a cloud request that came back after: left, not written)
+      if (cancelled()) break;
+      try {
+        if (out) {
+          const name = await unique(r.name);
+          // (cancelled while a free name was looked for in the folder)
+          if (cancelled()) break;
+          await out.write(r.data, name);
+        } else await it.write(r.data, r.name);
+      } catch (e: any) {
+        // a result that cannot be written (the disk full, the drive gone, the permission lost) stops a batch that
+        // sends the files to a cloud service: every file after it would be paid for and lost the same way
+        console.error(e);
+        throw Object.assign(new Error(t('batch.writeFailed', e?.message || String(e))), { everyFile: paid });
+      }
       done++;
     } catch (e: any) {
+      // (cancelled while this file was being made: it is left, without an error)
+      if (cancelled()) break;
       console.error(e);
       errors.push({ name: it.name, message: e?.message || String(e) });
+      if (e?.everyFile) { i++; break; }
     }
     // let the progress bar paint
     await new Promise(r => setTimeout(r, 0));
   }
-  progress(done, src.items.length, '');
-  return { done, errors };
+  progress(total, total, '');
+  return { done, errors, stopped: i < total };
 }

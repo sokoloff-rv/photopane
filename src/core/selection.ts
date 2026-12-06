@@ -28,6 +28,13 @@ export class Selection {
   get width() { return this.mask.width; }
   get height() { return this.mask.height; }
 
+  /** Whether the point is inside the marching ants, including the shape of holes and soft edges. */
+  contains(x: number, y: number): boolean {
+    const b = this.bounds;
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+      && this.alpha()[Math.floor(y) * this.width + Math.floor(x)] >= 128;
+  }
+
   /** Wraps a mask canvas; returns null when empty. The canvas must not be modified afterwards. */
   static fromMask(mask: HTMLCanvasElement): Selection | null {
     const b = alphaBounds(mask, 0);
@@ -257,7 +264,7 @@ export class Selection {
 
   /**
    * Closed contours along the selection edge (threshold 50%), as flat [x0,y0,x1,y1,...] arrays of pixel-corner
-   * coordinates. Continuous loops let the marching ants flow around the perimeter like in Photoshop.
+   * coordinates. Continuous loops let the marching ants flow around the perimeter.
    */
   get contours(): Int32Array[] {
     if (this._contours) return this._contours;
@@ -332,7 +339,7 @@ export class Selection {
 
   /**
    * The outline the marching ants show: the whole selection's, the part moved beyond the document's edges
-   * included (drawn over the area around the picture, as in Photoshop), not only what is left inside.
+   * included (drawn over the area around the picture), not only what is left inside.
    */
   get outline(): Int32Array[] {
     if (!this.outside) return this.contours;

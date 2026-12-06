@@ -66,6 +66,8 @@ export class BlurGalleryTool extends Tool {
   private rows: { set: (v: number) => void; get: () => number }[] = [];
   /** Before/after line (document x), null = off; dragged by its handle at the bottom of the view. */
   private split: number | null = null;
+  /** Apply was pressed and runs after a short pause (the «processing» note is shown first): pressed again, nothing more */
+  private applying = false;
 
   constructor() { super({}); }
 
@@ -104,20 +106,23 @@ export class BlurGalleryTool extends Tool {
       }
       // only the blurred layer (its soft edges on transparency look as they will after Apply)
       if (!sel) { g.drawImage(p.out, s.ox, s.oy, s.w, s.h); if (this.split != null) g.restore(); return; }
-      // with a selection: the layer as it is outside, the blur inside
-      const W = g.canvas.width, H = g.canvas.height;
+      // with a selection: the layer as it is outside, the blur inside (in g's pixels, which g's transform maps
+      // document coordinates to: the screen's preview of a large picture is reduced, see render.ts)
+      const W = g.canvas.width, H = g.canvas.height, m = g.getTransform();
       if (!this.selTmp || this.selTmp.width !== W || this.selTmp.height !== H) this.selTmp = createCanvas(W, H);
       const tg = ctx2d(this.selTmp);
-      tg.clearRect(0, 0, W, H);
+      const clear = () => { tg.setTransform(1, 0, 0, 1, 0, 0); tg.clearRect(0, 0, W, H); tg.setTransform(m); };
+      const put = () => { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.selTmp!, 0, 0); g.restore(); };
+      clear();
       tg.drawImage(l.canvas, l.x, l.y);
       tg.globalCompositeOperation = 'destination-out'; tg.drawImage(sel.mask, 0, 0);
       tg.globalCompositeOperation = 'source-over';
-      g.drawImage(this.selTmp, 0, 0);
-      tg.clearRect(0, 0, W, H);
+      put();
+      clear();
       tg.drawImage(p.out, s.ox, s.oy, s.w, s.h);
       tg.globalCompositeOperation = 'destination-in'; tg.drawImage(sel.mask, 0, 0);
       tg.globalCompositeOperation = 'source-over';
-      g.drawImage(this.selTmp, 0, 0);
+      put();
       if (this.split != null) g.restore();
     });
     this.renderProxy();
@@ -252,10 +257,13 @@ export class BlurGalleryTool extends Tool {
   }
 
   apply() {
-    if (!this.active || !this.s) return;
+    if (!this.active || !this.s || this.applying) return;
     const s = this.s;
+    this.applying = true;
     toast(t('adj.processing'), 'info', 1500);
     setTimeout(() => {
+      // (cancelled meanwhile)
+      if (this.s !== s) return;
       const R = this.maxBlur();
       const label = this.nameKey;
       // full size on the GPU when it fits, else the CPU levels
@@ -282,6 +290,7 @@ export class BlurGalleryTool extends Tool {
     this.gpu?.dispose();
     this.gpu = null;
     this.ringHover = null;
+    this.applying = false;
     // the layer copy and the session are large on big photos: not kept after the tool is done
     this.s = null;
     this.srcCanvas = null;
@@ -481,7 +490,7 @@ export class BlurGalleryTool extends Tool {
       g.fillStyle = h.id.startsWith('pin') && h.id === 'pin' + this.selPin ? '#fff' : 'rgba(20,20,20,.65)';
       g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
       if (big) {
-        // the blur ring, as on Photoshop pins: drag along it to change the blur
+        // the blur ring around a pin: drag along it to change the blur
         const blur = this.getBlur(h.id);
         const active = this.ringHover === h.id || this.drag?.what === 'ring:' + h.id;
         const end = -Math.PI / 2 + Math.PI * 2 * Math.min(1, blur / RING_TURN);

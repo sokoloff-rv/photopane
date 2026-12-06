@@ -5,6 +5,10 @@ src-tauri/target/
 *.log
 .vite/
 
+# test output
+test-results/
+playwright-report/
+
 # AI agent instructions, settings and internal notes (never published)
 .claude/
 CLAUDE.md

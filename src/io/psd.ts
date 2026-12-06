@@ -1,11 +1,15 @@
-import { readPsd, writePsd } from 'ag-psd';
+import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor } from 'ag-psd';
 import { Doc } from '../core/document';
-import { Layer, Surface, BlendMode, LayerEffects, defaultEffects, TextData, defaultText, CharStyle } from '../core/layer';
-import { RGB } from '../core/color';
-import { createCanvas, ctx2d } from '../core/util';
+import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
+import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
+import { RGB, BLACK } from '../core/color';
+import { createCanvas, ctx2d, uid } from '../core/util';
+import { linkGroups } from '../core/links';
 import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
+import { validPpi } from './resolution';
+import { rgbIcc } from '../core/colormgmt';
 
 /* ---------------- blend modes ---------------- */
 const FROM_PSD: Partial<Record<PsdBlend, BlendMode>> = {
@@ -22,7 +26,58 @@ const TO_PSD: Record<BlendMode, PsdBlend> = {
   'soft-light': 'soft light', 'hard-light': 'hard light', difference: 'difference', exclusion: 'exclusion',
   hue: 'hue', saturation: 'saturation', color: 'color', luminosity: 'luminosity',
 };
-const blendFrom = (b?: string): BlendMode => (b && FROM_PSD[b as PsdBlend]) || 'normal';
+/** (a mode PhotoPane has no such one for is read as the nearest it has: noted as lost) */
+const blendFrom = (b?: string): BlendMode => {
+  const m = (b && FROM_PSD[b as PsdBlend]) || 'normal';
+  if (b && TO_PSD[m] !== b) lose('blend');
+  return m;
+};
+
+/* ---------------- what is not kept ---------------- */
+/**
+ * What a PSD being opened has that PhotoPane reads as something else or drops, so that it would be lost by saving
+ * over the file: the keys of their names (psd.loss.*), in the order they are listed.
+ */
+const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'glowGradient', 'textWarp',
+  'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
+type PsdLoss = typeof LOSSES[number];
+/** What the document being imported loses (see LOSSES). */
+let losses = new Set<PsdLoss>();
+/** (nothing is noted while an effect not in use is read, see readFx) */
+let quiet = false;
+const lose = (k: PsdLoss) => { if (!quiet) losses.add(k); };
+/**
+ * An effect of a layer style in use: on, or turned off with its eye. (A style lists every kind, those not used
+ * turned off and absent: their settings are not lost.)
+ */
+type FxState = { enabled?: boolean; present?: boolean };
+const used = (x?: FxState) => !!x && (x.enabled !== false || !!x.present);
+/** Read an effect; what one not in use would lose (its blend mode, a noise gradient) is not noted. */
+function readFx<T extends FxState, F>(x: T, from: (x: T) => F): F {
+  const was = quiet;
+  quiet = was || !used(x);
+  try { return from(x); } finally { quiet = was; }
+}
+/**
+ * A blending range other than the full one (0–255 of this layer and the one below it); all zeros is taken for one
+ * not set (by an app that writes none).
+ */
+const ranged = (r?: number[]) => !!r && r.some((v, i) => v !== (i < 2 ? 0 : 255)) && r.some(v => v !== 0);
+
+/** What PhotoPane does not keep of a layer (beyond the blend modes and effects, noted as they are read). */
+function noteLayerLosses(p: PsdLayer) {
+  if (p.adjustment) lose('adjustment');
+  if (p.placedLayer) lose('smart');
+  // a fill or shape layer is kept as its pixels; a vector mask is dropped
+  if (p.vectorFill) lose(p.vectorMask || p.vectorOrigination ? 'shape' : 'fill');
+  else if (p.vectorMask) lose('vectorMask');
+  const br = p.blendingRanges;
+  if (br && [br.compositeGrayBlendSource, br.compositeGraphBlendDestinationRange, ...br.ranges.flatMap(r => [r.sourceRange, r.destRange])].some(ranged)) lose('blendIf');
+  if (p.text?.warp?.style && p.text.warp.style !== 'none') lose('textWarp');
+  if (p.text?.orientation === 'vertical') lose('textVertical');
+  if (p.mask && ((p.mask.userMaskFeather ?? 0) > 0 || (p.mask.userMaskDensity ?? 1) < 1)) lose('maskEdge');
+  if (p.artboard) lose('artboard');
+}
 
 /* ---------------- colors & units ---------------- */
 function colorFrom(c: PsdColor | undefined, def: RGB): RGB {
@@ -37,83 +92,179 @@ const colorTo = (c: RGB): PsdColor => ({ r: Math.round(c.r), g: Math.round(c.g),
 const units = (u: { value: number } | undefined, def: number) => (u ? u.value : def);
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 const first = <T,>(v: T | T[] | undefined): T | undefined => (Array.isArray(v) ? v[0] : v);
+const pct = (v: number | undefined, def: number) => (v ?? def) * 100;
+/** A glow's color: its own, or the first color of the gradient it is drawn with (the gradient itself is lost). */
+function glowColor(g: { color?: PsdColor; gradient?: any }, def: RGB): RGB {
+  if (g.color) return colorFrom(g.color, def);
+  if (g.gradient) lose('glowGradient');
+  const stop = g.gradient?.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
+  return colorFrom(stop?.color, def);
+}
+/** The linear contour, written with the glows and shadows as their files have it. */
+const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
+const isLinear = (c: { curve: { x: number; y: number }[] }) => c.curve.length === 2 && c.curve.every(p => p.x === p.y) && c.curve[0].x === 0 && c.curve[1].x === 255;
+
+/* ---------------- gradients ---------------- */
+/** An effect of a file on, or off: turned off with its eye (still listed) when it is there but not on. */
+const onOf = (x: { enabled?: boolean; present?: boolean }) => (x.enabled !== false ? { enabled: true } : x.present ? { enabled: false, _hidden: true } : { enabled: false });
+/** A stop's midpoint when it is not halfway (the usual one is not kept). */
+const mid = (s: { midpoint?: number }) => (s.midpoint !== undefined && Math.abs(s.midpoint - 0.5) > 1e-6 ? { mid: s.midpoint } : {});
+/** A gradient of a file (its colors and opacity; a noise gradient is read as the usual black to white). */
+function gradientFrom(gr: any, style: string | undefined, angle: number | undefined, scale: number | undefined, reverse: boolean | undefined): FxGradient {
+  const def = defaultGradient();
+  const solid = gr?.type === 'solid' && gr.colorStops?.length;
+  if (gr && !solid) lose('fx');
+  return {
+    stops: solid ? gr.colorStops.map((s: any) => ({ color: colorFrom(s.color, BLACK), pos: s.location, ...mid(s) })) : def.stops,
+    alpha: solid && gr.opacityStops?.length ? gr.opacityStops.map((s: any) => ({ opacity: s.opacity, pos: s.location, ...mid(s) })) : opaque(),
+    type: GRADIENT_STYLES.includes(style as GradientStyle) ? style as GradientStyle : 'linear',
+    angle: angle ?? 90, scale: (scale ?? 1) * 100, reverse: !!reverse,
+  };
+}
+/** (stops in the order of their locations, as files have them: the editor adds them at the end) */
+function gradientTo(g: FxGradient) {
+  const sorted = <S extends { pos: number }>(a: S[]) => [...a].sort((p, q) => p.pos - q.pos);
+  return {
+    name: 'Custom', type: 'solid' as const, smoothness: 1,
+    colorStops: sorted(g.stops).map(s => ({ color: colorTo(s.color), location: s.pos, midpoint: s.mid ?? 0.5 })),
+    opacityStops: sorted(g.alpha).map(s => ({ opacity: s.opacity, location: s.pos, midpoint: s.mid ?? 0.5 })),
+  };
+}
 
 /* ---------------- effects ---------------- */
 /** Document-wide light used by effects with 'Use Global Light'. */
 let globalLight = { angle: 120, altitude: 30 };
 
+/** The effects of a kind read: those in the file (the top one first), or the usual one, turned off. */
+function listFrom<T extends FxState, F>(v: T | T[] | undefined, from: (x: T) => F, def: () => F): F[] {
+  const all = Array.isArray(v) ? v : v ? [v] : [];
+  if (all.filter(used).length > MAX_OF_KIND) lose('fx');
+  const a = all.slice(0, MAX_OF_KIND).map(x => readFx(x, from));
+  return a.length ? a : [def()];
+}
+
 function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   const fx = defaultEffects();
+  // (effects turned off all together, a pattern overlay or a stroke of a pattern in use are not kept)
+  if (e && (e.disabled || used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
   if (!e || e.disabled) return fx;
-  const ds = first(e.dropShadow);
-  if (ds) Object.assign(fx.dropShadow, {
-    enabled: ds.enabled !== false, color: colorFrom(ds.color, fx.dropShadow.color), opacity: ds.opacity ?? 0.75, angle: ds.useGlobalLight ? globalLight.angle : (ds.angle ?? 120),
+  fx.dropShadow = listFrom(e.dropShadow, ds => ({
+    ...defaultEffect('dropShadow'),
+    ...onOf(ds), color: colorFrom(ds.color, BLACK), opacity: ds.opacity ?? 0.75, angle: ds.useGlobalLight ? globalLight.angle : (ds.angle ?? 120),
     distance: units(ds.distance, 5), size: units(ds.size, 5), spread: units(ds.choke, 0), blend: blendFrom(ds.blendMode),
-  });
-  const st = first(e.stroke);
-  if (st) Object.assign(fx.stroke, {
-    enabled: st.enabled !== false, color: colorFrom(st.color, fx.stroke.color), size: units(st.size, 3),
-    position: st.position || 'outside', opacity: st.opacity ?? 1, blend: blendFrom(st.blendMode),
-  });
+    knockout: ds.layerConceals !== false,
+  }), () => defaultEffect('dropShadow'));
+  fx.innerShadow = listFrom(e.innerShadow, is => ({
+    ...defaultEffect('innerShadow'),
+    ...onOf(is), color: colorFrom(is.color, BLACK), opacity: is.opacity ?? 0.75,
+    angle: is.useGlobalLight ? globalLight.angle : (is.angle ?? 120), distance: units(is.distance, 5), size: units(is.size, 5),
+    choke: units(is.choke, 0), blend: blendFrom(is.blendMode),
+  }), () => defaultEffect('innerShadow'));
+  const ow = e.outerGlow;
+  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => ({
+    ...onOf(ow), color: glowColor(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
+    spread: units(ow.choke, 0), range: pct(ow.range, 0.5), technique: ow.technique === 'precise' ? 'precise' : 'softer', blend: blendFrom(ow.blendMode),
+  })));
+  const ig = e.innerGlow;
+  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => ({
+    ...onOf(ig), color: glowColor(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
+    choke: units(ig.choke, 0), range: pct(ig.range, 0.5), technique: ig.technique === 'precise' ? 'precise' : 'softer',
+    source: ig.source === 'center' ? 'center' : 'edge', blend: blendFrom(ig.blendMode),
+  })));
+  // (a stroke of a pattern is read as one of its color: patterns are not read)
+  fx.stroke = listFrom(e.stroke, st => {
+    const g = st.fillType === 'gradient' && st.gradient ? st.gradient : null;
+    return {
+      ...defaultEffect('stroke'),
+      ...onOf(st), color: colorFrom(st.color, BLACK), size: units(st.size, 3),
+      position: st.position || 'outside', opacity: st.opacity ?? 1, blend: blendFrom(st.blendMode),
+      fill: g ? 'gradient' : 'color', gradient: g ? gradientFrom(g, g.style, g.angle, g.scale, g.reverse) : defaultGradient(),
+    };
+  }, () => defaultEffect('stroke'));
+  const sa = e.satin;
+  if (sa) Object.assign(fx.satin, readFx(sa, sa => ({
+    ...onOf(sa), color: colorFrom(sa.color, BLACK), opacity: sa.opacity ?? 0.5, angle: sa.angle ?? 19,
+    distance: units(sa.distance, 11), size: units(sa.size, 14), invert: !!sa.invert, blend: blendFrom(sa.blendMode),
+    ...(sa.contour && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
+  })));
   const bv = first(e.bevel as any) as typeof e.bevel;
-  if (bv && typeof bv === 'object') Object.assign(fx.bevel, {
-    enabled: bv.enabled !== false,
+  if (bv && typeof bv === 'object') Object.assign(fx.bevel, readFx(bv, bv => ({
+    ...onOf(bv),
     style: bv.style === 'outer bevel' ? 'outer' : bv.style === 'emboss' ? 'emboss' : bv.style === 'pillow emboss' ? 'pillow' : 'inner',
     depth: (bv.strength ?? 1) * 100, direction: bv.direction || 'up', size: units(bv.size, 5), soften: units(bv.soften, 0),
     angle: bv.useGlobalLight ? globalLight.angle : (bv.angle ?? 120), altitude: bv.useGlobalLight ? globalLight.altitude : (bv.altitude ?? 30),
     highlightColor: colorFrom(bv.highlightColor, fx.bevel.highlightColor), highlightOpacity: bv.highlightOpacity ?? 0.75,
+    highlightBlend: bv.highlightBlendMode ? blendFrom(bv.highlightBlendMode) : 'screen',
     shadowColor: colorFrom(bv.shadowColor, fx.bevel.shadowColor), shadowOpacity: bv.shadowOpacity ?? 0.75,
-  });
-  const sf = first(e.solidFill);
-  if (sf) Object.assign(fx.colorOverlay, { enabled: sf.enabled !== false, color: colorFrom(sf.color, fx.colorOverlay.color), opacity: sf.opacity ?? 1, blend: blendFrom(sf.blendMode) });
-  const go = first(e.gradientOverlay);
-  if (go) {
-    const gr = go.gradient as any;
-    const stops = gr?.type === 'solid' && gr.colorStops?.length
-      ? gr.colorStops.map((s: any) => ({ color: colorFrom(s.color, { r: 0, g: 0, b: 0 }), pos: s.location }))
-      : fx.gradientOverlay.stops;
-    Object.assign(fx.gradientOverlay, {
-      enabled: go.enabled !== false, stops, opacity: go.opacity ?? 1, angle: go.angle ?? 90,
-      type: go.type === 'radial' ? 'radial' : 'linear', reverse: !!go.reverse, scale: (go.scale ?? 1) * 100, blend: blendFrom(go.blendMode),
-    });
-  }
+    shadowBlend: bv.shadowBlendMode ? blendFrom(bv.shadowBlendMode) : 'multiply',
+  })));
+  fx.colorOverlay = listFrom(e.solidFill, sf => ({
+    ...defaultEffect('colorOverlay'), ...onOf(sf), color: colorFrom(sf.color, { r: 255, g: 0, b: 0 }), opacity: sf.opacity ?? 1, blend: blendFrom(sf.blendMode),
+  }), () => defaultEffect('colorOverlay'));
+  fx.gradientOverlay = listFrom(e.gradientOverlay, go => ({
+    ...defaultEffect('gradientOverlay'), ...onOf(go), opacity: go.opacity ?? 1, blend: blendFrom(go.blendMode),
+    ...gradientFrom(go.gradient, go.type, go.angle, go.scale, go.reverse),
+  }), () => defaultEffect('gradientOverlay'));
   return fx;
 }
 
+/**
+ * The effects of a kind to write: those on and those turned off with their eye (kept off in the file), and every one
+ * when there are several, so that their order and settings come back.
+ */
+const toWrite = <T extends FxBase>(list: T[]) => (list.length > 1 ? list : list.filter(f => f.enabled || f._hidden));
+/** (`present`: listed with the layer, as one turned off with its eye is; not one turned off in Layer Style) */
+const shown = (f: FxBase) => ({ enabled: f.enabled, present: f.enabled || !!f._hidden, showInDialog: true });
+
 function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const e: LayerEffectsInfo = {};
-  let any = false;
-  const d = fx.dropShadow;
-  if (d.enabled) { any = true; e.dropShadow = [{ enabled: true, present: true, showInDialog: true, color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance), size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false }]; }
-  const s = fx.stroke;
-  if (s.enabled) { any = true; e.stroke = [{ enabled: true, present: true, showInDialog: true, size: px(s.size), position: s.position, fillType: 'color', color: colorTo(s.color), opacity: s.opacity, blendMode: TO_PSD[s.blend] }]; }
-  const b = fx.bevel;
-  if (b.enabled) {
-    any = true;
-    e.bevel = {
-      enabled: true, present: true, showInDialog: true, size: px(b.size), soften: px(b.soften), angle: b.angle, altitude: b.altitude, strength: b.depth / 100,
-      style: b.style === 'outer' ? 'outer bevel' : b.style === 'emboss' ? 'emboss' : b.style === 'pillow' ? 'pillow emboss' : 'inner bevel',
-      technique: 'smooth', direction: b.direction, useGlobalLight: false,
-      highlightColor: colorTo(b.highlightColor), highlightOpacity: b.highlightOpacity, highlightBlendMode: 'screen',
-      shadowColor: colorTo(b.shadowColor), shadowOpacity: b.shadowOpacity, shadowBlendMode: 'multiply',
-    };
-  }
-  const c = fx.colorOverlay;
-  if (c.enabled) { any = true; e.solidFill = [{ enabled: true, present: true, showInDialog: true, color: colorTo(c.color), opacity: c.opacity, blendMode: TO_PSD[c.blend] }]; }
-  const g = fx.gradientOverlay;
-  if (g.enabled) {
-    any = true;
-    e.gradientOverlay = [{
-      enabled: true, present: true, showInDialog: true, opacity: g.opacity, angle: g.angle, type: g.type, reverse: g.reverse, scale: g.scale / 100,
-      blendMode: TO_PSD[g.blend], align: true,
-      gradient: {
-        name: 'Custom', type: 'solid', smoothness: 1,
-        colorStops: g.stops.map(st => ({ color: colorTo(st.color), location: st.pos, midpoint: 0.5 })),
-        opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 1, location: 1, midpoint: 0.5 }],
-      },
-    }];
-  }
-  return any ? e : undefined;
+  const ds = toWrite(fx.dropShadow);
+  if (ds.length) e.dropShadow = ds.map(d => ({ ...shown(d), color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance), size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false, layerConceals: d.knockout, antialiased: false }));
+  const is = toWrite(fx.innerShadow);
+  if (is.length) e.innerShadow = is.map(s => ({
+    ...shown(s), color: colorTo(s.color), opacity: s.opacity, angle: s.angle, distance: px(s.distance),
+    size: px(s.size), choke: px(s.choke), blendMode: TO_PSD[s.blend], useGlobalLight: false, antialiased: false, contour: LINEAR,
+  }));
+  const [ow] = toWrite([fx.outerGlow]);
+  if (ow) e.outerGlow = {
+    ...shown(ow), color: colorTo(ow.color), opacity: ow.opacity, size: px(ow.size), choke: px(ow.spread),
+    range: ow.range / 100, technique: ow.technique, blendMode: TO_PSD[ow.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
+  };
+  const [ig] = toWrite([fx.innerGlow]);
+  if (ig) e.innerGlow = {
+    ...shown(ig), color: colorTo(ig.color), opacity: ig.opacity, size: px(ig.size), choke: px(ig.choke),
+    range: ig.range / 100, technique: ig.technique, source: ig.source, blendMode: TO_PSD[ig.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
+  };
+  const st = toWrite(fx.stroke);
+  if (st.length) e.stroke = st.map(s => ({
+    ...shown(s), size: px(s.size), position: s.position, opacity: s.opacity, blendMode: TO_PSD[s.blend],
+    // (its color kept with a gradient too, for when it is made a color stroke again)
+    color: colorTo(s.color),
+    ...(s.fill === 'gradient'
+      ? { fillType: 'gradient' as const, gradient: { ...gradientTo(s.gradient), style: s.gradient.type, angle: s.gradient.angle, scale: s.gradient.scale / 100, reverse: s.gradient.reverse, align: true } }
+      : { fillType: 'color' as const }),
+  }));
+  const [sa] = toWrite([fx.satin]);
+  if (sa) e.satin = {
+    ...shown(sa), color: colorTo(sa.color), opacity: sa.opacity, angle: sa.angle, distance: px(sa.distance), size: px(sa.size),
+    invert: sa.invert, blendMode: TO_PSD[sa.blend], antialiased: false, contour: sa.contour ?? LINEAR,
+  };
+  const [b] = toWrite([fx.bevel]);
+  if (b) e.bevel = {
+    ...shown(b), size: px(b.size), soften: px(b.soften), angle: b.angle, altitude: b.altitude, strength: b.depth / 100,
+    style: b.style === 'outer' ? 'outer bevel' : b.style === 'emboss' ? 'emboss' : b.style === 'pillow' ? 'pillow emboss' : 'inner bevel',
+    technique: 'smooth', direction: b.direction, useGlobalLight: false,
+    highlightColor: colorTo(b.highlightColor), highlightOpacity: b.highlightOpacity, highlightBlendMode: TO_PSD[b.highlightBlend],
+    shadowColor: colorTo(b.shadowColor), shadowOpacity: b.shadowOpacity, shadowBlendMode: TO_PSD[b.shadowBlend],
+  };
+  const co = toWrite(fx.colorOverlay);
+  if (co.length) e.solidFill = co.map(c => ({ ...shown(c), color: colorTo(c.color), opacity: c.opacity, blendMode: TO_PSD[c.blend] }));
+  const go = toWrite(fx.gradientOverlay);
+  if (go.length) e.gradientOverlay = go.map(g => ({
+    ...shown(g), opacity: g.opacity, angle: g.angle, type: g.type, reverse: g.reverse, scale: g.scale / 100,
+    blendMode: TO_PSD[g.blend], align: true, gradient: gradientTo(g),
+  }));
+  return Object.keys(e).length ? e : undefined;
 }
 
 /* ---------------- text ---------------- */
@@ -177,7 +328,7 @@ function textFrom(l: PsdLayer): TextData | null {
   const uniform = Math.abs(tr[1]) < 1e-4 && Math.abs(tr[2]) < 1e-4 && Math.abs(tr[0] - tr[3]) < 1e-4;
   const scale = uniform ? (Math.abs(tr[3]) || 1) : 1;
   const baseFontSize = (tx.style?.fontSize ?? psRuns.find(r => r.style.fontSize)?.style.fontSize) ?? 12;
-  /** Photoshop character style (base style + run overrides) → our style. */
+  /** PSD character style (base style + run overrides) → our style. */
   const charStyle = (over: any): CharStyle => {
     const st = { ...(tx.style || {}), ...(over || {}) };
     const fs = st.fontSize ?? baseFontSize;
@@ -290,15 +441,33 @@ function maskTo(m: Surface & { enabled: boolean }): PsdLayer['mask'] {
 }
 
 /* ---------------- import ---------------- */
+/**
+ * The link groups of the document being imported: the file's ids (`linkGroup`) and the ids they are given here (new
+ * ones, never those of other documents' links). A link turned off in the file (`linkGroupEnabled` false) is not
+ * read: those layers are not linked, which is noted as lost when it linked layers.
+ */
+let linkIds = new Map<number, number>();
+let linksOff = new Set<number>();
+
 function layerFrom(p: PsdLayer): Layer {
+  noteLayerLosses(p);
   const isGroup = !!p.children;
   const l = new Layer(isGroup ? 'group' : 'raster', p.name || '');
   l.visible = !p.hidden;
   l.opacity = p.opacity ?? 1;
+  if (!isGroup) l.fillOpacity = p.fillOpacity ?? 1;
   l.blend = blendFrom(p.blendMode);
   if (!isGroup && l.blend === 'pass-through') l.blend = 'normal';
   l.clipped = !!p.clipping;
   l.lockAlpha = !!p.transparencyProtected;
+  // (every colour the file can have is kept, those the menu does not offer too)
+  if (p.layerColor && LAYER_COLORS.includes(p.layerColor)) l.color = p.layerColor;
+  if (p.linkGroup && p.linkGroupEnabled === false) linksOff.add(p.linkGroup);
+  else if (p.linkGroup) {
+    let id = linkIds.get(p.linkGroup);
+    if (id === undefined) { id = uid(); linkIds.set(p.linkGroup, id); }
+    l.link = id;
+  }
   l.effects = effectsFrom(p.effects);
   if (isGroup) {
     l.expanded = p.opened !== false;
@@ -315,6 +484,8 @@ function layerFrom(p: PsdLayer): Layer {
 
 export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   importNeeds = [];
+  losses = new Set();
+  linkIds = new Map(); linksOff = new Set();
   const psd = readPsd(buffer, { skipThumbnail: true });
   globalLight = { angle: psd.imageResources?.globalAngle ?? 120, altitude: psd.imageResources?.globalAltitude ?? 30 };
   const d = new Doc(name, psd.width, psd.height);
@@ -328,30 +499,64 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
   }
   const top = d.root.children[d.root.children.length - 1];
   d.setActive(top || null);
-  d.setIccProfile(psd.imageResources?.iccProfile);
+  // (a CMYK or Grey picture is opened as RGB: its own profile is not kept, nor a damaged one)
+  d.setIccProfile(rgbIcc(psd.imageResources?.iccProfile));
+  // (stored in pixels per inch whatever unit the file says it is shown in)
+  const res = validPpi(Math.round((psd.imageResources?.resolutionInfo?.horizontalResolution ?? 0) * 100) / 100);
+  if (res) d.ppi = res;
   d.missingFonts = importNeeds;
   importNeeds = [];
+  // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
+  if (psd.bitsPerChannel === 16) lose('bits16');
+  if (psd.bitsPerChannel === 32) lose('bits32');
+  const mode = ({ 0: 'bitmap', 1: 'gray', 2: 'indexed', 4: 'cmyk' } as Record<number, PsdLoss>)[psd.colorMode ?? 3];
+  if (mode) lose(mode);
+  // (a file may list its merged transparency as the first, named "Transparency")
+  if (psd.imageResources?.alphaChannelNames?.some(n => n !== 'Transparency')) lose('alpha');
+  // a link turned off that linked two layers or more
+  if (linksOff.size) {
+    const n = new Map<number, number>();
+    const count = (ls: PsdLayer[] = []) => { for (const p of ls) { if (p.linkGroup) n.set(p.linkGroup, (n.get(p.linkGroup) ?? 0) + 1); count(p.children); } };
+    count(psd.children);
+    if ([...linksOff].some(id => n.get(id)! >= 2)) lose('linkOff');
+  }
+  linkIds = new Map(); linksOff = new Set();
+  d.psdLosses = LOSSES.filter(k => losses.has(k));
+  losses = new Set();
   return d;
 }
 
-/** Flattened image of a PSD (used by "Place"). */
+/**
+ * Flattened image of a PSD (used by "Place"): the merged image the file keeps, when the file says it is the real one
+ * (adjustment layers and whatever else PhotoPane does not draw are in it); otherwise (that image is left blank
+ * when a file is saved without it) the picture is put together from the layers.
+ */
 export function psdComposite(buffer: ArrayBuffer): HTMLCanvasElement {
+  // (the layers' pixels are not read, the merged image only decoded once it is known to be the real one)
+  const psd = readPsd(buffer, { useRawData: true, skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: ['versionInfo'] });
+  const merged = psd.imageResources?.versionInfo?.hasRealMergedData ? getCompositeCanvas(psd) : undefined;
+  if (merged) return merged;
   const d = psdToDoc(buffer, 'tmp');
   return d.composite();
 }
 
 /* ---------------- export ---------------- */
-function layerTo(l: Layer): PsdLayer {
+/** `link`: the layer's link group as the file numbers them (0: not linked). */
+function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
   const p: PsdLayer = {
     name: l.name, hidden: !l.visible, opacity: l.opacity, blendMode: TO_PSD[l.blend] || 'normal',
     clipping: l.clipped, transparencyProtected: l.lockAlpha,
   };
+  if (!l.isGroup && l.fillOpacity !== 1) p.fillOpacity = l.fillOpacity;
+  if (l.color !== 'none') p.layerColor = l.color;
+  const g = link(l);
+  if (g) { p.linkGroup = g; p.linkGroupEnabled = true; }
   const fx = effectsTo(l.effects);
   if (fx) p.effects = fx;
   if (l.mask) p.mask = maskTo(l.mask);
   if (l.isGroup) {
     p.opened = l.expanded;
-    p.children = l.children.map(layerTo);
+    p.children = l.children.map(c => layerTo(c, link));
     if (l.blend === 'normal') p.blendMode = 'normal';
   } else {
     p.left = l.x; p.top = l.y;
@@ -362,11 +567,21 @@ function layerTo(l: Layer): PsdLayer {
 }
 
 export function docToPsd(d: Doc): ArrayBuffer {
+  // the link groups in force, numbered from 1 (the file keeps them in 16 bits; a layer left alone in one is not linked)
+  const ids = new Map<number, number>();
+  for (const id of linkGroups(d.layers).keys()) ids.set(id, ids.size + 1);
+  const link = (l: Layer) => ids.get(l.link) ?? 0;
   const psd: Psd = {
     width: d.width, height: d.height,
-    children: d.root.children.map(layerTo),
+    children: d.root.children.map(l => layerTo(l, link)),
     canvas: d.composite(),
-    ...(d.iccProfile ? { imageResources: { iccProfile: d.iccProfile } } : {}),
+    imageResources: {
+      ...(d.iccProfile ? { iccProfile: d.iccProfile } : {}),
+      resolutionInfo: {
+        horizontalResolution: d.ppi, horizontalResolutionUnit: 'PPI', widthUnit: 'Inches',
+        verticalResolution: d.ppi, verticalResolutionUnit: 'PPI', heightUnit: 'Inches',
+      },
+    },
   };
   return writePsd(psd, { generateThumbnail: true, noBackground: true, invalidateTextLayers: true });
 }

@@ -38,6 +38,14 @@ export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
   return c;
 }
 
+/**
+ * Edit → Settings → Hardware acceleration. Off: the WebGL and WebGPU paths (adjustments, filters, blurs, retouching,
+ * the view's sharp scaling, the AI models) are passed over for the CPU ones the app has for them anyway.
+ */
+let gpuOn = true;
+export const gpuAllowed = () => gpuOn;
+export function setGpuAllowed(on: boolean) { gpuOn = on; }
+
 export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 

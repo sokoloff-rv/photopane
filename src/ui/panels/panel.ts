@@ -75,11 +75,29 @@ export function installPanelResizers(column: HTMLElement, panels: Panel[]) {
       hs.setPointerCapture(e.pointerId);
       hs.classList.add('drag');
       const startY = e.clientY, startH = p.el.getBoundingClientRect().height;
-      const move = (ev: PointerEvent) => { p.el.style.height = Math.max(70, Math.min(700, startH + ev.clientY - startY)) + 'px'; };
+      // while the splitter moves, the panels above the last one stay at the height they are shown at (one shrunk to fit
+      // a short window too), so that only this one and the last one change; let go, the others get back the height
+      // they had, and follow the window again (all read before any is set: each one set would share out the shortage
+      // anew)
+      const held = panels.slice(0, -1).filter(o => !o.el.classList.contains('collapsed'))
+        .map(o => ({ n: o.el, h: o.el.getBoundingClientRect().height, was: o.el.style.height }));
+      for (const x of held) x.n.style.height = x.h + 'px';
+      // down to the panel's minimum (styles.css); up to what the last panel can give above its own minimum and what is
+      // left under it, so that the panels between keep their height
+      const minOf = (n: HTMLElement) => parseFloat(getComputedStyle(n).minHeight) || 0;
+      const last = panels[panels.length - 1].el, lr = last.getBoundingClientRect();
+      const room = Math.max(0, column.getBoundingClientRect().bottom - lr.bottom) + (last.classList.contains('collapsed') ? 0 : Math.max(0, lr.height - minOf(last)));
+      const minH = Math.min(minOf(p.el), startH), maxH = Math.max(minH, Math.min(700, startH + room));
+      let h = startH;
+      const move = (ev: PointerEvent) => { h = Math.max(minH, Math.min(maxH, startH + ev.clientY - startY)); p.el.style.height = h + 'px'; };
       const up = () => {
         hs.classList.remove('drag');
         hs.removeEventListener('pointermove', move); hs.removeEventListener('pointerup', up);
-        try { localStorage.setItem(key, String(Math.round(p.el.getBoundingClientRect().height))); } catch {}
+        // let go without a move: this one too as it was, and nothing kept. Moved: this one keeps its new height (on a
+        // short window the panels then share out its shortage anew, so it can end a little shorter than let go at)
+        const moved = Math.abs(h - startH) > 0.5;
+        for (const x of held) if (x.n !== p.el || !moved) x.n.style.height = x.was;
+        if (moved) try { localStorage.setItem(key, String(Math.round(h))); } catch {}
       };
       hs.addEventListener('pointermove', move); hs.addEventListener('pointerup', up);
     });

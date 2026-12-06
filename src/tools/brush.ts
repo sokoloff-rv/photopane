@@ -1,4 +1,5 @@
 import { app } from '../app';
+import type { Doc } from '../core/document';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { brushTip, DabPath, StrokeSession, sampleColor } from './paint';
@@ -7,8 +8,11 @@ import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 
 interface BrushOpts { size: number; hardness: number; opacity: number; flow: number; pressure: boolean }
 
-/** Shared last point for Shift+click straight lines. */
-let lastPoint: { x: number; y: number } | null = null;
+/**
+ * The last point painted in each picture (Brush and Eraser share it), where a Shift+click draws a straight line
+ * from: a point from another picture is not used.
+ */
+const lastPoints = new WeakMap<Doc, { x: number; y: number }>();
 
 export class BrushTool extends Tool<BrushOpts> {
   readonly id: string = 'brush';
@@ -16,6 +20,8 @@ export class BrushTool extends Tool<BrushOpts> {
   readonly key: string = 'B';
   protected mode: 'paint' | 'erase' = 'paint';
   private session: StrokeSession | null = null;
+  /** the picture the stroke is painted in */
+  private doc: Doc | null = null;
   private path: DabPath | null = null;
   private picking = false;
 
@@ -32,14 +38,15 @@ export class BrushTool extends Tool<BrushOpts> {
     this.session = new StrokeSession(target, this.mode, this.o.opacity / 100, this.color(), true);
     const o = this.o;
     this.path = new DabPath(p => Math.max(0.5, this.diameter(p) * 0.1));
-    if (e.shift && lastPoint) {
-      this.path.to(lastPoint.x, lastPoint.y, e.pressure, true);
+    const d = this.doc = app.doc!, last = lastPoints.get(d);
+    if (e.shift && last) {
+      this.path.to(last.x, last.y, e.pressure, true);
       this.dabTo(e);
     } else {
       this.dabs(this.path.to(e.x, e.y, e.pressure, true));
     }
     this.session.flush();
-    lastPoint = { x: e.x, y: e.y };
+    lastPoints.set(d, { x: e.x, y: e.y });
     void o;
   }
 
@@ -48,18 +55,19 @@ export class BrushTool extends Tool<BrushOpts> {
     if (!this.session) return;
     this.dabTo(e);
     this.session.flush();
-    lastPoint = { x: e.x, y: e.y };
+    if (this.doc) lastPoints.set(this.doc, { x: e.x, y: e.y });
   }
 
   up(_e: PEvent) {
     if (this.picking) { this.picking = false; return; }
     if (!this.session) return;
     this.session.finish(this.mode === 'erase' ? 'h.eraser' : 'h.brush');
-    this.session = null;
+    this.session = null; this.doc = null;
   }
 
   cancel() {
     if (this.session) { this.session.cancel(); this.session = null; }
+    this.doc = null;
   }
 
   busy() { return !!this.session; }

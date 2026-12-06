@@ -1,8 +1,8 @@
 import { app, PaintTarget } from '../app';
 import { RGB, css, gray } from '../core/color';
-import { cloneCanvas, createCanvas, ctx2d, Rect, rectUnion, rectIntersect, rectInt } from '../core/util';
+import { createCanvas, ctx2d, Rect, rectUnion, rectIntersect, rectInt } from '../core/util';
 import { Selection } from '../core/selection';
-import { Layer, hasEffects } from '../core/layer';
+import { Layer, TILE, hasEffects } from '../core/layer';
 
 /* ---------- brush tip ---------- */
 const tipCache = new Map<string, HTMLCanvasElement>();
@@ -80,9 +80,20 @@ export type StrokeMode = 'paint' | 'erase';
 
 export class StrokeSession {
   target: PaintTarget;
-  backup: HTMLCanvasElement;
+  /**
+   * The target's pixels as they were before the stroke, kept tile by tile (TILE px squares of the surface) the first
+   * time the stroke reaches each: the stroke is put over them anew on every flush. (A copy of the whole layer at the
+   * start took a noticeable moment before every stroke on a large picture.)
+   */
+  private kept = new Map<number, HTMLCanvasElement>();
+  /**
+   * The stroke so far, in a canvas covering `area` of the surface (null: nothing yet) and grown as the stroke reaches
+   * further: one of the whole layer's size took as long to set up as the copy. `sg` draws on it in surface
+   * coordinates; a dab's area is passed to touched() before it is drawn, so that the canvas covers it.
+   */
   stroke: HTMLCanvasElement;
   sg: CanvasRenderingContext2D;
+  private area: Rect | null = null;
   sel: Selection | null;
   private pending: Rect | null = null;
   total: Rect | null = null;
@@ -93,33 +104,50 @@ export class StrokeSession {
    * every dab, which made soft strokes look dirty.
    */
   private tint: RGB | null;
-  private tintBuf: HTMLCanvasElement | null = null;
+  /** The region being flushed as it goes onto the target (see output()), reused from flush to flush. */
+  private out: HTMLCanvasElement | null = null;
 
   constructor(target: PaintTarget, public mode: StrokeMode, public opacity: number, public color: RGB, tint = false) {
     this.tint = tint && mode === 'paint' && !target.isMask ? color : null;
     const d = app.doc!;
     this.target = target;
     target.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
-    this.backup = cloneCanvas(target.surface.canvas);
-    this.stroke = createCanvas(target.surface.w, target.surface.h);
+    this.stroke = createCanvas(1, 1);
     this.sg = ctx2d(this.stroke);
     this.sel = d.selection;
   }
 
-  /** Mark a document-space rect as changed by dabs. */
+  /** A document-space rect is (about to be) changed by dabs: the stroke's canvas covers it, and it is flushed next. */
   touched(r: Rect) {
     const s = this.target.surface;
     const lr = rectIntersect(rectInt({ x: r.x - s.x - 1, y: r.y - s.y - 1, w: r.w + 2, h: r.h + 2 }), { x: 0, y: 0, w: s.w, h: s.h });
     if (!lr) return;
+    this.reach(lr);
     this.pending = rectUnion(this.pending, lr);
+  }
+
+  /** Grow the stroke's canvas to cover surface rect r (by half its size again or 512 px, to grow seldom). */
+  private reach(r: Rect) {
+    const a = this.area;
+    if (a && r.x >= a.x && r.y >= a.y && r.x + r.w <= a.x + a.w && r.y + r.h <= a.y + a.h) return;
+    const s = this.target.surface, u = rectUnion(a, r)!;
+    const mx = Math.max(512, (a?.w ?? 0) >> 1), my = Math.max(512, (a?.h ?? 0) >> 1);
+    const x0 = Math.max(0, u.x - mx), y0 = Math.max(0, u.y - my);
+    const n: Rect = { x: x0, y: y0, w: Math.min(s.w, u.x + u.w + mx) - x0, h: Math.min(s.h, u.y + u.h + my) - y0 };
+    const c = createCanvas(n.w, n.h), g = ctx2d(c);
+    if (a) g.drawImage(this.stroke, a.x - n.x, a.y - n.y);
+    g.setTransform(1, 0, 0, 1, -n.x, -n.y);
+    // (the old canvas's memory goes at once, not when it is collected)
+    this.stroke.width = 0;
+    this.stroke = c; this.sg = g; this.area = n;
   }
 
   dab(tip: HTMLCanvasElement, x: number, y: number, d: number, alpha: number) {
     const s = this.target.surface;
     const size = tip.width * (d / Math.max(1, tip.width - 2));
+    this.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
     this.sg.globalAlpha = alpha;
     this.sg.drawImage(tip, x - s.x - size / 2, y - s.y - size / 2, size, size);
-    this.touched({ x: x - size / 2, y: y - size / 2, w: size, h: size });
   }
 
   /** Composite pending region of the stroke buffer onto the target. */
@@ -130,65 +158,139 @@ export class StrokeSession {
     this.total = rectUnion(this.total, R);
     const s = this.target.surface;
     const g = s.ctx;
-    // clip stroke to selection
-    if (this.sel) {
-      this.sg.save();
-      this.sg.beginPath(); this.sg.rect(R.x, R.y, R.w, R.h); this.sg.clip();
-      this.sg.globalAlpha = 1;
-      this.sg.globalCompositeOperation = 'destination-in';
-      this.sg.drawImage(this.sel.mask, -s.x, -s.y);
-      this.sg.restore();
-    } else {
-      // clip to the document bounds
+    // (a selection cuts the stroke at output; see output())
+    if (!this.sel) {
+      // clip to the document bounds (at full opacity: the last dab's Flow left on the context made every stroke at
+      // a Flow under 100 paint about Flow² instead of Flow)
       const d = app.doc!;
       this.sg.save();
+      this.sg.globalAlpha = 1;
       this.sg.globalCompositeOperation = 'destination-in';
       this.sg.beginPath(); this.sg.rect(R.x, R.y, R.w, R.h); this.sg.clip();
       this.sg.fillStyle = '#000';
       this.sg.fillRect(-s.x, -s.y, d.width, d.height);
       this.sg.restore();
     }
+    this.keep(R);
     g.save();
     g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
-    g.globalCompositeOperation = 'copy';
-    g.drawImage(this.backup, 0, 0);
-    compositeStroke(g, this.tint ? this.tinted(R) : this.stroke, this.target, this.mode, this.opacity, this.color);
+    this.putBack(g, R);
+    const o = this.output(R);
+    compositeStroke(g, o.c, this.target, this.mode, this.opacity, this.color, o.x, o.y);
     g.restore();
     this.target.layer.touch();
     // only this part of the picture is composited and drawn again; effects (a shadow, a glow) reach outside
     // the painted area, so a layer that has any (or sits in a group that has) is redrawn as a whole
-    let fx = false;
-    for (let l: Layer | null = this.target.layer; l && !fx; l = l.parent) fx = hasEffects(l.effects);
-    if (fx) app.update('canvas');
+    if (this.fx()) app.update('canvas');
     else app.paintDirty({ x: R.x + s.x, y: R.y + s.y, w: R.w, h: R.h });
   }
 
-  /** The stroke coverage in region R coloured with the brush colour (the rest of the buffer stays as it was). */
-  private tinted(R: Rect): HTMLCanvasElement {
-    const st = this.stroke;
-    if (!this.tintBuf || this.tintBuf.width !== st.width || this.tintBuf.height !== st.height) this.tintBuf = createCanvas(st.width, st.height);
-    const g = ctx2d(this.tintBuf);
+  /** The tiles of the surface that region R (surface coordinates) reaches, as [index, x, y, w, h]. */
+  private tiles(R: Rect): [number, number, number, number, number][] {
+    const s = this.target.surface, cols = s.cols, out: [number, number, number, number, number][] = [];
+    const c0 = Math.max(0, Math.floor(R.x / TILE)), c1 = Math.min(cols - 1, Math.floor((R.x + R.w - 1) / TILE));
+    const r0 = Math.max(0, Math.floor(R.y / TILE)), r1 = Math.min(s.rows - 1, Math.floor((R.y + R.h - 1) / TILE));
+    for (let ty = r0; ty <= r1; ty++) for (let tx = c0; tx <= c1; tx++) {
+      const x = tx * TILE, y = ty * TILE;
+      out.push([ty * cols + tx, x, y, Math.min(TILE, s.w - x), Math.min(TILE, s.h - y)]);
+    }
+    return out;
+  }
+
+  /** The tiles R reaches that the stroke has not reached yet, kept as they are before it changes them. */
+  private keep(R: Rect) {
+    const src = this.target.surface.canvas;
+    for (const [i, x, y, w, h] of this.tiles(R)) {
+      if (this.kept.has(i)) continue;
+      const c = createCanvas(w, h);
+      const cg = ctx2d(c);
+      cg.globalCompositeOperation = 'copy';
+      cg.drawImage(src, x, y, w, h, 0, 0, w, h);
+      this.kept.set(i, c);
+    }
+  }
+
+  /** The pixels from before the stroke put back in R (g: the surface's context, clipped to R by the caller). */
+  private putBack(g: CanvasRenderingContext2D, R: Rect) {
+    g.globalCompositeOperation = 'copy';
+    for (const [i, x, y, w, h] of this.tiles(R)) {
+      const c = this.kept.get(i);
+      if (!c) continue;   // (not reached by the stroke: as it was)
+      g.save();
+      g.beginPath(); g.rect(x, y, w, h); g.clip();
+      g.drawImage(c, x, y);
+      g.restore();
+    }
+  }
+
+  /**
+   * The stroke in region R as it goes onto the target, and where the returned canvas's corner lies (surface
+   * coordinates): cut to the selection, and coloured with the brush colour when `tint`. Made from the stroke anew on
+   * every flush, which itself stays as the dabs left it: cut into the stroke, a soft selection edge weakened it again
+   * on every flush that came over it, so a stroke along a feathered edge came out fainter the slower the mouse moved.
+   */
+  private output(R: Rect): { c: HTMLCanvasElement; x: number; y: number } {
+    const a = this.area!;
+    if (!this.sel && !this.tint) return { c: this.stroke, x: a.x, y: a.y };
+    let c = this.out;
+    if (!c || c.width < R.w || c.height < R.h) {
+      // (grown in 256 px steps, so that the flushes of a stroke reuse it, but never past the stroke's canvas; only its
+      // R.w × R.h corner is used)
+      const w = Math.max(c?.width ?? 0, Math.min(a.w, Math.ceil(R.w / 256) * 256));
+      const h = Math.max(c?.height ?? 0, Math.min(a.h, Math.ceil(R.h / 256) * 256));
+      if (c) c.width = 0;
+      c = this.out = createCanvas(w, h);
+    }
+    const g = ctx2d(c);
     g.save();
+    // (in surface coordinates, as the stroke's canvas is drawn on)
+    g.setTransform(1, 0, 0, 1, -R.x, -R.y);
     g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
     g.globalCompositeOperation = 'copy';
-    g.drawImage(st, 0, 0);
-    g.globalCompositeOperation = 'source-in';
-    g.fillStyle = css(this.tint!);
-    g.fillRect(R.x, R.y, R.w, R.h);
+    g.drawImage(this.stroke, a.x, a.y);
+    if (this.sel) {
+      const s = this.target.surface;
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(this.sel.mask, -s.x, -s.y);
+    }
+    // (coloured after the cut: the colour is rounded at the stroke's final coverage, once)
+    if (this.tint) {
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = css(this.tint);
+      g.fillRect(R.x, R.y, R.w, R.h);
+    }
     g.restore();
-    return this.tintBuf;
+    return { c, x: R.x, y: R.y };
   }
 
   finish(label: string) {
     this.flush();
     if (this.total) this.target.surface.markDirty(this.total);
-    app.commit(label);
+    // (the picture on screen already shows the stroke, unless a layer's effects made each flush redraw it whole)
+    app.commit(label, app.doc, !this.fx());
+    this.dropOut();
+  }
+
+  /** The output canvas's memory goes as soon as the stroke ends. */
+  private dropOut() {
+    if (this.out) this.out.width = this.out.height = 0;
+    this.out = null;
+  }
+
+  /** The target layer has effects, or sits in a group that has: the whole picture is composited on every flush. */
+  private fx(): boolean {
+    for (let l: Layer | null = this.target.layer; l; l = l.parent) if (hasEffects(l.effects)) return true;
+    return false;
   }
 
   cancel() {
-    const g = this.target.surface.ctx;
-    g.save(); g.globalCompositeOperation = 'copy'; g.drawImage(this.backup, 0, 0); g.restore();
+    // (only the tiles the stroke reached have changed)
+    const g = this.target.surface.ctx, s = this.target.surface;
+    g.save();
+    this.putBack(g, { x: 0, y: 0, w: s.w, h: s.h });
+    g.restore();
     this.target.layer.touch();
+    this.dropOut();
     app.update('canvas');
   }
 }
@@ -249,15 +351,20 @@ export function applyBuffer(target: PaintTarget, buf: HTMLCanvasElement, bx: num
   const d = app.doc!;
   const s = target.surface;
   s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
-  // `scratch`: a canvas of the buffer's size reused by a caller that applies many times (the gradient drag)
-  const tmp = scratch && scratch.width === buf.width && scratch.height === buf.height ? scratch : createCanvas(buf.width, buf.height);
-  const tg = ctx2d(tmp);
-  tg.globalCompositeOperation = 'copy';
-  tg.drawImage(buf, 0, 0);
-  tg.globalCompositeOperation = 'source-over';
-  tg.globalCompositeOperation = 'destination-in';
-  if (d.selection) tg.drawImage(d.selection.mask, -bx, -by);
-  else { tg.fillStyle = '#000'; tg.fillRect(-bx, -by, d.width, d.height); }
+  // the buffer cut to the selection, or to the document (nothing to cut when it lies within it: used as it is, a whole
+  // layer's gradient was copied for nothing). `scratch`: a canvas of the buffer's size reused by a caller that applies
+  // many times (the gradient on a mask)
+  let tmp = buf;
+  if (d.selection || bx < 0 || by < 0 || bx + buf.width > d.width || by + buf.height > d.height) {
+    tmp = scratch && scratch.width === buf.width && scratch.height === buf.height ? scratch : createCanvas(buf.width, buf.height);
+    const tg = ctx2d(tmp);
+    tg.globalCompositeOperation = 'copy';
+    tg.drawImage(buf, 0, 0);
+    tg.globalCompositeOperation = 'destination-in';
+    if (d.selection) tg.drawImage(d.selection.mask, -bx, -by);
+    else { tg.fillStyle = '#000'; tg.fillRect(-bx, -by, d.width, d.height); }
+    tg.globalCompositeOperation = 'source-over';
+  }
   const g = s.ctx;
   if (backup) { g.globalCompositeOperation = 'copy'; g.drawImage(backup, 0, 0); g.globalCompositeOperation = 'source-over'; }
   compositeStroke(g, tmp, target, 'paint', opacity, color, bx - s.x, by - s.y);

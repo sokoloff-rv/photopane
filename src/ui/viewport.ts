@@ -9,10 +9,16 @@ import { smartLines } from '../core/snap';
 import { openCanvasContextMenu } from './contextmenu';
 import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
-import { resampleSharp } from './resample';
+import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
+import { themeColor } from './theme';
+import { checkerPattern, checkerColors } from './checker';
+import { panLimits } from './panlimits';
 import type { Doc } from '../core/document';
+import type { Space } from '../core/render';
 
 const RB = 18; // ruler band size
+/** The height of the top ruler (and width of the left one), when the rulers are shown. */
+export const RULER_BAND = RB;
 
 const ZOOM_STEPS = [0.01, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64];
 
@@ -34,19 +40,29 @@ window.addEventListener('change', letGo, true);
 window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
 export const pointerHeld = () => held;
 
+// a pinch in Safari never zooms the page itself: over the canvas it zooms the picture (Viewport.onPinch); over the
+// panels, a dialog or the start screen it does nothing
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
+
 export class Viewport {
   main: HTMLCanvasElement;
   overlay: HTMLCanvasElement;
   welcome: HTMLElement;
   w = 0; h = 0; dpr = 1;
   pointer: { sx: number; sy: number; inside: boolean } = { sx: 0, sy: 0, inside: false };
+  private cursorMods = { shift: false, alt: false, ctrl: false };
   private antsPhase = 0;
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
   private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
+  /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
+  get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
-  private checker: CanvasPattern | null = null;
+  /** A trackpad pinch under way (see onPinch): the picture and its zoom when the pinch began. */
+  private pinch: { doc: Doc; zoom: number } | null = null;
+  /** When the last pinch event came (a Ctrl + wheel close to it belongs to the same pinch). */
+  private pinchAt = -Infinity;
   /** Exact canvas size in physical pixels reported by the browser (avoids a resampled, soft canvas) */
   private devSize: { w: number; h: number } | null = null;
   /** Cached sharp downscale of the picture for zooms below 100% */
@@ -87,6 +103,7 @@ export class Viewport {
     ov.addEventListener('pointerenter', () => { this.pointer.inside = true; });
     ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) ov.addEventListener(type, e => this.onPinch(e as PinchEvent), { passive: false });
     ov.addEventListener('contextmenu', e => { e.preventDefault(); if (this.locked()) { nudgeSideDialog(); return; } if (this.doc && this.active && !app.spaceDown) openCanvasContextMenu(e, this.ev(e)); });
 
     setInterval(() => {
@@ -162,7 +179,7 @@ export class Viewport {
     const pad = 48;
     const a = this.area();
     let z = Math.min((a.w - pad) / d.width, (a.h - pad) / d.height);
-    // 100% = one image pixel per physical screen pixel (like Photoshop), regardless of Windows scaling
+    // 100% = one image pixel per physical screen pixel, regardless of Windows scaling
     if (onlyShrink) z = Math.min(z, 1 / this.dpr);
     // prefer exact 100% over a slightly smaller zoom when only the decorative margin is in the way
     if (z < 1 / this.dpr && d.width / this.dpr <= a.w - 4 && d.height / this.dpr <= a.h - 4) z = 1 / this.dpr;
@@ -175,35 +192,26 @@ export class Viewport {
     app.update('view');
   }
 
-  /** Zoom as Photoshop shows it: image pixels per physical screen pixel. */
+  /** Zoom in device pixels: image pixels per physical screen pixel. */
   deviceZoom(): number { return (this.doc?.zoom ?? 1) * this.dpr; }
   setDeviceZoom(z: number, sx?: number, sy?: number) { this.setZoom(z / this.dpr, sx, sy); }
 
-  /**
-   * While the picture fits in the view it stays exactly centred; once it is larger it can be moved,
-   * but not pushed out of sight (a small margin past its edges).
-   */
   /** The part of the pane where the picture is visible (the rulers cover a band at the top and left). */
   private area() {
     const r = app.settings.rulers ? RB : 0;
     return { x: r, y: r, w: this.w - r, h: this.h - r };
   }
 
+  /**
+   * As soon as the picture does not fit entirely in the view (with Settings → Workspace scrolling, always) it can be
+   * moved past any edge until a 64-pixel strip of it is left in sight; otherwise it stays exactly centred (see
+   * panLimits).
+   */
   private constrainPan(d: Doc | null = this.doc) {
     if (!d || this.w < 10 || this.h < 10) return;
-    const m = 32;
-    const a = this.area();
-    const iw = d.width * d.zoom, ih = d.height * d.zoom;
-    // centred while the whole picture is visible; as soon as any edge is hidden (even by a pixel) it can be
-    // moved in both directions: along a side that does not fit up to a little past its edges, along a side
-    // that fits within the free space
-    const overflow = iw > a.w || ih > a.h;
-    const axis = (pan: number, start: number, size: number, len: number) =>
-      len > size ? clamp(pan, start + size - len - m, start + m)
-        : !overflow ? start + (size - len) / 2
-        : clamp(pan, start - m, start + size - len + m);
-    d.panX = axis(d.panX, a.x, a.w, iw);
-    d.panY = axis(d.panY, a.y, a.h, ih);
+    const r = panLimits(this.area(), d.width * d.zoom, d.height * d.zoom, app.settings.overscroll === true);
+    d.panX = clamp(d.panX, r.x.min, r.x.max);
+    d.panY = clamp(d.panY, r.y.min, r.y.max);
   }
 
   /** Keep the view within bounds and align the image to physical pixels so 100% is perfectly sharp. */
@@ -300,10 +308,14 @@ export class Viewport {
     z = clamp(z, 0.01, 64);
     d.autoFit = false;
     const p = this.toDoc(sx, sy);
+    const px = d.panX, py = d.panY;
     d.zoom = z;
     d.panX = sx - p.x * z;
     d.panY = sy - p.y * z;
     this.snapPan();
+    // zoomed in the middle of a pan drag (wheel, pinch, keys): the drag goes on from the new place (the next move
+    // made the picture jump to where the drag would have had it at the old zoom)
+    if (this.dragging === 'pan') { this.panStart.px += d.panX - px; this.panStart.py += d.panY - py; }
     app.update('view');
   }
 
@@ -351,7 +363,7 @@ export class Viewport {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
     g.setTransform(k, 0, 0, k, 0, 0);
-    g.fillStyle = this.checker!;
+    g.fillStyle = checkerPattern(g, 8);
     g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
     g.setTransform(1, 0, 0, 1, 0, 0);
     // (pixels are drawn square from 200 % on, as in drawPicture)
@@ -376,10 +388,11 @@ export class Viewport {
     if (up) { const e = dz >= 2 ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
     else g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
     g.restore();
-    // the sharp resampling of the whole picture follows once painting pauses
+    // the sharp resampling follows once painting pauses (without it, the browser's filter drawn here is what the
+    // picture gets anyway: nothing to draw again)
     this.lastChange = performance.now();
     clearTimeout(this.sharpTimer);
-    if (dz < 1) this.sharpLater();
+    if (dz < 1 && sharpAvailable()) this.sharpLater();
   }
 
   /** The sharp reduced picture a moment after the last change, once no stroke is under way any more. */
@@ -395,33 +408,30 @@ export class Viewport {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
-    if (!d) return;
+    if (!d) { this.previewing = false; return; }
     this.relayout(d);
-    const comp = d.displayComposite();
-    this.drawn = { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
+    const live = this.livePicture(d);
+    this.previewing = !!live;
+    const comp = live ? null : d.displayComposite();
+    // (a brush's part is drawn over the exact picture only)
+    this.drawn = live ? null : { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
+    if (!live) d.dropPreview();
     const x = d.panX, y = d.panY, w = d.width * d.zoom, h = d.height * d.zoom;
     // shadow
     g.save();
     g.shadowColor = 'rgba(0,0,0,0.35)';
     g.shadowBlur = 16;
     g.shadowOffsetY = 2;
-    g.fillStyle = '#fff';
+    // (in the grid's own grey: no white along the picture's edges, where the grid is drawn over it half covering a pixel)
+    g.fillStyle = checkerColors()[0];
     g.fillRect(x, y, w, h);
     g.restore();
-    // checkerboard
-    if (!this.checker) {
-      const c = document.createElement('canvas');
-      c.width = c.height = 16;
-      const cg = c.getContext('2d')!;
-      cg.fillStyle = '#ffffff'; cg.fillRect(0, 0, 16, 16);
-      cg.fillStyle = '#e6e6e6'; cg.fillRect(0, 0, 8, 8); cg.fillRect(8, 8, 8, 8);
-      this.checker = g.createPattern(c, 'repeat');
-    }
+    // the transparency grid, in the tone chosen in Settings
     g.save();
     g.beginPath(); g.rect(x, y, w, h); g.clip();
-    g.fillStyle = this.checker!;
+    g.fillStyle = checkerPattern(g, 8);
     g.fillRect(x, y, w, h);
-    this.drawPicture(g, comp, d);
+    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d);
     // pixel grid at high zoom
     if (d.zoom * this.dpr >= 12) {
       g.strokeStyle = 'rgba(128,128,128,0.25)';
@@ -432,6 +442,62 @@ export class Viewport {
       for (let i = x0; i <= x1; i++) { const sx = Math.round(x + i * d.zoom) + 0.5 / this.dpr; g.moveTo(sx, y + y0 * d.zoom); g.lineTo(sx, y + y1 * d.zoom); }
       for (let j = y0; j <= y1; j++) { const sy = Math.round(y + j * d.zoom) + 0.5 / this.dpr; g.moveTo(x + x0 * d.zoom, sy); g.lineTo(x + x1 * d.zoom, sy); }
       g.stroke();
+    }
+    g.restore();
+  }
+
+  /** When the picture last had to be composited again as a whole (see livePicture). */
+  private lastStale = 0;
+  /** The view shows the preview of livePicture (the navigator waits for the full picture). */
+  previewing = false;
+
+  /**
+   * While the picture keeps changing as a whole (a layer dragged, a gradient, a free transform, a brush on a layer
+   * with effects, a slider), it is composited only where it is in view and at the size it is shown there: below
+   * 100 % reduced, zoomed in the part in view at full size. On a large photo the whole picture at full size on every
+   * mouse move made all of these lag. The full composite follows once the changes rest and no button is held
+   * (sharpLater). Returns the preview and where it goes on the canvas (physical pixels), or null for the full picture.
+   */
+  private livePicture(d: Doc): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+    if (!d.compositeStale) return null;
+    const now = performance.now();
+    const busy = pointerHeld() || now - this.lastStale < 250 || !!d.holdPreview?.();
+    this.lastStale = now;
+    if (!busy) return null;
+    const k = this.dpr, dz = d.zoom * k;
+    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
+    const cw = this.main.width, ch = this.main.height;
+    let sp: Space, x: number, y: number, w: number, h: number;
+    if (dz < 1 - 1e-6) {
+      // the picture where drawPicture puts it (dx, dy, dw × dh), the part of it on the canvas
+      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
+      const x0 = Math.max(0, dx), y0 = Math.max(0, dy), x1 = Math.min(cw, dx + dw), y1 = Math.min(ch, dy + dh);
+      if (x1 <= x0 || y1 <= y0) return null;
+      sp = { w: x1 - x0, h: y1 - y0, sx: dw / d.width, sy: dh / d.height, ox: dx - x0, oy: dy - y0 };
+      x = x0; y = y0; w = sp.w; h = sp.h;
+    } else {
+      // the picture's pixels in view, and one more around for the smoothing at the edges, drawn as drawPicture draws
+      const rx = Math.max(0, Math.floor(-dx / dz) - 1), ry = Math.max(0, Math.floor(-dy / dz) - 1);
+      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / dz) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / dz) + 1);
+      if (rx1 <= rx || ry1 <= ry) return null;
+      sp = { w: rx1 - rx, h: ry1 - ry, sx: 1, sy: 1, ox: -rx, oy: -ry };
+      const e = dz >= 2 ? 1 / 64 : 0;
+      x = dx + rx * dz + e; y = dy + ry * dz + e; w = sp.w * dz; h = sp.h * dz;
+    }
+    this.sharpLater();
+    return { c: d.previewComposite(sp), x, y, w, h };
+  }
+
+  /** The preview of livePicture in its place: 1:1, or the part in view scaled up as drawPicture scales the picture. */
+  private drawLive(g: CanvasRenderingContext2D, p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number }, d: Doc) {
+    const dz = d.zoom * this.dpr;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    if (dz <= 1 + 1e-6) g.drawImage(p.c, p.x, p.y);
+    else {
+      g.imageSmoothingEnabled = dz < 2;
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(p.c, p.x, p.y, p.w, p.h);
     }
     g.restore();
   }
@@ -460,14 +526,19 @@ export class Viewport {
         const burst = s && s.doc === d && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
         this.lastChange = now;
         if (burst) {
-          this.sharpLater();
+          // (without the sharp resampling the browser's filter is what the picture gets anyway)
+          if (sharpAvailable()) this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
           g.restore();
           return;
         }
         const canvas = s?.canvas ?? document.createElement('canvas');
-        s = this.scaled = { canvas, doc: d, ver: d.version, w: dw, h: dh, ok: resampleSharp(comp, dw, dh, canvas) };
+        // only a part changed since the sharp copy was made (a brush stroke): only that part is resampled again (the
+        // whole picture took a moment after every stroke)
+        const part = s && s.ok && s.doc === d && s.w === dw && s.h === dh ? d.changedSince(s.ver) : null;
+        const ok = (!!part && resampleSharpPart(comp, dw, dh, canvas, part)) || resampleSharp(comp, dw, dh, canvas, true);
+        s = this.scaled = { canvas, doc: d, ver: d.version, w: dw, h: dh, ok };
       }
       if (s.ok) g.drawImage(s.canvas, dx, dy);
       else { g.imageSmoothingQuality = 'high'; g.drawImage(comp, dx, dy, dw, dh); }
@@ -487,13 +558,15 @@ export class Viewport {
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
     if (!d) return;
+    if (this.active && app.tool.cursorAt) this.updateCursorStyle();
     // marching ants: thin black/white dashes flowing along continuous contours,
     // drawn in device pixels and snapped to the pixel grid so they stay crisp on HiDPI screens
     if (!d.selection) this.ants = null;
     if (d.selection && !app.hideSelection) {
       const k = this.dpr;
       const z = d.zoom * k;
-      const ox = (d.panX + app.selOffset.x * d.zoom) * k, oy = (d.panY + app.selOffset.y * d.zoom) * k;
+      const offset = this.active ? app.selOffset : { x: 0, y: 0 };
+      const ox = (d.panX + offset.x * d.zoom) * k, oy = (d.panY + offset.y * d.zoom) * k;
       const sel = d.selection, W = g.canvas.width, H = g.canvas.height;
       let ac = this.ants;
       if (!ac || ac.sel !== sel || ac.z !== z || ac.ox !== ox || ac.oy !== oy || ac.w !== W || ac.h !== H) {
@@ -588,14 +661,15 @@ export class Viewport {
     const step = steps.find(s => s * z >= 60) || 10000;
     const minor = step / (String(step).startsWith('25') ? 5 : step >= 10 && !String(step).startsWith('2') ? 10 : 4);
     g.save();
-    g.fillStyle = 'rgba(30,30,30,0.96)';
+    // in the theme's colours: the window's, its separator and its quieter texts
+    g.fillStyle = themeColor('--win');
     g.fillRect(0, 0, this.w, RB);
     g.fillRect(0, 0, RB, this.h);
-    g.strokeStyle = 'rgba(255,255,255,0.12)';
+    g.strokeStyle = themeColor('--sep-strong');
     g.beginPath(); g.moveTo(0, RB - 0.5); g.lineTo(this.w, RB - 0.5); g.moveTo(RB - 0.5, 0); g.lineTo(RB - 0.5, this.h); g.stroke();
     g.font = '9.5px ' + getComputedStyle(document.body).fontFamily;
-    g.fillStyle = 'rgba(235,235,240,0.55)';
-    g.strokeStyle = 'rgba(235,235,240,0.35)';
+    g.fillStyle = themeColor('--text2');
+    g.strokeStyle = themeColor('--text3');
     g.beginPath();
     const x0 = Math.floor(-d.panX / z / minor) * minor, x1 = (this.w - d.panX) / z;
     for (let v = x0; v <= x1; v += minor) {
@@ -616,13 +690,13 @@ export class Viewport {
     g.stroke();
     // pointer position markers
     if (this.pointer.inside) {
-      g.strokeStyle = '#fff';
+      g.strokeStyle = themeColor('--text-hi');
       g.beginPath();
       g.moveTo(Math.round(this.pointer.sx) + 0.5, 0); g.lineTo(Math.round(this.pointer.sx) + 0.5, RB);
       g.moveTo(0, Math.round(this.pointer.sy) + 0.5); g.lineTo(RB, Math.round(this.pointer.sy) + 0.5);
       g.stroke();
     }
-    g.fillStyle = 'rgba(30,30,30,1)';
+    g.fillStyle = themeColor('--win');
     g.fillRect(0, 0, RB, RB);
     g.restore();
   }
@@ -638,16 +712,35 @@ export class Viewport {
   /* ---------- cursor ---------- */
   isPanTool() { return app.spaceDown || app.tool.id === 'hand'; }
 
-  updateCursor() {
+  private updateCursorStyle() {
     // no picture (the welcome screen): the usual arrow; a brush hid it to draw its circle, and with nothing
     // to draw on there was no circle either, so the pointer vanished over the empty area
+    const tool = app.tool;
+    const { sx, sy, inside } = this.pointer;
+    const { shift, alt, ctrl } = this.cursorMods;
     const c = !this.doc ? 'default'
-      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : app.tool.brushSize() > 0 ? 'none' : app.tool.cursor;
-    this.overlay.style.cursor = c;
+      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : tool.brushSize() > 0 ? 'none'
+      : inside && this.active && tool.cursorAt ? tool.cursorAt({ ...this.toDoc(sx, sy), shift, alt, ctrl }) : tool.cursor;
+    if (this.overlay.style.cursor !== c) this.overlay.style.cursor = c;
+  }
+
+  updateCursor() {
+    this.updateCursorStyle();
     this.renderOverlay();
   }
 
+  /** Selection modes can change under a stationary pointer when a modifier is pressed or released. */
+  updateCursorModifiers(e?: KeyboardEvent) {
+    this.cursorMods = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
+    if (app.tool.cursorAt) this.updateCursorStyle();
+  }
+
   /* ---------- input ---------- */
+  private trackPointer(pe: PEvent) {
+    this.pointer.sx = pe.sx; this.pointer.sy = pe.sy; this.pointer.inside = true;
+    this.cursorMods = pe;
+  }
+
   ev(e: PointerEvent | MouseEvent): PEvent {
     const r = this.overlay.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -680,6 +773,7 @@ export class Viewport {
     }
     if (e.button !== 0) return;
     const pe = this.ev(e);
+    this.trackPointer(pe);
     const d = this.doc;
     // the colour picker's eyedropper reads the image, so it works from Gradient Map and Layer Style too
     if (app.colorPick) { this.dragging = 'pick'; this.pickAt(pe); return; }
@@ -699,11 +793,12 @@ export class Viewport {
     }
     this.dragging = 'tool';
     app.tool.down(pe);
+    if (app.tool.cursorAt) this.updateCursorStyle();
   }
 
   private onMove(e: PointerEvent) {
     const pe = this.ev(e);
-    this.pointer.sx = pe.sx; this.pointer.sy = pe.sy; this.pointer.inside = true;
+    this.trackPointer(pe);
     if (!this.doc || !this.active) return;
     app.statusbar.setCursor({ x: pe.x, y: pe.y });
     if (this.dragging === 'pan') {
@@ -743,7 +838,11 @@ export class Viewport {
     const was = this.dragging;
     this.dragging = null;
     try { this.overlay.releasePointerCapture(e.pointerId); } catch {}
-    if (was === 'tool' && this.doc) app.tool.up(this.ev(e));
+    if (was === 'tool' && this.doc) {
+      const pe = this.ev(e);
+      this.cursorMods = pe;
+      app.tool.up({ ...pe, cancelled: e.type === 'pointercancel' });
+    }
     if (was === 'guide' && this.guideDrag && this.doc) {
       const pe = this.ev(e);
       const g = this.guideDrag;
@@ -751,6 +850,7 @@ export class Viewport {
       const pos = d.guides[g.axis][g.index];
       const outside = g.axis === 'h' ? pe.sy < RB || pos < 0 || pos > d.height : pe.sx < RB || pos < 0 || pos > d.width;
       if (outside) d.guides[g.axis].splice(g.index, 1);
+      d.history.guidesChanged();
       this.guideDrag = null;
       this.renderOverlay();
     }
@@ -762,9 +862,15 @@ export class Viewport {
     if (!this.active && this.bound) { if (nudgeIfLocked()) return; app.activatePane(this); }
     const d = this.doc;
     if (!d) return;
+    // a pinch already zooms by its gesture events: should WebKit send it as Ctrl + wheel as well, it would zoom twice
+    if (e.ctrlKey && performance.now() - this.pinchAt < 250) return;
     const r = this.overlay.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
-    if (e.ctrlKey || e.altKey || e.metaKey) {
+    // the wheel scrolls (Ctrl or Alt + wheel zooms); with Settings → Zoom with scroll wheel it zooms around the
+    // pointer (Shift + wheel and a sideways wheel still scroll). A touchpad's pinch comes as Ctrl + wheel: it zooms
+    // either way (in Safari and the macOS app it comes as gesture events instead, see onPinch).
+    const zooms = app.settings.wheelZoom === true && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX);
+    if (e.ctrlKey || e.altKey || e.metaKey || zooms) {
       const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0018));
       this.setZoom(d.zoom * f, sx, sy);
     } else {
@@ -777,7 +883,35 @@ export class Viewport {
       app.update('view');
     }
   }
+
+  /**
+   * A trackpad pinch in Safari and the macOS app: WebKit sends it as gesture events instead of Ctrl + wheel, and
+   * zooms the whole page unless they are cancelled. `scale` is how far the fingers have spread since the pinch
+   * began, so the picture takes the zoom it had then times `scale`, around the pointer (within the usual zoom
+   * limits, whatever Zoom with scroll wheel says).
+   */
+  private onPinch(e: PinchEvent) {
+    e.preventDefault();
+    this.pinchAt = performance.now();
+    if (e.type === 'gesturestart') {
+      this.pinch = null;
+      if (!this.active && this.bound) { if (nudgeIfLocked()) return; app.activatePane(this); }
+      if (this.doc) this.pinch = { doc: this.doc, zoom: this.doc.zoom };
+      return;
+    }
+    const p = this.pinch;
+    // the last change already set the zoom (the end event's scale is not to be relied on)
+    if (e.type === 'gestureend') { this.pinch = null; return; }
+    if (!p || p.doc !== this.doc || !(e.scale! > 0)) return;
+    const r = this.overlay.getBoundingClientRect();
+    const at = typeof e.clientX === 'number' && typeof e.clientY === 'number' ? { sx: e.clientX - r.left, sy: e.clientY - r.top }
+      : this.pointer.inside ? this.pointer : { sx: this.w / 2, sy: this.h / 2 };
+    this.setZoom(p.zoom * e.scale!, at.sx, at.sy);
+  }
 }
+
+/** WebKit's gesture event (a trackpad pinch in Safari and the macOS app), missing from the DOM typings. */
+type PinchEvent = Event & { scale?: number; clientX?: number; clientY?: number };
 
 /** True (and the open side window shakes) when an Adjust/filter window blocks switching panes. */
 function nudgeIfLocked(): boolean { return sideDialogOpen() && nudgeSideDialog(); }

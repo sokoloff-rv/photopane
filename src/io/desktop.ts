@@ -9,6 +9,14 @@ export const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 /** The Windows desktop app: its window has no system frame, the menu bar is the title bar. */
 export const windowsDesktop = () => inTauri() && /Windows/i.test(navigator.userAgent);
 
+let portable = false;
+/**
+ * The portable version (Windows, the zip): it keeps its data in the "PhotoPane Data" folder next to PhotoPane.exe
+ * (main.rs), registers nothing in the system (no PSD files) and does not install updates itself. Known once the
+ * desktop start has asked (initDesktop), right after the page loads.
+ */
+export const isPortable = () => portable;
+
 /** Open files given by path (read with the fs plugin; saving goes back to the same path). */
 async function openPaths(paths: string[]) {
   const fs = await import('@tauri-apps/plugin-fs');
@@ -73,14 +81,36 @@ export async function initDesktop() {
   setTimeout(() => void show(), 120);
   try {
     const { invoke } = await import('@tauri-apps/api/core');
+    // (asked alongside, not waited for: the files go on at once; the answer is in long before Settings or an update
+    // offer needs it)
+    void invoke<boolean>('is_portable').then(v => { portable = v === true; }, () => {});
     const { listen } = await import('@tauri-apps/api/event');
+    // (listening first: startup_files gives the files PhotoPane was started with and those the system handed over
+    // before the page listened, which main.rs keeps till then; after it they come as events)
     await listen<string[]>('open-files', e => void openPaths(e.payload));
     const files = await invoke<string[]>('startup_files');
     if (files.length) await openPaths(files);
   } catch (e) { console.warn('PhotoPane: desktop start', e); }
 }
 
-/** Help → Open PSD files in PhotoPane (Windows): registers PhotoPane for .psd for this user. */
+let unsavedSent = false;
+let unsavedSending: Promise<unknown> = Promise.resolve();
+/**
+ * Desktop app: whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), told
+ * when it changes. macOS asks the app whether to quit (Quit in the Dock, logging out) and wants the answer at once:
+ * with nothing unsaved PhotoPane just quits, otherwise the window asks (main.rs).
+ */
+export function reportUnsaved(unsaved: boolean) {
+  if (unsaved === unsavedSent || !inTauri()) return;
+  unsavedSent = unsaved;
+  // (one after another, so the last one sent is the one that stays)
+  unsavedSending = unsavedSending.then(async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_unsaved', { unsaved });
+  }).catch(() => {});
+}
+
+/** Edit → Settings → Open PSD Files in PhotoPane (Windows; not in the portable version): registers PhotoPane for .psd. */
 export async function associatePsd(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('associate_psd');
@@ -90,6 +120,12 @@ export async function associatePsd(): Promise<void> {
 export async function openSourcePage(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('open_source_page');
+}
+
+/** Help → About: the support page, in the system's browser (a link in the app's window goes nowhere). */
+export async function openSupportPage(): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_support_page');
 }
 
 /** The window buttons of the app's own title bar (Windows). */
@@ -106,6 +142,8 @@ export async function windowControls(): Promise<HTMLElement | null> {
   };
   const box = document.createElement('div');
   box.className = 'win-controls';
+  // (they take no focus: a field of an open window keeps it, and Enter does not press the button again)
+  box.addEventListener('mousedown', e => e.preventDefault());
   const btn = (cls: string, html: string, run: () => void) => {
     const b = document.createElement('button');
     b.className = 'win-btn ' + cls; b.innerHTML = html; b.tabIndex = -1;
@@ -115,7 +153,7 @@ export async function windowControls(): Promise<HTMLElement | null> {
   };
   btn('min', ICON.min, () => void win.minimize());
   const max = btn('max', ICON.max, () => void win.toggleMaximize());
-  // close goes through the unsaved-work question (onCloseRequested in app.ts)
+  // close goes through the unsaved-work question (onCloseRequested in app.ts), shown over an open window too
   btn('close', ICON.close, () => void win.close());
   const sync = async () => { max.innerHTML = (await win.isMaximized()) ? ICON.restore : ICON.max; };
   buttonsReady = sync().catch(() => {});

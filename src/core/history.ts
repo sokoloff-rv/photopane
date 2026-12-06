@@ -1,6 +1,6 @@
-import { Layer, Surface, TILE, LayerKind, BlendMode, LayerEffects, TextData } from './layer';
+import { Layer, Surface, TILE, LayerKind, BlendMode, LayerEffects, TextData, LayerColor } from './layer';
 import { Selection } from './selection';
-import { createCanvas, ctx2d, uid, readPixels } from './util';
+import { createCanvas, ctx2d, uid, readPixels, clamp } from './util';
 import type { Doc } from './document';
 
 type Tile = ImageData | null;
@@ -9,7 +9,7 @@ interface SurfSnap { x: number; y: number; w: number; h: number; fill: 0 | 255; 
 
 interface LayerSnap {
   id: number; kind: LayerKind; name: string; visible: boolean; opacity: number; blend: BlendMode;
-  clipped: boolean; lockAlpha: boolean; expanded: boolean; effects: string; text: string | null;
+  clipped: boolean; lockAlpha: boolean; expanded: boolean; color: LayerColor; link: number; effects: string; fillOpacity: number; text: string | null;
   content: SurfSnap; mask: SurfSnap | null; children: LayerSnap[];
 }
 
@@ -24,11 +24,21 @@ interface DocSnap {
   icc?: Uint8Array | null;
   /** Doc.scaleX, scaleY */
   scale?: [number, number];
+  /** Doc.ppi */
+  ppi?: number;
+  /** Doc.guides (a copy) */
+  guides?: { h: number[]; v: number[] };
 }
+
+/** (copied both ways: the guides of the document are changed in place as they are dragged) */
+const copyGuides = (g: { h: number[]; v: number[] }) => ({ h: [...g.h], v: [...g.v] });
 
 export interface HistoryEntry { label: string; snap: DocSnap; bytes: number }
 
-const MAX_STEPS = 100;
+/** How many steps a picture keeps: Edit → Settings → Performance (fewer save memory on large pictures). */
+export const HISTORY_STEPS = { def: 100, min: 10, max: 200 };
+let maxSteps = HISTORY_STEPS.def;
+export function setHistoryLimit(n: number) { maxSteps = clamp(Math.round(n) || HISTORY_STEPS.def, HISTORY_STEPS.min, HISTORY_STEPS.max); }
 const MAX_BYTES = 1.5 * 1024 * 1024 * 1024;
 
 export class History {
@@ -65,8 +75,17 @@ export class History {
     if (label) e.label = label;
   }
 
+  /**
+   * No more steps than the settings allow (lowered there, or a new step pushed): the oldest go first. The current
+   * state always stays; only if it is the first one left do the furthest undone steps go too.
+   */
+  limit() {
+    while (this.entries.length > maxSteps && this.index > 0) { this.entries.shift(); this.index--; }
+    if (this.entries.length > maxSteps) this.entries.splice(maxSteps);
+  }
+
   private trim() {
-    while (this.entries.length > MAX_STEPS) { this.entries.shift(); this.index--; }
+    this.limit();
     let total = this.entries.reduce((s, e) => s + e.bytes, 0);
     while (total > MAX_BYTES && this.entries.length > 5) {
       total -= this.entries[0].bytes;
@@ -88,6 +107,19 @@ export class History {
     }));
     this.index = src.index;
     if (this.index >= 0) this.restore(this.entries[this.index].snap);
+  }
+
+  /**
+   * The guides were changed by hand (no step of their own): the current step and the ones next to it with the same
+   * guides take the new ones, so that undoing or redoing a step that left the guides as they were keeps them as they
+   * are now; a step that changed them (a crop, Image Size) still gives back its own.
+   */
+  guidesChanged() {
+    const e = this.entries, i = this.index;
+    if (i < 0) return;
+    const was = JSON.stringify(e[i].snap.guides), now = copyGuides(this.doc.guides);
+    for (let k = i; k >= 0 && JSON.stringify(e[k].snap.guides) === was; k--) e[k].snap.guides = now;
+    for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
   }
 
   undo() { if (this.canUndo) this.goto(this.index - 1); }
@@ -152,8 +184,8 @@ export class History {
     if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; }
     return {
       id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend,
-      clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded,
-      effects: JSON.stringify(l.effects), text: l.text ? JSON.stringify(l.text) : null,
+      clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded, color: l.color, link: l.link,
+      effects: JSON.stringify(l.effects), fillOpacity: l.fillOpacity, text: l.text ? JSON.stringify(l.text) : null,
       content: this.snapSurface(l.content), mask,
       children: l.children.map(c => this.snapLayer(c)),
     };
@@ -172,7 +204,8 @@ export class History {
     }
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
-      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY],
+      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
+      guides: copyGuides(d.guides),
     };
   }
 
@@ -211,8 +244,10 @@ export class History {
     let l = existing.get(snap.id);
     if (!l) { l = new Layer(snap.kind, snap.name); l.id = snap.id; }
     l.kind = snap.kind; l.name = snap.name; l.visible = snap.visible; l.opacity = snap.opacity;
-    l.blend = snap.blend; l.clipped = snap.clipped; l.lockAlpha = snap.lockAlpha; l.expanded = snap.expanded;
+    l.blend = snap.blend; l.clipped = snap.clipped; l.lockAlpha = snap.lockAlpha; l.expanded = snap.expanded; l.color = snap.color;
+    l.link = snap.link;
     l.effects = JSON.parse(snap.effects) as LayerEffects;
+    l.fillOpacity = snap.fillOpacity;
     l.text = snap.text ? (JSON.parse(snap.text) as TextData) : null;
     l.content = this.restoreSurface(existing.has(snap.id) ? l.content : null, snap.content);
     if (snap.mask) {
@@ -232,6 +267,8 @@ export class History {
     for (const l of d.root.descendants()) existing.set(l.id, l);
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
+    d.ppi = snap.ppi ?? d.ppi;
+    if (snap.guides) d.guides = copyGuides(snap.guides);
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;

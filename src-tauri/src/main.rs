@@ -1,7 +1,9 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{Emitter, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 /// File paths in a command line (a double-clicked .psd, "Open with"), without the program and flags.
@@ -9,37 +11,144 @@ fn files_in(args: impl IntoIterator<Item = String>) -> Vec<String> {
     args.into_iter().skip(1).filter(|a| !a.starts_with('-')).collect()
 }
 
-/// The files PhotoPane was started with; the page asks once it is ready.
-#[tauri::command]
-fn startup_files() -> Vec<String> {
-    files_in(std::env::args())
+/// Files the system hands over while PhotoPane runs (a later launch, Windows: three files opened at once start it
+/// three times; macOS: Finder opens files in the app, also the one it was started with). An event reaches no one
+/// before the page listens, so until it asks (startup_files) they wait here.
+#[derive(Default)]
+struct OpenedFiles(Mutex<Opened>);
+
+#[derive(Default)]
+struct Opened {
+    /// the page listens for "open-files": files go to it at once
+    ready: bool,
+    waiting: Vec<String>,
 }
 
-/// Windows: PhotoPane as the program for .psd files of this user (Help → Open PSD files in PhotoPane).
+/// Files to open, from the system: to the page, or kept until it asks.
+fn open_files<R: tauri::Runtime>(app: &AppHandle<R>, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    let state = app.state::<OpenedFiles>();
+    let mut opened = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if opened.ready {
+        drop(opened);
+        let _ = app.emit("open-files", files);
+    } else {
+        opened.waiting.extend(files);
+    }
+}
+
+/// The files PhotoPane was started with and those handed over since; the page asks once it listens for more
+/// (later ones come as "open-files" events). Each file once: macOS also hands over the one on the command line.
+/// A page just loaded has nothing unsaved (one loaded again, after its web view failed, too).
+#[tauri::command]
+fn startup_files(state: tauri::State<'_, OpenedFiles>) -> Vec<String> {
+    UNSAVED.store(false, Ordering::Relaxed);
+    let mut opened = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    opened.ready = true;
+    let mut files: Vec<String> = Vec::new();
+    for f in files_in(std::env::args()).into_iter().chain(opened.waiting.drain(..)) {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    files
+}
+
+/// The portable version's folder (Windows, the zip): "PhotoPane Data" next to PhotoPane.exe. It is there, so the
+/// app keeps all it stores in it (see main) and none in the user's profile: the folder can go on a USB stick.
+const PORTABLE_DATA: &str = "PhotoPane Data";
+static PORTABLE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+fn portable_dir() -> Option<&'static std::path::PathBuf> {
+    PORTABLE
+        .get_or_init(|| {
+            if !cfg!(windows) {
+                return None;
+            }
+            let dir = std::env::current_exe().ok()?.parent()?.join(PORTABLE_DATA);
+            dir.is_dir().then_some(dir)
+        })
+        .as_ref()
+}
+
+/// The portable version: the page leaves out what it cannot do there (making PhotoPane the program for .psd files,
+/// installing an update itself).
+#[tauri::command]
+fn is_portable() -> bool {
+    portable_dir().is_some()
+}
+
+/// Windows: PhotoPane as the program for .psd files of this user (Edit → Settings → Open PSD Files in PhotoPane).
+/// Not in the portable version: it would leave the system pointing at wherever the stick was.
 #[tauri::command]
 fn associate_psd() -> Result<(), String> {
+    if portable_dir().is_some() {
+        return Err("not in the portable version".into());
+    }
     #[cfg(windows)]
     {
         use winreg::{enums::HKEY_CURRENT_USER, RegKey};
         let err = |e: std::io::Error| e.to_string();
         let exe = std::env::current_exe().map_err(err)?.to_string_lossy().to_string();
+        // the PSD files' own icon; the app's where it is not there (a build run from its folder)
+        let icon_value = psd_icon_value().unwrap_or_else(|| format!("\"{}\",0", exe));
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (prog, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd").map_err(err)?;
         prog.set_value("", &"PSD Document").map_err(err)?;
         let (icon, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd\\DefaultIcon").map_err(err)?;
-        icon.set_value("", &format!("\"{}\",0", exe)).map_err(err)?;
+        icon.set_value("", &icon_value).map_err(err)?;
         let (cmd, _) = hkcu.create_subkey("Software\\Classes\\PhotoPane.psd\\shell\\open\\command").map_err(err)?;
         cmd.set_value("", &format!("\"{}\" \"%1\"", exe)).map_err(err)?;
         let (ext, _) = hkcu.create_subkey("Software\\Classes\\.psd").map_err(err)?;
         ext.set_value("", &"PhotoPane.psd").map_err(err)?;
         let (with, _) = hkcu.create_subkey("Software\\Classes\\.psd\\OpenWithProgids").map_err(err)?;
         with.set_value("PhotoPane.psd", &"").map_err(err)?;
+        associations_changed();
         Ok(())
     }
     #[cfg(not(windows))]
     {
         Err("only on Windows".into())
     }
+}
+
+/// Windows: the PSD files' own icon, a page with PhotoPane's mark (psd-file.ico, installed next to the app), as a
+/// DefaultIcon value (quoted, with its index, as the installers write them); None where it is not there.
+#[cfg(windows)]
+fn psd_icon_value() -> Option<String> {
+    let ico = std::env::current_exe().ok()?.with_file_name("psd-file.ico");
+    ico.is_file().then(|| format!("\"{}\",0", ico.display()))
+}
+
+/// Windows, at start: PhotoPane's own PSD class (from Settings → Open PSD Files in PhotoPane) shows the PSD files'
+/// icon. One registered before there was one names the app's icon, and being the user's, it hides the icon the
+/// installer gives the same class (the MSI's "PhotoPane.psd"). Only that key, and only where it is there.
+#[cfg(windows)]
+fn refresh_psd_icon() {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    const KEY: &str = "Software\\Classes\\PhotoPane.psd\\DefaultIcon";
+    let Some(value) = psd_icon_value() else { return };
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(KEY) else { return };
+    let current: String = key.get_value("").unwrap_or_default();
+    if current == value {
+        return;
+    }
+    if let Ok((key, _)) = hkcu.create_subkey(KEY) {
+        if key.set_value("", &value).is_ok() {
+            associations_changed();
+        }
+    }
+}
+
+/// Windows: Explorer takes changed file associations and their icons at once, not after a restart.
+#[cfg(windows)]
+fn associations_changed() {
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
 }
 
 /// An address of the project's page in the system's browser.
@@ -86,6 +195,13 @@ extern "system" {
     fn DwmSetWindowAttribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: *const std::ffi::c_void, size: u32) -> i32;
 }
 
+/// Windows: tells Explorer that file associations changed (associate_psd).
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHChangeNotify(event_id: i32, flags: u32, item1: *const std::ffi::c_void, item2: *const std::ffi::c_void);
+}
+
 /// Windows: the system's animations of the window (opening, minimizing, restoring) off or back on.
 #[cfg(windows)]
 fn set_window_animations(window: &tauri::WebviewWindow, on: bool) -> bool {
@@ -103,6 +219,12 @@ fn open_source_page() -> Result<(), String> {
     open_in_browser("https://github.com/sokoloff-rv/photopane")
 }
 
+/// Help → About: the support page in the system's browser (this one address only; the page asks no other).
+#[tauri::command]
+fn open_support_page() -> Result<(), String> {
+    open_in_browser("https://boosty.to/sokoloff_rv/donate")
+}
+
 /// The update window's «What's new»: the release page of a version (letters, digits, dots and hyphens only, as in
 /// 0.9.0-beta.1) in the system's browser.
 #[tauri::command]
@@ -113,8 +235,142 @@ fn open_release_page(version: String) -> Result<(), String> {
     open_in_browser(&format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))
 }
 
+/// Help → Report a Problem: the site's report page in the system's browser, with the query the page made (the
+/// version, the system, the language: letters, digits and . - _ = & only, so the address stays this page).
+#[tauri::command]
+fn open_report_page(query: String) -> Result<(), String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_=&".contains(c);
+    if query.is_empty() || query.len() > 200 || !query.chars().all(allowed) {
+        return Err("bad query".into());
+    }
+    open_in_browser(&format!("https://photopane.net/report?{query}"))
+}
+
+/// Whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), as the page says
+/// each time it changes (reportUnsaved in desktop.ts): macOS asks whether to quit and wants the answer at once
+/// (mac_quit).
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn set_unsaved(unsaved: bool) {
+    UNSAVED.store(unsaved, Ordering::Relaxed);
+}
+
+/// macOS: quitting (⌘Q and PhotoPane → Quit, Quit in the Dock, logging out or shutting down) ended PhotoPane at once,
+/// without the question about unsaved work: AppKit asks the app's delegate (tao's) whether to quit, and it has no
+/// answer of its own, so neither a window nor the app hears of it. One is added. With nothing unsaved PhotoPane quits
+/// at once, as before. Otherwise it stays, and the main window is asked to close, as its close button does: the page
+/// asks about the unsaved pictures (onCloseRequested in app.ts) and may stay open; once the window is gone PhotoPane
+/// exits, as it does when the window is closed. (A logout or shutdown then stops at PhotoPane, as at any app that
+/// asks about unsaved work.)
+#[cfg(target_os = "macos")]
+mod mac_quit {
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::OnceLock;
+    use tauri::{AppHandle, Manager};
+
+    type Id = *mut c_void;
+    type Sel = *const c_void;
+
+    /// NSApplicationTerminateReply: stay, quit now
+    const NS_TERMINATE_CANCEL: usize = 0;
+    const NS_TERMINATE_NOW: usize = 1;
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn object_getClass(object: Id) -> Id;
+        fn sel_registerName(name: *const c_char) -> Sel;
+        fn class_addMethod(class: Id, name: Sel, imp: *const c_void, types: *const c_char) -> u8;
+        fn objc_msgSend();
+    }
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    /// `[receiver selector]`, a method without arguments that returns an object. Main thread only.
+    fn send(receiver: Id, selector: &CStr) -> Id {
+        unsafe {
+            let f: unsafe extern "C" fn(Id, Sel) -> Id =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            f(receiver, sel_registerName(selector.as_ptr()))
+        }
+    }
+
+    /// Gives the app's delegate `applicationShouldTerminate:`. Called once, at setup (on the main thread).
+    pub fn install(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        let ns_app = send(unsafe { objc_getClass(c"NSApplication".as_ptr()) }, c"sharedApplication");
+        if ns_app.is_null() {
+            return;
+        }
+        let delegate = send(ns_app, c"delegate");
+        if delegate.is_null() {
+            return;
+        }
+        let imp = (should_terminate as extern "C" fn(Id, Sel, Id) -> usize) as *const c_void;
+        // (added to the delegate's class; should tao ever answer it itself, its own answer stays)
+        unsafe {
+            class_addMethod(
+                object_getClass(delegate),
+                sel_registerName(c"applicationShouldTerminate:".as_ptr()),
+                imp,
+                c"Q@:@".as_ptr(),
+            );
+        }
+    }
+
+    /// `- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender`
+    extern "C" fn should_terminate(_this: Id, _cmd: Sel, _sender: Id) -> usize {
+        if !super::UNSAVED.load(std::sync::atomic::Ordering::Relaxed) {
+            return NS_TERMINATE_NOW;
+        }
+        match APP.get() {
+            Some(app) if close_main(app) => NS_TERMINATE_CANCEL,
+            _ => NS_TERMINATE_NOW,
+        }
+    }
+
+    /// Asks the main window to close; false when there is none to ask (PhotoPane then just quits).
+    fn close_main(app: &AppHandle) -> bool {
+        let Some(window) = app.get_webview_window("main") else { return false };
+        if window.close().is_err() {
+            return false;
+        }
+        // A quit from the Dock may come while the window is minimized, PhotoPane hidden or another app in front. When
+        // the page asks about unsaved work, the window is still there a moment later: it is brought forward, so the
+        // question is seen (one that closes at once is not shown first).
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let Some(window) = app.get_webview_window("main") else { return };
+            let out_of_sight = window.is_minimized().unwrap_or(false)
+                || !window.is_visible().unwrap_or(true)
+                || !window.is_focused().unwrap_or(true);
+            if out_of_sight {
+                let _ = app.show();
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                // (focus asked while the window is still coming back from the Dock is not taken: once more after)
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let _ = window.set_focus();
+            }
+        });
+        true
+    }
+}
+
 fn main() {
+    let mut context = tauri::generate_context!();
+    // The portable version: the app's folders (config, data and local data, its cache and logs below) are "PhotoPane
+    // Data", and what resolves through them follows: the web view's storage (settings, downloaded AI models, fonts;
+    // the web view's data folder is the local data one on Windows), the window's place (the window-state plugin).
+    if let Some(dir) = portable_dir() {
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(dir.clone()));
+    }
     tauri::Builder::default()
+        .manage(OpenedFiles::default())
         // a second launch (a file opened from Explorer while PhotoPane runs) brings this window forward and
         // opens the file here
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -122,10 +378,7 @@ fn main() {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-            let files = files_in(args);
-            if !files.is_empty() {
-                let _ = app.emit("open-files", files);
-            }
+            open_files(app, files_in(args));
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -150,13 +403,22 @@ fn main() {
                     show_main(&w);
                 });
             }
+            // (the installed app: the portable one registers nothing)
+            #[cfg(windows)]
+            if portable_dir().is_none() {
+                std::thread::spawn(refresh_psd_icon);
+            }
+            // quitting asks about unsaved work, as closing the window does
+            #[cfg(target_os = "macos")]
+            mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, associate_psd, show_window, open_source_page, open_release_page])
-        .build(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved])
+        .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
-            // macOS: files opened from Finder arrive as an event
+            // macOS: files opened from Finder arrive as an event (the one PhotoPane is started with too, before the
+            // page is loaded)
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = _event {
                 let files: Vec<String> = urls
@@ -164,9 +426,7 @@ fn main() {
                     .filter_map(|u| u.to_file_path().ok())
                     .map(|p| p.to_string_lossy().to_string())
                     .collect();
-                if !files.is_empty() {
-                    let _ = _app.emit("open-files", files);
-                }
+                open_files(_app, files);
             }
         });
 }

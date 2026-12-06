@@ -1,12 +1,12 @@
 import {
   createElement, Move, SquareDashed, CircleDashed, LassoSelect, WandSparkles, Crop, Grid3x3, Pipette, Bandage,
-  Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Lollipop, Flame, Type, Shapes, Hand,
-  Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight,
-  ArrowLeftRight, Sparkles, Square, Circle, Minus, X, Check, Languages, Undo2, Redo2, ZoomIn, ZoomOut,
-  Lasso, CornerLeftDown, SquarePlus, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowUpDown,
+  Brush, Stamp, Eraser, PaintBucket, Droplet, Triangle, Pointer, Sun, Moon, Type, Shapes, Hand,
+  Eye, EyeOff, Lock, LockOpen, Folder, FolderOpen, FolderPlus, Plus, Trash, Copy, ChevronDown, ChevronRight, ChevronUp,
+  Sparkles, Square, Circle, Minus, X, Check, Undo2, Redo2, ZoomIn, ZoomOut,
+  Lasso, CornerLeftDown, SquarePlus, Link, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowLeftRight,
   TextAlignStart, TextAlignCenter, TextAlignEnd, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, Ruler, Magnet, RotateCw, RotateCcw,
-  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, RefreshCw, Info,
+  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, RefreshCw, Info, Pencil,
 } from 'lucide';
 
 type IconNode = Parameters<typeof createElement>[0];
@@ -21,6 +21,9 @@ const custom: Record<string, string> = {
   magLasso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M7 16.93c.96.43 1.96.74 2.99.91"/><path d="M3.34 14A6.8 6.8 0 0 1 2 10c0-4.42 4.48-8 10-8s10 3.58 10 8a7.19 7.19 0 0 1-.33 2"/><path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/><path transform="rotate(-22 16.7 17.05)" d="M13.6 13.55v3.9a3.1 3.1 0 0 0 6.2 0v-3.9"/></svg>`,
   // Color Replacement: one colour becomes another (deliberately unlike the brush next to it)
   colorReplace: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="17" r="4" fill="currentColor"/><circle cx="17" cy="7" r="4"/><path d="M5 11.5C5 7.5 7.5 5.5 11 5.8"/><path d="m9.4 3.9 1.9 1.9-1.9 1.9"/></svg>`,
+  // Swap the colours: one arc (165° of a circle) bulging into the corner the two swatches leave free, its arrowheads
+  // aimed at the middles of the foreground colour (top left) and the background colour (bottom right)
+  swap: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.23A8.75 8.75 0 0 1 15.77 20.5"/><path d="M8.23 9.85 3.5 8.23 5.12 3.5"/><path d="M20.5 18.88 15.77 20.5 14.15 15.77"/></svg>`,
   polyLasso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14 3 4l17-1 1 11-12 3"/><path d="M7 22a5 5 0 0 1-2-4"/><circle cx="5" cy="16" r="2"/></svg>`,
   flipH: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18" stroke-dasharray="2 2.5"/><path d="M9 6 3 18h6Z"/><path d="M15 6l6 12h-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
   flipV: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18" stroke-dasharray="2 2.5"/><path d="M6 9 18 3v6Z"/><path d="M6 15l12 6v-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
@@ -39,18 +42,18 @@ const custom: Record<string, string> = {
 const lucideMap: Record<string, IconNode> = {
   move: Move, marquee: SquareDashed, ellipse: CircleDashed, lasso: LassoSelect, freeLasso: Lasso, wand: WandSparkles, crop: Crop,
   perspCrop: Grid3x3, eyedropper: Pipette, heal: Bandage, brush: Brush, stamp: Stamp,
-  eraser: Eraser, bucket: PaintBucket, blur: Droplet, triangle: Triangle, smudge: Pointer, dodge: Lollipop,
+  eraser: Eraser, bucket: PaintBucket, blur: Droplet, triangle: Triangle, smudge: Pointer, dodge: Sun,
   italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload,
-  burn: Flame, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
+  burn: Moon, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
   folder: Folder, folderOpen: FolderOpen, folderPlus: FolderPlus, plus: Plus, trash: Trash, copy: Copy,
-  chevronDown: ChevronDown, chevronRight: ChevronRight, swap: ArrowLeftRight, sparkles: Sparkles,
-  square: Square, circle: Circle, line: Minus, x: X, check: Check, languages: Languages, undo: Undo2, redo: Redo2,
-  zoomIn: ZoomIn, zoomOut: ZoomOut, clip: CornerLeftDown, newLayer: SquarePlus, link: Link2, fit: Maximize,
-  fileNew: FilePlus, image: ImageIcon, settings: Settings, updown: ArrowUpDown,
+  chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, sparkles: Sparkles,
+  square: Square, circle: Circle, line: Minus, x: X, check: Check, undo: Undo2, redo: Redo2,
+  zoomIn: ZoomIn, zoomOut: ZoomOut, clip: CornerLeftDown, newLayer: SquarePlus, link: Link2, chain: Link, fit: Maximize,
+  fileNew: FilePlus, image: ImageIcon, settings: Settings, leftright: ArrowLeftRight,
   alignL: TextAlignStart, alignC: TextAlignCenter, alignR: TextAlignEnd,
   layAlignL: AlignStartVertical, layAlignCX: AlignCenterVertical, layAlignR: AlignEndVertical,
   layAlignT: AlignStartHorizontal, layAlignCY: AlignCenterHorizontal, layAlignB: AlignEndHorizontal,
-  ruler: Ruler, magnet: Magnet, rotCW: RotateCw, rotCCW: RotateCcw, refresh: RefreshCw, info: Info,
+  ruler: Ruler, magnet: Magnet, rotCW: RotateCw, rotCCW: RotateCcw, refresh: RefreshCw, info: Info, pencil: Pencil,
 };
 
 export function icon(name: string, size = 18): HTMLElement {
@@ -71,7 +74,7 @@ export function icon(name: string, size = 18): HTMLElement {
   return wrap;
 }
 
-/* ---------- tool cursors (icon with a white halo, like Photoshop) ---------- */
+/* ---------- tool cursors (icon with a white halo) ---------- */
 function nodeMarkup(node: IconNode): string {
   return (node as any[]).map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
 }
@@ -93,7 +96,7 @@ export function iconCursor(name: string, hx: number, hy: number, fallback = 'cro
   return c;
 }
 
-/** Photoshop-style cursor: small arrow (hotspot at its tip) with a tool badge at the lower right. */
+/** Badge cursor: small arrow (hotspot at its tip) with a tool badge at the lower right. */
 export function arrowBadgeCursor(badge: string): string {
   const key = 'arrow|' + badge;
   let c = cursorCache.get(key);

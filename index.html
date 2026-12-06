@@ -5,9 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PhotoPane</title>
   <link rel="icon" href="/favicon.svg" />
-  <!-- dark from the first paint, before the styles load (no white flash) -->
+  <!-- the theme's colour from the first paint, before the styles load (no flash of another colour): the theme
+       chosen in Settings (ui/theme.ts keeps it from then on), dark by default; the text size chosen there too
+       (ui/textsize.ts), so that the interface is laid out once -->
   <meta name="color-scheme" content="dark" />
-  <style>html, body { background: #1e1e1e; }</style>
+  <style>
+    html, body { background: #1e1e1e; }
+    html[data-theme="grey"], html[data-theme="grey"] body { background: #5a5a5a; }
+    html[data-theme="light"], html[data-theme="light"] body { background: #ececec; color-scheme: light; }
+  </style>
+  <script>
+    (function () {
+      try {
+        var theme = localStorage.getItem('pp.theme');
+        if (theme === 'grey' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);
+        if (theme === 'light') document.querySelector('meta[name="color-scheme"]').setAttribute('content', 'light');
+        var textSize = localStorage.getItem('pp.textSize');
+        if (textSize === 'large' || textSize === 'xlarge') document.documentElement.setAttribute('data-text-size', textSize);
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <div id="app"></div>

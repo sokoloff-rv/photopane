@@ -16,5 +16,19 @@
         "backgroundColor": "#1e1e1e"
       }
     ]
+  },
+  "bundle": {
+    "resources": {
+      "icons/psd-file.ico": "psd-file.ico"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["windows/psd-icon.wxs"],
+        "componentRefs": ["PsdFileIcon"]
+      }
+    }
   }
 }

@@ -1,7 +1,7 @@
 /**
  * Repair TrueType/OpenType fonts that Chromium's font sanitizer rejects or that lack a Unicode character map.
  * Old fonts (e.g. Cyrillic fonts for Windows-1251) often have a malformed or empty Unicode 'cmap' — Windows and
- * Photoshop cope with that, browsers don't. We rebuild a clean format-4 'cmap' from every mapping we can read:
+ * desktop programs cope with that, browsers don't. We rebuild a clean format-4 'cmap' from every mapping we can read:
  * Unicode subtables, and for legacy fonts the Macintosh byte table interpreted as Windows-1251.
  */
 

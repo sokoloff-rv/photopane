@@ -215,7 +215,7 @@ export function gradientMapDialog() {
     const b = el('button', { class: 'opt-swatch', style: { background: css(p[key]) } });
     b.addEventListener('click', () => openColorPicker({ r: p[key][0], g: p[key][1], b: p[key][2] }, t('flt.gm.custom'), c => {
       p[key] = [c.r, c.g, c.b]; p.custom = true; b.style.background = css(p[key]); mark(); refresh();
-    }));
+    }, b));
     return b;
   };
   const customRow = el('div', { class: 'gm-custom' }, el('span', {}, t('flt.gm.custom')), sw('dark'), el('span', {}, '→'), sw('light'));

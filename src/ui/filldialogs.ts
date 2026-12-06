@@ -54,7 +54,7 @@ export function fillDialog() {
       sourceSelect,
       colorSwatch(custom, t('dlg.fill.color'), c => { custom = c; src = 'color'; sourceSelect.value = src; sync(); })),
     methodRow, note,
-    el('div', { class: 'form-row' }, el('label', {}, t('opt.opacity')), numberField({ value: opacity, min: 1, max: 100, unit: '%', onChange: v => (opacity = v) })));
+    el('div', { class: 'form-row' }, el('label', {}, t('opt.opacity')), numberField({ value: opacity, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => (opacity = v) })));
   sync();
   openDialog({
     title: t('dlg.fill.title'), body, width: 420,
@@ -97,11 +97,11 @@ export function strokeDialog() {
   let pos: 'inside' | 'center' | 'outside' = app.settings.strokePos || 'center';
   let opacity = 100;
   const body = el('div', { class: 'form' },
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.strokeWidth')), numberField({ value: width, min: 1, max: 250, unit: t('dlg.px'), onChange: v => (width = v) })),
+    el('div', { class: 'form-row' }, el('label', {}, t('dlg.strokeWidth')), numberField({ value: width, min: 1, max: 250, unit: t('dlg.px'), unitOutside: true, onChange: v => (width = v) })),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.color')), colorSwatch(color, t('dlg.color'), c => (color = c))),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.position')),
       select([{ value: 'inside', label: t('dlg.pos.inside') }, { value: 'center', label: t('dlg.pos.center') }, { value: 'outside', label: t('dlg.pos.outside') }], pos, v => (pos = v as any))),
-    el('div', { class: 'form-row' }, el('label', {}, t('opt.opacity')), numberField({ value: opacity, min: 1, max: 100, unit: '%', onChange: v => (opacity = v) })));
+    el('div', { class: 'form-row' }, el('label', {}, t('opt.opacity')), numberField({ value: opacity, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => (opacity = v) })));
   openDialog({
     title: t('dlg.stroke.title'), body, width: 400,
     onOk: () => {

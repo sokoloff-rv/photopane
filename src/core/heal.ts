@@ -50,8 +50,19 @@ function pullPush(v: Float32Array, wt: Float32Array, w: number, h: number) {
 /**
  * Heal `img` (RGBA, w×h) inside `mask` (0..255 per pixel, same size). Works in the mask's bounding box;
  * returns the changed rectangle or null.
+ *
+ * Colours are matched and mixed as colour × alpha and divided back at the end: mixed as `img` holds them, a
+ * transparent pixel's colour (black) darkened the healed area next to transparency. (An opaque picture heals
+ * exactly as it would in straight colour.)
+ *
+ * `lockAlpha`: only the colours heal; each pixel keeps its alpha. Transparent pixels around the spot then take no
+ * part in blending the patch in, and where the healed alpha still falls short of a pixel's own alpha, the pixel's
+ * own colour makes up the difference (a colour divided by a healed alpha near zero came out as specks of any
+ * colour once the alpha was given back).
  */
-export function healPixels(img: Uint8ClampedArray, w: number, h: number, mask: Uint8Array): { x: number; y: number; w: number; h: number } | null {
+export function healPixels(img: Uint8ClampedArray, w: number, h: number, mask: Uint8Array, lockAlpha = false): { x: number; y: number; w: number; h: number } | null {
+  /** Channel c (3: alpha) of the pixel at byte offset p, colour × alpha. */
+  const pm = (p: number, c: number) => (c === 3 ? img[p + 3] : (img[p + c] * img[p + 3]) / 255);
   let mx0 = w, my0 = h, mx1 = -1, my1 = -1;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { if (x < mx0) mx0 = x; if (x > mx1) mx1 = x; if (y < my0) my0 = y; if (y > my1) my1 = y; }
   if (mx1 < 0) return null;
@@ -89,7 +100,7 @@ export function healPixels(img: Uint8ClampedArray, w: number, h: number, mask: U
       for (const r of ring) {
         const x = r % bw, y = (r - x) / bw;
         const p = px(x, y), q = ((by + y + dy) * w + bx + x + dx) * 4;
-        for (let c = 0; c < 4; c++) { const d = img[p + c] - img[q + c]; score += d * d; }
+        for (let c = 0; c < 4; c++) { const d = pm(p, c) - pm(q, c); score += d * d; }
       }
       score *= 1 + 0.08 * k; // prefer closer patches
       if (!best || score < best.score) best = { dx, dy, score };
@@ -101,22 +112,34 @@ export function healPixels(img: Uint8ClampedArray, w: number, h: number, mask: U
     const k = y * bw + x;
     if (inM(x, y)) continue;
     const p = px(x, y);
-    if (best) { const q = ((by + y + best.dy) * w + bx + x + best.dx) * 4; for (let c = 0; c < 4; c++) diff[k * 4 + c] = img[p + c] - img[q + c]; }
-    else for (let c = 0; c < 4; c++) diff[k * 4 + c] = img[p + c];
-    wt[k] = 1;
+    if (best) { const q = ((by + y + best.dy) * w + bx + x + best.dx) * 4; for (let c = 0; c < 4; c++) diff[k * 4 + c] = pm(p, c) - pm(q, c); }
+    else for (let c = 0; c < 4; c++) diff[k * 4 + c] = pm(p, c);
+    wt[k] = lockAlpha ? img[p + 3] / 255 : 1;
   }
   pullPush(diff, wt, bw, bh);
   const out = img.slice();
   for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
     const a = mask[(by + y) * w + bx + x];
     if (!a) continue;
-    const k = y * bw + x, p = px(x, y);
+    const k = y * bw + x, p = px(x, y), q = best ? ((by + y + best.dy) * w + bx + x + best.dx) * 4 : -1;
     const t = a / 255;
-    for (let c = 0; c < 4; c++) {
-      const src = best ? img[((by + y + best.dy) * w + bx + x + best.dx) * 4 + c] : 0;
-      const healed = src + diff[k * 4 + c];
-      out[p + c] = img[p + c] + (healed - img[p + c]) * t;
+    const mix = (c: number) => { const v = pm(p, c); return v + ((q < 0 ? 0 : pm(q, c)) + diff[k * 4 + c] - v) * t; };
+    const A = mix(3);
+    // (divided by the alpha as it came out, also above 255, where colour and alpha overshoot together; A / 255 is
+    // exactly 1 for an opaque result, whose colour the division does not change)
+    if (lockAlpha) {
+      const a0 = img[p + 3];
+      if (!a0) continue;
+      if (A >= a0) for (let c = 0; c < 3; c++) out[p + c] = mix(c) / (A / 255);
+      else {
+        const Ah = Math.max(0, A);
+        for (let c = 0; c < 3; c++) out[p + c] = (Math.min(Ah, Math.max(0, mix(c))) + ((a0 - Ah) * img[p + c]) / 255) / (a0 / 255);
+      }
+      continue;
     }
+    if (A < 0.5) { out[p] = out[p + 1] = out[p + 2] = out[p + 3] = 0; continue; }
+    for (let c = 0; c < 3; c++) out[p + c] = mix(c) / (A / 255);
+    out[p + 3] = A;
   }
   img.set(out);
   return { x: bx, y: by, w: bw, h: bh };

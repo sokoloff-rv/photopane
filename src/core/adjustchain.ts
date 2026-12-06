@@ -5,8 +5,8 @@
  * - Every window is a stage. Changing a window recomputes the chain from that stage on; the outputs of
  *   the stages before it are kept, so the windows after it react as fast as on their own.
  * - A chain of only Adjust, Levels and Curves runs entirely on the GPU (smooth on large photos).
- *   With a heavy filter in the chain, large layers show a reduced draft while the sliders move and the
- *   full result (heavy filters in a worker) once they rest.
+ *   With a heavy filter in the chain, or without a graphics card, large layers show a reduced draft while the
+ *   sliders move and the full result (heavy filters in a worker) once they rest and are let go.
  * - OK writes a stage into the layer as its own history step as soon as every stage before it is done;
  *   until then it waits (the window closes, the picture stays the same). Cancel removes only its stage.
  * - Each stage is blended with the selection; the before/after line shows the layer as it was.
@@ -20,6 +20,8 @@ import { GpuChain, GpuStageDesc, GPU_FX } from './gpuchain';
 import { runJob, FxJob } from './fxjobs';
 import { keepAlpha } from './fx';
 import { splitCompareTool } from '../tools/splitcompare';
+import { previews } from './render';
+import { pointerHeld } from '../ui/viewport';
 
 export type PixelFn = (src: Uint8ClampedArray, dst: Uint8ClampedArray) => void;
 
@@ -158,6 +160,11 @@ export class AdjustChain {
   private full = new FxRunner();
   private prev = new FxRunner();
   private previewSeq = 0;
+  /** a preview is being computed; another one is wanted after it, with the settings as they are then */
+  private previewBusy = false;
+  private previewAgain = false;
+  /** the preview on screen, drawn over the layer (see drawShown): its pixels and the part of the layer they cover */
+  private shown: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null = null;
   /** the change (gen) whose full result is on screen: a slower preview of it is not drawn over it */
   private fullShownGen = -1;
   private settlingBusy = false;
@@ -170,6 +177,7 @@ export class AdjustChain {
     const d = this.doc = app.doc!;
     const s = target.surface;
     this.w = s.w; this.h = s.h; this.ox = s.x; this.oy = s.y;
+    d.holdPreview = () => AdjustChain.current === this && !!this.shown && (!!this.fullTimer || this.fullBusy);
     this.base = readPixels(s.canvas, 0, 0, s.w, s.h).data;
     if (d.selection) {
       const c = createCanvas(s.w, s.h);
@@ -296,20 +304,30 @@ export class AdjustChain {
     }
     const lastSt = this.stages[this.stages.length - 1];
     const hit = this.outs.get(lastSt.id);
-    if (hit && hit.key === this.keyAt(this.stages.length - 1)) { this.showFull(hit.data); return; }
-    // A filter the GPU does not run, on a large layer: what the screen shows is computed at once at the
-    // screen's own resolution (it looks the same as the full result at this zoom), the full-size result follows
-    // in the worker once the sliders rest. A thin bar shows only if that takes a while.
-    if (this.stages.some(s => this.cpuHeavy(s)) && this.w * this.h > DRAFT_PIXELS * 1.8) {
+    if (hit && hit.key === this.keyAt(this.stages.length - 1)) { this.showFull(hit.data); this.fullShownGen = this.gen; return; }
+    // A filter the GPU does not run, or no graphics card at all, on a large layer: what the screen shows is computed
+    // at once at the screen's own resolution (it looks the same as the full result at this zoom), the full-size result
+    // follows (heavy filters in the worker) once the sliders rest and are let go: computed on every step of a slider,
+    // Adjust or Levels took about a second per step on a large photo without a graphics card. A thin bar shows only if
+    // that takes a while.
+    if ((this.stages.some(s => this.cpuHeavy(s)) || !this.getGpu()) && this.w * this.h > DRAFT_PIXELS * 1.8) {
       void this.preview();
       clearTimeout(this.fullTimer);
-      this.fullTimer = window.setTimeout(() => void this.runFull(), 400);
+      this.fullTimer = window.setTimeout(this.fullLater, 400);
       clearTimeout(this.barTimer);
-      this.barTimer = window.setTimeout(() => { if (this.fullBusy || this.fullTimer) setComputing(true); }, 300);
+      this.barTimer = window.setTimeout(() => { if (this.fullBusy || (this.fullTimer && !pointerHeld())) setComputing(true); }, 300);
       return;
     }
     this.showFull(this.computeSync(this.stages.length));
   }
+
+  /** The full-size result once the sliders rest, when the slider is let go (the preview stays while it is held). */
+  private fullLater = () => {
+    if (pointerHeld()) { this.fullTimer = window.setTimeout(this.fullLater, 150); return; }
+    clearTimeout(this.barTimer);
+    this.barTimer = window.setTimeout(() => { if (this.fullBusy) setComputing(true); }, 300);
+    void this.runFull();
+  };
 
   /**
    * The full-size result once the sliders rest. Worker jobs cannot be stopped, so only one runs at a time:
@@ -335,9 +353,20 @@ export class AdjustChain {
 
   /**
    * The visible part of the layer at the resolution it has on screen (zoomed in: the visible part at full
-   * size), the filters the GPU does not run in the preview worker. Drawn over that part of the layer.
+   * size), the filters the GPU does not run in the preview worker. Shown over that part of the layer. One at a time:
+   * a change meanwhile asks for one more after it (stopping it for every step of a slider showed nothing until the
+   * slider rested).
    */
   private async preview() {
+    if (this.previewBusy) { this.previewAgain = true; return; }
+    this.previewBusy = true;
+    try {
+      do { this.previewAgain = false; await this.previewOnce(); }
+      while (this.previewAgain && AdjustChain.current === this);
+    } finally { this.previewBusy = false; }
+  }
+
+  private async previewOnce() {
     const my = ++this.previewSeq, gen = this.gen;
     const v = app.viewport, d = this.doc;
     if (v.doc !== d) return;
@@ -369,7 +398,6 @@ export class AdjustChain {
     for (const st of this.stages) {
       let out: Uint8ClampedArray | null;
       if (this.cpuHeavy(st)) {
-        if (this.prev.busy) this.prev.kill();   // an older preview is no longer wanted
         if (!this.prev.available()) return;
         out = await this.prev.run(st.spec.job!(c), cur, pw, ph);
         if (!out || my !== this.previewSeq || AdjustChain.current !== this) return;
@@ -381,20 +409,38 @@ export class AdjustChain {
       blendSel(cur, out, sel);
       cur = out;
     }
-    if (my !== this.previewSeq || AdjustChain.current !== this || this.fullShownGen === gen) return;
+    // (not over the full result of these settings or later ones)
+    if (my !== this.previewSeq || AdjustChain.current !== this || gen <= this.fullShownGen) return;
     const res = createCanvas(pw, ph);
     ctx2d(res).putImageData(new ImageData(cur as Uint8ClampedArray<ArrayBuffer>, pw, ph), 0, 0);
-    const g = this.target.surface.ctx;
-    g.save();
-    g.globalCompositeOperation = 'copy';
-    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
-    g.beginPath(); g.rect(rx, ry, rw, rh); g.clip();
-    g.drawImage(res, rx, ry, rw, rh);
-    g.restore();
-    this.drawSplitFromBase();
-    this.target.layer.touch();
+    this.setShown({ c: res, x: rx, y: ry, w: rw, h: rh });
     app.update('canvas');
   }
+
+  /**
+   * A preview shown over the layer (null: none). It is drawn where the picture is composited, not into the layer:
+   * scaled up into a large layer, it cost a full-size draw on every step, and the screen shows it reduced anyway.
+   */
+  private setShown(p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null) {
+    this.shown = p;
+    const l = this.target.layer;
+    if (p) previews.set(l.id, this.drawShown); else if (previews.get(l.id) === this.drawShown) previews.delete(l.id);
+  }
+
+  /** The layer with the preview over its part (the original left of the before/after line, as drawSplitFromBase). */
+  private drawShown = (g: CanvasRenderingContext2D) => {
+    const l = this.target.layer, p = this.shown;
+    g.drawImage(l.canvas, l.x, l.y);
+    if (!p) return;
+    const x0 = Math.max(p.x, this.splitCut() ?? 0);
+    if (x0 >= p.x + p.w) return;
+    g.save();
+    g.beginPath(); g.rect(this.ox + x0, this.oy + p.y, p.x + p.w - x0, p.h); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    g.drawImage(p.c, this.ox + p.x, this.oy + p.y, p.w, p.h);
+    g.restore();
+  };
 
   /** The chain input as a canvas (previews, the before/after line). */
   private baseImage(): HTMLCanvasElement {
@@ -410,6 +456,7 @@ export class AdjustChain {
   }
 
   private drawCanvas(c: HTMLCanvasElement, split = false) {
+    this.setShown(null);
     const g = this.target.surface.ctx;
     g.save();
     g.globalCompositeOperation = 'copy';
@@ -433,6 +480,7 @@ export class AdjustChain {
   }
 
   private showData(data: Uint8ClampedArray) {
+    this.setShown(null);
     const out = (this.outImg ??= new ImageData(this.w, this.h));
     out.data.set(data);
     this.target.surface.ctx.putImageData(out, 0, 0);
@@ -562,6 +610,7 @@ export class AdjustChain {
   private end() {
     if (AdjustChain.current !== this) return;
     AdjustChain.current = null;
+    if (this.doc.holdPreview) this.doc.holdPreview = null;
     setComputing(false);
     cancelAnimationFrame(this.raf);
     clearTimeout(this.fullTimer);

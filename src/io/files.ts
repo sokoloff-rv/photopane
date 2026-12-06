@@ -7,20 +7,24 @@ import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '
 import { numberField, select, checkbox } from '../ui/controls';
 import { psdToDoc, psdComposite, docToPsd } from './psd';
 import { extractExif, insertExif } from './exif';
+import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { hasEffects } from '../core/layer';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile } from './saverules';
+import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
-
-function baseName(name: string) { return name.replace(/\.[^.]+$/, ''); }
 
 export async function decodeImage(file: Blob): Promise<ImageBitmap> {
   return await createImageBitmap(file, { imageOrientation: 'from-image' } as any);
 }
 
-export interface PickedFile { file: File; handle?: any }
+/**
+ * `handle`: the file the document is saved back to (a path in the desktop app, a browser's file handle);
+ * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window).
+ */
+export interface PickedFile { file: File; handle?: any; recent?: any }
 
 /** Open dialog: the system's own in the desktop app, else the File System Access API where there is one (files can be saved back in place). */
 export async function pickFiles(multiple = true): Promise<PickedFile[]> {
@@ -60,45 +64,69 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
   });
 }
 
+type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
+
 export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
+  // pictures placed into the current document are read first and added together, as one step; they go into the
+  // document shown when this started, even if another tab was chosen while they were being read
+  const target = mode === 'place' ? app.doc : null;
+  const placed: PlacedImage[] = [];
   for (const item of files) {
     const f = item instanceof File ? item : item.file;
     const handle = item instanceof File ? undefined : item.handle;
+    const recent = item instanceof File ? undefined : item.handle ?? item.recent;
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
-        if (mode === 'place' && app.doc) { placeImage(psdComposite(buf), baseName(f.name), 'h.place'); continue; }
+        if (target) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
         const d = psdToDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
         app.addDoc(d);
+        rememberRecent(recent);
         ensureDocFonts(d);
         continue;
       }
       const bmp = await decodeImage(f);
-      if (mode === 'place' && app.doc) placeImage(bmp, baseName(f.name), 'h.place');
+      if (target) placed.push({ img: bmp, name: baseName(f.name) });
       else {
         const d = Doc.fromImage(baseName(f.name), bmp);
         d.root.children[0].name = t('layers.background');
         d.fileName = f.name;
         d.fileHandle = handle || null;
-        if (/\.jpe?g$/i.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
+        if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
+        // (what a JPEG or PNG states comes in its first segments)
+        d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
         app.addDoc(d);
+        rememberRecent(recent);
       }
     } catch (e) {
       console.error(e);
       toast(`${t('app.openFailed')}: ${f.name}`, 'error');
     }
   }
+  // (closed meanwhile: nothing is placed)
+  if (placed.length && target && app.docs.includes(target)) {
+    app.setDoc(target);
+    placeImages(placed, 'h.place');
+  }
+  for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
 }
 
 /** Add an image as a new layer centered in the document (or at x,y). */
 export function placeImage(img: CanvasImageSource & { width: number; height: number }, name: string, label: string, x?: number, y?: number) {
+  placeImages([{ img, name, x, y }], label);
+}
+
+/** Add images as new layers, each centered in the document (or at its x,y) above the one before: one history step. */
+function placeImages(items: PlacedImage[], label: string) {
   const d = app.doc!;
-  const l = newRasterLayer(name, img.width, img.height,
-    x ?? Math.round((d.width - img.width) / 2), y ?? Math.round((d.height - img.height) / 2));
-  l.content.ctx.drawImage(img, 0, 0);
-  d.add(l);
+  for (const { img, name, x, y } of items) {
+    const l = newRasterLayer(name, img.width, img.height,
+      x ?? Math.round((d.width - img.width) / 2), y ?? Math.round((d.height - img.height) / 2));
+    l.content.ctx.drawImage(img, 0, 0);
+    d.add(l);
+  }
   app.layersPanel.clearMulti();
   app.commit(label);
 }
@@ -118,10 +146,10 @@ export async function handlePaste(e: ClipboardEvent) {
     const file = imgItem.getAsFile();
     if (!file) return;
     const bmp = await decodeImage(file);
-    if (!app.doc) { const d = Doc.fromImage(t('app.untitled'), bmp); d.root.children[0].name = t('layers.layer') + ' 1'; app.addDoc(d, 'h.new'); return; }
+    if (!app.doc) { newDocFromPaste(bmp); return; }
     // prefer internal clipboard position if it is the same image
-    const ic = app.clipboard;
-    if (ic && ic.canvas.width === bmp.width && ic.canvas.height === bmp.height && ic.docW === app.doc.width && ic.docH === app.doc.height) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
+    const ic = internalCopyOf(bmp, app.doc);
+    if (ic) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
     else placeImage(bmp, t('layers.layer'), 'h.paste');
     return;
   }
@@ -130,6 +158,64 @@ export async function handlePaste(e: ClipboardEvent) {
     const same = ic.docW === app.doc.width && ic.docH === app.doc.height;
     placeImage(ic.canvas, t('layers.layer'), 'h.paste', same ? ic.x : undefined, same ? ic.y : undefined);
   }
+}
+
+/** A new document of a pasted picture; one copied in PhotoPane keeps the resolution of the document it came from. */
+export function newDocFromPaste(img: CanvasImageSource & { width: number; height: number }) {
+  const d = Doc.fromImage(t('app.untitled'), img);
+  d.root.children[0].name = t('layers.layer') + ' 1';
+  const ic = internalCopyOf(img);
+  if (ic) d.ppi = ic.ppi;
+  app.addDoc(d, 'h.new');
+}
+
+/** Pixels read at a time when two pictures are compared (a band of rows: a large picture is not held twice over). */
+const BAND = 1 << 21;
+/**
+ * Whether two pictures of one size have the same pixels, every one of them: each colour within three levels once
+ * multiplied by its opacity (a nearly transparent colour, rounded the most on its way through the system clipboard,
+ * counts only as much as it shows), each opacity within three. Stops at the first difference.
+ */
+function samePixels(a: CanvasImageSource & { width: number; height: number }, b: CanvasImageSource): boolean {
+  const w = a.width, h = a.height, rows = Math.max(1, Math.min(h, Math.floor(BAND / w)));
+  const ca = createCanvas(w, rows), cb = createCanvas(w, rows);
+  // (read on the CPU, both alike: the same pixels taken from both)
+  const ga = ca.getContext('2d', { willReadFrequently: true })!, gb = cb.getContext('2d', { willReadFrequently: true })!;
+  const TOL = 3, LIM = TOL * 255;
+  try {
+    for (let y = 0; y < h; y += rows) {
+      const n = Math.min(rows, h - y);
+      ga.clearRect(0, 0, w, n); gb.clearRect(0, 0, w, n);
+      ga.drawImage(a, 0, y, w, n, 0, 0, w, n);
+      gb.drawImage(b, 0, y, w, n, 0, 0, w, n);
+      const p = ga.getImageData(0, 0, w, n).data, q = gb.getImageData(0, 0, w, n).data;
+      // (pixels exactly the same, most of them, are passed over four bytes at once)
+      const p32 = new Uint32Array(p.buffer, p.byteOffset, p.length >> 2), q32 = new Uint32Array(q.buffer, q.byteOffset, q.length >> 2);
+      for (let j = 0; j < p32.length; j++) {
+        if (p32[j] === q32[j]) continue;
+        const i = j << 2, pa = p[i + 3], qa = q[i + 3];
+        if (Math.abs(pa - qa) > TOL || Math.abs(p[i] * pa - q[i] * qa) > LIM || Math.abs(p[i + 1] * pa - q[i + 1] * qa) > LIM
+          || Math.abs(p[i + 2] * pa - q[i + 2] * qa) > LIM) return false;
+      }
+    }
+    return true;
+  } finally {
+    // (their memory given back at once: Safari limits what all canvases together may hold)
+    ca.width = ca.height = cb.width = cb.height = 0;
+  }
+}
+
+/**
+ * What was copied in PhotoPane, when the picture pasted is that one: of its size, and the same pixel for pixel. Another
+ * picture of that size copied after it is not, a new screenshot of the same screen with one line changed included.
+ * `into`: the document it is pasted into, where it goes to its place only when copied from one of that size (the
+ * pictures are not compared for another).
+ */
+export function internalCopyOf(img: CanvasImageSource & { width: number; height: number }, into?: Doc) {
+  const ic = app.clipboard;
+  if (!ic || ic.canvas.width !== img.width || ic.canvas.height !== img.height) return null;
+  if (into && (ic.docW !== into.width || ic.docH !== into.height)) return null;
+  return samePixels(img, ic.canvas) ? ic : null;
 }
 
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
@@ -144,17 +230,20 @@ export async function readClipboardImage(): Promise<ImageBitmap | null> {
   return null;
 }
 
+/**
+ * Called straight from the user's action, with nothing awaited before: the write is asked for at once and the
+ * picture handed over as a promise (Safari and the macOS app refuse a write asked for after the PNG is encoded).
+ */
 export async function writeClipboard(canvas: HTMLCanvasElement) {
   try {
-    const blob = await canvasToBlob(canvas, 'image/png');
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': canvasToBlob(canvas, 'image/png') })]);
   } catch (e) { console.warn('clipboard write failed', e); }
 }
 
 /* ---------------- saving ---------------- */
-type Fmt = 'psd' | 'png' | 'jpeg' | 'webp' | 'pdf';
 const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf' };
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
+const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
 /**
  * The quality last used for each format (JPEG at 80 %, WebP at 75 % … as the user likes them); a format
  * not used yet starts from the one quality kept before (or 92 %).
@@ -166,7 +255,6 @@ function qualityFor(fmt: Fmt): number {
 function rememberQuality(fmt: Fmt, v: number) {
   app.settings.quality = { ...(app.settings.quality || {}), [fmt]: v };
 }
-const fmtOf = (name: string): Fmt => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp' : /\.pdf$/i.test(name) ? 'pdf' : 'jpeg');
 
 function flattenedFor(d: Doc, fmt: Fmt): HTMLCanvasElement {
   const c = createCanvas(d.width, d.height);
@@ -195,7 +283,7 @@ export async function encode(d: Doc, fmt: Fmt, quality: number, keepExif: boolea
   if (fmt === 'pdf') return jpegToPdf(await canvasToBlob(c, 'image/jpeg', quality / 100), c.width, c.height);
   let blob = await canvasToBlob(c, MIME[fmt], quality / 100);
   if (fmt === 'jpeg' && keepExif && d.exif) blob = await insertExif(blob, d.exif);
-  return blob;
+  return withPpi(blob, d.ppi);
 }
 
 /** A one-page PDF with the picture as a JPEG image, the page sized for printing at 300 dpi. */
@@ -226,57 +314,132 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 
 /** Desktop app (Tauri) without the File System Access API (macOS WebView): system save dialog + file write. */
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
-/** `near`: a file whose folder the save dialog opens in (the picture's own file, when it is saved as another one). */
-async function writeTauri(blob: Blob, suggested: string, fmt: Fmt, handle?: { tauriPath: string; name: string }, near?: string) {
-  const { writeFile } = await import('@tauri-apps/plugin-fs');
-  let path = handle?.tauriPath;
-  if (!path) {
+
+/**
+ * Where a picture is to be written: the file given, else the one picked in the system's save window (the desktop
+ * app's, by path, with no question from the webview; or the browser's); 'download' in a browser without one, null
+ * once the window is cancelled. `near`: a file whose folder the window opens in (the picture's own file, when it is
+ * saved as another one).
+ */
+async function saveTarget(suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
+  if (handle) return handle;
+  if (inTauri()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const defaultPath = near ? near.replace(/[^\\/]*$/, '') + suggested : suggested;
     const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
-    if (!picked) return null;
-    path = picked;
+    return picked ? { tauriPath: picked, name: picked.split(/[\\/]/).pop() || suggested } : null;
   }
-  await writeFile(path, new Uint8Array(await blob.arrayBuffer()));
-  return { tauriPath: path, name: path.split(/[\\/]/).pop() || suggested };
-}
-
-async function writeBlob(blob: Blob, suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
   const w = window as any;
-  // (the desktop app writes through Tauri: by path, with no question from the webview)
-  if (handle?.tauriPath || (!handle && inTauri())) return writeTauri(blob, suggested, fmt, handle, near);
-  if (!handle && w.showSaveFilePicker) {
+  if (w.showSaveFilePicker) {
     try {
-      handle = await w.showSaveFilePicker({
+      return await w.showSaveFilePicker({
         suggestedName: suggested,
         types: [{ description: fmt.toUpperCase(), accept: { [MIME[fmt]]: [EXT[fmt]] } }],
       });
-    } catch (e: any) { if (e?.name === 'AbortError') return null; handle = null; }
+    } catch (e: any) { if (e?.name === 'AbortError') return null; }
   }
-  if (handle) {
-    const ws = await handle.createWritable();
-    await ws.write(blob);
-    await ws.close();
-    return handle;
-  }
-  const a = el('a', { href: URL.createObjectURL(blob), download: suggested }) as HTMLAnchorElement;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   return 'download';
 }
 
+/** Writes a file into what saveTarget gave (a download, where there is no file to write to). */
+async function writeTarget(target: any, blob: Blob, suggested: string): Promise<void> {
+  if (target === 'download') {
+    const a = el('a', { href: URL.createObjectURL(blob), download: suggested }) as HTMLAnchorElement;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } else if (target.tauriPath) {
+    // (a failed write leaves the file as it was)
+    const { writeFileSafely } = await import('./safewrite');
+    await writeFileSafely(target.tauriPath, new Uint8Array(await blob.arrayBuffer()));
+  } else {
+    const ws = await target.createWritable();
+    await ws.write(blob);
+    await ws.close();
+  }
+}
+
 /**
- * Ctrl+S writes the changes into the picture's own file, whatever its format; without a file, and asNew (Save As,
- * Save on closing), the save window, where the format is chosen. Resolves true once saved, false if not.
+ * Files are written one at a time, in the order they were asked for: each save waits for the one before it, then
+ * reads the picture as it is by then. (Written at once, a slow first save, a large PSD, could finish after a second
+ * one made after a new change: the file is put in place as its writing ends, so the older picture was left in it,
+ * the tab marked saved. One queue for every picture: two tabs may be of one file.)
+ */
+let writing: Promise<unknown> = Promise.resolve();
+function inTurn<T>(job: () => Promise<T>): Promise<T> {
+  const r = writing.then(job);
+  // (a write that failed does not hold up the next)
+  writing = r.catch(() => {});
+  return r;
+}
+
+/**
+ * A browser asks before a page writes into a file it was given for reading (File → Open): asked at once, while the
+ * click or key that saves still counts as the user's. (Asked as the write's turn came, behind a slow save, the
+ * question was refused without being shown.) Refused, the write says so.
+ */
+async function askToWrite(target: any) {
+  const mode = { mode: 'readwrite' };
+  try {
+    if (target?.queryPermission && (await target.queryPermission(mode)) !== 'granted') await target.requestPermission(mode);
+  } catch (e) { console.warn('PhotoPane: write permission', e); }
+}
+
+/**
+ * The history step the picture is at: every change marking it unsaved is a step made or undone (App.commit,
+ * App.historyGo), so a picture still at the step it was written from has nothing more to save.
+ */
+const savedStep = (d: Doc) => d.history.entries[d.history.index];
+
+/** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
+const flattenAgreed = new WeakSet<Doc>();
+
+/**
+ * Ctrl+S into a flat file of a document with layers: they are flattened in the file (the document keeps them).
+ * Flatten and Save (Enter), Save As (the save window, where PSD keeps the layers), or Cancel (Esc).
+ */
+function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> {
+  return new Promise(res => {
+    const other = el('button', { class: 'btn' }, t('dlg.flatten.saveAs'));
+    const dlg = openDialog({
+      title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, t('dlg.flatten.text', d.fileName || d.name, LABEL[fmt])),
+      okLabel: t('dlg.flatten.ok'), width: 440, extraButtons: [other],
+      onOk: () => res('flatten'), onCancel: () => res('cancel'),
+    });
+    other.addEventListener('click', () => { res('saveAs'); dlg.close(); });
+  });
+}
+
+/**
+ * Ctrl+S writes the changes into the picture's own file, in its format; without a file, for a format PhotoPane does
+ * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
+ * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
+ * PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window, which offers a
+ * copy, until it is saved there. Resolves true once saved, false if not.
  */
 export async function saveDoc(asNew: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return false;
-  if (!asNew && d.fileHandle && d.fileName) {
-    const fmt = fmtOf(d.fileName);
-    const blob = await encode(d, fmt, qualityFor(fmt), app.settings.keepExif ?? false);
-    if (!(await writeBlob(blob, d.fileName, fmt, d.fileHandle))) return false;
-    d.dirty = false;
+  const fmt = d.fileName ? fmtOf(d.fileName) : null;
+  if (!asNew && d.fileHandle && d.fileName && fmt && !d.psdLosses.length) {
+    if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
+      const a = await askFlatten(d, fmt);
+      if (a === 'cancel') return false;
+      if (a === 'saveAs') return fileDialog(true);
+      flattenAgreed.add(d);
+    }
+    const handle = d.fileHandle, name = d.fileName;
+    await askToWrite(handle);
+    await inTurn(async () => {
+      // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
+      // once written only if it is still at that step: a change made, or undone, while the file is being written is
+      // one more to save)
+      const step = savedStep(d);
+      // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
+      const blob = await encode(d, fmt, qualityFor(fmt), true);
+      await writeTarget(handle, blob, name);
+      if (savedStep(d) === step) d.dirty = false;
+    });
+    rememberRecent(handle);
     toast(t('app.saved'));
     app.update('tabs');
     return true;
@@ -296,17 +459,20 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const d = app.doc;
   if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
-  // a document with layers, text, masks or effects is saved as PSD unless another format is picked here:
-  // a remembered JPEG would flatten it and mark it saved (layers lost on closing without a warning)
-  const layered = d.layers.length > 1 || d.layers.some(l => l.kind === 'text' || !!l.mask || hasEffects(l.effects));
-  let fmt: Fmt = saveAs ? (layered ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
+  // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered
+  // JPEG would flatten it and mark it saved (layers lost on closing without a warning)
+  let fmt: Fmt = saveAs ? (hasLayers(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
   if (!formats.includes(fmt)) fmt = formats[0];
   let quality = qualityFor(fmt);
   // the qualities set in this window, kept per format once it is confirmed (not on Cancel)
   const picked: Partial<Record<Fmt, number>> = {};
   let keepExif = app.settings.keepExif ?? false;
   let size = { w: d.width, h: d.height };
-  const nameInput = el('input', { class: 'text-input', type: 'text', value: baseName(d.fileName || d.name), spellcheck: 'false' }) as HTMLInputElement;
+  // a PSD with what PhotoPane does not keep (adjustment layers, 16 bits…): what would be lost, and a copy offered
+  // (the original's own name and format still write over it)
+  const losses = saveAs ? d.psdLosses : [];
+  const baseValue = baseName(d.fileName || d.name);
+  const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('app.compareCopy', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
   nameInput.addEventListener('keydown', e => e.stopPropagation());
   const extEl = el('span', { class: 'muted mono' }, EXT[fmt]);
   const hint = el('div', { class: 'muted sm save-hint' });
@@ -314,21 +480,26 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const dimsEl = el('span', { class: 'muted' });
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
+  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
+  // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
+  // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
+  const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);
+  // a JPEG written over its own file keeps the metadata it has, as Ctrl+S does: the box is for new files and Export
+  const exifKept = () => keepExif || (fmt === 'jpeg' && !!ownFile(targetName()));
   let seq = 0;
   const updateSize = debounce(async () => {
     const my = ++seq;
     dimsEl.textContent = `${size.w} × ${size.h} ${t('dlg.px')}`;
     if (fmt === 'psd') { sizeEl.textContent = '—'; return; }
     sizeEl.textContent = '…';
-    const b = await encode(d, fmt, quality, keepExif, size);
+    const b = await encode(d, fmt, quality, exifKept(), size);
     if (my !== seq) return;
     sizeEl.textContent = b.size > 1048576 ? (b.size / 1048576).toFixed(2) + ' MB' : Math.round(b.size / 1024) + ' KB';
   }, 200);
   const segBtns: HTMLButtonElement[] = [];
-  const labels: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
   const seg = el('div', { class: 'seg save-formats' });
   for (const f of formats) {
-    const b = el('button', { class: 'seg-btn' }, labels[f]) as HTMLButtonElement;
+    const b = el('button', { class: 'seg-btn' }, LABEL[f]) as HTMLButtonElement;
     b.addEventListener('click', () => { fmt = f; quality = picked[f] ?? qualityFor(f); renderRows(); updateSize(); });
     segBtns.push(b); seg.append(b);
   }
@@ -337,13 +508,23 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     extEl.textContent = EXT[fmt];
     hint.textContent = t('fmt.hint.' + fmt);
     qualityRow.innerHTML = '';
-    exifRow.innerHTML = '';
-    if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
-    // metadata only when the source had any (a disabled box with a note only took room)
-    if (fmt === 'jpeg' && d.exif) exifRow.append(el('label', {}, ''), checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
-    exifRow.style.display = exifRow.childElementCount ? '' : 'none';
+    if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
     qualityRow.style.display = qualityRow.childElementCount ? '' : 'none';
+    renderExif();
   };
+  // metadata only when the source had any (a disabled box with a note only took room); over the picture's own
+  // JPEG, a note that the file keeps it instead of the box
+  let exifOwn = false;
+  const renderExif = () => {
+    exifOwn = !!ownFile(targetName());
+    exifRow.innerHTML = '';
+    if (fmt === 'jpeg' && d.exif) exifRow.append(el('label', {}, ''), exifOwn
+      ? el('span', { class: 'muted sm' }, t('dlg.exifKeptOwn'))
+      : checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
+    exifRow.style.display = exifRow.childElementCount ? '' : 'none';
+  };
+  // (the name typed back to the picture's own, or away from it)
+  nameInput.addEventListener('input', () => { if (!!ownFile(targetName()) !== exifOwn) { renderExif(); updateSize(); } });
   // Export: another size (proportions kept), e.g. a smaller copy for a site or a messenger
   let sizeRow: HTMLElement | null = null;
   if (!saveAs) {
@@ -361,11 +542,12 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     };
     wf = numberField({ value: d.width, min: 1, max: 30000, width: 48, onChange: (v, fin) => { if (fin) setSize(v, v / ratio, 'w'); } });
     hf = numberField({ value: d.height, min: 1, max: 30000, width: 48, onChange: (v, fin) => { if (fin) setSize(v * ratio, v, 'h'); } });
-    pf = numberField({ value: 100, min: 1, max: Math.max(100, Math.floor(Math.min(400, Math.sqrt(1.6e8 / (d.width * d.height)) * 100))), step: 0.1, unit: '%', width: 40, onChange: (v, fin) => { if (fin) setSize(d.width * v / 100, d.height * v / 100, 'p'); } });
+    pf = numberField({ value: 100, min: 1, max: Math.max(100, Math.floor(Math.min(400, Math.sqrt(1.6e8 / (d.width * d.height)) * 100))), step: 0.1, unit: '%', unitOutside: true, width: 40, onChange: (v, fin) => { if (fin) setSize(d.width * v / 100, d.height * v / 100, 'p'); } });
     sizeRow = el('div', { class: 'form-row' }, el('label', {}, t('dlg.exportSize')),
       el('div', { class: 'save-dims' }, wf, el('span', { class: 'muted' }, '×'), hf, el('span', { class: 'muted' }, t('dlg.px')), pf));
   }
   const body = el('div', { class: 'form save-form' },
+    losses.length ? el('p', { class: 'warn-text sm' }, t('dlg.psdLosses', losses.map(k => t('psd.loss.' + k)).join(', '))) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.fileName')), el('div', { class: 'save-name' }, nameInput, extEl)),
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.format')), seg),
     el('div', { class: 'form-row' }, el('label', {}, ''), hint),
@@ -385,17 +567,38 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
       app.settings.keepExif = keepExif;
       app.saveSettings();
-      const blob = await encode(d, fmt, quality, keepExif, saveAs ? undefined : size);
-      const name = (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
-      // the picture's own file under the same name and format: written over in place, as Save does; another name
-      // or format (a PSD beside the original JPEG): a new file, its folder offered first
-      const own = saveAs && d.fileHandle && d.fileName === name ? d.fileHandle : undefined;
-      const h = await writeBlob(blob, name, fmt, own, d.fileHandle?.tauriPath);
-      if (!h) return false;
-      if (saveAs) {
-        if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); }
-        else d.fileName = name;
-        d.dirty = false;
+      const name = targetName();
+      const own = ownFile(name);
+      const withExif = exifKept();
+      // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
+      const f = fmt, q = quality, sz = saveAs ? undefined : size;
+      try {
+        // the file is picked at once, the picture read and written in its turn (see inTurn)
+        const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
+        if (!h) return false;
+        await askToWrite(h);
+        await inTurn(async () => {
+          // (marked saved only if still at the step it was written from, as by Ctrl+S)
+          const step = savedStep(d);
+          await writeTarget(h, await encode(d, f, q, withExif, sz), name);
+          if (!saveAs) return;
+          if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
+          // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
+          // the picture came from
+          else { d.fileHandle = null; d.fileName = name; }
+          // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
+          d.psdLosses = [];
+          // a flat format picked here for a document with layers: Ctrl+S into that file does not ask again
+          if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
+          // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
+          if (f === 'jpeg' && !withExif) d.exif = null;
+          if (savedStep(d) === step) d.dirty = false;
+        });
+      } catch (err: any) {
+        // (the window stays open: another name, format or folder can be tried, or the window cancelled)
+        console.error(err);
+        toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000);
+        return false;
       }
       toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');

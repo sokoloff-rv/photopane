@@ -17,7 +17,8 @@ export interface WireTensor {
 }
 
 export type WorkerReq =
-  | { id: number; kind: 'load'; modelId: ModelId; bytes: ArrayBuffer }
+  /** `gpu`: false when the graphics card is turned off in the settings (the model then runs on the CPU) */
+  | { id: number; kind: 'load'; modelId: ModelId; bytes: ArrayBuffer; gpu?: boolean }
   | { id: number; kind: 'run'; modelId: ModelId; inputs: WireTensor[] }
   | { id: number; kind: 'release'; modelId?: ModelId };
 
@@ -41,6 +42,8 @@ interface ActiveSession {
   /** Kept until the first GPU run succeeds, in case the driver fails mid-run and we fall back to CPU. */
   bytes: Uint8Array | null;
   gpu: boolean;
+  /** the graphics card was allowed when it was loaded */
+  allowGpu: boolean;
   s: import('onnxruntime-web').InferenceSession;
 }
 
@@ -54,19 +57,19 @@ async function releaseActive() {
   await old.s.release().catch(() => {});
 }
 
-async function createSession(modelId: ModelId, bytes: Uint8Array): Promise<ActiveSession> {
+async function createSession(modelId: ModelId, bytes: Uint8Array, allowGpu: boolean): Promise<ActiveSession> {
   const ort = await getOrt();
-  if (!gpuFailed.has(modelId) && 'gpu' in navigator) {
+  if (allowGpu && !gpuFailed.has(modelId) && 'gpu' in navigator) {
     try {
       const s = await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] });
-      return { modelId, bytes, gpu: true, s };
+      return { modelId, bytes, gpu: true, allowGpu, s };
     } catch (e) {
       console.warn(`PhotoPane: WebGPU unavailable for ${modelId}, using CPU`, e);
       gpuFailed.add(modelId);
     }
   }
   const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
-  return { modelId, bytes: null, gpu: false, s };
+  return { modelId, bytes: null, gpu: false, allowGpu, s };
 }
 
 async function handle(req: WorkerReq) {
@@ -81,12 +84,13 @@ async function handle(req: WorkerReq) {
     }
 
     if (req.kind === 'load') {
-      if (active?.modelId === req.modelId) {
+      const allowGpu = req.gpu !== false;
+      if (active?.modelId === req.modelId && active.allowGpu === allowGpu) {
         post({ id: req.id, ok: true, gpu: active.gpu });
         return;
       }
       await releaseActive();
-      active = await createSession(req.modelId, new Uint8Array(req.bytes));
+      active = await createSession(req.modelId, new Uint8Array(req.bytes), allowGpu);
       post({ id: req.id, ok: true, gpu: active.gpu });
       return;
     }
@@ -112,9 +116,9 @@ async function handle(req: WorkerReq) {
         if (!active.gpu || !active.bytes) throw e;
         console.warn(`PhotoPane: WebGPU run failed for ${req.modelId}, falling back to CPU`, e);
         gpuFailed.add(req.modelId);
-        const { modelId, bytes } = active;
+        const { modelId, bytes, allowGpu } = active;
         await releaseActive();
-        active = await createSession(modelId, bytes);
+        active = await createSession(modelId, bytes, allowGpu);
         res = await active.s.run(buildFeeds());
       }
 

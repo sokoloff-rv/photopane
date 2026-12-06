@@ -3,12 +3,17 @@
  * over all of it. It floats (stays open while you work and try what it describes), like Show Metadata.
  */
 import { app } from '../app';
-import { t, getLang } from '../i18n';
+import { t, getLang, keyLabels, isMac } from '../i18n';
 import { el } from '../core/util';
 import { openDialog } from './dialog';
 
 let open: { close: () => void } | null = null;
 let opening = false;
+/** Draws the open window again in the language now chosen. */
+let relocalize: (() => void) | null = null;
+
+/** The language changed (Settings): the open Learn window is drawn in the new one, at the same section or search. */
+export function relocalizeGuide() { relocalize?.(); }
 
 export async function openGuide() {
   // (a second F1 while the text is still loading opens no second window)
@@ -17,7 +22,7 @@ export async function openGuide() {
   let GUIDE: typeof import('./guidetext').GUIDE;
   try { ({ GUIDE } = await import('./guidetext')); } finally { opening = false; }
   if (open) return;
-  const L = getLang() === 'en' ? 1 : 0;
+  let L = getLang() === 'en' ? 1 : 0;
   const nav = el('div', { class: 'guide-nav' });
   const content = el('div', { class: 'guide-body' });
   const search = el('input', { class: 'text-input guide-search', type: 'search', placeholder: t('guide.search'), spellcheck: 'false' }) as HTMLInputElement;
@@ -25,12 +30,13 @@ export async function openGuide() {
   search.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); });
   let current = (app.settings.guideSection as string) || GUIDE[0].id;
 
+  // (keys as the system writes them: ⌘ and ⌥ on a Mac)
   const paragraphs = (text: string, cls?: string) =>
-    text.split('\n\n').map(p => el('p', cls ? { class: cls } : {}, p));
+    keyLabels(text).split('\n\n').map(p => el('p', cls ? { class: cls } : {}, p));
 
   const item = (it: (typeof GUIDE)[number]['items'][number]) =>
     el('div', { class: 'guide-item' },
-      el('div', { class: 'guide-item-head' }, el('h4', {}, it.t[L]), it.k ? el('kbd', {}, it.k) : null),
+      el('div', { class: 'guide-item-head' }, el('h4', {}, it.t[L]), it.k ? el('kbd', {}, keyLabels(it.k)) : null),
       ...paragraphs(it.d[L]));
 
   const showSection = (id: string) => {
@@ -58,9 +64,13 @@ export async function openGuide() {
     nav.querySelectorAll('.guide-link').forEach(b => b.classList.remove('on'));
     content.innerHTML = '';
     let found = 0;
-    const matches = (text: string) => { const s2 = text.toLowerCase().replace(/ё/g, 'е'); return words.every(w => s2.includes(w)); };
+    // (on a Mac also by the keys as shown and by the Mac's names of them: «⌘j», «cmd+j», «command j», «opt+click»,
+    // «option» find what «ctrl+j», «alt+click» and «alt» find)
+    const matchesIn = (text: string) => { const s2 = text.toLowerCase().replace(/ё/g, 'е'); return words.every(w => s2.includes(w)); };
+    const macNames = (text: string) => ['Cmd', 'Command'].flatMap(c => ['Opt', 'Option'].map(o => text.replace(/\bCtrl\b/g, c).replace(/\bAlt\b/g, o)));
+    const matches = (text: string) => matchesIn(text) || (isMac && [keyLabels(text), ...macNames(text)].some(matchesIn));
     for (const s of GUIDE) {
-      // a section's introduction counts as an entry of its own (Ctrl+K is said in the AI one)
+      // a section's introduction counts as an entry of its own (the AI one says where the models are kept)
       const intro = s.intro && matches(s.t[L] + ' ' + s.intro[L]) ? [{ t: s.t, d: s.intro }] : [];
       const hits = [...intro, ...s.items.filter(it => matches(it.t[L] + ' ' + it.d[L] + ' ' + (it.k ?? '')))];
       if (!hits.length) continue;
@@ -72,19 +82,32 @@ export async function openGuide() {
     content.scrollTop = 0;
   };
 
-  for (const s of GUIDE) {
+  const fillNav = () => nav.replaceChildren(...GUIDE.map(s => {
     const b = el('button', { class: 'guide-link', 'data-id': s.id }, s.t[L]);
     b.addEventListener('click', () => { search.value = ''; showSection(s.id); });
-    nav.append(b);
-  }
-  search.addEventListener('input', () => { const q = search.value.trim(); if (q) showSearch(q); else showSection(current); });
+    return b;
+  }));
+  const show = () => { const q = search.value.trim(); if (q) showSearch(q); else showSection(current); };
+  search.addEventListener('input', show);
+  fillNav();
   showSection(current);
 
   const body = el('div', { class: 'guide' }, el('div', { class: 'guide-side' }, search, nav), content);
-  open = openDialog({
-    title: t('guide.title'), body, width: 860, okLabel: t('dlg.close'), cancelLabel: null,
+  const closed = () => { open = null; relocalize = null; app.saveSettings(); };
+  const dlg = openDialog({
+    title: t('guide.title'), body, width: 860, okLabel: null, cancelLabel: null,
     floating: true, posKey: 'guide', autoFocus: false,
-    onOk: () => { open = null; app.saveSettings(); },
-    onCancel: () => { open = null; app.saveSettings(); },
+    onOk: closed, onCancel: closed,
   });
+  open = dlg;
+  relocalize = () => {
+    L = getLang() === 'en' ? 1 : 0;
+    dlg.root.querySelector('.dlg-title')!.textContent = t('guide.title');
+    search.placeholder = t('guide.search');
+    fillNav();
+    // (scrolled as it was, about the same place in the other language's text)
+    const top = content.scrollTop;
+    show();
+    content.scrollTop = top;
+  };
 }

@@ -1,7 +1,7 @@
 import { app } from '../../app';
 import { el } from '../../core/util';
 import { t } from '../../i18n';
-import { Layer, BLEND_MODES, BlendMode, listedEffects } from '../../core/layer';
+import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, LayerColor, LABEL_COLORS } from '../../core/layer';
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
@@ -10,10 +10,12 @@ import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
-
-const FX_KEYS = ['bevel', 'stroke', 'colorOverlay', 'gradientOverlay', 'dropShadow'] as const;
+import { checkerPattern } from '../checker';
+import { linkAction, linkGroups, chainRows, ChainMark } from '../../core/links';
 
 const TW = 40, TH = 30;
+/** The tooltips of the chains at the ends of the rows (see chainRows). */
+const CHAIN_TIPS = { selected: 'layers.linked', moves: 'layers.linkedMoves', inside: 'layers.linkedInside' };
 
 export class LayersPanel extends Panel {
   private list: HTMLElement;
@@ -21,10 +23,14 @@ export class LayersPanel extends Panel {
   private bottom: HTMLElement;
   private multi = new WeakMap<Doc, Set<number>>();
   private thumbTimer = 0;
-  /** Layers whose effects list is expanded (Photoshop shows it under the layer). */
+  /** Layers whose effects list is expanded (shown under the layer). */
   private fxOpen = new Set<number>();
   private fxSeen = new Set<number>();
   private dragId = -1;
+  /** A layer's name being typed in its row (rename): the field is kept through a redraw of the list. */
+  private renaming: { id: number; input: HTMLInputElement } | null = null;
+  /** (the list is being drawn again: its field taken out of the page for that is not done with) */
+  private redrawing = false;
 
   constructor() {
     super('panel.layers', 'layers');
@@ -50,24 +56,44 @@ export class LayersPanel extends Panel {
 
   clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
 
+  /** These layers selected together (layers copied in from another document); the active one stays active. */
+  setSelected(d: Doc, layers: Layer[]) { this.multi.set(d, new Set(layers.map(l => l.id))); }
+
   render() {
     this.renderTitle();
     this.renderTop();
     this.renderBottom();
-    this.list.innerHTML = '';
-    const d = app.doc;
-    if (!d) return;
-    const ids = this.multi.get(d) || new Set<number>();
-    const addRows = (children: Layer[], depth: number) => {
-      for (let i = children.length - 1; i >= 0; i--) {
-        const l = children[i];
-        this.list.append(this.row(d, l, depth, ids));
-        if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
-        if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
+    // a name being typed stays, with its text and cursor, in the row drawn anew (a redraw asked for by the first click
+    // of the double click that began it came after it, and took the field away)
+    const typing = this.renaming, sel = typing && [typing.input.selectionStart, typing.input.selectionEnd] as const;
+    this.redrawing = true;
+    try {
+      this.list.innerHTML = '';
+      const d = app.doc;
+      if (d) {
+        const ids = this.multi.get(d) || new Set<number>();
+        // a chain on the rows of the linked layers that move with the selected ones
+        const chains = chainRows(this.chosen(d), d.layers);
+        const addRows = (children: Layer[], depth: number) => {
+          for (let i = children.length - 1; i >= 0; i--) {
+            const l = children[i];
+            this.list.append(this.row(d, l, depth, ids, chains.get(l)));
+            if (listedEffects(l.effects) && this.fxOpen.has(l.id)) this.fxRows(d, l, depth);
+            // the end of the layer's block (its row, or the last of its effects): the space above the line between
+            // layers is its own (styles.css)
+            this.list.lastElementChild!.classList.add('end');
+            if (l.isGroup && l.expanded) addRows(l.children, depth + 1);
+          }
+        };
+        addRows(d.root.children, 0);
+        this.drawThumbs();
       }
-    };
-    addRows(d.root.children, 0);
-    this.drawThumbs();
+    } finally { this.redrawing = false; }
+    if (typing && this.renaming === typing) {
+      // (its layer gone, or another picture shown: the name is left as it was)
+      if (!typing.input.isConnected) this.renaming = null;
+      else if (document.activeElement !== typing.input) { typing.input.focus(); typing.input.setSelectionRange(sel![0], sel![1]); }
+    }
   }
 
   private renderTop() {
@@ -76,12 +102,12 @@ export class LayersPanel extends Panel {
     const modes = BLEND_MODES.filter(m => m !== '-' || true).map(m => ({ value: m as BlendMode, label: m === '-' ? '-' : t('blend.' + m) }));
     if (l?.isGroup) modes.unshift({ value: 'pass-through', label: t('blend.pass-through') });
     const blend = select(modes, (l?.blend || 'normal') as BlendMode, v => {
-      if (!l) return; l.blend = v; l.touch(); app.commit('h.layerProps');
+      if (!l || !this.finishTool(l)) return; l.blend = v; l.touch(); app.commit('h.layerProps');
     }, 'blend-select');
     blend.disabled = !l;
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
-      onChange: (v, final) => { if (!l) return; l.opacity = v / 100; l.touch(); app.update('canvas'); if (final) app.commit('h.layerProps'); },
+      onChange: (v, final) => { if (!l || !this.finishTool(l)) return; l.opacity = v / 100; l.touch(); app.update('canvas'); if (final) app.commit('h.layerProps'); },
     });
     const lock = el('button', { class: 'icon-btn toggle' + (l?.lockAlpha ? ' on' : ''), title: t('layers.lockAlpha') }, icon('lock', 15));
     lock.addEventListener('click', () => app.run('lockAlpha'));
@@ -92,7 +118,7 @@ export class LayersPanel extends Panel {
   private renderBottom() {
     this.bottom.innerHTML = '';
     /**
-     * Each button: its click, and what a layer dragged onto it does (as in Photoshop: onto the bin deletes it,
+     * Each button: its click, and what a layer dragged onto it does (onto the bin deletes it,
      * onto New Layer or Duplicate copies it, onto the folder groups it, onto the mask button adds a mask).
      * The name shows as the toolbar's quick tooltip, above the button.
      */
@@ -114,17 +140,28 @@ export class LayersPanel extends Panel {
       }
       return b;
     };
+    // (unavailable, as in the menu, when no layer would be left)
+    const bin = btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true);
+    bin.disabled = !!app.doc && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
+    // links the selected layers, or unlinks them when they are all linked with each other (unavailable for one layer
+    // that is not linked, and with no picture)
+    const d = app.doc, linking = d ? linkAction(this.selected(), d.layers) : null;
+    const link = btn('chain', t(linking === 'unlink' ? 'layers.unlink' : 'layers.link'), () => app.run('linkLayers'), null);
+    link.classList.add('layers-link');
+    link.disabled = !linking;
     this.bottom.append(
+      link,
       btn('fx', t('layers.fx'), () => app.run('layerStyle'), 'layerStyle'),
       btn('mask', t('layers.mask'), () => app.run(app.doc?.active?.mask ? 'maskDelete' : 'maskReveal'), 'maskReveal'),
       btn('folderPlus', t('layers.group'), () => app.run('newGroup'), 'groupLayers'),
       btn('newLayer', t('layers.new'), () => app.run('newLayer'), 'duplicate'),
       btn('copy', t('layers.duplicate'), () => app.run('duplicate'), 'duplicate', true),
-      btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true),
+      bin,
     );
   }
 
-  private row(d: Doc, l: Layer, depth: number, ids: Set<number>): HTMLElement {
+  /** `chain`: the chain at the end of the row, none for 'none' (see chainRows). */
+  private row(d: Doc, l: Layer, depth: number, ids: Set<number>, chain: ChainMark | undefined): HTMLElement {
     const active = l.id === d.activeId;
     // (a layer left at the bottom of its stack has nothing to clip to: drawn unclipped, so shown so)
     const clipped = l.clipped && !!l.parent && l.parent.children.indexOf(l) > 0;
@@ -133,9 +170,14 @@ export class LayersPanel extends Panel {
       draggable: true,
     });
     r.dataset.id = String(l.id);
+    // (where the line above the row starts: styles.css)
+    if (depth) r.style.setProperty('--indent', depth * 14 + 'px');
+    // the colour label: a backing under the eye (styles.css)
+    if (l.color !== 'none') r.dataset.lc = l.color;
     const eye = el('button', { class: 'lrow-eye', title: t('layers.visibility') }, icon(l.visible ? 'eye' : 'eyeOff', 15));
     eye.addEventListener('click', e => {
       e.stopPropagation();
+      if (!this.finishTool(l)) return;
       l.visible = !l.visible; l.touch();
       app.commit('h.visibility');
     });
@@ -167,18 +209,20 @@ export class LayersPanel extends Panel {
       (mt as any)._mask = l;
       mt.addEventListener('click', e => {
         e.stopPropagation();
-        if (e.shiftKey) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); return; }
+        if (e.shiftKey) { if (this.finishTool(l)) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); } return; }
         this.activate(d, l, e, true);
       });
       r.append(mt);
     }
+    // before the name: what kind of layer it is (T: text)
     const name = el('span', { class: 'lrow-name' }, l.kind === 'text' ? icon('text', 12) : null, el('span', {}, l.name));
-    r.append(name);
+    r.append(this.renaming?.id === l.id ? this.renaming.input : name);
+    let fx: HTMLElement | null = null;
     if (listedEffects(l.effects)) {
       // expanded by default the first time a layer with effects is shown
       if (!this.fxSeen.has(l.id)) { this.fxSeen.add(l.id); this.fxOpen.add(l.id); }
       const open = this.fxOpen.has(l.id);
-      const fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
+      fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
       fx.addEventListener('click', e => {
         e.stopPropagation();
         if (open) this.fxOpen.delete(l.id); else this.fxOpen.add(l.id);
@@ -187,15 +231,21 @@ export class LayersPanel extends Panel {
         // were taken by the system as a double click and opened Layer Style
         if (this.isDouble(`fx:${l.id}:button`, e)) this.openStyle(d, l);
       });
-      r.append(fx);
     }
     r.addEventListener('contextmenu', e => { e.preventDefault(); this.layerMenu(d, l, e); });
+    // the end of the row, against its right edge: the lock of a layer whose transparency is locked, the chain of a
+    // linked layer that moves with the selected ones (see chainRows), the fx button; only those the layer has, with no
+    // place kept for the others, so the name takes all the room left
     if (l.lockAlpha) r.append(el('span', { class: 'lrow-lock' }, icon('lock', 12)));
+    if (chain && chain !== 'none') r.append(el('span', { class: 'lrow-link', title: t(CHAIN_TIPS[chain]) }, icon('chain', 12)));
+    if (fx) r.append(fx);
     r.addEventListener('click', e => {
+      // (a click in the name being typed places the cursor there)
+      if (e.target === this.renaming?.input) return;
       if (e.altKey) {
         // toggle clipping mask
         const p = l.parent!;
-        if (p.children.indexOf(l) === 0) return;
+        if (p.children.indexOf(l) === 0 || !this.finishTool(l)) return;
         l.clipped = !l.clipped; l.touch();
         app.commit('h.layerProps');
         return;
@@ -222,36 +272,63 @@ export class LayersPanel extends Panel {
     // double click on its row and opened Layer Style
     head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
     this.list.append(head);
-    for (const k of FX_KEYS) {
-      const fxo = l.effects[k] as { enabled: boolean };
-      if (!fxo.enabled && !(fxo as any)._hidden) continue;
-      const hidden = !fxo.enabled;
-      const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
-      eye.addEventListener('click', e => {
-        e.stopPropagation();
-        // hidden effects keep their settings (like Photoshop's per-effect eye)
-        // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
-        if (!fxo.enabled) { fxo.enabled = true; delete (fxo as any)._hidden; } else { fxo.enabled = false; (fxo as any)._hidden = true; }
-        l.touch();
-        app.commit('h.layerProps');
+    for (const k of FX_KINDS) {
+      // (several of a kind each have a row, the top one first)
+      fxOf(l.effects, k).forEach((fxo, i) => {
+        if (!fxo.enabled && !fxo._hidden) return;
+        const hidden = !fxo.enabled;
+        const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
+        eye.addEventListener('click', e => {
+          e.stopPropagation();
+          if (!this.finishTool(l)) return;
+          // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
+          // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
+          if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
+          l.touch();
+          app.commit('h.layerProps');
+        });
+        const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
+        row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
+        this.list.append(row);
       });
-      const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
-      row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}`, e)) this.openStyle(d, l, k); });
-      this.list.append(row);
     }
   }
 
+  /**
+   * Before a change made here to layer l: a transform under way is applied first, as before a command (it turns the
+   * layer masks off while it is shown, and a step made in the middle of it kept them off). What other tools have
+   * under way (a lasso's outline, typed text) stays. False: the transform is still under way, or l is gone.
+   */
+  private finishTool(l: Layer): boolean {
+    const t = app.tool;
+    if (t.id === 'transform' && t.busy()) { t.finish(); if (t.busy()) return false; }
+    return !!app.doc?.find(l.id);
+  }
+
   /** Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first. */
-  private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0]) {
+  private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0], index = 0) {
     if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
     if (app.doc !== d) return;
     d.setActive(l);
-    layerStyleDialog(tab);
+    layerStyleDialog(tab, index);
   }
 
   /** Right-click menu on a layer row. */
   private layerMenu(d: Doc, l: Layer, e: MouseEvent) {
-    if (d.activeId !== l.id) { d.setActive(l); this.clearMulti(); app.update('layers', 'options'); }
+    if (d.activeId !== l.id) {
+      // (on one of the selected layers it becomes the active one and all of them stay selected: the menu is for them;
+      // on another one, that layer alone)
+      const ids = this.multi.get(d);
+      if (ids?.has(l.id)) ids.add(d.activeId); else this.clearMulti();
+      d.setActive(l);
+      // (its pixels are edited, not its mask, as after a click on its row: the mask of the layer before is left)
+      d.editMask = false;
+      app.update('layers', 'options');
+    }
+    // the colour label of the selected layers: the one they all have is ticked
+    const chosen = this.chosen(d);
+    const same = chosen.every(x => x.color === chosen[0]?.color) ? chosen[0]?.color : undefined;
+    const colors: CtxItem[] = LABEL_COLORS.map(c => ({ label: t('layers.color.' + c), dot: c, checked: c === same, run: () => this.setColor(d, c) }));
     // everything the old Layer menu had, in one place
     const mask: CtxItem[] = l.mask
       ? [{ cmd: 'maskToggle' }, { cmd: 'maskApply' }, { cmd: 'maskDelete' }]
@@ -261,8 +338,12 @@ export class LayersPanel extends Panel {
       { cmd: 'layerStyle' },
       { cmd: 'clearStyle' },
       '-',
-      { cmd: 'duplicate' }, { cmd: 'deleteLayer' },
+      // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
+      { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: d.selection ? undefined : 'Delete' },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
+      { cmd: 'linkLayers' },
+      ...(linkGroups(d.layers).has(l.link) ? [{ label: t('layers.selectLinked'), run: () => this.selectLinked(d, l) }] : []),
+      { label: t('layers.color'), sub: colors },
       '-',
       { cmd: 'selectLayerPixels', label: 'ctx.selectPixels' },
       { cmd: 'rasterize' },
@@ -273,6 +354,36 @@ export class LayersPanel extends Panel {
       { cmd: 'mergeDown' }, { cmd: 'mergeVisible' }, { cmd: 'stampVisible' }, { cmd: 'flatten' },
     ];
     showContextMenu(e.clientX, e.clientY, items);
+  }
+
+  /**
+   * Select Linked Layers (the layer menu, for a linked layer): it and every layer linked with it selected in the
+   * panel, it the active one; the folded groups they are in are unfolded, so that their rows are seen. Not a History
+   * step, as no selection in the panel is.
+   */
+  private selectLinked(d: Doc, l: Layer) {
+    const group = app.doc === d && d.find(l.id) ? linkGroups(d.layers).get(l.link) : undefined;
+    if (!group) return;
+    for (const x of group) for (let p = x.parent; p?.parent; p = p.parent) p.expanded = true;
+    this.multi.set(d, new Set(group.map(x => x.id)));
+    d.setActive(l);
+    app.update('layers', 'options');
+  }
+
+  /** Every layer and group selected in the panel (those inside a selected group too), in stack order. */
+  private chosen(d: Doc): Layer[] {
+    const ids = this.multi.get(d) || new Set<number>();
+    return d.layers.filter(l => ids.has(l.id) || l.id === d.activeId);
+  }
+
+  /** The colour label of the selected layers and groups, as one History step (none when they all have it). */
+  private setColor(d: Doc, c: LayerColor) {
+    if (app.doc !== d) return;
+    const ls = this.chosen(d);
+    if (!ls.length || ls.every(l => l.color === c) || !this.finishTool(ls[0])) return;
+    for (const l of ls) l.color = c;
+    // (the picture is as it was: not put together and drawn again, which takes a while on a large one)
+    app.commit('h.layerColor', d, true);
   }
 
   private activate(d: Doc, l: Layer, e: MouseEvent, mask: boolean) {
@@ -317,13 +428,16 @@ export class LayersPanel extends Panel {
   private rename(l: Layer, nameEl: HTMLElement) {
     const input = el('input', { class: 'text-input sm', value: l.name }) as HTMLInputElement;
     nameEl.replaceWith(input);
+    this.renaming = { id: l.id, input };
     input.focus(); input.select();
     const done = (ok: boolean) => {
-      if (ok && input.value.trim() && input.value !== l.name) { l.name = input.value.trim(); app.commit('h.rename'); }
+      if (this.renaming?.input === input) this.renaming = null;
+      // (a new name leaves the picture as it was: not drawn again)
+      if (ok && input.value.trim() && input.value !== l.name && this.finishTool(l)) { l.name = input.value.trim(); app.commit('h.rename', app.doc, true); }
       else app.update('layers');
     };
     input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = l.name; input.blur(); } });
-    input.addEventListener('blur', () => done(true));
+    input.addEventListener('blur', () => { if (!this.redrawing) done(true); });
   }
 
   /* ---------- drag & drop reordering ---------- */
@@ -357,7 +471,7 @@ export class LayersPanel extends Panel {
     this.clearDrop();
     if (!d || !info) return;
     const layer = d.find(this.dragId);
-    if (!layer) return;
+    if (!layer || !this.finishTool(layer)) return;
     const { target, where } = info;
     if (where === 'into') d.move(layer, target, target.children.length);
     else {
@@ -414,11 +528,16 @@ export class LayersPanel extends Panel {
   }
 }
 
+/**
+ * The transparency grid in the tone chosen in Settings, as on the canvas (smaller squares), from the picture's corner
+ * (rounded to a whole pixel: the squares stay sharp).
+ */
 function drawChecker(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-  g.fillStyle = '#fff'; g.fillRect(x, y, w, h);
-  g.fillStyle = '#e3e3e3';
-  const s = 6;
-  for (let j = 0; j * s < h; j++) for (let i = 0; i * s < w; i++) if ((i + j) % 2) g.fillRect(x + i * s, y + j * s, s, s);
+  const ox = Math.round(x), oy = Math.round(y);
+  g.save();
+  g.translate(ox, oy);
+  g.fillStyle = checkerPattern(g, 6); g.fillRect(x - ox, y - oy, w, h);
+  g.restore();
 }
 
 export function noLayerToast() { toast(t('app.layerLocked')); }

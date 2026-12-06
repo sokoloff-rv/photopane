@@ -1,11 +1,16 @@
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { icon } from './icons';
+import { evalNumber, numberInput } from './numexpr';
 
 export interface DialogOptions {
   title: string;
   body: HTMLElement;
-  okLabel?: string;
+  /**
+   * null: no OK button. With no Cancel and no extra buttons either, the window has no button row at all (an
+   * information window: the × closes it, as do Esc and Enter).
+   */
+  okLabel?: string | null;
   cancelLabel?: string | null;
   width?: number;
   onOk?: () => boolean | void | Promise<boolean | void>;
@@ -31,6 +36,8 @@ export interface DialogOptions {
   keys?: (e: KeyboardEvent) => boolean;
   /** false: no field takes the focus on opening (the window is mostly buttons, its field is a side option). */
   autoFocus?: boolean;
+  /** The field that takes the focus on opening, its text selected (by default the first one). */
+  focus?: HTMLInputElement;
 }
 
 /* ---------- remembered window positions (kept in this browser / app profile) ---------- */
@@ -53,14 +60,20 @@ export function resetDialogPositions() {
   });
 }
 
-/** Put a window at x, y, wholly on screen (the app window may be smaller or on another monitor since then). */
+/** The Windows app's own title bar (the menu bar, see menubar.ts); null elsewhere. */
+const titleBar = () => document.querySelector<HTMLElement>('#app > .titlebar');
+
+/**
+ * Put a window at x, y, wholly on screen (the app window may be smaller or on another monitor since then), and below
+ * the Windows app's title bar: over it, it would hide the window buttons.
+ */
 function placeCard(card: HTMLElement, x: number, y: number) {
   // layout size, not the on-screen one (the opening animation scales the window a little)
   const w = card.offsetWidth, h = card.offsetHeight;
   card.style.position = 'fixed';
   card.style.margin = '0';
   card.style.left = Math.max(0, Math.min(x, window.innerWidth - w)) + 'px';
-  card.style.top = Math.max(0, Math.min(y, window.innerHeight - h)) + 'px';
+  card.style.top = Math.max(titleBar()?.getBoundingClientRect().bottom ?? 0, Math.min(y, window.innerHeight - h)) + 'px';
 }
 
 let openCount = 0;
@@ -89,7 +102,75 @@ function raise(card: HTMLElement) {
   const i = stack.indexOf(card);
   if (i >= 0) stack.splice(i, 1);
   stack.push(card);
-  stack.forEach((c, k) => { (c.parentElement as HTMLElement).style.zIndex = String(300 + k); });
+  // (from a window above the busy screen up, the windows over it are above it too)
+  let lift = false;
+  stack.forEach((c, k) => { lift ||= aboveBusyCards.has(c); (c.parentElement as HTMLElement).style.zIndex = String((lift ? 901 : 300) + k); });
+  if (blockers.length) syncInert();
+}
+
+/** Windows opened while the busy screen is up within aboveBusy: they come above it (z 900). */
+const aboveBusyCards = new WeakSet<HTMLElement>();
+let aboveBusyDepth = 0;
+/**
+ * Windows opened meanwhile come above the busy screen, if it is up: the questions of a close asked for again while
+ * an operation is under way (Save changes?, the save window). Only these: popups drawn on the page (z 700) would be
+ * hidden under such a window.
+ */
+export async function aboveBusy<T>(fn: () => Promise<T>): Promise<T> {
+  aboveBusyDepth++;
+  try { return await fn(); } finally { aboveBusyDepth--; }
+}
+
+/**
+ * While a modal window or the busy overlay is up, what lies under it is inert: Tab cannot reach its buttons (Space on
+ * Delete Layer behind Image Size deleted the layer) and nothing there can be clicked. Side windows, the colour picker
+ * and the floating ones (Learn, Metadata) leave the editor working; a window opened over a modal one (a colour picker
+ * from Fill) works too.
+ */
+const blockers: HTMLElement[] = [];   // overlays of the open modal windows and busy overlays
+let inerted: HTMLElement[] = [];
+/** A modal window or the busy screen is up: the editor under it takes nothing. */
+export const editorBlocked = () => blockers.length > 0;
+function syncInert() {
+  for (const e of inerted) e.inert = false;
+  inerted = [];
+  if (!blockers.length) return;
+  const z = (e: HTMLElement) => parseInt(getComputedStyle(e).zIndex) || 0;
+  const top = Math.max(...blockers.map(z));
+  // (the busy screen too, under a window opened above it)
+  const under = [...document.querySelectorAll<HTMLElement>('body > .dlg-overlay, body > .busy')].filter(e => z(e) < top);
+  for (const e of [...editorParts(), ...under]) { e.inert = true; inerted.push(e); }
+}
+/**
+ * The editor, made inert under a modal window or the busy screen. The Windows app's own title bar is left working
+ * (the overlays leave it free too, styles.css): the window can still be moved, minimized, maximized, and closed from
+ * under a window (the close request in app.ts); only its menus are blocked.
+ */
+function editorParts(): HTMLElement[] {
+  const app = document.getElementById('app');
+  const bar = titleBar();
+  if (!app || !bar) return app ? [app] : [];
+  const parts = [...app.children].filter((e): e is HTMLElement => e instanceof HTMLElement && e !== bar);
+  const menus = bar.querySelector<HTMLElement>('.menus');
+  return menus ? [...parts, menus] : parts;
+}
+function block(overlay: HTMLElement): () => void {
+  blockers.push(overlay);
+  syncInert();
+  return () => {
+    const i = blockers.indexOf(overlay);
+    if (i >= 0) { blockers.splice(i, 1); syncInert(); }
+  };
+}
+
+/** What is done when a window closes, however it closes (a colour picker opened from it is cancelled with it). */
+const closeHooks = new WeakMap<Element, Set<() => void>>();
+/** Run `fn` once the window `card` closes; returns what takes it back. */
+export function onDialogClose(card: Element, fn: () => void): () => void {
+  const hooks = closeHooks.get(card) ?? new Set<() => void>();
+  closeHooks.set(card, hooks);
+  hooks.add(fn);
+  return () => { hooks.delete(fn); };
 }
 
 /**
@@ -119,21 +200,24 @@ const GUARDED = ['pointerdown', 'click', 'dblclick', 'contextmenu'];
 
 export function openDialog(o: DialogOptions): { close: () => void; root: HTMLElement } {
   if (!o.floating) openCount++;
-  const ok = el('button', { class: 'btn primary' }, o.okLabel || t('dlg.ok'));
+  const ok = o.okLabel === null ? null : el('button', { class: 'btn primary' }, o.okLabel || t('dlg.ok'));
   const cancel = o.cancelLabel === null ? null : el('button', { class: 'btn' }, o.cancelLabel || t('dlg.cancel'));
   const closeX = el('button', { class: 'icon-btn dlg-x' }, icon('x', 16));
   const header = el('div', { class: 'dlg-head' }, el('div', { class: 'dlg-title' }, o.title), closeX);
-  const card = el('div', { class: 'dlg', style: { width: (o.width || 420) + 'px' } },
+  const foot = ok || cancel || o.extraButtons?.length
+    ? el('div', { class: 'dlg-foot' }, ...(o.extraButtons || []), el('div', { style: { flex: '1' } }), cancel, ok) : null;
+  // (wider with a larger text size, styles.css --text-k; never wider than the page)
+  const card = el('div', { class: 'dlg' + (foot ? '' : ' no-foot'), style: { width: `calc(${o.width || 420}px * var(--text-k, 1))` } },
     header,
     el('div', { class: 'dlg-body' }, o.body),
-    el('div', { class: 'dlg-foot' }, ...(o.extraButtons || []), el('div', { style: { flex: '1' } }), cancel, ok));
+    foot);
   const overlay = el('div', { class: 'dlg-overlay' + (o.side ? ' side' : '') + (o.passthrough || o.floating ? ' pass' : '') }, card);
   // under the correction windows and other dialogs, outside their keyboard order
   if (o.floating) overlay.style.zIndex = '290';
   if (o.side) {
     // next to the side windows already open, towards the left
     const offset = sides.reduce((x, d) => x + d.card.offsetWidth + 12, 0);
-    if (offset) overlay.style.paddingRight = `calc(var(--panels-w, 280px) + ${16 + offset}px)`;
+    if (offset) overlay.style.paddingRight = `calc(var(--panels-w, var(--panels-w-def)) + ${16 + offset}px)`;
     if (!sides.length) for (const type of GUARDED) window.addEventListener(type, sideGuard, { capture: true });
     sides.push({ card, key: o.sideKey, chain: !!o.chain });
     card.addEventListener('pointerdown', () => raise(card), true);
@@ -146,7 +230,11 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   const posKey = o.posKey ?? o.sideKey ?? o.title;
   const saved = savedPositions()[posKey];
   if (saved) placeCard(card, saved.x, saved.y);
+  if (!o.floating && aboveBusyDepth && document.querySelector('body > .busy')) aboveBusyCards.add(card);
   if (!o.floating) raise(card);
+  const unblock = o.side || o.floating || o.passthrough ? null : block(overlay);
+  // (a floating window opened while a modal one is up lies under it, out of reach as well)
+  if (o.floating && blockers.length) syncInert();
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -162,6 +250,10 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     overlay.classList.add('closing');
     setTimeout(() => overlay.remove(), 120);
     window.removeEventListener('keydown', onKey, true);
+    unblock?.();
+    const hooks = closeHooks.get(card);
+    closeHooks.delete(card);
+    hooks?.forEach(fn => fn());
   };
   // OK or Cancel still working (a filter being written into the layer): further clicks and keys wait
   let pending = false;
@@ -199,10 +291,12 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
       e.preventDefault(); e.stopImmediatePropagation();
       (document.activeElement as HTMLElement)?.blur?.();
       setTimeout(doOk, 0);
-    } else e.stopPropagation();
+    }
+    // (↑ ↓ in a field are its own: they step a number field's value)
+    else if (!(inField && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) e.stopPropagation();
   };
   window.addEventListener('keydown', onKey, true);
-  ok.addEventListener('click', doOk);
+  ok?.addEventListener('click', doOk);
   cancel?.addEventListener('click', doCancel);
   closeX.addEventListener('click', doCancel);
 
@@ -223,12 +317,17 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
-  if (o.autoFocus !== false) setTimeout(() => (card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.(), 30);
+  // (not when a field of the window has the focus by then: clicked into at once, or late on a busy machine; taking it
+  // away would send the typing to another field and scroll the window back to it)
+  if (o.autoFocus !== false) setTimeout(() => {
+    if (card.contains(document.activeElement)) return;
+    (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.();
+  }, 30);
   return { close, root: card };
 }
 
 /**
- * A document with unsaved changes is about to close: Save (the default, on Enter, as in Photoshop: closing with
+ * A document with unsaved changes is about to close: Save (the default, on Enter: closing with
  * Enter keeps the work), Don't Save, or Cancel.
  */
 export function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {
@@ -263,11 +362,11 @@ export function promptText(title: string, label: string, value: string, okLabel?
 
 export function promptNumber(title: string, label: string, value: number, min: number, max: number, unit = ''): Promise<number | null> {
   return new Promise(res => {
-    const input = el('input', { class: 'text-input', type: 'number', value, min, max, step: 'any' }) as HTMLInputElement;
+    const input = numberInput(el('input', { class: 'text-input', value }) as HTMLInputElement, min, max);
     const body = el('div', { class: 'form-row' }, el('label', {}, label), input, unit ? el('span', { class: 'muted' }, unit) : null);
     openDialog({
       title, body, width: 340,
-      onOk: () => { const v = parseFloat(input.value); res(isNaN(v) ? null : Math.max(min, Math.min(max, v))); },
+      onOk: () => { const v = evalNumber(input.value); res(v === null ? null : Math.max(min, Math.min(max, v))); },
       onCancel: () => res(null),
     });
   });
@@ -293,8 +392,9 @@ export function busy(text: string, onCancel?: () => void) {
   cancel?.addEventListener('click', () => onCancel?.());
   const root = el('div', { class: 'busy' }, el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel));
   document.body.append(root);
-  // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives
+  // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives; Tab reaches nothing under it
   const release = holdDialog();
+  const unblock = block(root);
   return {
     set(text: string, p?: number) {
       label.textContent = text;
@@ -302,6 +402,23 @@ export function busy(text: string, onCancel?: () => void) {
       if (p !== undefined) (bar.firstChild as HTMLElement).style.width = Math.round(p * 100) + '%';
     },
     note(text: string) { sub.textContent = text; sub.style.display = text ? '' : 'none'; },
-    close() { root.remove(); release(); },
+    close() { root.remove(); release(); unblock(); },
   };
+}
+
+const closeAsked = new WeakSet<HTMLElement>();
+/**
+ * The window is asked to close while the busy screen is up. The first time for that screen, its card shakes and the
+ * answer is true: the close waits (a slip from Minimize must not drop a batch, a paid cloud request, an update).
+ * Asked again, false: it closes as usual, so an operation that hangs cannot keep the app open.
+ */
+export function busyHoldsClose(): boolean {
+  const root = [...document.querySelectorAll<HTMLElement>('body > .busy')].pop();
+  if (!root || closeAsked.has(root)) return false;
+  closeAsked.add(root);
+  const card = root.querySelector<HTMLElement>('.busy-card')!;
+  card.classList.remove('nudge');
+  void card.offsetWidth;
+  card.classList.add('nudge');
+  return true;
 }

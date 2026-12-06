@@ -135,7 +135,7 @@ export function invert(src: Uint8ClampedArray, dst: Uint8ClampedArray) {
 
 export function desaturate(src: Uint8ClampedArray, dst: Uint8ClampedArray) {
   for (let i = 0; i < src.length; i += 4) {
-    // Photoshop's Desaturate uses lightness ((max+min)/2)
+    // Desaturate uses lightness ((max+min)/2)
     const mx = Math.max(src[i], src[i + 1], src[i + 2]), mn = Math.min(src[i], src[i + 1], src[i + 2]);
     const v = (mx + mn) / 2;
     dst[i] = dst[i + 1] = dst[i + 2] = v; dst[i + 3] = src[i + 3];
@@ -209,13 +209,15 @@ function grainNoise(x: number, y: number): number {
 }
 
 export interface EnhanceParams {
+  /** stops (EV), −5…+5: the light multiplied in linear terms, as a camera's exposure */
+  exposure: number;
   brightness: number; contrast: number; highlights: number; shadows: number; whites: number; blacks: number;
   saturation: number; vibrance: number; warmth: number; tint: number; skin: number; hue: number;
   sharpness: number; clarity: number; grain: number;
   vignette: number; vigMidpoint: number; vigRoundness: number; vigFeather: number;
 }
 export const ENHANCE_DEFAULTS: EnhanceParams = {
-  brightness: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
+  exposure: 0, brightness: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
   saturation: 0, vibrance: 0, warmth: 0, tint: 0, skin: 0, hue: 0, sharpness: 0, clarity: 0, grain: 0,
   vignette: 0, vigMidpoint: 50, vigRoundness: 0, vigFeather: 50,
 };
@@ -254,8 +256,9 @@ export function autoEnhanceParams(src: Uint8ClampedArray, w: number, h: number, 
   const out = new Uint8ClampedArray(proxy.length);
   const cache = new DetailCache();
   const hist = new Uint32Array(256);
-  // tone-only simulation: the colour settings stay, detail and vignette do not change the measurements
-  const base: EnhanceParams = { ...current, brightness: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, vibrance: 0, sharpness: 0, clarity: 0, grain: 0, vignette: 0 };
+  // tone-only simulation: the colour settings stay, detail and vignette do not change the measurements; the
+  // Light sliders start from zero, and Exposure stays there (Brightness does its work here)
+  const base: EnhanceParams = { ...current, exposure: 0, brightness: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, vibrance: 0, sharpness: 0, clarity: 0, grain: 0, vignette: 0 };
   const stats = (p: EnhanceParams) => {
     enhance(p, { w: pw, h: ph, ox: 0, oy: 0 }, cache, proxy, out);
     hist.fill(0);
@@ -311,7 +314,7 @@ export function autoEnhanceParams(src: Uint8ClampedArray, w: number, h: number, 
   // 5. midtones back on target, vibrance for flat colours
   if (Math.abs(stats(p).med - medTarget) > 0.02) solve(p, 'brightness', -70, 70, medTarget, s => s.med);
   p.vibrance = Math.round(Math.min(25, Math.max(0, (0.32 - stats(p).sat) * 100)));
-  return { brightness: p.brightness, contrast: p.contrast, highlights: p.highlights, shadows: p.shadows, whites: p.whites, blacks: p.blacks, vibrance: p.vibrance };
+  return { exposure: 0, brightness: p.brightness, contrast: p.contrast, highlights: p.highlights, shadows: p.shadows, whites: p.whites, blacks: p.blacks, vibrance: p.vibrance };
 }
 
 /** Blurred copies of an input used by sharpness/clarity, kept while the same input comes back. */
@@ -343,15 +346,24 @@ export function vignetteFn(docW: number, docH: number, midpoint: number, roundne
   };
 }
 
+/** sRGB value (0…1) to linear light and back; the way back also takes light past white (> 1). */
+const toLinear = (v: number) => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+const fromLinear = (v: number) => v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+
 /** `s`: size and layer offset of the pixels; k < 1 for a reduced draft (the vignette scales with it). */
 export function enhance(p: EnhanceParams, s: { w: number; h: number; ox: number; oy: number; k?: number; docW?: number; docH?: number }, cache: DetailCache, src: Uint8ClampedArray, dst: Uint8ClampedArray) {
-  // per-channel tone LUT: brightness (gamma), contrast, whites/blacks
+  // per-channel tone LUT: exposure, brightness (gamma), contrast, whites/blacks
   const lut = new Float32Array(256);
+  // exposure multiplies the light itself (linear, ×2 per stop): unlike brightness it moves the brightest tones
+  // as much as the rest, so they run past white and clip (unless Whites or Highlights bring them back)
+  const ex = Math.pow(2, p.exposure);
   const gamma = Math.pow(2, -p.brightness / 100);
   const cf = p.contrast >= 0 ? 1 + (p.contrast / 100) * 1.2 : 1 + (p.contrast / 100) * 0.8;
   const bp = -(p.blacks / 100) * 0.15, wp = 1 - (p.whites / 100) * 0.15;
   for (let i = 0; i < 256; i++) {
-    let v = Math.pow(i / 255, gamma);
+    let v = i / 255;
+    if (ex !== 1) v = fromLinear(toLinear(v) * ex);
+    v = Math.pow(v, gamma);
     v = 0.5 + (v - 0.5) * cf;
     v = (v - bp) / (wp - bp);
     lut[i] = v;
@@ -360,7 +372,7 @@ export function enhance(p: EnhanceParams, s: { w: number; h: number; ox: number;
   const sat = 1 + p.saturation / 100, vib = p.vibrance / 100 * 1.3;
   const wr = 1 + p.warmth / 100 * 0.12, wb = 1 - p.warmth / 100 * 0.12, tg = 1 - p.tint / 100 * 0.1;
   const sharp = p.sharpness / 100 * 1.6, clar = p.clarity / 100 * 0.7;
-  // hue: shift around the colour wheel in HSL, as Photoshop's Hue (red +120° → pure green)
+  // hue: shift around the colour wheel in HSL (red +120° → pure green)
   const hshift = ((p.hue % 360) + 360) % 360 / 360;
   // skin tone (Google Photos-like): only skin-coloured pixels move, towards pink (−) or golden/tan (+)
   const skin = p.skin / 100;
@@ -408,7 +420,8 @@ export function enhance(p: EnhanceParams, s: { w: number; h: number; ox: number;
     }
     if (small) { r += sharp * (src[i] - small[i]) / 255; g += sharp * (src[i + 1] - small[i + 1]) / 255; b += sharp * (src[i + 2] - small[i + 2]) / 255; }
     if (large) {
-      const L = 0.299 * r + 0.587 * g + 0.114 * b;
+      // (clamped: light past white, after Exposure, would turn the midtone weight negative and ring dark)
+      const L = Math.min(1, Math.max(0, 0.299 * r + 0.587 * g + 0.114 * b));
       const mw = 4 * L * (1 - L);
       r += clar * mw * (src[i] - large[i]) / 255; g += clar * mw * (src[i + 1] - large[i + 1]) / 255; b += clar * mw * (src[i + 2] - large[i + 2]) / 255;
     }

@@ -1,13 +1,16 @@
 import { app } from '../app';
-import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { t, keyLabels } from '../i18n';
+import { Tool, PEvent, PointerPosition } from './tool';
 import { Selection, SelMode } from '../core/selection';
 import { floodMask } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { snapPoint, clearSmart } from '../core/snap';
+import type { Doc } from '../core/document';
+import type { HistoryEntry } from '../core/history';
+import type { Point } from '../core/util';
 
-/** Selection mode from modifiers at the start of an operation (Photoshop conventions). */
+/** Selection mode from modifiers at the start of an operation (Shift adds, Alt subtracts, both intersect). */
 export function modeFromEvent(e: { shift: boolean; alt: boolean }, def: SelMode): SelMode {
   if (e.shift && e.alt) return 'intersect';
   if (e.shift) return 'add';
@@ -18,15 +21,15 @@ export function modeFromEvent(e: { shift: boolean; alt: boolean }, def: SelMode)
 export function modeButtons(value: SelMode, onChange: (m: SelMode) => void) {
   return segmented<SelMode>([
     { value: 'new', icon: 'modeNew', title: t('opt.mode.new') },
-    { value: 'add', icon: 'modeAdd', title: t('opt.mode.add') + ' (Shift)' },
-    { value: 'subtract', icon: 'modeSub', title: t('opt.mode.subtract') + ' (Alt)' },
-    { value: 'intersect', icon: 'modeInt', title: t('opt.mode.intersect') + ' (Shift+Alt)' },
+    { value: 'add', icon: 'modeAdd', title: t('opt.mode.add') + ` (${keyLabels('Shift')})` },
+    { value: 'subtract', icon: 'modeSub', title: t('opt.mode.subtract') + ` (${keyLabels('Alt')})` },
+    { value: 'intersect', icon: 'modeInt', title: t('opt.mode.intersect') + ` (${keyLabels('Shift+Alt')})` },
   ], value, onChange);
 }
 
 /**
  * Arrow keys with a selection tool move the selection outline (not the pixels) by a pixel, with Shift by
- * ten, as Photoshop's Nudge Outline; each press is a step in History.
+ * ten; each press is a step in History.
  */
 export function nudgeSelection(e: KeyboardEvent): boolean {
   const k = e.key;
@@ -50,16 +53,76 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
   const before = d.selection;
   d.selection = Selection.combine(d.selection, shape, mode, d.width, d.height);
   if (d.selection !== before) {
-    if (!d.selection) app.lastSelection = before;
+    // (Reselect brings it back in this picture, which may not be the one shown now)
+    if (!d.selection && before) app.lastSelections.set(d, before);
     app.commit(d.selection ? 'h.select' : 'h.deselect', d);
   }
   app.update('overlay');
 }
 
+/** Selection tools move the outline in New Selection mode, while the mask itself stays put until release. */
+abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
+  private outlineDrag: { doc: Doc; selection: Selection; start: Point } | null = null;
+
+  private selectionAt(p: PointerPosition): Selection | null {
+    const selection = app.doc?.selection;
+    return !this.busy() && !p.ctrl && modeFromEvent(p, this.o.mode) === 'new' && selection?.contains(p.x, p.y) ? selection : null;
+  }
+
+  cursorAt(p: PointerPosition) { return this.outlineDrag || this.selectionAt(p) ? 'move' : this.cursor; }
+  busy() { return this.outlineDrag !== null; }
+
+  down(e: PEvent) {
+    const selection = this.selectionAt(e);
+    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y } };
+    else this.beginShape(e);
+  }
+
+  move(e: PEvent) {
+    if (!this.outlineDrag) { this.moveShape(e); return; }
+    const { start } = this.outlineDrag;
+    app.selOffset = { x: Math.round(e.x - start.x), y: Math.round(e.y - start.y) };
+  }
+
+  up(e: PEvent) {
+    const drag = this.outlineDrag;
+    if (!drag) { this.endShape(e); return; }
+    if (!e.cancelled) {
+      this.move(e);
+      const { x, y } = app.selOffset;
+      if ((x || y) && drag.doc === app.doc && drag.selection === drag.doc.selection) {
+        const moved = drag.selection.translate(x, y);
+        if (moved) {
+          drag.doc.selection = moved;
+          app.commit('h.moveSel', drag.doc, true);
+        }
+      }
+    }
+    this.cancelOutlineDrag();
+  }
+
+  private cancelOutlineDrag() {
+    this.outlineDrag = null;
+    app.selOffset = { x: 0, y: 0 };
+    app.update('overlay');
+  }
+
+  cancel() { if (this.outlineDrag) this.cancelOutlineDrag(); }
+
+  keydown(e: KeyboardEvent) {
+    if (this.outlineDrag && e.key === 'Escape') { this.cancelOutlineDrag(); return true; }
+    return !this.busy() && nudgeSelection(e);
+  }
+
+  protected abstract beginShape(e: PEvent): void;
+  protected moveShape(_e: PEvent) {}
+  protected endShape(_e: PEvent) {}
+}
+
 /* ---------------- Marquee ---------------- */
 interface MarqueeOpts { shape: 'rect' | 'ellipse'; mode: SelMode; feather: number; antialias: boolean }
 
-export class MarqueeTool extends Tool<MarqueeOpts> {
+export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   readonly id = 'marquee';
   readonly key = 'M';
   get iconName() { return this.o.shape === 'ellipse' ? 'ellipse' : 'marquee'; }
@@ -71,16 +134,16 @@ export class MarqueeTool extends Tool<MarqueeOpts> {
 
   constructor() { super({ shape: 'rect', mode: 'new', feather: 0, antialias: true }); }
 
-  keydown(e: KeyboardEvent) { return !this.busy?.() && nudgeSelection(e); }
+  busy() { return !!this.start || super.busy(); }
 
-  down(e: PEvent) {
+  protected beginShape(e: PEvent) {
     this.mode = modeFromEvent(e, this.o.mode);
     this.modsAtStart = { shift: e.shift, alt: e.alt };
     this.start = snapPoint(e.x, e.y);
     this.cur = { ...this.start };
   }
 
-  move(e: PEvent) {
+  protected moveShape(e: PEvent) {
     if (!this.start) return;
     this.cur = snapPoint(e.x, e.y);
     this.live = { shift: e.shift && !this.modsAtStart.shift, alt: e.alt && !this.modsAtStart.alt };
@@ -101,7 +164,7 @@ export class MarqueeTool extends Tool<MarqueeOpts> {
     return { x: x0, y: y0, w: Math.abs(w), h: Math.abs(h) };
   }
 
-  up() {
+  protected endShape() {
     if (!this.start) return;
     const r = this.rect();
     this.start = null;
@@ -119,7 +182,7 @@ export class MarqueeTool extends Tool<MarqueeOpts> {
     applySelection(shape, this.mode, this.o.feather);
   }
 
-  cancel() { this.start = null; app.update('overlay'); }
+  cancel() { super.cancel(); this.start = null; app.update('overlay'); }
 
   overlay(g: CanvasRenderingContext2D) {
     if (!this.start || !this.cur) return;
@@ -163,12 +226,17 @@ const LASSO_ICONS: Record<LassoType, string> = { free: 'freeLasso', poly: 'polyL
  * freehand (drag), polygonal (click points) and magnetic (move along an edge: the path follows the
  * strongest contrast between the last anchor and the cursor, anchors are added automatically).
  *
- * With Ctrl (Cmd) held, an open polygonal or magnetic outline waits and its points can be dragged (as the pen's
- * points with Ctrl in Photoshop): a point missed fifteen points back is put right without removing all the
- * later ones. A magnetic outline's two stretches beside the point follow the edge again; a polygon's stay
- * straight. Released, the outline goes on from its last point.
+ * With Ctrl (Cmd) held, an open polygonal or magnetic outline waits and its points can be dragged: a point missed
+ * fifteen points back is put right without removing all the later ones. A magnetic outline's two stretches beside
+ * the point follow the edge again; a polygon's stay straight. Released, the outline goes on from its last point.
+ * The cursor stays the arrow it is while placing points: the points grow while Ctrl is held and the one under the
+ * cursor changes colour (a hand or a four-way arrow covered the small point).
+ *
+ * Undo right after a polygonal or magnetic outline was closed (by a click on the first point, a double click or
+ * Enter: easily done by accident) opens it again as it was, its selection taken back without a trace in History,
+ * and it goes on. While an outline is open, Undo takes back its last point (as Backspace does).
  */
-export class LassoTool extends Tool<LassoOpts> {
+export class LassoTool extends SelectionTool<LassoOpts> {
   readonly id = 'lasso';
   readonly key = 'L';
   // the toolbar shows the chosen type (as the marquee shows rectangle or ellipse)
@@ -194,19 +262,87 @@ export class LassoTool extends Tool<LassoOpts> {
   private hot = -1;
   /** the point being dragged */
   private grab: number | null = null;
+  /**
+   * The outline just closed, as it was before closing: Undo opens it again while nothing else has happened since
+   * (its step is still the current one in History, the selection the same, the tool and the picture not left)
+   */
+  private closed: {
+    doc: Doc; entry: HistoryEntry; committed: boolean; sel: Selection | null;
+    type: LassoType; mode: SelMode; pts: P[]; anchors: number[];
+  } | null = null;
 
   constructor() { super({ type: 'free', mode: 'new', feather: 0, antialias: true }); }
 
-  busy() { return this.pts.length > 0; }
+  busy() { return this.pts.length > 0 || super.busy(); }
   cancel() {
+    super.cancel();
     this.pts = []; this.anchors = []; this.wire = []; this.hoverPt = null; this.dragging = false;
-    this.editing = false; this.hot = -1; this.grab = null; this.setEditCursor(false);
+    this.editing = false; this.hot = -1; this.grab = null;
+    // (an undo or a jump in History, another picture, another lasso type: the closed outline is not opened again)
+    if (this.closed) { this.closed = null; app.update('status'); }
     app.update('overlay');
+  }
+  // after a close the status bar says that Undo opens the outline again
+  get hintKey() { return this.canReopen() ? 'hint.lassoReopen' : 'hint.lasso'; }
+
+  canUndo() { return (this.o.type !== 'free' && this.pts.length > 0) || this.canReopen(); }
+  undo() {
+    if (this.o.type !== 'free' && this.pts.length) { this.removeLast(); return true; }
+    return this.reopen();
+  }
+
+  private canReopen() {
+    const c = this.closed, d = app.doc;
+    if (!c || !d || d !== c.doc || app.tool !== this || this.busy() || this.o.type !== c.type) return false;
+    const h = d.history;
+    return h.entries[h.index] === c.entry && d.selection === c.sel && (!c.committed || h.canUndo);
+  }
+
+  /** The outline closed a moment ago opens again, its selection's step taken out of History (no redo left). */
+  private reopen() {
+    const c = this.closed;
+    if (!c || !this.canReopen()) return false;
+    if (c.committed) {
+      // (a layer chosen since the close stays chosen: choosing one is no step in History)
+      const id = c.doc.activeId, mask = c.doc.editMask;
+      app.historyGo(d => {
+        d.history.undo(); d.history.entries.splice(d.history.index + 1);
+        const l = d.find(id);
+        if (l) { d.activeId = id; d.editMask = mask && !!l.mask; }
+      });
+    }
+    this.closed = null;
+    this.mode = c.mode;
+    this.pts = c.pts; this.anchors = c.anchors; this.wire = []; this.hoverPt = null;
+    // (the next click puts a point, even on the spot of a double click that closed it)
+    this.lastClick = { t: 0, sx: 0, sy: 0 };
+    if (c.type === 'magnetic' && !this.grad) this.prepareEdges();
+    this.followPointer();
+    app.update('overlay', 'status');
+    return true;
+  }
+
+  /** The last point goes (Backspace, Undo); with none left the outline is gone. */
+  private removeLast() {
+    this.grab = null;
+    if (this.o.type === 'poly') { this.pts.pop(); if (!this.pts.length) this.cancel(); }
+    else if (this.anchors.length > 1) { this.anchors.pop(); this.pts.length = this.anchors[this.anchors.length - 1] + 1; this.wire = []; }
+    else this.cancel();
+    app.update('overlay');
+  }
+
+  /** The outline follows the cursor again from where it is (when it is over the picture). */
+  private followPointer() {
+    const v = app.viewport;
+    if (this.pts.length && v.pointer.inside) {
+      const c = v.toDoc(v.pointer.sx, v.pointer.sy);
+      if (this.o.type === 'magnetic') this.updateWire(c); else this.hoverPt = c;
+    }
   }
   activate() { this.cursor = arrowBadgeCursor(this.typeIcon); }
   deactivate() { this.cancel(); this.grad = null; }
 
-  down(e: PEvent) {
+  protected beginShape(e: PEvent) {
     const type = this.o.type;
     // Ctrl on an open outline: take the point under the cursor (a Ctrl+click elsewhere adds nothing)
     if (type !== 'free' && this.pts.length && e.ctrl) {
@@ -222,6 +358,8 @@ export class LassoTool extends Tool<LassoOpts> {
     }
     const now = performance.now();
     if (!this.pts.length) {
+      // a new outline: the one closed before is not opened again
+      if (this.closed) { this.closed = null; app.update('status'); }
       this.mode = modeFromEvent(e, this.o.mode);
       this.lastClick = { t: now, sx: e.sx, sy: e.sy };
       const p = { x: e.x, y: e.y };
@@ -251,21 +389,20 @@ export class LassoTool extends Tool<LassoOpts> {
   }
 
   hover(e: PEvent) {
-    if (!this.pts.length) { if (this.editing) { this.editing = false; this.hot = -1; this.setEditCursor(false); } return; }
+    if (!this.pts.length) { if (this.editing) { this.editing = false; this.hot = -1; } return; }
     if (this.o.type !== 'free' && e.ctrl) {
       // the outline waits while Ctrl is held; the point under the cursor is shown
       this.editing = true;
       this.hot = this.handleAt(e.sx, e.sy);
-      this.setEditCursor(this.hot >= 0);
       app.update('overlay');
       return;
     }
-    if (this.editing) { this.editing = false; this.hot = -1; this.setEditCursor(false); }
+    if (this.editing) { this.editing = false; this.hot = -1; }
     if (this.o.type === 'poly') this.hoverPt = e.shift ? snap45(this.pts[this.pts.length - 1], { x: e.x, y: e.y }) : { x: e.x, y: e.y };
     else if (this.o.type === 'magnetic') { this.updateWire({ x: e.x, y: e.y }); app.update('overlay'); }
   }
 
-  move(e: PEvent) {
+  protected moveShape(e: PEvent) {
     if (this.grab !== null) { this.moveHandle(this.grab, { x: e.x, y: e.y }); app.update('overlay'); return; }
     if (this.o.type !== 'free') { this.hover(e); return; }
     if (!this.dragging || !this.pts.length) return;
@@ -275,7 +412,7 @@ export class LassoTool extends Tool<LassoOpts> {
     app.update('overlay');
   }
 
-  up() {
+  protected endShape() {
     if (this.grab !== null) { this.grab = null; app.update('overlay'); return; }
     if (this.o.type !== 'free' || !this.dragging) return;
     this.dragging = false;
@@ -294,35 +431,25 @@ export class LassoTool extends Tool<LassoOpts> {
   dblclick() {}
 
   keydown(e: KeyboardEvent) {
-    if (!this.pts.length) return nudgeSelection(e);
-    if (this.o.type === 'free') return false;
+    if (!this.pts.length) return super.keydown(e);
+    // (a freehand outline being drawn has no point to take back, and the keys do not delete layers meanwhile)
+    if (this.o.type === 'free') return e.key === 'Backspace' || e.key === 'Delete';
     if (e.key === 'Control' || e.key === 'Meta') {
       // the outline stops following the cursor at once, before the mouse moves
       if (!this.editing) { this.editing = true; this.wire = []; this.hoverPt = null; app.update('overlay'); }
       return false;
     }
-    if (this.grab !== null && (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) this.grab = null;
+    if (this.grab !== null && e.key === 'Enter') this.grab = null;
     if (e.key === 'Enter') { this.close(); return true; }
     if (e.key === 'Escape') { this.cancel(); return true; }
-    if (e.key === 'Backspace' || e.key === 'Delete') {
-      if (this.o.type === 'poly') { this.pts.pop(); if (!this.pts.length) this.cancel(); }
-      else if (this.anchors.length > 1) { this.anchors.pop(); this.pts.length = this.anchors[this.anchors.length - 1] + 1; this.wire = []; }
-      else this.cancel();
-      app.update('overlay');
-      return true;
-    }
+    if (e.key === 'Backspace' || e.key === 'Delete') { this.removeLast(); return true; }
     return false;
   }
 
   keyup(e: KeyboardEvent) {
     if ((e.key === 'Control' || e.key === 'Meta') && this.editing) {
-      this.editing = false; this.hot = -1; this.setEditCursor(false);
-      // the outline follows the cursor again from where it is
-      const v = app.viewport;
-      if (this.pts.length && v.pointer.inside) {
-        const c = v.toDoc(v.pointer.sx, v.pointer.sy);
-        if (this.o.type === 'magnetic') this.updateWire(c); else this.hoverPt = c;
-      }
+      this.editing = false; this.hot = -1;
+      this.followPointer();
       app.update('overlay');
     }
   }
@@ -339,11 +466,6 @@ export class LassoTool extends Tool<LassoOpts> {
       if (dd < bd) { bd = dd; best = i; }
     });
     return best;
-  }
-
-  private setEditCursor(on: boolean) {
-    const c = on ? 'move' : arrowBadgeCursor(this.typeIcon);
-    if (this.cursor !== c) { this.cursor = c; app.viewport.updateCursor(); }
   }
 
   /**
@@ -366,6 +488,9 @@ export class LassoTool extends Tool<LassoOpts> {
   }
 
   private close() {
+    // (as it is before the closing stretches: what Undo opens again; a freehand outline is drawn anew)
+    const type = this.o.type;
+    const was = type !== 'free' ? { type, mode: this.mode, pts: this.pts.slice(), anchors: this.anchors.slice() } : null;
     if (this.o.type === 'magnetic' && this.pts.length > 1) {
       // follow the edge back to the start
       this.commitWire();
@@ -375,7 +500,7 @@ export class LassoTool extends Tool<LassoOpts> {
     }
     const pts = this.pts;
     this.pts = []; this.anchors = []; this.wire = []; this.hoverPt = null;
-    this.editing = false; this.hot = -1; this.grab = null; this.setEditCursor(false);
+    this.editing = false; this.hot = -1; this.grab = null;
     if (pts.length < 3) { app.update('overlay'); return; }
     const d = app.doc!;
     const shape = Selection.fromDraw(d.width, d.height, g => {
@@ -385,7 +510,11 @@ export class LassoTool extends Tool<LassoOpts> {
       g.closePath();
       g.fill();
     });
+    const h = d.history, before = h.entries[h.index];
     applySelection(shape, this.mode, this.o.feather);
+    const entry = h.entries[h.index];
+    this.closed = was && entry ? { ...was, doc: d, entry, committed: entry !== before, sel: d.selection } : null;
+    app.update('status');
   }
 
   /* ---------- magnetic lasso ---------- */
@@ -542,7 +671,7 @@ export { snap45 };
 /* ---------------- Magic wand ---------------- */
 interface WandOpts { mode: SelMode; tolerance: number; contiguous: boolean; allLayers: boolean; antialias: boolean }
 
-export class WandTool extends Tool<WandOpts> {
+export class WandTool extends SelectionTool<WandOpts> {
   readonly id = 'wand';
   readonly iconName = 'wand';
   readonly key = 'W';
@@ -550,9 +679,7 @@ export class WandTool extends Tool<WandOpts> {
 
   constructor() { super({ mode: 'new', tolerance: 32, contiguous: true, allLayers: false, antialias: true }); }
 
-  keydown(e: KeyboardEvent) { return !this.busy?.() && nudgeSelection(e); }
-
-  down(e: PEvent) {
+  protected beginShape(e: PEvent) {
     const d = app.doc!;
     const mode = modeFromEvent(e, this.o.mode);
     const l = d.active;

@@ -3,23 +3,33 @@ import { icon } from './icons';
 import { RGB, css } from '../core/color';
 import { openColorPicker } from './colorpicker';
 import { sizeToPos, posToSize } from './sizecurve';
+import { evalNumber } from './numexpr';
 
-/** Compact numeric field with a scrubbable label and a popup slider (Photoshop-style). */
+/**
+ * Compact numeric field: a label that changes the value when dragged sideways, and an arrow that opens a slider (or
+ * a list of usual values) under the field.
+ */
 export function numberField(opts: {
   label?: string; value: number; min: number; max: number; step?: number; unit?: string; width?: number;
   title?: string; onChange: (v: number, final: boolean) => void;
   /** Usual values to pick from (a list opens instead of the slider); typing any value still works. */
   presets?: number[];
   /**
-   * Sizes (1…2500 px, or from 0 such as a corner radius): the slider moves on Photoshop's kind of scale
-   * (ui/sizecurve.ts): 200 px at 80 % of the track, almost even below it; typing any value still works.
+   * Sizes (1…2500 px, or from 0 such as a corner radius): the slider moves on a size scale (ui/sizecurve.ts) that
+   * gives the small sizes more room: 200 px at 80 % of the track, almost even below it; typing any value still works.
    */
   log?: boolean;
+  /**
+   * The unit written after the field, as a label (in windows, where there is room), instead of inside its box (in
+   * the options bar and the panels).
+   */
+  unitOutside?: boolean;
 }): HTMLElement & { set(v: number): void } {
   const step = opts.step ?? 1;
   let value = opts.value;
   const dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
-  const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: (opts.width ?? 44) + 'px' } }) as HTMLInputElement;
+  // (wider with a larger text size, styles.css --text-k)
+  const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: `calc(${opts.width ?? 44}px * var(--text-k, 1))` } }) as HTMLInputElement;
   const lg = !!opts.log && opts.min >= 0;
   /** slider position (0…1000 on the size scale) ↔ value */
   const toPos = (v: number) => (lg ? Math.round(sizeToPos(v, opts.min, opts.max)) : v);
@@ -31,7 +41,9 @@ export function numberField(opts: {
   const pop = el('div', { class: 'num-pop' + (list ? ' list' : '') }, list ?? range);
   const arrow = el('button', { class: 'num-arrow', tabIndex: -1 }, icon('chevronDown', 12));
   const label = opts.label ? el('span', { class: 'num-label', title: opts.title || '' }, opts.label) : null;
-  const root = el('div', { class: 'num-field' }, label, el('div', { class: 'num-box' }, input, opts.unit ? el('span', { class: 'num-unit' }, opts.unit) : null, arrow), pop) as any;
+  const unit = opts.unit ? el('span', { class: 'num-unit' }, opts.unit) : null;
+  const box = el('div', { class: 'num-box' }, input, opts.unitOutside ? null : unit, arrow);
+  const root = el('div', { class: 'num-field' }, label, box, opts.unitOutside ? unit : null, pop) as any;
 
   const apply = (v: number, final: boolean) => {
     v = clamp(Math.round(v / step) * step, opts.min, opts.max);
@@ -42,20 +54,61 @@ export function numberField(opts: {
   };
   root.set = (v: number) => { value = v; input.value = v.toFixed(dec); range.value = String(toPos(v)); };
   /**
-   * The popup opens under the field, right-aligned; where that would leave the window or panel the field is
-   * in (a field near the left edge of a dialog), it opens from the left edge of the box instead.
+   * The popup is placed in the browser window (position: fixed), so that a scrolling window body or panel the field
+   * is in does not cut it off: under the field's box, right-aligned with it, or from the box's left edge where that
+   * would cross the left edge of the window or panel the field is in (a field near the left edge of a dialog); above
+   * the box where there is no room under it; inside the browser window always.
    */
   const placePopup = () => {
-    pop.style.left = ''; pop.style.right = '';
-    let left = 0;
+    const b = box.getBoundingClientRect(), m = 4, gap = 6;
+    // (a list at least as wide as the field, its label included; not the unit written after it)
+    if (list) pop.style.minWidth = (opts.unitOutside ? b.width : root.getBoundingClientRect().width) + 'px';
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    let left = b.right - pw;
     for (let n = root.parentElement; n; n = n.parentElement) {
       const cs = getComputedStyle(n);
-      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { left = n.getBoundingClientRect().left; break; }
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { if (left < n.getBoundingClientRect().left + m) left = b.left; break; }
     }
-    if (pop.getBoundingClientRect().left < left + 4) {
-      const box = root.querySelector('.num-box') as HTMLElement;
-      pop.style.right = 'auto'; pop.style.left = box.offsetLeft + 'px';
+    const below = innerHeight - b.bottom - gap - m, above = b.top - gap - m;
+    const top = ph <= below || below >= above ? b.bottom + gap : b.top - gap - ph;
+    pop.style.left = clamp(left, m, Math.max(m, innerWidth - pw - m)) + 'px';
+    pop.style.top = clamp(top, m, Math.max(m, innerHeight - ph - m)) + 'px';
+  };
+  const closePopup = () => {
+    root.classList.remove('open');
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('scroll', onScroll, true);
+    document.removeEventListener('animationstart', onMoved, true);
+    window.removeEventListener('resize', closePopup);
+  };
+  const onDown = (ev: Event) => { if (!root.contains(ev.target as Node)) closePopup(); };
+  // (placed in the browser window, the popup would stay behind when what the field is in scrolls; a scroll in its
+  // own list leaves it open)
+  const onScroll = (ev: Event) => { const n = ev.target as Node; if (n === document || n.contains?.(root)) closePopup(); };
+  /**
+   * Animations that move what the field is in: a window opening (it grows a little) or shaking (something outside
+   * it was clicked while it has to be finished first). While one runs, the window holds the popup as its own (a
+   * transform): placed in the browser window, it would show away from the field.
+   */
+  const moving = () => {
+    const all: Animation[] = [];
+    for (let n = root.parentElement; n; n = n.parentElement) {
+      for (const a of n.getAnimations?.() ?? []) if (a.playState !== 'finished' && a.effect?.getTiming().iterations !== Infinity) all.push(a);
     }
+    return all;
+  };
+  // (so a window that starts to move closes it: it shakes when something outside it was clicked or chosen, which is
+  // done outside the popup too; but not the start of an animation already under way when the popup opened, which
+  // comes late when it was opened in the window's first moments, the opening still to begin; a shake started again
+  // is a new animation)
+  let held: Animation[] = [];
+  const onMoved = (ev: Event) => {
+    const t = ev.target as Element, name = (ev as AnimationEvent).animationName;
+    if (!t.contains?.(root)) return;
+    const was = held.find(a => (a as CSSAnimation).animationName === name && (a.effect as KeyframeEffect | null)?.target === t);
+    const now = t.getAnimations?.().find(a => (a as CSSAnimation).animationName === name);
+    if (was && (!now || now === was)) return;
+    closePopup();
   };
   if (list) {
     const fill = () => {
@@ -63,14 +116,15 @@ export function numberField(opts: {
       for (const pv of opts.presets!) {
         const b = el('button', { class: 'num-preset' + (Math.abs(pv - value) < 1e-9 ? ' on' : '') }, pv.toFixed(dec) + (opts.unit ? ' ' + opts.unit : ''));
         b.addEventListener('mousedown', e => e.preventDefault());   // keep the text selection of the text tool
-        b.addEventListener('click', e => { e.stopPropagation(); root.classList.remove('open'); apply(pv, true); });
+        b.addEventListener('click', e => { e.stopPropagation(); closePopup(); apply(pv, true); });
         list.append(b);
       }
     };
     (root as any)._fill = fill;
   }
 
-  input.addEventListener('change', () => { const v = parseFloat(input.value.replace(',', '.')); if (!isNaN(v)) apply(v, true); else input.value = value.toFixed(dec); });
+  // a number or arithmetic on numbers («1920*2»); anything else puts the value back
+  input.addEventListener('change', () => { const v = evalNumber(input.value); if (v !== null) apply(v, true); else input.value = value.toFixed(dec); });
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -90,15 +144,24 @@ export function numberField(opts: {
   range.addEventListener('change', () => apply(fromPos(parseFloat(range.value)), true));
   arrow.addEventListener('click', e => {
     e.stopPropagation();
-    const open = !root.classList.contains('open');
+    if (root.classList.contains('open')) { closePopup(); return; }
     document.querySelectorAll('.num-field.open').forEach(n => n.classList.remove('open'));
-    if (open) {
-      (root as any)._fill?.();
-      root.classList.add('open');
-      placePopup();
-      const close = (ev: Event) => { if (!root.contains(ev.target as Node)) { root.classList.remove('open'); document.removeEventListener('pointerdown', close, true); } };
-      document.addEventListener('pointerdown', close, true);
+    (root as any)._fill?.();
+    root.classList.add('open');
+    placePopup();
+    // (opened while the window is still opening or shaking: it shows once the window stands still)
+    const anims = held = moving();
+    if (anims.length) {
+      pop.style.visibility = 'hidden';
+      void Promise.all(anims.map(a => a.finished.catch(() => undefined))).then(() => {
+        pop.style.visibility = '';
+        if (root.classList.contains('open')) placePopup();
+      });
     }
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('scroll', onScroll, true);
+    document.addEventListener('animationstart', onMoved, true);
+    window.addEventListener('resize', closePopup);
   });
   if (label) {
     label.addEventListener('pointerdown', e => {
@@ -205,6 +268,8 @@ export const sep = () => el('div', { class: 'opt-sep' });
 /** Small color swatch that opens the color picker. */
 export function colorSwatch(color: RGB, title: string, onPick: (c: RGB) => void): HTMLElement {
   const b = el('button', { class: 'opt-swatch', title, style: { background: css(color) } });
-  b.addEventListener('click', () => openColorPicker(color, title, c => { b.style.background = css(c); onPick(c); }));
+  // (the picker opens at the colour picked last, not the one the swatch was made with)
+  let cur = color;
+  b.addEventListener('click', () => openColorPicker(cur, title, c => { cur = c; b.style.background = css(c); onPick(c); }, b));
   return b;
 }

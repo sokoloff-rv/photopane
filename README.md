@@ -62,7 +62,7 @@ Grab the latest release from the [Releases](https://github.com/sokoloff-rv/photo
 
 | System | File |
 | --- | --- |
-| Windows 10 and 11 | `…-setup.exe` (installer) or `.msi` |
+| Windows 10 and 11 | `…-setup.exe` (installer) or `.msi`; `…_portable.zip` — the portable version, runs without installation (from a USB stick, for example) |
 | macOS 11 and newer (Apple Silicon and Intel) | `.dmg` |
 | Linux | `.deb`, `.rpm`, or `.AppImage` |
 
@@ -86,6 +86,17 @@ npm run dev            # run the web version on http://localhost:5178
 npm run desktop        # run the Tauri desktop app in dev mode
 npm run desktop:build  # build native installers
 ```
+
+**Running tests:**
+
+```bash
+npm run typecheck                           # type check of the app and the tests
+npm test                                    # unit tests (Vitest)
+npx playwright install chromium webkit      # once: the browsers for the browser tests (on Linux add --with-deps)
+npm run test:e2e                            # browser tests (Playwright) in Chromium and WebKit
+```
+
+The browser tests build the app with test access switched on (`VITE_TEST_HOOKS=1`, see `src/testhooks.ts`) and serve it on port 5394 (`PP_TEST_PORT` sets another). One browser or one file: `npx playwright test --project=chromium tests/e2e/render.spec.ts`. The tests use only pictures they make themselves and no network.
 
 </details>
 

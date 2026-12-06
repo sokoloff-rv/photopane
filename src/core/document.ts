@@ -2,7 +2,7 @@ import { Layer, newRasterLayer } from './layer';
 import { Selection } from './selection';
 import { History } from './history';
 import { createCanvas, ctx2d, uid } from './util';
-import { compositeDocument } from './render';
+import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
 
 export class Doc {
@@ -31,6 +31,11 @@ export class Doc {
   exif: Uint8Array | null = null;
   /** Fonts used by imported text that the browser cannot see by name (see core/fonts). */
   missingFonts: { psName: string; family: string; bold: boolean; italic: boolean; weight?: number }[] = [];
+  /**
+   * What the PSD the document was opened from has that PhotoPane does not keep (keys of psd.loss.*, see psdToDoc):
+   * Ctrl+S opens the save window, offering a copy, instead of writing over that file. Cleared once saved there.
+   */
+  psdLosses: string[] = [];
   dirty = false;
   guides: { h: number[]; v: number[] } = { h: [], v: [] };
 
@@ -48,6 +53,11 @@ export class Doc {
   iccProfile: Uint8Array | null = null;
   /** Parsed profile when it differs from sRGB; pixels stay in this space, the screen converts */
   colorProfile: RgbProfile | null = null;
+  /**
+   * Resolution in pixels per inch: the print density kept with the file (read from it, written on saving; set in
+   * Image Size), never a resampling. 72, the usual default, when the file states none.
+   */
+  ppi = 72;
 
   constructor(name: string, width: number, height: number) {
     this.name = name;
@@ -147,7 +157,26 @@ export class Doc {
   /* ---------- composite ---------- */
   /** Bumped on every content change (caches keyed on the picture, e.g. the scaled view) */
   version = 0;
-  invalidate() { this._compositeValid = false; this._displayValid = false; this._dirty = null; this._displayDirty = null; this.version++; }
+  invalidate() { this._compositeValid = false; this._displayValid = false; this._dirty = null; this._displayDirty = null; this.version++; this.changedWhole(); }
+
+  /**
+   * The parts changed since the whole picture last changed: the version each change made and its rectangle, oldest
+   * first (merged when there are many). Caches kept by version (the view's sharp reduced copy) update only those.
+   */
+  private parts: { ver: number; r: { x: number; y: number; w: number; h: number } }[] = [];
+  private wholeVer = 0;
+  private changedWhole() { this.wholeVer = this.version; this.parts = []; }
+
+  /** What changed since version v: the rectangle around it (empty if nothing), or null when the whole picture may have. */
+  changedSince(v: number): { x: number; y: number; w: number; h: number } | null {
+    if (v < this.wholeVer || v > this.version) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of this.parts) {
+      if (p.ver <= v) continue;
+      x0 = Math.min(x0, p.r.x); y0 = Math.min(y0, p.r.y); x1 = Math.max(x1, p.r.x + p.r.w); y1 = Math.max(y1, p.r.y + p.r.h);
+    }
+    return x1 > x0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : { x: 0, y: 0, w: 0, h: 0 };
+  }
 
   /**
    * Only this rectangle changed (a brush dab): the next composite() redraws just that part instead of the
@@ -175,6 +204,17 @@ export class Doc {
       }
     } else { this._displayValid = false; this._displayDirty = null; }
     this.version++;
+    const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y));
+    const x1 = Math.min(this.width, Math.ceil(r.x + r.w)), y1 = Math.min(this.height, Math.ceil(r.y + r.h));
+    if (x1 > x0 && y1 > y0) {
+      const ps = this.parts;
+      ps.push({ ver: this.version, r: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } });
+      // (a long stroke is many: the two oldest become one, at the later version, which covers both for any reader)
+      if (ps.length > 64) {
+        const a = ps[0].r, b = ps[1].r, u = Math.min(a.x, b.x), v = Math.min(a.y, b.y);
+        ps.splice(0, 2, { ver: ps[1].ver, r: { x: u, y: v, w: Math.max(a.x + a.w, b.x + b.w) - u, h: Math.max(a.y + a.h, b.y + b.h) - v } });
+      }
+    }
   }
   private _dirty: { x: number; y: number; w: number; h: number } | null = null;
   /** Part of the screen copy of a colour-managed picture still to convert (see displayComposite). */
@@ -186,6 +226,7 @@ export class Doc {
     this.colorProfile = parseIcc(this.iccProfile);
     this._displayValid = false;
     this.version++;
+    this.changedWhole();
   }
 
   /** Composite converted to sRGB for the screen (same canvas as composite() when the document is sRGB). */
@@ -213,6 +254,47 @@ export class Doc {
       g.restore();
     }
     return this._display;
+  }
+
+  /** The composite has to be made again as a whole (not just a brush's part of it). */
+  get compositeStale(): boolean {
+    return !this._compositeValid || !this._composite || this._composite.width !== this.width || this._composite.height !== this.height;
+  }
+
+  /**
+   * The picture as the screen shows it while it keeps changing (a layer dragged, a gradient, a transform, a slider):
+   * composited only where it is in view and at the size it is shown there (space `sp`, see render.ts), converted for
+   * the screen. At 25 % that is a sixteenth of the work of the whole picture at full size, which follows once the
+   * changes rest (see Viewport.render). Kept while neither the picture nor the space change.
+   */
+  previewComposite(sp: Space): HTMLCanvasElement {
+    const key = `${this.version}|${sp.w}x${sp.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
+    const p = this._preview;
+    if (p && p.key === key) return p.out;
+    const c = p && p.canvas.width === sp.w && p.canvas.height === sp.h ? p.canvas : createCanvas(sp.w, sp.h);
+    const g = ctx2d(c);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, c.width, c.height);
+    compositeDocument(this, g, null, sp);
+    let out = c;
+    if (this.colorProfile) {
+      out = p && p.out !== p.canvas && p.out.width === c.width && p.out.height === c.height ? p.out : createCanvas(c.width, c.height);
+      drawForDisplay(c, out, this.colorProfile);
+    }
+    this._preview = { key, canvas: c, out };
+    return out;
+  }
+  private _preview: { key: string; canvas: HTMLCanvasElement; out: HTMLCanvasElement } | null = null;
+  /**
+   * True while a correction window's full-size result is still to come: the screen keeps the preview until it is there
+   * (the whole picture composited at full size for the draft in between was only thrown away).
+   */
+  holdPreview: (() => boolean) | null = null;
+  /** The screen's preview is not wanted any more (the full composite is shown): its memory goes. */
+  dropPreview() {
+    if (!this._preview) return;
+    this._preview = null;
+    dropReduced(this.root.descendants());
   }
 
   composite(): HTMLCanvasElement {
@@ -273,6 +355,7 @@ export function cloneDoc(src: Doc, name: string): Doc {
   d.history.adopt(src.history);
   d.zoom = src.zoom; d.panX = src.panX; d.panY = src.panY; d.fitted = src.fitted; d.autoFit = src.autoFit;
   d.scaleX = src.scaleX; d.scaleY = src.scaleY;
+  d.ppi = src.ppi;
   d.viewW = src.viewW; d.viewH = src.viewH;
   d.exif = src.exif;
   d.missingFonts = src.missingFonts.map(f => ({ ...f }));

@@ -20,6 +20,7 @@ import { installPanelResizers } from './ui/panels/panel';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
+import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
@@ -31,6 +32,7 @@ import { forgetSharp } from './ui/resample';
 import { emptyPool } from './core/render';
 import { onThemeChange } from './ui/theme';
 import { showBuildInTitle } from './version';
+import { showPageMeta } from './pagemeta';
 
 export interface Command {
   id: string;
@@ -108,6 +110,7 @@ export class App {
 
   init() {
     setLang(getLang());
+    showPageMeta();
     // another theme (Settings): the rulers, drawn in its colours, anew
     onThemeChange(() => this.update('view'));
     installEffects();
@@ -169,6 +172,8 @@ export class App {
     // (a transform still under way is unsaved work too)
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
+    // the installed web version: images opened with it from the system
+    else initLaunchQueue();
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
     setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
     window.addEventListener('blur', () => {
@@ -293,6 +298,7 @@ export class App {
   /** Re-render everything after a language change. */
   relocalize() {
     this.menubar.render();
+    showPageMeta();
     showBuildInTitle();
     this.update('all');
     // (the Learn window's module is loaded only with it: imported here, it would load with the editor)

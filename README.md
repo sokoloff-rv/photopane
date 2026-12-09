@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/sokoloff-rv/photopane/releases/latest"><b>Download</b></a> ·
+  <a href="https://app.photopane.net/"><b>Try in Browser</b></a> ·
   <a href="README.ru.md">Русская версия</a>
 </p>
 

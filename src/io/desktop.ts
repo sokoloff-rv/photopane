@@ -4,6 +4,7 @@
  * program for .psd files.
  */
 import { openFiles } from './files';
+import { dialogOpen, nudgeSideDialog } from '../ui/dialog';
 
 export const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 /** The Windows desktop app: its window has no system frame, the menu bar is the title bar. */
@@ -17,8 +18,13 @@ let portable = false;
  */
 export const isPortable = () => portable;
 
-/** Open files given by path (read with the fs plugin; saving goes back to the same path). */
-async function openPaths(paths: string[]) {
+/**
+ * Open files given by path (read with the fs plugin; saving goes back to the same path). While a window is open they
+ * wait until it is closed: shown at once, a new picture would take the place of the one the window works on (a
+ * correction or Apply Image shows its result there and writes it on OK, Image Size or the question about saving
+ * changes are for it). A correction window shakes meanwhile, as when a file is dropped on the editor.
+ */
+export async function openPaths(paths: string[]) {
   const fs = await import('@tauri-apps/plugin-fs');
   const items: { file: File; handle: { tauriPath: string; name: string } }[] = [];
   for (const p of paths) {
@@ -28,7 +34,12 @@ async function openPaths(paths: string[]) {
       items.push({ file: new File([bytes], name), handle: { tauriPath: p, name } });
     } catch (e) { console.warn('PhotoPane: cannot open', p, e); }
   }
-  if (items.length) await openFiles(items, 'open');
+  if (!items.length) return;
+  if (dialogOpen()) {
+    nudgeSideDialog();
+    await new Promise<void>(res => { const tick = () => (dialogOpen() ? setTimeout(tick, 250) : res()); tick(); });
+  }
+  await openFiles(items, 'open');
 }
 
 /** Settled once the title bar's maximize button shows the window's state (the window is shown after that). */
@@ -96,9 +107,10 @@ export async function initDesktop() {
 let unsavedSent = false;
 let unsavedSending: Promise<unknown> = Promise.resolve();
 /**
- * Desktop app: whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), told
- * when it changes. macOS asks the app whether to quit (Quit in the Dock, logging out) and wants the answer at once:
- * with nothing unsaved PhotoPane just quits, otherwise the window asks (main.rs).
+ * Desktop app: whether quitting has anything to take care of (a picture with unsaved changes, a tool's work under way, a
+ * side window open: see App.quitNeedsCare), told when it changes. macOS asks the app whether to quit (Quit in the Dock,
+ * logging out) and wants the answer at once: with nothing of the kind PhotoPane just quits, otherwise the window asks
+ * (main.rs).
  */
 export function reportUnsaved(unsaved: boolean) {
   if (unsaved === unsavedSent || !inTauri()) return;

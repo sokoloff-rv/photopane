@@ -339,6 +339,85 @@ test.describe('Ungroup with several layers selected', () => {
     await expect.poll(() => tree(app)).toEqual(['Background', 'Base', 'Big']);
     expect(await shown()).toEqual([RED, RED, RED, RED]);
   });
+
+  test('a group clipped to the layer below, a layer inside it clipped to another: taken apart, that one stays clipped to the other and does not spread', async ({ app }) => {
+    // on white, a group clipped to the background holding a small blue shape and, clipped to it, red over the whole
+    // picture: a red square where the shape is (clipping is one level deep: both clippings cannot be kept)
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = () => pp.app.doc!;
+      await pp.newDocument({ width: 200, height: 40 });
+      await pp.addLayer({ name: 'Shape', x: 50, width: 40, fill: 'rgb(40,40,220)' });
+      await pp.addLayer({ name: 'Red', fill: 'rgb(220,40,40)', clipped: true });
+      pp.app.layersPanel.setSelected(d(), d().layers.filter(l => l.name === 'Shape' || l.name === 'Red'));
+      await pp.run('groupLayers');
+      await pp.setLayer(undefined, { clipped: true });
+    });
+    const shown = () => app.evaluate(() => [[10, 10], [60, 10], [150, 10]].map(([x, y]) => window.__photopane.pixel(x, y)));
+    const clips = () => app.evaluate(() => window.__photopane.layers().filter(l => l.name === 'Shape' || l.name === 'Red').map(l => l.clipped));
+    const WHITE = [255, 255, 255, 255], RED = [220, 40, 40, 255];
+    await expect.poll(shown).toEqual([WHITE, RED, WHITE]);
+    expect(await clips()).toEqual([false, true]);
+    await app.keyboard.press('Control+Shift+g');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Shape', 'Red']);
+    expect(await shown()).toEqual([WHITE, RED, WHITE]);
+    expect(await clips()).toEqual([false, true]);
+    await app.keyboard.press('Control+z');
+    await expect.poll(async () => (await tree(app)).map(s => s.replace(/Group \d+$/, 'Group'))).toEqual(['Background', 'Group', '  Shape', '  Red']);
+    expect(await shown()).toEqual([WHITE, RED, WHITE]);
+  });
+});
+
+test.describe('Undo of a step made on several layers selected', () => {
+  test('selects again the layers it was made on: Ungroup, Group, Merge, arrange, Delete; Ctrl+G then groups the same layers', async ({ app }) => {
+    // Ungroup: the two groups selected again (with no other step made on them first)
+    await squares(app);
+    await groupOf(app, 'B');
+    await groupOf(app, 'D');
+    await choose(app, 'Group 1', 'Group 2');
+    let steps = (await history(app)).index;
+    await app.keyboard.press('Control+Shift+g');
+    await oneStep(app, steps, 'cmd.ungroup');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'Group 1', '  B', 'C', 'Group 2', '  D']);
+    await expect.poll(() => chosen(app)).toEqual({ names: ['Group 1', 'Group 2'], active: 'Group 2' });
+
+    const ops: [string, string, () => Promise<unknown>][] = [
+      ['Group', 'cmd.groupLayers', () => button(app, 'Group layers').click()],
+      ['Merge', 'cmd.mergeLayers', () => app.keyboard.press('Control+e')],
+      ['arrange', 'h.reorder', () => app.keyboard.press('Control+]')],
+      ['Delete', 'cmd.deleteLayer', () => app.keyboard.press('Delete')],
+    ];
+    for (const [what, label, run] of ops) {
+      await app.evaluate(() => window.__photopane.closeAll());
+      await squares(app);
+      await choose(app, 'A', 'C');
+      steps = (await history(app)).index;
+      await run();
+      await oneStep(app, steps, label);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => tree(app), { message: what }).toEqual(['Background', 'A', 'B', 'C', 'D']);
+      await expect.poll(() => chosen(app), { message: what }).toEqual({ names: ['A', 'C'], active: 'C' });
+      if (what === 'Group') {
+        // grouped again with Ctrl+G: the same two layers
+        await app.keyboard.press('Control+g');
+        await expect.poll(() => tree(app)).toEqual(['Background', 'B', 'Group 4', '  A', '  C', 'D']);
+      }
+    }
+  });
+
+  test('a layer chosen by hand after a step is what the next step undone gives back', async ({ app }) => {
+    await squares(app);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setLayer(pp.layers().find(l => l.name === 'D')!.id, { opacity: 0.5 }); });
+    // B chosen with a click, then a step on it
+    await name(app, 'B').click();
+    await expect.poll(async () => (await chosen(app)).names).toEqual(['B']);
+    const steps = (await history(app)).index;
+    await app.keyboard.press('Control+]');
+    await oneStep(app, steps, 'h.reorder');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
+    await expect.poll(() => chosen(app)).toEqual({ names: ['B'], active: 'B' });
+  });
 });
 
 test.describe('the top of the panel with several layers selected', () => {
@@ -365,6 +444,35 @@ test.describe('the top of the panel with several layers selected', () => {
     await oneStep(app, steps, 'h.layerProps');
     await app.keyboard.press('Control+z');
     await expect.poll(async () => [(await layer(app, 'A')).opacity, (await layer(app, 'C')).opacity]).toEqual([1, 1]);
+  });
+
+  test('a click on the Opacity label, or a press moved only up or down, changes nothing; dragged sideways it sets them all, as one step', async ({ app }) => {
+    await squares(app);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setLayer(pp.layers().find(l => l.name === 'A')!.id, { opacity: 0.8 }); });
+    await choose(app, 'A', 'C');
+    const opacities = async () => [(await layer(app, 'A')).opacity, (await layer(app, 'C')).opacity];
+    const label = app.locator('.layers-top .num-field .num-label');
+    let steps = (await history(app)).index;
+    await label.click();
+    const r = (await label.boundingBox())!, cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    await app.mouse.move(cx, cy);
+    await app.mouse.down();
+    await app.mouse.move(cx, cy + 15, { steps: 3 });
+    await app.mouse.move(cx, cy - 10, { steps: 3 });
+    await app.mouse.up();
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await opacities()).toEqual([0.8, 1]);
+    expect((await history(app)).index).toBe(steps);
+    // (C, the active one, from 100 % to 80 %: one per pixel)
+    await app.mouse.move(cx, cy);
+    await app.mouse.down();
+    await app.mouse.move(cx - 20, cy, { steps: 5 });
+    await app.mouse.up();
+    await expect.poll(opacities).toEqual([0.8, 0.8]);
+    await oneStep(app, steps, 'h.layerProps');
+    steps = (await history(app)).index;
+    await app.keyboard.press('Control+z');
+    await expect.poll(opacities).toEqual([0.8, 1]);
   });
 
   test('the blend mode chosen is set on every selected layer, Pass Through only on the groups, as one step', async ({ app }) => {
@@ -442,5 +550,24 @@ test.describe('Select Layer Pixels with several layers selected', () => {
     await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 0, y: 0, w: 140, h: 40 });
     // and the pixels between them are not selected
     expect(await app.evaluate(() => window.__photopane.app.doc!.selection!.mask.getContext('2d')!.getImageData(60, 20, 1, 1).data[3])).toBe(0);
+  });
+
+  test('a group among them gives what its layers show, its mask applied, not the whole picture', async ({ app }) => {
+    await squares(app);
+    await groupOf(app, 'D');
+    // the group's mask hides the right half of D
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [170, 0, 30, 40] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+    });
+    await choose(app, 'A', 'Group 1');
+    await name(app, 'Group 1').click({ button: 'right' });
+    await app.locator('.ctx-menu > .menu-item', { hasText: /^Select layer pixels/ }).click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 0, y: 0, w: 170, h: 40 });
+    const selected = (x: number) => app.evaluate(x => window.__photopane.app.doc!.selection!.mask.getContext('2d')!.getImageData(x, 20, 1, 1).data[3], x);
+    // A and the half of D the mask shows; not B, C, the white between them, nor the hidden half
+    expect([await selected(20), await selected(160), await selected(70), await selected(120), await selected(180)]).toEqual([255, 255, 0, 0, 0]);
   });
 });

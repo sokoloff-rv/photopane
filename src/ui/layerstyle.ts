@@ -180,7 +180,7 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
     posKey: 'layerStyle',
     extraButtons: [reset],
     onOk: () => {
-      if (JSON.stringify(l.effects) !== before.fx || l.blend !== before.blend || l.opacity !== before.opacity || l.fillOpacity !== before.fill) app.commit('cmd.layerStyle');
+      if (JSON.stringify(l.effects) !== before.fx || l.blend !== before.blend || l.opacity !== before.opacity || l.fillOpacity !== before.fill) app.commit('cmd.layerStyle', d);
       app.update('layers');
     },
     onCancel: () => { l.effects = JSON.parse(before.fx); l.blend = before.blend; l.opacity = before.opacity; l.fillOpacity = before.fill; changed(); app.update('layers'); },

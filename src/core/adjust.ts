@@ -3,6 +3,7 @@ import { createCanvas, ctx2d, readPixels } from './util';
 import { rgbToHsl, hslToRgb } from './color';
 import { alphaToGray, grayToAlpha } from './maskpixels';
 import { levelsLUT, histogram, clipPoints, identityLUT, gaussianBlur, smoothstep } from './filters';
+import type { Doc } from './document';
 
 /**
  * Live, destructive adjustment of the active pixel layer with preview.
@@ -12,6 +13,8 @@ import { levelsLUT, histogram, clipPoints, identityLUT, gaussianBlur, smoothstep
  */
 export class AdjustSession {
   target: PaintTarget;
+  /** The document it works on (its step goes there, even if another one is shown by then). */
+  readonly doc: Doc;
   w: number; h: number;
   orig: ImageData;
   /** the surface's own pixels as they were (a mask's: not its greys), put back by restore() */
@@ -36,7 +39,7 @@ export class AdjustSession {
   }
 
   private constructor(target: PaintTarget) {
-    const d = app.doc!;
+    const d = this.doc = app.doc!;
     this.target = target;
     const s = target.surface;
     // (a mask is given the whole picture first: what it shows beyond its own area changes too)
@@ -109,7 +112,7 @@ export class AdjustSession {
     if (fn) this.apply(fn, true); else if (this.pending) { this.pending(); this.pending = null; }
     this.end();
     this.target.surface.markDirty();
-    app.commit(label);
+    app.commit(label, this.doc);
   }
 
   cancel() {

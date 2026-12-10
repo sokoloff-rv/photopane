@@ -95,6 +95,9 @@ export interface SideDialog { card: HTMLElement; key?: string; chain: boolean; c
 const sides: SideDialog[] = [];
 export const sideDialogOpen = () => sides.length > 0;
 export const sideDialogs = (): readonly SideDialog[] => sides;
+/** Told each time a side window opens or closes (the desktop app says whether quitting has anything to take care of). */
+let sidesChanged: (() => void) | null = null;
+export function onSideDialogsChange(fn: () => void) { sidesChanged = fn; }
 
 /**
  * Every side window cancelled, as by its Cancel, the top one first: what they show is not confirmed, and some show it
@@ -232,6 +235,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (!sides.length) for (const type of GUARDED) window.addEventListener(type, sideGuard, { capture: true });
     sides.push({ card, key: o.sideKey, chain: !!o.chain, cancel: () => doCancel() });
     card.addEventListener('pointerdown', () => raise(card), true);
+    sidesChanged?.();
   }
   // the button that opened it (OK of the window below) keeps no focus behind it: Enter pressed it again there
   // instead of answering this window (Chrome and the Windows app focus a clicked button)
@@ -255,6 +259,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (si >= 0) {
       sides.splice(si, 1);
       if (!sides.length) for (const type of GUARDED) window.removeEventListener(type, sideGuard, { capture: true });
+      sidesChanged?.();
     }
     const ki = stack.indexOf(card);
     if (ki >= 0) stack.splice(ki, 1);

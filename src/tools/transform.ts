@@ -107,18 +107,20 @@ export class TransformTool extends Tool {
     else if (mask) { if (!this.beginMask(l!, mask, d.selection)) return false; }
     else if (lifted.length) {
       const sel = d.selection!;
+      // (the whole selection, with its part a move took past the picture's edges: the pixels there go along)
+      const sp = sel.piece();
       const pieces: { x: Layer; piece: HTMLCanvasElement; r: Rect }[] = [];
       for (const x of lifted) {
-        const fc = createCanvas(sel.bounds.w, sel.bounds.h);
+        const fc = createCanvas(sp.mask.width, sp.mask.height);
         const g = ctx2d(fc);
-        g.drawImage(x.canvas, x.x - sel.bounds.x, x.y - sel.bounds.y);
+        g.drawImage(x.canvas, x.x - sp.x, x.y - sp.y);
         g.globalCompositeOperation = 'destination-in';
-        g.drawImage(sel.mask, -sel.bounds.x, -sel.bounds.y);
+        g.drawImage(sp.mask, 0, 0);
         const ab = alphaBounds(fc);
         if (!ab) continue;
         const piece = createCanvas(ab.w, ab.h);
         ctx2d(piece).drawImage(fc, -ab.x, -ab.y);
-        pieces.push({ x, piece, r: { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h } });
+        pieces.push({ x, piece, r: { x: sp.x + ab.x, y: sp.y + ab.y, w: ab.w, h: ab.h } });
       }
       // (type layers among them are transformed whole: nothing selected in the others still leaves them; the selection
       // goes along only with pixels lifted with it)
@@ -130,7 +132,7 @@ export class TransformTool extends Tool {
         this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y });
         const lg = x.content.ctx;
         lg.globalCompositeOperation = 'destination-out';
-        lg.drawImage(sel.mask, -x.x, -x.y);
+        lg.drawImage(sp.mask, sp.x - x.x, sp.y - x.y);
         lg.globalCompositeOperation = 'source-over';
         // (its pixels changed: what is kept by its version, as the box around them, is made again)
         x.touch();
@@ -179,20 +181,22 @@ export class TransformTool extends Tool {
    */
   private beginMask(l: Layer, m: LayerMask, sel: Selection | null): boolean {
     const d = this.doc!;
-    const B = sel ? sel.bounds : maskContentBounds(m);
+    // (the whole selection, with its part a move took past the picture's edges: what the mask holds there goes along)
+    const sp = sel?.piece();
+    const B = sp ? { x: sp.x, y: sp.y, w: sp.mask.width, h: sp.mask.height } : maskContentBounds(m);
     if (!B) { toast(t('app.maskEmpty')); return false; }
     const was = cloneCanvas(m.canvas), wx = m.x, wy = m.y;
     // (the mask covers the picture and the piece, so what is shown and lifted is the mask's own pixels)
     m.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     m.ensureCovers(B);
     const piece = maskCanvas(m, B), cov = createCanvas(B.w, B.h), cg = ctx2d(cov);
-    if (sel) {
-      cg.drawImage(sel.mask, -B.x, -B.y);
+    if (sp) {
+      cg.drawImage(sp.mask, 0, 0);
       const pg = ctx2d(piece);
       pg.globalCompositeOperation = 'destination-in'; pg.drawImage(cov, 0, 0);
     } else { cg.fillStyle = '#fff'; cg.fillRect(0, 0, B.w, B.h); }
     const rest = cloneCanvas(m.canvas), rg = ctx2d(rest);
-    if (sel) { rg.globalCompositeOperation = 'destination-out'; rg.drawImage(sel.mask, -m.x, -m.y); }
+    if (sp) { rg.globalCompositeOperation = 'destination-out'; rg.drawImage(sp.mask, sp.x - m.x, sp.y - m.y); }
     else {
       rg.clearRect(B.x - m.x, B.y - m.y, B.w, B.h);
       if (m.fill === 255) { rg.fillStyle = '#fff'; rg.fillRect(B.x - m.x, B.y - m.y, B.w, B.h); }
@@ -447,12 +451,8 @@ export class TransformTool extends Tool {
         m.replace(mi.rest, m.x, m.y);
         m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         putMaskPiece(m.ctx, res.c, cov.c, res.x - m.x, res.y - m.y);
-        if (mi.sel) {
-          const sres = xform(mi.sel.mask, 0, 0, 0, true);
-          const sc = createCanvas(d.width, d.height);
-          ctx2d(sc).drawImage(sres.c, sres.x, sres.y);
-          d.selection = Selection.fromMask(sc);
-        }
+        // (the piece's coverage is the selection's, transformed: past the picture's edges too, as a move keeps it)
+        if (mi.sel) d.selection = Selection.fromPiece({ mask: cov.c, x: cov.x, y: cov.y }, d.width, d.height);
       } else if (it.kind === 'float') {
         const fl = it.layer;
         const res = xform(it.src, it.sx, it.sy, 0);
@@ -466,12 +466,20 @@ export class TransformTool extends Tool {
       }
       it.layer.touch();
     }
-    // the selection the pixels were lifted with, transformed with them
+    // the selection the pixels were lifted with, transformed with them: past the picture's edges too (kept there, as a
+    // move keeps it, so that moved back it comes back whole), unless that would be larger than a canvas holds
     if (this.floatSel) {
-      const sres = xform(this.floatSel.mask, 0, 0, 0, true);
-      const m = createCanvas(d.width, d.height);
-      ctx2d(m).drawImage(sres.c, sres.x, sres.y);
-      d.selection = Selection.fromMask(m);
+      const sp = this.floatSel.piece(), corners = rectQuad({ x: sp.x, y: sp.y, w: sp.mask.width, h: sp.mask.height });
+      const r = quadBounds(affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y)));
+      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) {
+        const res = xform(sp.mask, sp.x, sp.y, 0);
+        d.selection = Selection.fromPiece({ mask: res.c, x: res.x, y: res.y }, d.width, d.height);
+      } else {
+        const sres = xform(this.floatSel.mask, 0, 0, 0, true);
+        const m = createCanvas(d.width, d.height);
+        ctx2d(m).drawImage(sres.c, sres.x, sres.y);
+        d.selection = Selection.fromMask(m);
+      }
     }
     this.items = [];
     app.hideSelection = false;

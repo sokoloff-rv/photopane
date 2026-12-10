@@ -171,7 +171,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const hit = pickLayerAt(e.x, e.y);
       // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
-      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
+      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
     }
     const l = d.active;
     if (!l) return;

@@ -867,6 +867,48 @@ test.describe('Free Transform and Apply Image on the mask chosen', () => {
     await undoRedo(app, was, await wholeMask(app), ids.layer, before, 'Free Transform of a selection');
   });
 
+  test('a selected piece moved half past the picture\'s edge with the Move tool, then moved back by Free Transform, comes back whole: on the mask and on the layer\'s pixels', async ({ app }) => {
+    for (const on of ['mask', 'pixels']) {
+      // 100 × 40: on the mask chosen, a white 20 × 20 square at x 60 on black; on the layer's pixels, a red one on
+      // nothing; the square selected
+      await app.evaluate(async on => {
+        const pp = window.__photopane, a = pp.app;
+        await pp.closeAll();
+        await pp.newDocument({ width: 100, height: 40 });
+        const l = await pp.addLayer({ name: 'L', fill: on === 'mask' ? '#ff0000' : undefined });
+        if (on === 'mask') {
+          await pp.run('maskReveal');
+          const ll = a.doc!.active!, m = ll.mask!, g = m.ctx;
+          g.clearRect(0, 0, m.w, m.h);
+          g.fillStyle = '#fff'; g.fillRect(60 - m.x, 10 - m.y, 20, 20);
+          m.markDirty(); ll.touch(); a.commit('h.layerProps');
+        } else await pp.fillRect(l.id, { x: 60, y: 10, w: 20, h: 20 }, '#ff0000');
+        await pp.select({ rect: [60, 10, 20, 20] });
+        a.commit('h.select');
+        await pp.setTool('move');
+      }, on);
+      if (on === 'mask') {
+        await row(app, 'L').locator('.lthumb.mask').click();
+        await expect.poll(() => target(app)).toEqual({ active: 'L', mask: true, marked: 'mask' });
+      }
+      /** Whether the square is shown at these columns (the mask's values, or the layer's red). */
+      const shown = (xs: number[]) => app.evaluate(([on, xs]) => (xs as number[]).map(x => on === 'mask'
+        ? window.__photopane.maskValue(x, 20) === 255
+        : window.__photopane.pixel(x, 20, { layer: window.__photopane.layer().id })[3] === 255), [on, xs] as const);
+      // half past the right edge with the Move tool
+      for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowRight');
+      await expect.poll(() => shown([65, 85, 95]), { message: on }).toEqual([false, false, true]);
+      expect(await selectionBounds(app), on).toEqual({ x: 90, y: 10, w: 10, h: 20 });
+      // back where it was with Free Transform: the whole square, the selection with it
+      expect(await startTransform(app), on).toEqual([[90, 10], [110, 10], [110, 30], [90, 30]]);
+      for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowLeft');
+      await app.keyboard.press('Enter');
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+      await expect.poll(() => shown([59, 60, 65, 75, 79, 80, 95]), { message: on }).toEqual([false, true, true, true, true, false, false]);
+      expect(await selectionBounds(app), on).toEqual({ x: 60, y: 10, w: 20, h: 20 });
+    }
+  });
+
   test('Enter at once with a feathered selection changes nothing and makes no step, on the mask and on the layer\'s pixels', async ({ app }) => {
     // (lifted and laid down again, the selected part came out fainter along the selection's soft edge)
     const ids = await masked(app, { sq: [0, 0, 1, 1], grey: 255 });

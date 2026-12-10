@@ -19,8 +19,24 @@ async function canvasShows(page: Page, x: number, expected: number[]) {
   }, [x, expected] as const)).toBeLessThanOrEqual(3);
 }
 
-async function openChain(page: Page) {
-  await page.evaluate(() => window.__photopane.newDocument({ width: 80, height: 60, background: 'rgb(96, 144, 208)' }));
+/** A saved picture of the original colour, opened from its file: nothing in it is unsaved. */
+async function openSaved(page: Page) {
+  const bytes = await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 80; c.height = 60;
+    const g = c.getContext('2d')!;
+    g.fillStyle = 'rgb(96, 144, 208)'; g.fillRect(0, 0, 80, 60);
+    const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
+    return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
+  });
+  await page.evaluate(b => window.__photopane.openFile(b, 'photo.png'), bytes);
+  expect(await page.evaluate(() => window.__photopane.document().dirty)).toBe(false);
+}
+
+/** Levels (its black point at 64) and Invert opened on a picture of the original colour (a new one by default). */
+async function openChain(page: Page, start?: () => Promise<void>) {
+  if (start) await start();
+  else await page.evaluate(() => window.__photopane.newDocument({ width: 80, height: 60, background: 'rgb(96, 144, 208)' }));
   await page.getByRole('button', { name: 'Image', exact: true }).click();
   await page.locator('.menu.open .mi-label', { hasText: /^Levels/ }).click();
   const levels = dialog(page, 'Levels');
@@ -103,4 +119,61 @@ test('closing the desktop app with Levels still open after Invert\'s OK: Levels 
   expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
   const saved = await decode(app, (await memoryFile(app, 'Untitled.png'))!.bytes, [[20, 30]]);
   expectColor(saved.colors[0], inverted, 3, 'saved');
+});
+
+test.describe('closing the desktop app\'s window with a saved file and a correction window open', () => {
+  test('Invert accepted behind Levels, not yet a change of the picture: the close goes through the questions, Levels is cancelled and Invert asked about', async ({ app }) => {
+    const { levels, invert } = await openChain(app, () => openSaved(app));
+    await invert.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(invert).toHaveCount(0);
+    // (Invert waits behind Levels: the picture has nothing unsaved yet)
+    expect(await app.evaluate(() => window.__photopane.document().dirty)).toBe(false);
+    // the window's close request, through the check it goes through in the app
+    await app.evaluate(() => { (window as any).__closed = window.__photopane.closeWindow(); });
+    const question = dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "photo" before closing?' });
+    await expect(question).toBeVisible();
+    await expect(levels).toHaveCount(0);
+    await canvasShows(app, 20, inverted);
+    expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.open', 'cmd.invert']);
+    await question.getByRole('button', { name: "Don't Save", exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__closed)).toBe(true);
+  });
+
+  test('Levels alone: it is cancelled, and the window closes without a question', async ({ app }) => {
+    await openSaved(app);
+    await app.getByRole('button', { name: 'Image', exact: true }).click();
+    await app.locator('.menu.open .mi-label', { hasText: /^Levels/ }).click();
+    await expect(dialog(app, 'Levels')).toBeVisible();
+    expect(await app.evaluate(() => window.__photopane.closeWindow())).toBe(true);
+    await expect(dialog(app, 'Levels')).toHaveCount(0);
+    expect(await app.evaluate(() => [window.__photopane.document().dirty, window.__photopane.history().steps])).toEqual([false, ['h.open']]);
+  });
+
+  test('the desktop app is told there is something to take care of while a correction window is open (macOS asks the window before quitting)', async ({ app }) => {
+    await openSaved(app);
+    // the desktop app's side, as it hears it
+    await app.evaluate(() => {
+      const told: boolean[] = [];
+      (window as any).__told = told;
+      (window as any).__TAURI_INTERNALS__ = { invoke: (cmd: string, args: { unsaved?: boolean }) => { if (cmd === 'set_unsaved') told.push(!!args.unsaved); return Promise.resolve(); } };
+    });
+    const told = () => app.evaluate(() => (window as any).__told.at(-1) ?? false);
+    const { levels, invert } = await openChain(app, async () => {});
+    await expect.poll(told).toBe(true);
+    await invert.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await levels.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(levels).toHaveCount(0);
+    await expect.poll(told).toBe(false);
+    // again, Invert accepted: still something to take care of while Levels is open, then the picture is changed
+    const again = await openChain(app, async () => {});
+    await again.invert.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(again.invert).toHaveCount(0);
+    await expect.poll(told).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.document().dirty)).toBe(false);
+    await again.levels.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(again.levels).toHaveCount(0);
+    expect(await app.evaluate(() => window.__photopane.document().dirty)).toBe(true);
+    expect(await told()).toBe(true);
+    await app.evaluate(() => { delete (window as any).__TAURI_INTERNALS__; });
+  });
 });

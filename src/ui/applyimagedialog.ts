@@ -142,6 +142,7 @@ export function applyImageDialog() {
   };
   openDialog({
     title: t('cmd.applyImage'), body, width: 360, side: true, sideKey: 'applyImage', posKey: 'applyImage', autoFocus: false,
+    // (the step goes to this picture, the one whose layer or mask it changes, even if another one is shown by now)
     onOk: () => {
       const out = result();
       if (mask) {
@@ -149,7 +150,7 @@ export function applyImageDialog() {
         close();
         app.settings[SETTINGS_KEY] = { ...p };
         app.saveSettings();
-        app.commit('cmd.applyImage');
+        app.commit('cmd.applyImage', d);
         return;
       }
       // into the layer, over the document area only (the layer may reach beyond it)
@@ -166,7 +167,7 @@ export function applyImageDialog() {
       close();
       app.settings[SETTINGS_KEY] = { ...p };
       app.saveSettings();
-      app.commit('cmd.applyImage');
+      app.commit('cmd.applyImage', d);
     },
     onCancel: () => {
       cancelAnimationFrame(frame);

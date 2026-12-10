@@ -129,6 +129,20 @@ export class History {
     for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
   }
 
+  /**
+   * Other layers were selected in the Layers panel, or another layer made the active one (its pixels or its mask), by
+   * hand: no step of its own, as what is selected is not undone. The current step takes them as they are now, so that
+   * undoing the next step gives back the layers it was made on (Undo of grouping two layers selects the two again, not
+   * the layer that was active when the step before it was made).
+   */
+  selectionChanged() {
+    const e = this.entries[this.index], d = this.doc;
+    if (!e) return;
+    e.snap.activeId = d.activeId;
+    e.snap.editMask = d.editMask;
+    e.snap.picked = [...d.picked];
+  }
+
   undo() { if (this.canUndo) this.goto(this.index - 1); }
   redo() { if (this.canRedo) this.goto(this.index + 1); }
 
@@ -305,10 +319,11 @@ export class History {
     snap.selObj = d.selection;
     if (snap.icc !== undefined && snap.icc !== d.iccProfile) d.setIccProfile(snap.icc);
     if (!d.find(d.activeId)) d.activeId = d.root.children[d.root.children.length - 1]?.id ?? -1;
-    // the layers selected in the Layers panel stay selected while they are the same layers, each in the same group, with
-    // the active layer the step gives back among them (a flip undone leaves the layers it turned selected); otherwise
-    // the step's own are taken back (Undo of Ungroup selects the groups again, not the layers it took out of them)
-    const keep = !own && (!pickedIn.size || d.picked.has(d.activeId)) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p);
+    // several layers selected in the Layers panel stay selected while they are the same layers, each in the same group,
+    // with the active layer the step gives back among them (a flip undone leaves the layers it turned selected);
+    // otherwise the step's own are taken back, those the next step was made on (see selectionChanged): Undo of Ungroup
+    // selects the groups again, not the layers it took out of them, Undo of Group or Merge the layers grouped or merged
+    const keep = !own && pickedIn.size > 0 && d.picked.has(d.activeId) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p);
     if (!keep) d.picked = new Set(snap.picked);
   }
 }

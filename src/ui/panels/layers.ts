@@ -192,6 +192,8 @@ export class LayersPanel extends Panel {
             // (it becomes the active one, and all of them stay selected, as for the layer menu)
             if (d.activeId !== l.id) { d.picked.add(d.activeId); d.setActive(l); d.editMask = false; }
           } else if (d.activeId !== l.id || this.several()) { d.setActive(l); d.editMask = false; this.clearMulti(); }
+          // (chosen by hand: undone, the step gives them back, see History.selectionChanged)
+          d.history.selectionChanged();
           app.run(onDrop);
         });
       }
@@ -379,6 +381,7 @@ export class LayersPanel extends Panel {
     if (app.doc !== d) return;
     if (this.several()) { this.clearMulti(); app.update('layers', 'options'); }
     d.setActive(l);
+    d.history.selectionChanged();
     layerStyleDialog(tab, index);
   }
 
@@ -391,6 +394,7 @@ export class LayersPanel extends Panel {
       d.setActive(l);
       // (its pixels are edited, not its mask, as after a click on its row: the mask of the layer before is left)
       d.editMask = false;
+      d.history.selectionChanged();
       app.update('layers', 'options');
     }
     // the colour label of the selected layers: the one they all have is ticked
@@ -440,6 +444,7 @@ export class LayersPanel extends Panel {
     for (const x of group) for (let p = x.parent; p?.parent; p = p.parent) p.expanded = true;
     d.picked = new Set(group.map(x => x.id));
     d.setActive(l);
+    d.history.selectionChanged();
     app.update('layers', 'options');
   }
 
@@ -469,6 +474,7 @@ export class LayersPanel extends Panel {
         // the active one passes to another selected layer
         ids.delete(l.id);
         if (l.id === d.activeId) { const next = d.layers.find(x => ids.has(x.id)); if (next) d.setActive(next); }
+        d.history.selectionChanged();
         app.update('layers', 'options');
         return;
       }
@@ -481,6 +487,8 @@ export class LayersPanel extends Panel {
     d.picked = ids;
     d.setActive(l);
     d.editMask = mask && !!l.mask;
+    // (no step of its own: the current one keeps it, so that the next step undone gives it back)
+    d.history.selectionChanged();
     app.update('layers', 'options');
   }
 

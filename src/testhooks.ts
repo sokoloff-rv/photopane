@@ -22,6 +22,7 @@ import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
 import * as psd from './io/psd';
+import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import type { PEvent } from './tools/tool';
 import { shownEdges, toDevice } from './ui/layeredges';
@@ -183,7 +184,7 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop },
 
     /** Resolves once pending changes are on the screen. */
     settle,
@@ -222,6 +223,12 @@ export function installTestHooks(app: App) {
      * the app would close, once the questions are answered.
      */
     quit: (): Promise<boolean> => app.beforeQuit(),
+    /**
+     * The desktop app's window asked to close (its ×, Quit on macOS), through the same check its close request goes
+     * through: with nothing to take care of it closes at once (true, nothing asked), else as `quit()`; the busy screen
+     * up, it is held (false). The page itself stays.
+     */
+    closeWindow: (): Promise<boolean> => app.windowCloseRequested(() => {}),
 
     /* ---------------- files ---------------- */
     /** A file kept in memory (made by openFile, or by a save through the stubbed save window), or null. */
@@ -294,7 +301,8 @@ export function installTestHooks(app: App) {
       await settle();
       return layerInfo(d, l);
     },
-    async setActiveLayer(id: number) { const d = docOf(); d.setActive(layerOf(d, id)); app.layersPanel.clearMulti(); app.update('all'); await settle(); },
+    /** Makes a layer the active one, the only one selected, as a click on its row does (no History step). */
+    async setActiveLayer(id: number) { const d = docOf(); d.setActive(layerOf(d, id)); app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('all'); await settle(); },
     /** Fills a rectangle of a layer (document coordinates) with a CSS colour, as one History step. */
     async fillRect(id: number | undefined, r: { x: number; y: number; w: number; h: number }, color: string) {
       const d = docOf(), l = layerOf(d, id);

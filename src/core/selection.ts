@@ -112,6 +112,19 @@ export class Selection {
     return s;
   }
 
+  /**
+   * A selection from a piece (a mask over its own bounds, at x, y in a document of w × h) that may reach past the
+   * document's edges: its part inside is selected, the rest kept to come back when moved back (see translate); null
+   * when nothing of it is inside. The piece's canvas must not be modified afterwards.
+   */
+  static fromPiece(p: { mask: HTMLCanvasElement; x: number; y: number }, w: number, h: number): Selection | null {
+    const c = createCanvas(w, h);
+    ctx2d(c).drawImage(p.mask, p.x, p.y);
+    const s = Selection.fromMask(c);
+    if (s && (p.x < 0 || p.y < 0 || p.x + p.mask.width > w || p.y + p.mask.height > h)) s.outside = { mask: p.mask, x: p.x, y: p.y };
+    return s;
+  }
+
   /** The part beyond the document's edges as History stores it (its mask run-length coded, and where it lies), or null. */
   outsideRle(): { rle: Uint32Array; w: number; h: number; x: number; y: number } | null {
     const o = this.outside;

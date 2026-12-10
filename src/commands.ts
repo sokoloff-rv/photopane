@@ -36,6 +36,7 @@ import { blurGalleryTool } from './tools/blurgallery';
 import { layerStyleDialog, clearLayerStyle } from './ui/layerstyle';
 import { hasEffects } from './core/layer';
 import { linkAction, toggleLinks, withLinked, ungroupLinks } from './core/links';
+import { drawNode } from './core/render';
 
 export const transformTool = new TransformTool();
 
@@ -326,11 +327,13 @@ export function registerCommands(app: App) {
       const kids = [...g.children];
       // (its layers stay linked with the layers it was linked with)
       ungroupLinks(g, d.layers);
-      // a group clipped to the layer below it: what it held stays clipped to that layer, each of its layers (one clipped
-      // to another inside it now clips to that layer too: clipping is one level deep). Otherwise its bottom layer, which
-      // had nothing to clip to, is not clipped to the layer below either
-      if (g.clipped && idx > 0) for (const k of kids) { if (!k.clipped) { k.clipped = true; k.touch(); } }
-      else if (kids[0]?.clipped) { kids[0].clipped = false; kids[0].touch(); }
+      // a group clipped to the layer below it: what it held stays clipped to that layer, each of its layers. Clipping is
+      // one level deep, so with layers clipped to others inside it they keep that instead (all clipped to the layer
+      // below, those would spread over it, showing what they hid), and the group's own clipping goes. Not clipped, its
+      // bottom layer, which had nothing to clip to, is not clipped to the layer below either
+      if (g.clipped && idx > 0) {
+        if (!kids.slice(1).some(k => k.clipped)) for (const k of kids) { if (!k.clipped) { k.clipped = true; k.touch(); } }
+      } else if (kids[0]?.clipped) { kids[0].clipped = false; kids[0].touch(); }
       p.children.splice(idx, 1, ...kids);
       kids.forEach(k => (k.parent = p));
       out.push(...kids);
@@ -541,12 +544,15 @@ export function registerCommands(app: App) {
   modify('expand', [], (s, v) => s.grow(v));
   modify('contract', [], (s, v) => s.grow(-v));
   modify('smooth', [], (s, v) => s.smooth(v), 100);
-  /** The pixels of these layers together as a selection (a group's: the picture's); null when they have none. */
+  /**
+   * The pixels of these layers together as a selection (a group's: what its layers make together, its mask applied, not
+   * the picture under it); null when they have none.
+   */
   const pixelSelection = (ls: Layer[]) => {
     const d = D();
     const c = createCanvas(d.width, d.height);
     const g = ctx2d(c);
-    for (const l of ls) if (l.isGroup) g.drawImage(d.composite(), 0, 0); else g.drawImage(l.canvas, l.x, l.y);
+    for (const l of ls) if (l.isGroup) drawNode(l, g, d.width, d.height, true, true); else g.drawImage(l.canvas, l.x, l.y);
     g.globalCompositeOperation = 'source-in';
     g.fillStyle = '#fff'; g.fillRect(0, 0, d.width, d.height);
     return Selection.fromMask(c);

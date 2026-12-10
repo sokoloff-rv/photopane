@@ -215,6 +215,34 @@ describe('History', () => {
     expect([...d.picked]).toEqual([l.id, b.id]);
   });
 
+  it('takes the layers selected by hand into the current step: undoing the next step gives back those it was made on', () => {
+    const { d, l } = setup();
+    const a = d.add(newRasterLayer('A', SIDE, SIDE)), b = d.add(newRasterLayer('B', SIDE, SIDE));
+    d.history.push('two layers');
+    // A and B selected by hand (B the active one), no step of its own
+    d.picked = new Set([a.id, b.id]);
+    d.setActive(b);
+    d.history.selectionChanged();
+    // grouped: the group alone selected
+    const g = d.add(new Layer('group', 'Group'));
+    d.move(a, g, 0); d.move(b, g, 1);
+    d.picked = new Set();
+    d.setActive(g);
+    d.history.push('group');
+    d.history.undo();
+    expect([...d.picked].sort()).toEqual([a.id, b.id].sort());
+    expect(d.active).toBe(b);
+    // Layer 1 chosen alone by hand, then a step on it, undone: Layer 1 stays the one chosen
+    d.picked = new Set();
+    d.setActive(l);
+    d.history.selectionChanged();
+    l.opacity = 0.5;
+    d.history.push('opacity');
+    d.history.undo();
+    expect([...d.picked]).toEqual([]);
+    expect(d.active).toBe(l);
+  });
+
   it('brings back the size, the resolution and the guides of a step that changed them', () => {
     const { d, l } = setup();
     d.guides = { h: [100], v: [50, 200] };

@@ -23,7 +23,7 @@ import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -171,6 +171,8 @@ export class App {
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
     // (a transform still under way is unsaved work too)
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
+    // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
+    onSideDialogsChange(() => reportUnsaved(this.quitNeedsCare()));
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
     setTimeout(() => void import('./ai/models').then(m => m.dropUnusedModelFiles()).catch(() => {}), 15000);
@@ -192,20 +194,38 @@ export class App {
     try {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       const win = getCurrentWindow();
-      let asking = false;
       await win.onCloseRequested(async e => {
-        // the busy screen up: the first close asked shakes its card and waits (what it shows, a batch writing files,
-        // a paid cloud request, an update, is not dropped by a slip from Minimize beside ×); asked again, it closes
-        // as usual, the questions coming above the screen (an operation that hangs cannot keep the app open)
-        if (busyHoldsClose()) { e.preventDefault(); return; }
-        if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
-        e.preventDefault();
-        if (asking) return;
-        asking = true;
-        try { if (await this.beforeQuit()) await win.destroy(); }
-        finally { asking = false; }
+        let held = false;
+        if (await this.windowCloseRequested(() => { held = true; e.preventDefault(); }) && held) await win.destroy();
       });
     } catch (err) { console.error(err); }
+  }
+
+  /**
+   * Quitting has something to take care of first: a picture with unsaved changes, a tool's work under way, or a side
+   * window open (a correction or Apply Image shows its result in the layer's or the mask's own pixels until OK, and a
+   * filter whose OK was pressed may wait in the adjustment chain behind another window, not yet a change of the
+   * picture: written when that window is cancelled, see beforeQuit).
+   */
+  quitNeedsCare(): boolean { return this.docs.some(d => d.dirty) || !!this.tool?.busy() || sideDialogOpen(); }
+
+  private closeAsking = false;
+  /**
+   * The desktop app's window asked to close (its ×, Alt+F4, Quit on macOS). True once it may close: at once with
+   * nothing to take care of (`hold` not called: the window just closes), else after the questions (beforeQuit), the
+   * window held meanwhile with `hold`. The busy screen up: the first close asked shakes its card and waits (what it
+   * shows, a batch writing files, a paid cloud request, an update, is not dropped by a slip from Minimize beside ×);
+   * asked again, it closes as usual, the questions coming above the screen (an operation that hangs cannot keep the app
+   * open).
+   */
+  async windowCloseRequested(hold: () => void): Promise<boolean> {
+    if (busyHoldsClose()) { hold(); return false; }
+    if (!this.quitNeedsCare()) return true;
+    hold();
+    if (this.closeAsking) return false;
+    this.closeAsking = true;
+    try { return await this.beforeQuit(); }
+    finally { this.closeAsking = false; }
   }
 
   /**
@@ -245,7 +265,7 @@ export class App {
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
     // (each change of a picture's saved state comes with an update; told at once, not in the next frame, which a
     // window out of sight may not get)
-    reportUnsaved(this.docs.some(d => d.dirty) || !!this.tool?.busy());
+    reportUnsaved(this.quitNeedsCare());
   }
 
   /**

@@ -183,12 +183,12 @@ test.describe('View → Show Layer Edges', () => {
     expect(await exact()).toEqual(there);
     await expect.poll(() => edges(app)).toEqual([there]);
 
-    // Undo twice: back where it was, and as it was before the stroke (History makes B the active layer again, as it
-    // was then)
+    // Undo twice: back where it was, and as it was before the stroke (A, chosen before the stroke, stays the active
+    // layer: Undo gives back the layer a step was made on)
     await app.keyboard.press('Control+z');
     await expect.poll(() => edges(app)).toEqual([painted]);
     await app.keyboard.press('Control+z');
-    await expect.poll(() => edges(app)).toEqual([{ x: 130, y: 60, w: 40, h: 40, hover: false }]);
+    await expect.poll(() => edges(app)).toEqual([{ x: 40, y: 30, w: 60, h: 40, hover: false }]);
     await row(app, 'A').click();
     await expect.poll(() => edges(app)).toEqual([{ x: 40, y: 30, w: 60, h: 40, hover: false }]);
     await expectFrame(app, { x: 40, y: 30, w: 60, h: 40 }, SELECTED);

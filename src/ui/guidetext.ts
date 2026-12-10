@@ -58,8 +58,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Линейки, направляющие и привязка', 'Rulers, guides, and snapping'], k: 'Ctrl+R, Ctrl+;',
         d: [
-          'Сочетание Ctrl+R включает линейки по краям холста; чтобы добавить направляющую, просто вытяните её мышкой с линейки. Показать или скрыть направляющие можно клавишами Ctrl+;, а Ctrl+Shift+; включает привязку, с которой слои, выделения и рамки аккуратно прилипают к краям, центру и направляющим.',
-          'Press Ctrl+R to toggle rulers along the edges of the canvas, and drag out from either ruler to place a guide. Press Ctrl+; to hide or show guides, and Ctrl+Shift+; to toggle snapping so layers, selections, and frames align cleanly to edges, centers, and guides.',
+          'Сочетание Ctrl+R включает линейки по краям холста; чтобы добавить направляющую, просто вытяните её мышкой с линейки. Показать или скрыть направляющие можно клавишами Ctrl+;, а Ctrl+Shift+; включает привязку, с которой слои, выделения и рамки аккуратно прилипают к краям, центру и направляющим.\n\nПункт «Просмотр → Показать границу слоя» обводит тонкой синей рамкой пиксели слоёв, выбранных в панели «Слои», а рамкой посветлее — слой, на строку которого наведён указатель. Так легко найти на снимке, где лежит каждый слой.',
+          'Press Ctrl+R to toggle rulers along the edges of the canvas, and drag out from either ruler to place a guide. Press Ctrl+; to hide or show guides, and Ctrl+Shift+; to toggle snapping so layers, selections, and frames align cleanly to edges, centers, and guides.\n\nView → Show Layer Edges draws a thin blue frame around the pixels of the layers selected in the Layers panel, and a lighter one around the layer whose row you point at, so you can see at a glance where each layer sits in the image.',
         ],
       },
       {

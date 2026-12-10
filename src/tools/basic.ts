@@ -19,6 +19,7 @@ import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
 import { withLinked, relinkCopies } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect } from '../core/util';
+import { canvasBounds, pixelsChanged } from '../core/edges';
 
 /* ---------------- Move ---------------- */
 interface MoveOpts { autoSelect: boolean }
@@ -45,7 +46,11 @@ function movable(l: Layer): { s: { x: number; y: number }; x: number; y: number 
 function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
 
 /** A layer's lifted piece. `back`: the layer's pixels there before it was lifted (null for an Alt copy, which cuts nothing). */
-type Float = { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null };
+type Float = {
+  canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null;
+  /** the box around the piece's pixels (in it), once asked for (see previewBounds) */
+  opaque?: Rect | null;
+};
 /**
  * A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas).
  * `onMask`: a piece of the layer's mask (put down by putMaskPiece, within the selection's piece `mask`).
@@ -331,6 +336,21 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     app.update('canvas');
   }
 
+  /**
+   * Where layer l shows while its lifted pixels are dragged (View → Show Layer Edges): `own`, the box around its pixels
+   * as they are, with the piece where it is now; undefined for a layer whose pixels are not lifted.
+   */
+  previewBounds(l: Layer, own: Rect | null): Rect | null | undefined {
+    const f = this.start ? this.floats.find(x => x.layer === l) : undefined;
+    if (!f) return undefined;
+    // (a large piece, whose pixels take long to read back, by its own bounds, as for snapping in down())
+    const c = f.canvas;
+    if (f.opaque === undefined) f.opaque = c.width * c.height <= 4e6 ? canvasBounds(c) : { x: 0, y: 0, w: c.width, h: c.height };
+    const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
+    const p = f.opaque;
+    return p ? unionRect(own, { x: f.x + dx + p.x, y: f.y + dy + p.y, w: p.w, h: p.h }) : own;
+  }
+
   /** The layers moved whole (not by a lifted piece). */
   private wholeLayers() { return this.mfloat ? [] : this.layers.filter(l => !this.floats.some(f => f.layer === l)); }
 
@@ -454,6 +474,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       lg.drawImage(put.under, b.x - l.x, b.y - l.y);
       lg.restore();
       l.content.markDirtyDoc(b);
+      // (its pixels changed, within b: what is kept by its version, as the box around them, is made again)
+      pixelsChanged(l.content, b);
+      l.touch();
       return { canvas: put.canvas, x: b.x, y: b.y, layer: l, back, put };
     }
     const fc = createCanvas(b.w, b.h);
@@ -471,6 +494,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       lg.drawImage(mask, b.x - l.x, b.y - l.y);
       lg.globalCompositeOperation = 'source-over';
       l.content.markDirtyDoc(b);
+      pixelsChanged(l.content, b);
+      l.touch();
     }
     return { canvas: fc, x: b.x, y: b.y, layer: l, back, put: null };
   }

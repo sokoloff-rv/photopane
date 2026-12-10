@@ -17,6 +17,7 @@ import { NavigatorPanel } from './ui/panels/navigator';
 import { HistoryPanel } from './ui/panels/history';
 import { LayersPanel } from './ui/panels/layers';
 import { installPanelResizers } from './ui/panels/panel';
+import { installLayerEdges } from './ui/layeredges';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
@@ -144,6 +145,8 @@ export class App {
     this.layersPanel = new LayersPanel();
     panelsEl.append(this.navigator.el, this.historyPanel.el, this.layersPanel.el);
     installPanelResizers(panelsEl, [this.navigator, this.historyPanel, this.layersPanel]);
+    // View → Show Layer Edges: the frame of the layer whose row the pointer is over
+    installLayerEdges(this.layersPanel.body);
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
@@ -278,7 +281,8 @@ export class App {
       this.navigator.render();
     }
     this.paintRect = null;
-    if (canvas || p.has('view') || p.has('overlay')) this.viewport.renderOverlay();
+    // (another layer chosen in the Layers panel: View → Show Layer Edges frames it)
+    if (canvas || p.has('view') || p.has('overlay') || (p.has('layers') && this.settings.layerEdges === true)) this.viewport.renderOverlay();
     if (this.split && (canvas || p.has('view'))) this.syncPartner();
     if (all || p.has('layers')) this.layersPanel.render();
     if (all || p.has('history')) this.historyPanel.render();
@@ -619,7 +623,7 @@ export class App {
   /** Commands that only change the view: available while correction/filter windows are open. */
   // (the settings too: the language changes with correction windows open, and a transform under way waits; and
   // clearing the recent files list, which touches no picture)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',

@@ -24,6 +24,7 @@ import * as batch from './io/batch';
 import * as psd from './io/psd';
 import * as docdialogs from './ui/docdialogs';
 import type { PEvent } from './tools/tool';
+import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
 export type Rgba = [number, number, number, number];
@@ -388,6 +389,23 @@ export function installTestHooks(app: App) {
       const r = app.viewport.el.getBoundingClientRect(), p = app.viewport.toScreen(x, y);
       return { x: r.left + p.x, y: r.top + p.y };
     },
+
+    /**
+     * The frames View → Show Layer Edges draws now: the box each goes around (document coordinates), and whether it is
+     * the one of the layer whose row in the Layers panel the pointer is over.
+     */
+    layerEdges: (): { x: number; y: number; w: number; h: number; hover: boolean }[] =>
+      shownEdges().map(f => ({ ...f.r, hover: f.hover })),
+    /**
+     * A pixel of what is drawn over the picture (the selection's outline, frames, guides): where document point (x, y)
+     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it.
+     */
+    overlayPixel(x: number, y: number, dx = 0, dy = 0): Rgba {
+      const v = app.viewport, p = toDevice(v, docOf(), x, y);
+      return [...v.overlay.getContext('2d')!.getImageData(p.x + dx, p.y + dy, 1, 1).data] as Rgba;
+    },
+    /** How many of the screen's own pixels (the device's) make one CSS pixel. */
+    dpr: () => app.viewport.dpr,
 
     /* ---------------- history ---------------- */
     history(doc?: number) {

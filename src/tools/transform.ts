@@ -107,6 +107,8 @@ export class TransformTool extends Tool {
       lg.globalCompositeOperation = 'destination-out';
       lg.drawImage(sel.mask, -l!.x, -l!.y);
       lg.globalCompositeOperation = 'source-over';
+      // (its pixels changed: what is kept by its version, as the box around them, is made again)
+      l!.touch();
       this.items.push({ layer: l!, surface: null, src: piece, sx: sel.bounds.x + ab.x, sy: sel.bounds.y + ab.y, kind: 'float' });
       this.B = { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h };
     } else {
@@ -264,6 +266,30 @@ export class TransformTool extends Tool {
         for (const it of its) this.drawItem(g, it);
       });
     }
+  }
+
+  /**
+   * Where layer l shows in the preview (View → Show Layer Edges): `own`, the box around its pixels as they are, taken
+   * through the transform (with the piece taken from it, when selected pixels are transformed); undefined for a layer
+   * the transform leaves as it is.
+   */
+  previewBounds(l: Layer, own: Rect | null): Rect | null | undefined {
+    if (!this.active || app.doc !== this.doc) return undefined;
+    let out: Rect | null = null, mine = false;
+    for (const it of this.items) {
+      if (it.layer !== l || (it.kind !== 'content' && it.kind !== 'float')) continue;
+      mine = true;
+      if (it.kind === 'float') out = rectUnion(rectUnion(out, own), this.mapRect({ x: it.sx, y: it.sy, w: it.src.width, h: it.src.height }));
+      else if (own) out = rectUnion(out, this.mapRect(own));
+    }
+    return mine ? out : undefined;
+  }
+
+  /** The box around a rectangle (document coordinates) taken through the transform. */
+  private mapRect(r: Rect): Rect {
+    const M = this.aff ? this.matrix() : null, h = M ? null : this.hom();
+    const q = rectQuad(r).map(p => (M ? new DOMPoint(p.x, p.y).matrixTransform(M) : applyH(h!, p.x, p.y))) as Quad;
+    return exactBounds(q, 0, 0);
   }
 
   private removePreview() {

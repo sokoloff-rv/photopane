@@ -534,6 +534,8 @@ export function registerCommands(app: App) {
     app.update('view', 'overlay');
   }, ['Ctrl+R'], undefined, { checked: () => app.settings.rulers ?? false });
   toggleSetting('showGuides', 'showGuides', true, ['Ctrl+;']);
+  // frames around the pixels of the layers selected in the Layers panel and the one pointed at there (ui/layeredges.ts)
+  toggleSetting('layerEdges', 'layerEdges', false, []);
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });

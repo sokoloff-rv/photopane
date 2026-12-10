@@ -45,6 +45,8 @@ export class History {
   entries: HistoryEntry[] = [];
   index = -1;
   private cache = new WeakMap<Surface, SurfSnap>();
+  /** The version of its layer each surface had when its tiles in `cache` were taken or put back (see kept). */
+  private vers = new WeakMap<Surface, number>();
   private newBytes = 0;
 
   constructor(private doc: Doc) {}
@@ -179,9 +181,20 @@ export class History {
     return snap;
   }
 
+  /**
+   * A surface's pixels as the last step made or gone back to keeps them (TILE × TILE tiles, null where empty) and its
+   * layer's version then: while the layer still has that version they are its pixels as they are now, read from memory
+   * (View → Show Layer Edges finds its box in them instead of reading the layer back from the video card).
+   */
+  kept(s: Surface): { tiles: readonly (ImageData | null)[]; x: number; y: number; w: number; h: number; ver: number } | null {
+    const snap = this.cache.get(s), ver = this.vers.get(s);
+    return snap && ver !== undefined ? { tiles: snap.tiles, x: snap.x, y: snap.y, w: snap.w, h: snap.h, ver } : null;
+  }
+
   private snapLayer(l: Layer): LayerSnap {
     let mask: SurfSnap | null = null;
-    if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; }
+    if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; this.vers.set(l.mask, l.version); }
+    this.vers.set(l.content, l.version);
     return {
       id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend,
       clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded, color: l.color, link: l.link,
@@ -258,6 +271,8 @@ export class History {
     l.parent = parent;
     l.children = snap.children.map(c => this.restoreLayer(c, existing, l!));
     l.touch();
+    this.vers.set(l.content, l.version);
+    if (l.mask) this.vers.set(l.mask, l.version);
     return l;
   }
 

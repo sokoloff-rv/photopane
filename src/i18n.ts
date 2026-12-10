@@ -799,6 +799,7 @@ const D: Record<string, [string, string]> = {
   'cmd.rulers': ['Линейки', 'Rulers'],
   'cmd.snap': ['Привязка', 'Snap'],
   'cmd.showGuides': ['Направляющие', 'Guides'],
+  'cmd.layerEdges': ['Показать границу слоя', 'Show Layer Edges'],
   'cmd.clearGuides': ['Удалить направляющие', 'Clear Guides'],
   'cmd.guide': ['Обучение', 'Learn PhotoPane'],
   'guide.title': ['Обучение', 'Learn PhotoPane'],

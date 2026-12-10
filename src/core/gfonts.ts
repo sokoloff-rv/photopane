@@ -1,7 +1,8 @@
 /**
  * Google Fonts with Cyrillic, usable without installing anything: a family is downloaded the first time it is
- * picked (only its Latin and Cyrillic files), kept in the browser cache storage for offline use and registered
- * as FontFace objects under its family name, so text layers simply name it like any other font.
+ * picked (only its Latin and Cyrillic files where the font service splits a family by script), kept in the browser
+ * cache storage for offline use and registered as FontFace objects under its family name, so text layers simply
+ * name it like any other font.
  */
 import { GFONT_ROWS } from '../data/gfonts';
 
@@ -27,6 +28,10 @@ const SUBSETS = new Set(['latin', 'latin-ext', 'cyrillic', 'cyrillic-ext']);
 
 const loaded = new Set<string>();
 const loading = new Map<string, Promise<boolean>>();
+/** Families put into the cache whole by "Download all" in this session. */
+const kept = new Set<string>();
+/** What isGoogleCached found in the cache, per family, once a session (a download since then is in `loaded` / `kept`). */
+const checks = new Map<string, Promise<boolean>>();
 const listeners = new Set<(family: string) => void>();
 
 /** Called after a family has finished loading (text layers using it are redrawn). */
@@ -49,42 +54,109 @@ function cssUrl(g: GFamily): string {
 async function openCache(): Promise<Cache | null> {
   try { return 'caches' in window ? await caches.open(CACHE) : null; } catch { return null; }
 }
+const fromCache = (cache: Cache | null, url: string) => cache?.match(url).catch(() => undefined);
 
-/** A response from the cache, else from the network (then kept). `strict`: failing to keep it is an error. */
-async function cached(url: string, strict = false): Promise<Response> {
-  const cache = await openCache();
-  const hit = await cache?.match(url);
-  if (hit) return hit;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${r.status} ${url}`);
-  if (cache) await cache.put(url, r.clone()).catch(e => { if (strict) throw e; });
-  else if (strict) throw new Error('no font cache');
-  return r;
+export interface Face {
+  /**
+   * The script named in the comment before the face ("latin", "cyrillic"…), or null without one. Without one, a face
+   * with a range of characters is a numbered slice of a large family (CJK, emoji); one without a range is a whole
+   * font, every script in it: the stylesheet the font service gives a browser it does not recognise (the WebViews
+   * of the macOS and Linux apps) has one per style.
+   */
+  subset: string | null;
+  style: string; weight: string; url: string; range: string;
 }
 
-/** Has this family been downloaded before (usable offline)? */
-export async function isGoogleCached(family: string): Promise<boolean> {
-  const g = googleFamily(family);
-  if (!g) return false;
-  if (loaded.has(g.family.toLowerCase())) return true;
-  const cache = await openCache();
-  return !!(await cache?.match(cssUrl(g)));
-}
-
-interface Face { subset: string; style: string; weight: string; url: string; range: string }
-
-function parseCss(css: string): Face[] {
+/** The @font-face rules of a Google Fonts stylesheet, in either of its forms (split by script, or whole fonts). */
+export function parseCss(css: string): Face[] {
   const out: Face[] = [];
-  const re = /\/\*\s*([\w-]+)\s*\*\/\s*@font-face\s*\{([^}]*)\}/g;
+  const re = /(?:\/\*\s*([^*]*?)\s*\*\/\s*)?@font-face\s*\{([^}]*)\}/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(css))) {
     const body = m[2];
-    const get = (k: string) => (new RegExp(k + '\\s*:\\s*([^;]+);').exec(body)?.[1] ?? '').trim();
-    const url = /url\(([^)]+)\)/.exec(get('src'))?.[1]?.replace(/['"]/g, '');
+    const get = (k: string) => (new RegExp('(?:^|[;{\\s])' + k + '\\s*:\\s*([^;]+)').exec(body)?.[1] ?? '').trim();
+    const url = /url\(([^)]+)\)/.exec(get('src'))?.[1]?.replace(/['"]/g, '').trim();
     if (!url) continue;
-    out.push({ subset: m[1], style: get('font-style') || 'normal', weight: get('font-weight') || '400', url, range: get('unicode-range') });
+    out.push({ subset: m[1] ?? null, style: get('font-style') || 'normal', weight: get('font-weight') || '400', url, range: get('unicode-range') });
   }
   return out;
+}
+
+/** The faces of a stylesheet to download: of a family split by script the scripts we need, of whole fonts all. */
+export const neededFaces = (css: string) => parseCss(css).filter(f => (f.subset !== null ? SUBSETS.has(f.subset) : !f.range));
+
+/**
+ * The faces of a family to download, from its stylesheet in the cache, else from the network (then kept, unless
+ * it names no face). A kept stylesheet that names none (a page a captive portal served in its place, a form of the
+ * answer this version cannot read) is dropped and fetched again, so it does not keep the family broken.
+ */
+async function familyFaces(g: GFamily, strict = false): Promise<Face[]> {
+  const url = cssUrl(g);
+  const cache = await openCache();
+  const hit = await fromCache(cache, url);
+  if (hit) {
+    const faces = neededFaces(await hit.text());
+    if (faces.length) return faces;
+    await cache!.delete(url).catch(() => false);
+  }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  const faces = neededFaces(await r.clone().text());
+  if (!faces.length) throw new Error(`no font faces in ${url}`);
+  if (cache) await cache.put(url, r).catch(e => { if (strict) throw e; });
+  else if (strict) throw new Error('no font cache');
+  return faces;
+}
+
+/**
+ * Has this family been downloaded before (usable offline)? Its stylesheet and every file it names are kept. The
+ * cache is looked into once a session per family (the font menu asks for the whole list on every key press).
+ */
+export function isGoogleCached(family: string): Promise<boolean> {
+  const g = googleFamily(family);
+  if (!g) return Promise.resolve(false);
+  const key = g.family.toLowerCase();
+  if (loaded.has(key) || kept.has(key)) return Promise.resolve(true);
+  let p = checks.get(key);
+  if (!p) {
+    p = (async () => {
+      const cache = await openCache();
+      const css = await fromCache(cache, cssUrl(g));
+      if (!cache || !css) return false;
+      const faces = neededFaces(await css.text());
+      // (one at a time: a stylesheet kept without its files, as 0.9.0 left it on macOS and Linux, stops at the first)
+      for (const f of faces) if (!(await fromCache(cache, f.url))) return false;
+      return faces.length > 0;
+    })().catch(() => false);
+    checks.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * A face of a family, loaded, and the size of its file: the file from the cache, else from the network (kept once it
+ * reads as a font; `strict`: failing to keep it is an error). A kept file that does not read as a font is dropped
+ * and fetched again.
+ */
+async function loadFace(family: string, f: Face, strict = false): Promise<{ face: FontFace; bytes: number }> {
+  const load = async (r: Response) => {
+    const buf = await r.arrayBuffer();
+    const face = new FontFace(family, buf, { style: f.style, weight: f.weight, unicodeRange: f.range || undefined });
+    await face.load();
+    return { face, bytes: buf.byteLength };
+  };
+  const cache = await openCache();
+  const hit = await fromCache(cache, f.url);
+  if (hit) {
+    try { return await load(hit); } catch { await cache!.delete(f.url).catch(() => false); }
+  }
+  const r = await fetch(f.url);
+  if (!r.ok) throw new Error(`${r.status} ${f.url}`);
+  const keep = r.clone();
+  const loadedFace = await load(r);
+  if (cache) await cache.put(f.url, keep).catch(e => { if (strict) throw e; });
+  else if (strict) throw new Error('no font cache');
+  return loadedFace;
 }
 
 /** Download (or take from the cache) and register a Google family. Resolves false when it cannot be loaded. */
@@ -97,20 +169,17 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
   if (p) return p;
   p = (async () => {
     try {
-      const css = await (await cached(cssUrl(g))).text();
-      const faces = parseCss(css).filter(f => SUBSETS.has(f.subset));
-      if (!faces.length) return false;
-      await Promise.all(faces.map(async f => {
-        const buf = await (await cached(f.url)).arrayBuffer();
-        const face = new FontFace(g.family, buf, { style: f.style, weight: f.weight, unicodeRange: f.range || undefined });
-        await face.load();
-        document.fonts.add(face);
-      }));
+      const faces = await familyFaces(g);
+      const loadedFaces = await Promise.all(faces.map(f => loadFace(g.family, f)));
+      for (const { face } of loadedFaces) document.fonts.add(face);
       loaded.add(key);
       listeners.forEach(l => l(g.family));
       return true;
     } catch (e) {
       console.warn('PhotoPane: could not load Google font', g.family, e);
+      // (whatever the cache was found to hold is looked into again)
+      kept.delete(key);
+      checks.delete(key);
       return false;
     } finally {
       loading.delete(key);
@@ -120,12 +189,15 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
   return p;
 }
 
-/** Download a family into the cache (all its styles), without registering it: picking it later is instant and works offline. */
+/**
+ * Download a family into the cache (all its styles), each file checked to read as a font, without registering it:
+ * picking it later is instant and works offline.
+ */
 async function cacheGoogleFont(g: GFamily): Promise<number> {
-  const css = await (await cached(cssUrl(g), true)).text();
-  const faces = parseCss(css).filter(f => SUBSETS.has(f.subset));
+  const faces = await familyFaces(g, true);
   let bytes = 0;
-  for (const f of faces) bytes += (await (await cached(f.url, true)).arrayBuffer()).byteLength;
+  for (const f of faces) bytes += (await loadFace(g.family, f, true)).bytes;
+  kept.add(g.family.toLowerCase());
   return bytes;
 }
 

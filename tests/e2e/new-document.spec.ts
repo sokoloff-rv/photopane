@@ -1,4 +1,4 @@
-import { test, expect, dialog, toastText } from './helpers';
+import { test, expect, dialog, toastText, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /**
@@ -157,6 +157,34 @@ test.describe('New Document and the clipboard', () => {
     expect(await toastText(app)).toEqual([]);
     await expect(field(app, 'Width')).toHaveValue('1920');
     await expect(clipPreset(app)).toHaveText('Clipboard');
+  });
+
+  test('the Clipboard preset takes no picture copied in PhotoPane once the clipboard holds something newer; it does where reading is refused', async ({ app }) => {
+    // a 50 × 40 part of a picture copied in PhotoPane (its own copy kept), then text copied in another program
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [30, 20, 50, 40] });
+      await pp.run('copy');
+    });
+    expect(await app.evaluate(() => [window.__photopane.app.clipboard!.canvas.width, window.__photopane.app.clipboard!.canvas.height])).toEqual([50, 40]);
+    await clipboard(app, { holds: 'text' });
+    await newDocument(app);
+    await clipPreset(app).click();
+    await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
+    await expect(field(app, 'Width')).toHaveValue('1920');
+    await expect(field(app, 'Height')).toHaveValue('1080');
+    await expect(clipPreset(app)).toHaveText('Clipboard');
+    await app.keyboard.press('Escape');
+    await expect(dialog(app, 'New Document')).toHaveCount(0);
+
+    // the system clipboard not read (Safari's Paste button dismissed): PhotoPane's own copy, as Edit → Paste takes it
+    await clipboard(app, { holds: 'refused' });
+    await newDocument(app);
+    await clipPreset(app).click();
+    await expect(field(app, 'Width')).toHaveValue('50');
+    await expect(field(app, 'Height')).toHaveValue('40');
+    await expect(clipPreset(app)).toHaveText('Clipboard 50×40');
   });
 
   test('a size typed before the clipboard answers is kept; the preset still offers the picture\'s size', async ({ app }) => {

@@ -1,5 +1,5 @@
 import { test, expect, expectColor, pixel, dialog, b64 } from './helpers';
-import { smartFilterPsdFile, rawPsd, versionInfo, type RawLayer, type RawPsd } from '../helpers/psd';
+import { smartFilterPsdFile, textPsdFile, rawPsd, versionInfo, type RawLayer, type RawPsd } from '../helpers/psd';
 
 /**
  * PSD files PhotoPane cannot read in full: what opens, what it says, and the plain reason when nothing opens
@@ -34,6 +34,32 @@ test.describe('opening a PSD the reader cannot take in full', () => {
     expect(d).toMatchObject({ fileName: 'broken.psd', width: 8, height: 6, layerCount: 1, psdLosses: ['flat'] });
     expectColor(await pixel(app, 2, 2), [10, 20, 30, 255], 0);
     await expect.poll(() => toasts(app)).toContainEqual({ text: 'The layers of "broken.psd" couldn\'t be read, so its merged image was opened as one layer', error: false });
+  });
+
+  test('the merged image opened in place of layers keeps its half-transparent edges\' colour', async ({ app }) => {
+    // (a black shape's half-transparent edge: the file keeps it mixed with white, as grey, and says so)
+    const bytes = rgb({ composite: [128, 128, 128, 128], mergedAlpha: true, layers: [layer('A', [0, 0, 0]), layer('B', [0, 0, 0], { signature: 'XXXX' })] });
+    const d = await app.evaluate(b => window.__photopane.openFile(b, 'edge.psd'), b64(bytes));
+    expect(d).toMatchObject({ layerCount: 1, psdLosses: ['flat'] });
+    expectColor(await pixel(app, 2, 2), [2, 2, 2, 128], 3);
+  });
+
+  test('no layer\'s pixels can be read: the merged image opens as one layer, and it is said', async ({ app }) => {
+    const bytes = rgb({ layers: [layer('A', [200, 30, 30], { damaged: true }), layer('B', [30, 200, 30], { damaged: true })] });
+    const d = await app.evaluate(b => window.__photopane.openFile(b, 'blank.psd'), b64(bytes));
+    expect(d).toMatchObject({ fileName: 'blank.psd', width: 8, height: 6, layerCount: 1, psdLosses: ['flat'] });
+    expectColor(await pixel(app, 2, 2), [10, 20, 30, 255], 0);
+    await expect.poll(() => toasts(app)).toContainEqual({ text: 'The layers of "blank.psd" couldn\'t be read, so its merged image was opened as one layer', error: false });
+  });
+
+  test('text whose styling cannot be read opens as its pixels, not as text', async ({ app }) => {
+    const d = await app.evaluate(b => window.__photopane.openFile(b, 'words.psd'), b64(textPsdFile({ blankStyle: true })));
+    expect(d).toMatchObject({ layerCount: 2, psdLosses: ['textData'] });
+    expect((await app.evaluate(() => window.__photopane.layers())).map(l => [l.name, l.kind])).toEqual([['Plain', 'raster'], ['Words', 'raster']]);
+    expectColor(await pixel(app, 10, 4), [30, 30, 200, 255], 0);
+    // (the file whole: its text is text)
+    await app.evaluate(b => window.__photopane.openFile(b, 'words.psd'), b64(textPsdFile()));
+    expect((await app.evaluate(() => window.__photopane.layers())).map(l => l.kind)).toEqual(['raster', 'text']);
   });
 
   test('a layer whose pixels cannot be read opens empty, and is named; so is one whose mask cannot be', async ({ app }) => {

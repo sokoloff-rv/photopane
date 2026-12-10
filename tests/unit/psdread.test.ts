@@ -7,7 +7,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writePsd } from 'ag-psd';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
-import { psdFile, smartFilterPsdFile, rawPsd, versionInfo, type RawLayer, type RawPsd } from '../helpers/psd';
+import { psdFile, smartFilterPsdFile, textPsdFile, rawPsd, versionInfo, type RawLayer, type RawPsd } from '../helpers/psd';
 import { readPsdDoc, psdToDoc, psdComposite, PsdError } from '../../src/io/psd';
 
 // a layer PhotoPane fails on while it reads it (as a text layer would, on something it does not expect)
@@ -84,6 +84,24 @@ describe('a block of the file the reader fails on', () => {
     expect(pixelOf(d.layers[1].content.canvas, 0, 0)).toEqual([30, 200, 30, 255]);
   });
 
+  it('text whose styling cannot be read is kept as its pixels, not made text of a default style', () => {
+    // (the reader takes the text itself before it fails on its styling: what it took is not kept either)
+    const { doc, notice } = readPsdDoc(buf(textPsdFile({ blankStyle: true })), 'x');
+    expect(names(doc)).toEqual(['Plain', 'Words']);
+    expect(doc.layers.map(l => l.kind)).toEqual(['raster', 'raster']);
+    expect(doc.layers[1].text).toBeFalsy();
+    expect([doc.layers[1].x, doc.layers[1].y]).toEqual([8, 2]);
+    expect(pixelOf(doc.layers[1].content.canvas, 1, 1)).toEqual([30, 30, 200, 255]);
+    expect(doc.psdLosses).toEqual(['textData']);
+    expect(notice).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('TySh of the layer "Words"'), expect.any(Error));
+    // the same file whole: its text is text, in its own style
+    const whole = psdToDoc(buf(textPsdFile()), 'x').layers[1];
+    expect(whole.kind).toBe('text');
+    expect(whole.text).toMatchObject({ text: 'Hi', size: 4 });
+    expect(Object.values(whole.text!.color).map(Math.round)).toEqual([30, 30, 200]);
+  });
+
   it('Place takes the file\'s merged image all the same', () => {
     const c = psdComposite(buf(smartFilterPsdFile({ bare: true })));
     expect([c.width, c.height]).toEqual([40, 30]);
@@ -99,6 +117,34 @@ describe('layers that cannot be read', () => {
     expect(pixelOf(doc.layers[0].content.canvas, 2, 2)).toEqual([10, 20, 30, 255]);
     expect(doc.psdLosses).toEqual(['flat']);
     expect(notice).toEqual({ kind: 'flat' });
+  });
+
+  it('the merged image of a file whose layers cannot be read keeps its half-transparent edges\' colour', () => {
+    // (a black shape on transparency, its edge half transparent: the merged image keeps it mixed with white, as grey,
+    // which the reader takes out where the file says the image has transparency: a negative count of layers, or a
+    // block of its own)
+    const edge = { composite: [128, 128, 128, 128] };
+    const files: [string, Uint8Array][] = [
+      ['a broken layer record', rgb({ ...edge, mergedAlpha: true, layers: [layer('A', [0, 0, 0]), layer('B', [0, 0, 0], { signature: 'XXXX' })] })],
+      ['a broken layer record, the transparency said by a block', rgb({ ...edge, info: [['Mtrn', []]], layers: [layer('A', [0, 0, 0], { signature: 'XXXX' })] })],
+      ['a broken layer record in a large document (PSB)', rgb({ ...edge, version: 2, mergedAlpha: true, layers: [layer('A', [0, 0, 0], { signature: 'XXXX' })] })],
+      ['no layer\'s pixels decoded', rgb({ ...edge, mergedAlpha: true, layers: [layer('A', [0, 0, 0], { damaged: true })] })],
+    ];
+    // (as PhotoPane and ag-psd write it: the layer's blend signature then damaged)
+    const edgePx = { width: 8, height: 6, data: new Uint8ClampedArray(8 * 6 * 4).map((_, i) => (i % 4 === 3 ? 128 : 0)) } as ImageData;
+    const written = new Uint8Array(writePsd({ width: 8, height: 6, imageData: edgePx, children: [{ name: 'A', left: 0, top: 0, right: 8, bottom: 6, imageData: edgePx }] }, { generateThumbnail: false }));
+    const sig = written.findIndex((_, i) => String.fromCharCode(...written.subarray(i, i + 8)) === '8BIMnorm');
+    written.set([88, 88, 88, 88], sig);
+    files.push(['a file written by PhotoPane', written]);
+    for (const [what, bytes] of files) {
+      const { doc, notice } = readPsdDoc(buf(bytes), 'x');
+      expect(notice, what).toEqual({ kind: 'flat' });
+      const [r, g, b, a] = pixelOf(doc.layers[0].content.canvas, 2, 2);
+      expect([Math.max(r, g, b) <= 3, a], what).toEqual([true, 128]);
+    }
+    // (a file that does not say so: its colours as they are)
+    const plain = readPsdDoc(buf(rgb({ ...edge, layers: [layer('A', [0, 0, 0], { signature: 'XXXX' })] })), 'x').doc;
+    expect(pixelOf(plain.layers[0].content.canvas, 2, 2)).toEqual([128, 128, 128, 128]);
   });
 
   it('a broken layer record in a file saved without its merged image: the reason is said', () => {
@@ -136,6 +182,28 @@ describe('layers that cannot be read', () => {
     expect(doc.psdLosses).toEqual(['pixels']);
     expect(notice).toEqual({ kind: 'pixels', layers: ['Bad'] });
     expect(pixelOf(doc.layers[0].content.canvas, 0, 0)).toEqual([200, 30, 30, 255]);
+  });
+
+  it('no layer\'s pixels can be decoded: the merged image opens as one layer, noted and said', () => {
+    const bytes = rgb({ layers: [layer('A', [200, 30, 30], { damaged: true }), layer('B', [30, 200, 30], { damaged: true })] });
+    const { doc, notice } = readPsdDoc(buf(bytes), 'x');
+    expect(names(doc)).toEqual(['Background']);
+    expect([doc.width, doc.height]).toEqual([8, 6]);
+    expect(pixelOf(doc.layers[0].content.canvas, 2, 2)).toEqual([10, 20, 30, 255]);
+    expect(doc.psdLosses).toEqual(['flat']);
+    expect(notice).toEqual({ kind: 'flat' });
+    // (a layer with no area has no pixels to decode: it does not count)
+    const empty: RawLayer = { name: 'Empty', left: 0, top: 0, width: 0, height: 0, channels: [] };
+    const alone = readPsdDoc(buf(rgb({ layers: [empty, layer('A', [200, 30, 30], { damaged: true })] })), 'x');
+    expect([names(alone.doc), alone.notice]).toEqual([['Background'], { kind: 'flat' }]);
+  });
+
+  it('no layer\'s pixels can be decoded in a file saved without its merged image: the layers open empty, named', () => {
+    const bytes = rgb({ composite: [255, 255, 255], resources: [versionInfo(false)], layers: [layer('A', [200, 30, 30], { damaged: true }), layer('B', [30, 200, 30], { damaged: true })] });
+    const { doc, notice } = readPsdDoc(buf(bytes), 'x');
+    expect(names(doc)).toEqual(['A', 'B']);
+    expect(doc.psdLosses).toEqual(['pixels']);
+    expect(notice).toEqual({ kind: 'pixels', layers: ['A', 'B'] });
   });
 
   it('a layer mask that cannot be decoded is left of its usual colour, the layer named in what is said', () => {

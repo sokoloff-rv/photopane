@@ -116,6 +116,34 @@ test.describe('Google Fonts in the font menu', () => {
     expect(asked).not.toContain(G + 'slice.1.woff2');
   });
 
+  test('a family picked while the browser cannot keep its files (no room left) is used, and still offered for download', async ({ app }) => {
+    await fontService(app, () => 'whole');
+    // (the cache storage takes the stylesheet and refuses the font files)
+    await app.evaluate(() => {
+      const put = Cache.prototype.put;
+      Cache.prototype.put = function (request: RequestInfo | URL, response: Response) {
+        const url = request instanceof Request ? request.url : String(request);
+        if (url.startsWith('https://fonts.gstatic.com/')) return Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+        return put.call(this, request, response);
+      };
+    });
+    await textLayer(app, 'HHHH');
+    await pick(app, 'Roboto');
+    await expect(app.locator('.font-pop')).toHaveCount(0);
+    expect(await errors(app)).toEqual([]);
+    expect(await layerFont(app)).toBe('Roboto');
+    await expect.poll(() => fill(app)).toBeGreaterThan(0.8);
+
+    // the menu again: Roboto is not kept for use without the internet, and "Download all" counts it
+    await app.locator('.optionsbar .font-pick').click();
+    const menu = app.locator('.font-pop');
+    await menu.locator('.font-q').fill('Roboto');
+    // (its row marked to be downloaded: the tooltip the app keeps of the title)
+    await expect(menu.locator('.font-row[data-family="Roboto"] .font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
+    const rows = await menu.locator('.font-row').count();
+    await expect(menu.locator('.font-foot button')).toHaveText(`Download all (${rows})`);
+  });
+
   test('a page kept in place of the stylesheet (by an earlier version, behind a captive portal) does not keep the family broken', async ({ app }) => {
     let answer: keyof typeof STYLESHEETS = 'portal';
     const asked = await fontService(app, () => answer);

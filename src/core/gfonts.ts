@@ -28,9 +28,9 @@ const SUBSETS = new Set(['latin', 'latin-ext', 'cyrillic', 'cyrillic-ext']);
 
 const loaded = new Set<string>();
 const loading = new Map<string, Promise<boolean>>();
-/** Families put into the cache whole by "Download all" in this session. */
+/** Families put into the cache whole in this session (by "Download all", or picked with every file kept). */
 const kept = new Set<string>();
-/** What isGoogleCached found in the cache, per family, once a session (a download since then is in `loaded` / `kept`). */
+/** What isGoogleCached found in the cache, per family, once a session (a download since then is in `kept`). */
 const checks = new Map<string, Promise<boolean>>();
 const listeners = new Set<(family: string) => void>();
 
@@ -88,24 +88,29 @@ export const neededFaces = (css: string) => parseCss(css).filter(f => (f.subset 
 /**
  * The faces of a family to download, from its stylesheet in the cache, else from the network (then kept, unless
  * it names no face). A kept stylesheet that names none (a page a captive portal served in its place, a form of the
- * answer this version cannot read) is dropped and fetched again, so it does not keep the family broken.
+ * answer this version cannot read) is dropped and fetched again, so it does not keep the family broken. `kept`:
+ * whether the stylesheet is in the cache (failing to keep it is an error when `strict`).
  */
-async function familyFaces(g: GFamily, strict = false): Promise<Face[]> {
+async function familyFaces(g: GFamily, strict = false): Promise<{ faces: Face[]; kept: boolean }> {
   const url = cssUrl(g);
   const cache = await openCache();
   const hit = await fromCache(cache, url);
   if (hit) {
     const faces = neededFaces(await hit.text());
-    if (faces.length) return faces;
+    if (faces.length) return { faces, kept: true };
     await cache!.delete(url).catch(() => false);
   }
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   const faces = neededFaces(await r.clone().text());
   if (!faces.length) throw new Error(`no font faces in ${url}`);
-  if (cache) await cache.put(url, r).catch(e => { if (strict) throw e; });
-  else if (strict) throw new Error('no font cache');
-  return faces;
+  return { faces, kept: await keep(cache, url, r, strict) };
+}
+
+/** A response put into the cache: whether it is kept (`strict`: failing to keep it is an error). */
+async function keep(cache: Cache | null, url: string, r: Response, strict: boolean): Promise<boolean> {
+  if (!cache) { if (strict) throw new Error('no font cache'); return false; }
+  try { await cache.put(url, r); return true; } catch (e) { if (strict) throw e; return false; }
 }
 
 /**
@@ -116,7 +121,8 @@ export function isGoogleCached(family: string): Promise<boolean> {
   const g = googleFamily(family);
   if (!g) return Promise.resolve(false);
   const key = g.family.toLowerCase();
-  if (loaded.has(key) || kept.has(key)) return Promise.resolve(true);
+  // (a family registered in this session is not kept by that alone: the cache may have refused its files, full)
+  if (kept.has(key)) return Promise.resolve(true);
   let p = checks.get(key);
   if (!p) {
     p = (async () => {
@@ -134,16 +140,16 @@ export function isGoogleCached(family: string): Promise<boolean> {
 }
 
 /**
- * A face of a family, loaded, and the size of its file: the file from the cache, else from the network (kept once it
- * reads as a font; `strict`: failing to keep it is an error). A kept file that does not read as a font is dropped
- * and fetched again.
+ * A face of a family, loaded, the size of its file and whether the file is in the cache: the file from the cache,
+ * else from the network (kept once it reads as a font; `strict`: failing to keep it is an error). A kept file that
+ * does not read as a font is dropped and fetched again.
  */
-async function loadFace(family: string, f: Face, strict = false): Promise<{ face: FontFace; bytes: number }> {
+async function loadFace(family: string, f: Face, strict = false): Promise<{ face: FontFace; bytes: number; kept: boolean }> {
   const load = async (r: Response) => {
     const buf = await r.arrayBuffer();
     const face = new FontFace(family, buf, { style: f.style, weight: f.weight, unicodeRange: f.range || undefined });
     await face.load();
-    return { face, bytes: buf.byteLength };
+    return { face, bytes: buf.byteLength, kept: true };
   };
   const cache = await openCache();
   const hit = await fromCache(cache, f.url);
@@ -152,11 +158,9 @@ async function loadFace(family: string, f: Face, strict = false): Promise<{ face
   }
   const r = await fetch(f.url);
   if (!r.ok) throw new Error(`${r.status} ${f.url}`);
-  const keep = r.clone();
+  const copy = r.clone();
   const loadedFace = await load(r);
-  if (cache) await cache.put(f.url, keep).catch(e => { if (strict) throw e; });
-  else if (strict) throw new Error('no font cache');
-  return loadedFace;
+  return { ...loadedFace, kept: await keep(cache, f.url, copy, strict) };
 }
 
 /** Download (or take from the cache) and register a Google family. Resolves false when it cannot be loaded. */
@@ -169,10 +173,12 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
   if (p) return p;
   p = (async () => {
     try {
-      const faces = await familyFaces(g);
-      const loadedFaces = await Promise.all(faces.map(f => loadFace(g.family, f)));
+      const css = await familyFaces(g);
+      const loadedFaces = await Promise.all(css.faces.map(f => loadFace(g.family, f)));
       for (const { face } of loadedFaces) document.fonts.add(face);
       loaded.add(key);
+      // (usable offline only when the cache took the stylesheet and every file)
+      if (css.kept && loadedFaces.every(f => f.kept)) kept.add(key);
       listeners.forEach(l => l(g.family));
       return true;
     } catch (e) {
@@ -194,7 +200,7 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
  * picking it later is instant and works offline.
  */
 async function cacheGoogleFont(g: GFamily): Promise<number> {
-  const faces = await familyFaces(g, true);
+  const { faces } = await familyFaces(g, true);
   let bytes = 0;
   for (const f of faces) bytes += (await loadFace(g.family, f, true)).bytes;
   kept.add(g.family.toLowerCase());

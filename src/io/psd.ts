@@ -2,6 +2,7 @@
 import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd/dist/index.js';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor, ReadOptions } from 'ag-psd/dist/index.js';
 import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
+import { largeAdditionalInfoKeys } from 'ag-psd/dist/helpers.js';
 import { Doc } from '../core/document';
 import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
@@ -474,13 +475,19 @@ let skipped: Skipped[] | null = null;
  * Every block of additional information (a layer's text, style, smart object with its filters; the file's patterns…)
  * is read on its own: one the reader cannot take, damaged or written in a way it does not know (the settings of a
  * smart filter without some of their parts), is skipped to its end and noted, and the rest of the file read, instead
- * of the whole file failing. (The readers of the blocks are kept in one table, aliases sharing them.)
+ * of the whole file failing. What the reader had set of the layer (or the file) before it failed is taken back: a
+ * text read without its styling would otherwise be taken for the text of the layer, drawn in a default style. (The
+ * readers of the blocks are kept in one table, aliases sharing them.)
  */
 for (const h of infoHandlers) {
   const read = h.read;
   h.read = (reader, target, left, psd, res) => {
     if (!skipped) return read(reader, target, left, psd, res);
+    const t = target as Record<string, unknown>;
+    const before = Object.entries(t);
     try { read(reader, target, left, psd, res); } catch (error) {
+      for (const k of Object.keys(t)) delete t[k];
+      for (const [k, v] of before) t[k] = v;
       skipped.push({ key: h.key, target: target as { name?: string }, error });
       reader.offset += left();
     }
@@ -501,7 +508,11 @@ function reading(buffer: ArrayBuffer, options: ReadOptions): { psd: Psd; skips: 
   try { return { psd: readPsd(buffer, options), skips }; } finally { skipped = null; }
 }
 
-/** The file with its layers left out (their section made empty), for its merged image to be read alone. */
+/**
+ * The file with its layers left out, for its merged image to be read alone. Their section is made empty, but for
+ * what says the merged image has transparency (its first extra channel): the colours of such an image are kept mixed
+ * with white, which the reader takes out only where the file says so.
+ */
 function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
   const dv = new DataView(buffer);
   const large = dv.getUint16(4) === 2;
@@ -509,12 +520,49 @@ function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
   at += 4 + dv.getUint32(at);
   at += 4 + dv.getUint32(at);
   const head = large ? 8 : 4;
-  const rest = at + head + (large ? dv.getUint32(at) * 2 ** 32 + dv.getUint32(at + 4) : dv.getUint32(at));
+  const length = (p: number) => (large ? dv.getUint32(p) * 2 ** 32 + dv.getUint32(p + 4) : dv.getUint32(p));
+  const rest = at + head + length(at);
   if (rest > buffer.byteLength) throw new Error('The layer section is longer than the file');
-  const out = new Uint8Array(at + head + buffer.byteLength - rest);
+  // (no layers, no global mask, and the block that says the merged image has transparency, of no data)
+  const section = mergedAlpha(dv, at + head, rest, large)
+    ? [...new Array(head + 4).fill(0), ...[...'8BIMMtrn'].map(c => c.charCodeAt(0)), ...new Array(head).fill(0)]
+    : [];
+  const out = new Uint8Array(at + head + section.length + buffer.byteLength - rest);
   out.set(new Uint8Array(buffer, 0, at));
-  out.set(new Uint8Array(buffer, rest), at + head);
+  new DataView(out.buffer).setUint32(at + head - 4, section.length);
+  out.set(section, at + head);
+  out.set(new Uint8Array(buffer, rest), at + head + section.length);
   return out.buffer;
+}
+
+/**
+ * Whether the layer section of a file (from `start` to `end`) says its merged image has transparency: by a negative
+ * count of layers (in the section, or in the block the layers of a file of 16 or 32 bits are in), or by a block of
+ * its own. What cannot be read of it (it is damaged) says nothing.
+ */
+function mergedAlpha(dv: DataView, start: number, end: number, large: boolean): boolean {
+  const head = large ? 8 : 4;
+  const length = (p: number) => (large ? dv.getUint32(p) * 2 ** 32 + dv.getUint32(p + 4) : dv.getUint32(p));
+  try {
+    if (end - start < head + 2) return false;
+    const layers = length(start);
+    if (layers >= 2 && dv.getInt16(start + head) < 0) return true;
+    // the blocks after the layers (their length made even) and the global mask
+    let p = start + head + layers + (layers % 2);
+    p += 4 + dv.getUint32(p);
+    while (p + 12 <= end) {
+      if (!dv.getUint8(p)) { p++; continue; }
+      const sig = dv.getUint32(p), key = String.fromCharCode(dv.getUint8(p + 4), dv.getUint8(p + 5), dv.getUint8(p + 6), dv.getUint8(p + 7));
+      if (sig !== 0x3842494d && sig !== 0x38423634) return false;
+      const wide = sig === 0x38423634 || (large && largeAdditionalInfoKeys.includes(key));
+      const n = wide ? dv.getUint32(p + 8) * 2 ** 32 + dv.getUint32(p + 12) : dv.getUint32(p + 8);
+      const data = p + (wide ? 16 : 12);
+      if (['Mtrn', 'Mt16', 'Mt32'].includes(key)) return true;
+      if (LAYER_BLOCKS.includes(key) && n >= 2 && dv.getInt16(data) < 0) return true;
+      p = data + n + (n % 2);
+    }
+  } catch { /* (read past the end of the file) */ }
+  return false;
 }
 
 /**
@@ -556,6 +604,18 @@ function unread(p: PsdLayer, what: 'pixels' | 'mask') {
   console.warn(`PhotoPane: "${importing}": the ${what} of the layer "${p.name ?? ''}" could not be read`);
   if (!unreadable.includes(p.name ?? '')) unreadable.push(p.name ?? '');
   lose('pixels');
+}
+
+/** Whether the pixels of some layers with an area could not be decoded (the reader left them out), and of none could. */
+function noPixels(ls: PsdLayer[] = []): boolean {
+  let lost = false;
+  const walk = (ls: PsdLayer[]): boolean => ls.every(p => {
+    if (p.children) return walk(p.children);
+    if (p.canvas?.width && p.canvas.height) return false;
+    if ((p.right ?? 0) > (p.left ?? 0) && (p.bottom ?? 0) > (p.top ?? 0)) lost = true;
+    return true;
+  });
+  return walk(ls) && lost;
 }
 
 /**
@@ -638,6 +698,11 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
     console.warn(`PhotoPane: "${name}": the layers could not be read, reading the merged image`, e);
     r = mergedOnly(buffer, e);
     flat = true;
+  }
+  // no layer's pixels decoded (the reader leaves them out): the merged image shows the picture, when the file keeps it
+  if (!flat && noPixels(r.psd.children)) {
+    console.warn(`PhotoPane: "${name}": the pixels of no layer could be read, reading the merged image`);
+    try { r = mergedOnly(buffer, null); flat = true; } catch { /* (the layers open, empty, and are named) */ }
   }
   const { psd, skips } = r;
   for (const s of skips) {

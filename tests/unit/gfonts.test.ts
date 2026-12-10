@@ -268,6 +268,38 @@ describe('downloaded for offline use', () => {
     expect(await gf.isGoogleCached('Roboto')).toBe(true);
   });
 
+  it('a family picked while the cache cannot keep its files (full) is used, but not counted as downloaded', async () => {
+    serve(WHOLE, { [G + 'italic.woff2']: 'i', [G + 'normal.woff2']: 'n' });
+    const gf = await import('../../src/core/gfonts');
+    const cache = await caches.open('any');
+    const put = cache.put.bind(cache);
+    let full = true;
+    vi.spyOn(cache, 'put').mockImplementation(async (u, r) => {
+      if (full && !css(String(u))) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      return put(u, r);
+    });
+    expect(await gf.ensureGoogleFont('Roboto')).toBe(true);
+    expect(added).toHaveLength(2);
+    expect(gf.isGoogleLoaded('Roboto')).toBe(true);
+    expect(await gf.isGoogleCached('Roboto')).toBe(false);
+    // "Download all" then keeps it, once the cache has room
+    full = false;
+    requests = [];
+    expect(await gf.downloadGoogleFonts(['Roboto'], () => {}, () => false)).toEqual({ failed: [], bytes: 2 });
+    expect(requests.sort()).toEqual([G + 'italic.woff2', G + 'normal.woff2']);
+    expect(await gf.isGoogleCached('Roboto')).toBe(true);
+  });
+
+  it('a family picked whose files the cache keeps counts as downloaded, without looking into the cache again', async () => {
+    serve(WHOLE, { [G + 'italic.woff2']: 'i', [G + 'normal.woff2']: 'n' });
+    const gf = await import('../../src/core/gfonts');
+    expect(await gf.isGoogleCached('Roboto')).toBe(false);
+    expect(await gf.ensureGoogleFont('Roboto')).toBe(true);
+    const match = vi.spyOn(await caches.open('any'), 'match');
+    expect(await gf.isGoogleCached('Roboto')).toBe(true);
+    expect(match).not.toHaveBeenCalled();
+  });
+
   it('"Download all" keeps only files that read as fonts', async () => {
     serve(WHOLE, { [G + 'italic.woff2']: 'italic font', [G + 'normal.woff2']: BAD + 'portal' });
     const gf = await import('../../src/core/gfonts');

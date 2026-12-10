@@ -287,20 +287,20 @@ async function encodedImageSize(blob: Blob): Promise<Size> {
 const ownCopySize = (): Size | null => (app.clipboard ? { w: app.clipboard.canvas.width, h: app.clipboard.canvas.height } : null);
 
 /**
- * The size of the picture in the clipboard, read the way Edit → Paste reads it: from the system clipboard, else
- * PhotoPane's own copy. null: neither holds a picture; 'refused': the system clipboard could not be read (its Paste
- * button dismissed, reading blocked) and PhotoPane has no copy of its own. Called straight from the user's click: the
- * browser may ask first (Chrome its permission, Safari and the WebKit apps their Paste button).
+ * The size of the picture in the system clipboard; where it cannot be read (its Paste button dismissed, reading
+ * blocked), of PhotoPane's own copy. null: no picture (the system clipboard read and holding none: what it holds is
+ * newer than PhotoPane's copy); 'refused': the system clipboard could not be read and PhotoPane has no copy of its
+ * own. Called straight from the user's click: the browser may ask first (Chrome its permission, Safari and the WebKit
+ * apps their Paste button).
  */
 export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
   try {
     const blob = await systemClipboardImage();
-    if (blob) return await encodedImageSize(blob);
+    return blob ? await encodedImageSize(blob) : null;
   } catch (e) {
     console.warn(e);
     return ownCopySize() ?? 'refused';
   }
-  return ownCopySize();
 }
 
 /**

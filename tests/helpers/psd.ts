@@ -192,6 +192,11 @@ export interface RawPsd {
   colorData?: ArrayLike<number>;
   /** additional information of the file, after its layers: [key, data] (the layers of a file of 16 bits in 'Lr16') */
   info?: [string, ArrayLike<number>][];
+  /**
+   * the merged image's first extra channel is its transparency, said by a negative count of layers (its colours are
+   * then kept mixed with white)
+   */
+  mergedAlpha?: boolean;
 }
 
 /** One channel of w × h pixels of one value, uncompressed. */
@@ -232,7 +237,7 @@ export function rawPsd(o: RawPsd): Uint8Array {
   });
   if (layers.length || o.info?.length) {
     const info = new Out();
-    if (layers.length) info.u16(layers.length);
+    if (layers.length) info.u16(o.mergedAlpha ? -layers.length : layers.length);
     layers.forEach((l, n) => {
       info.u32(l.top).u32(l.left).u32(l.top + l.height).u32(l.left + l.width).u16(channels[n].length);
       for (const [id, d] of channels[n]) { info.u16(id & 0xffff); if (large) info.u32(0); info.u32(d.length); }
@@ -256,6 +261,31 @@ export function rawPsd(o: RawPsd): Uint8Array {
   f.u16(0);
   for (const v of o.composite) f.bytes(plane(o.width, o.height, bits, v).out());
   return f.out();
+}
+
+/**
+ * A 20 × 10 PSD with text: a red layer Plain, and above it Words, the text "Hi" over its pixels (blue 6 × 4 at
+ * (8, 2)). `blankStyle`: the text's styling (its EngineData) blanked, as a damaged file may have it: the reader fails
+ * on it after it has taken the text itself.
+ */
+export function textPsdFile(o: { blankStyle?: boolean } = {}): Uint8Array {
+  const children: Layer[] = [
+    { name: 'Plain', left: 0, top: 0, right: 6, bottom: 4, imageData: flat(6, 4, [200, 30, 30, 255]) },
+    {
+      name: 'Words', left: 8, top: 2, right: 14, bottom: 6, imageData: flat(6, 4, [30, 30, 200, 255]),
+      text: { text: 'Hi', transform: [1, 0, 0, 1, 8, 6], style: { font: { name: 'ArialMT' }, fontSize: 4, fillColor: { r: 30, g: 30, b: 200 } } },
+    },
+  ];
+  const bytes = new Uint8Array(writePsd({ width: 20, height: 10, imageData: flat(20, 10, [0, 0, 0, 255]), children }, { generateThumbnail: false }));
+  if (o.blankStyle) {
+    // (in the text's descriptor: the key, its type 'tdta', the length of the data, the data)
+    const key = [...'EngineDatatdta'].map(c => c.charCodeAt(0));
+    const at = bytes.findIndex((_, i) => key.every((v, k) => bytes[i + k] === v));
+    if (at < 0) throw new Error('no EngineData in the file');
+    const start = at + key.length + 4;
+    bytes.fill(0x20, start, start + new DataView(bytes.buffer).getUint32(at + key.length));
+  }
+  return bytes;
 }
 
 /** The version info resource (1057): whether the file's merged image is the real picture. */

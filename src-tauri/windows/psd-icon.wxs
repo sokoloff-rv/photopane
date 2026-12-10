@@ -11,8 +11,10 @@
   in PhotoPane: the class "PhotoPane.psd", its entry in the "Open with" list of .psd files and .psd's default while it
   names the class), where it opens this PhotoPane. PhotoPane.exe does it, started with the flag below before its files
   go (forget_psd in main.rs), as the user, whose registry it is. Not when an update removes the version it replaces
-  (UPGRADINGPRODUCTCODE): the registration stays for the new one. A failure there stops nothing. (The NSIS installer
-  does the same, installer-hooks.nsh.)
+  (UPGRADINGPRODUCTCODE): the registration stays for the new one. Nor when the uninstall runs as LocalSystem (UserSID
+  S-1-5-18, a deployment service): that account has no such registration of its own, and PhotoPane.exe, which may
+  sit in a folder its user can write to, is not started with the system's rights. A failure there stops nothing.
+  (The NSIS installer does the same, installer-hooks.nsh.)
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?if $(sys.BUILDARCH) = "x86" ?>
@@ -29,7 +31,7 @@
     <!-- (FileKey "Path": PhotoPane.exe in the installer's template, windows/main.wxs) -->
     <CustomAction Id="PhotoPaneForgetPsd" FileKey="Path" ExeCommand="--forget-psd" Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18"</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

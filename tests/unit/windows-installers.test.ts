@@ -98,7 +98,9 @@ describe('the MSI installer (Windows Installer)', () => {
     expect(action).toContain('Impersonate="yes"');
     expect(action).toContain('Return="ignore"');
     const custom = /<Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">([^<]*)<\/Custom>/.exec(FRAGMENT);
-    expect(custom?.[1]).toBe('REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE');
+    // (not when an update removes the old version, nor as LocalSystem: a deployment service's uninstall would start
+    // PhotoPane.exe, maybe in a folder its user can write to, with the system's rights)
+    expect(custom?.[1]).toBe('REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18"');
     // (it is linked in along with the component the configuration names: they are in one Fragment)
     expect(WINDOWS_CONF.bundle.windows.wix.componentRefs).toContain('PsdFileIcon');
     expect(FRAGMENT.match(/<Fragment>/g)).toHaveLength(1);

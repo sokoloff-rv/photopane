@@ -11,7 +11,8 @@
 ; MSI does the same, psd-icon.wxs). Another program's registration stays. Updating keeps it: the updater runs no
 ; uninstaller (or one with /UPDATE), and the one PhotoPane's setup runs before installing ("Uninstall before
 ; installing", its choice when another version is installed) knows it by PHOTOPANE_SETUP, which the setup puts in its
-; own environment for the uninstaller it starts.
+; own environment for the uninstaller it starts. Installed into another folder, PhotoPane takes the registration along
+; (NSIS_HOOK_POSTINSTALL).
 
 ; (the setup, as its window opens: before the page that may run the uninstaller)
 !define MUI_CUSTOMFUNCTION_GUIINIT PhotoPaneSetupGuiInit
@@ -24,10 +25,32 @@ FunctionEnd
   WriteRegStr SHELL_CONTEXT "Software\Classes\PSD Document\DefaultIcon" "" "$\"$INSTDIR\psd-file.ico$\",0"
   ; (PhotoPane's own class only where it was registered: its open command is there)
   Push $0
+  Push $1
+  Push $2
+  Push $3
   ClearErrors
   ReadRegStr $0 SHELL_CONTEXT "Software\Classes\PhotoPane.psd\shell\open\command" ""
-  IfErrors +2
+  ${IfNot} ${Errors}
     WriteRegStr SHELL_CONTEXT "Software\Classes\PhotoPane.psd\DefaultIcon" "" "$\"$INSTDIR\psd-file.ico$\",0"
+    ; Its open command names a PhotoPane.exe that is gone (the version this setup removed first, from another folder):
+    ; it starts this one. One that is there (a portable copy, another installation) stays theirs. (As associate_psd
+    ; writes it: "<the program>" "%1".)
+    StrCpy $1 $0 1
+    StrCpy $2 $0 "" -6
+    StrLen $3 $0
+    IntOp $3 $3 - 7
+    ${If} $1 == "$\""
+    ${AndIf} $2 == "$\" $\"%1$\""
+    ${AndIf} $3 > 0
+      StrCpy $1 $0 $3 1
+      ${IfNot} ${FileExists} "$1"
+        WriteRegStr SHELL_CONTEXT "Software\Classes\PhotoPane.psd\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
   Pop $0
   ; Explorer takes the new icon at once (SHCNE_ASSOCCHANGED)
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

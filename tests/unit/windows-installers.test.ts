@@ -132,6 +132,36 @@ describe('the NSIS installer (setup.exe)', () => {
     expect(uninstall()).toContain("System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'");
   });
 
+  it('installed into another folder, points that registration at the new PhotoPane.exe when the old one is gone', () => {
+    const install = macro(HOOKS, 'NSIS_HOOK_POSTINSTALL');
+    const command = 'Software\\Classes\\PhotoPane.psd\\shell\\open\\command';
+    const steps = new RegExp([
+      `ReadRegStr \\$0 SHELL_CONTEXT "${command.replace(/\\/g, '\\\\')}" ""`,
+      '\\$\\{IfNot\\} \\$\\{Errors\\}',
+      '[\\s\\S]*?StrCpy \\$1 \\$0 1',
+      'StrCpy \\$2 \\$0 "" -(\\d+)',
+      'StrLen \\$3 \\$0',
+      'IntOp \\$3 \\$3 - (\\d+)',
+      '\\$\\{If\\} \\$1 == "\\$\\\\""',
+      '\\$\\{AndIf\\} \\$2 == "\\$\\\\" \\$\\\\"%1\\$\\\\""',
+      '\\$\\{AndIf\\} \\$3 > 0',
+      'StrCpy \\$1 \\$0 \\$3 (\\d+)',
+      // never a program that is there: a portable copy's or another installation's
+      '\\$\\{IfNot\\} \\$\\{FileExists\\} "\\$1"',
+      `WriteRegStr SHELL_CONTEXT "${command.replace(/\\/g, '\\\\')}" "" "\\$\\\\"\\$INSTDIR\\\\\\$\\{MAINBINARYNAME\\}\\.exe\\$\\\\" \\$\\\\"%1\\$\\\\""`,
+    ].join('\\s+'));
+    const m = steps.exec(install);
+    expect(m, 'the steps of NSIS_HOOK_POSTINSTALL').not.toBeNull();
+    // the numbers take the program out of the command as associate_psd writes it: "<the program>" "%1"
+    const [tail, extra, offset] = [Number(m![1]), Number(m![2]), Number(m![3])];
+    const program = 'C:\\Users\\R\\AppData\\Local\\PhotoPane\\photopane.exe', written = `"${program}" "%1"`;
+    expect(written.slice(-tail)).toBe('" "%1"');
+    expect(written.substr(offset, written.length - extra)).toBe(program);
+    // (the registers it uses are given back as they were)
+    expect(install.match(/^\s*Push (\$\d)$/gm)?.map(l => l.trim().slice(5))).toEqual(['$0', '$1', '$2', '$3']);
+    expect(install.match(/^\s*Pop (\$\d)$/gm)?.map(l => l.trim().slice(4))).toEqual(['$3', '$2', '$1', '$0']);
+  });
+
   it('keeps it when updating: the updater\'s uninstall and the one PhotoPane\'s setup runs before installing', () => {
     expect(uninstall()).toMatch(/ReadEnvStr \$R0 PHOTOPANE_SETUP\s+\$\{If\} \$UpdateMode <> 1\s+\$\{AndIf\} \$R0 != "1"/);
     // (the setup marks its own environment as its window opens, before the page that may run the old uninstaller)

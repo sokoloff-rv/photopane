@@ -5,11 +5,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { crc32, deflateSync } from 'node:zlib';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 const width = 64, height = 48;
 const original = [30, 70, 140, 255];
 const inverted = [225, 185, 115, 255];
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const run = promisify(execFile);
 
 function syntheticPng() {
@@ -28,11 +29,57 @@ function syntheticPng() {
   const stride = 1 + width * 4;
   const rows = Buffer.alloc(stride * height);
   for (let y = 0; y < height; y++) rows.fill(Buffer.from(original), y * stride + 1, (y + 1) * stride);
+  // the top left pixel is transparent: a PNG keeps that, a JPEG under the PNG's name would not
+  rows.fill(0, 1, 5);
   return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    PNG_SIGNATURE,
     chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0)),
   ]);
 }
+
+/**
+ * A PNG file's size, colour type and pixels (8-bit RGB or RGBA, not interlaced, as a canvas writes it), read here
+ * rather than by the app: what is on the disk. Fails for anything that is not a PNG.
+ */
+function readPng(file: Buffer) {
+  expect(file.subarray(0, 8), 'PNG signature').toEqual(PNG_SIGNATURE);
+  let ihdr: Buffer | undefined;
+  const idat: Buffer[] = [];
+  for (let at = 8; at + 8 <= file.length;) {
+    const size = file.readUInt32BE(at), type = file.toString('latin1', at + 4, at + 8);
+    const data = file.subarray(at + 8, at + 8 + size);
+    if (type === 'IHDR') ihdr = data;
+    else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    at += 12 + size;
+  }
+  if (!ihdr) throw new Error('PNG without IHDR');
+  const w = ihdr.readUInt32BE(0), h = ihdr.readUInt32BE(4), colorType = ihdr[9];
+  expect({ depth: ihdr[8], interlace: ihdr[12] }).toEqual({ depth: 8, interlace: 0 });
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!channels) throw new Error(`PNG colour type ${colorType}`);
+  const raw = inflateSync(Buffer.concat(idat)), stride = w * channels, px = Buffer.alloc(stride * h);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)];
+    if (filter > 4) throw new Error(`PNG filter ${filter}`);
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? px[y * stride + x - channels] : 0;
+      const b = y > 0 ? px[(y - 1) * stride + x] : 0;
+      const c = x >= channels && y > 0 ? px[(y - 1) * stride + x - channels] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const predicted = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      px[y * stride + x] = (raw[y * (stride + 1) + 1 + x] + predicted) & 255;
+    }
+  }
+  const pixel = (x: number, y: number) => {
+    const i = (y * w + x) * channels;
+    return channels === 4 ? [...px.subarray(i, i + 4)] : [...px.subarray(i, i + 3), 255];
+  };
+  return { width: w, height: h, colorType, pixel };
+}
+
+/** The largest difference of two colours in one channel. */
+const difference = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
 async function localPort() {
   const server = createServer();
@@ -98,6 +145,10 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
     await mkdir(join(work, 'PhotoPane Data'));
     await mkdir(files);
     const input = syntheticPng();
+    // (the reader of the saved file reads the test's own one right)
+    const fixture = readPng(input);
+    expect(fixture.pixel(0, 0)).toEqual([0, 0, 0, 0]);
+    expect(fixture.pixel(width >> 1, height >> 1)).toEqual(original);
     await writeFile(photo, input);
     const port = await localPort();
     const endpoint = `http://127.0.0.1:${port}`;
@@ -148,6 +199,11 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
       await expect(readdir(files)).resolves.toEqual(['native-save.png']);
       const saved = await readFile(photo);
       expect(saved).not.toEqual(input);
+      // a PNG still (not another format under its name), with its transparency and the inverted colour
+      const png = readPng(saved);
+      expect({ width: png.width, height: png.height, colorType: png.colorType }).toEqual({ width, height, colorType: 6 });
+      expect(png.pixel(0, 0)[3]).toBe(0);
+      expect(difference(png.pixel(width >> 1, height >> 1), inverted)).toBeLessThanOrEqual(2);
 
       // Startup opens the same file from disk again using the native filesystem plugin.
       await page.reload();

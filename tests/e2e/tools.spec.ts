@@ -208,3 +208,43 @@ test.describe('Clone Stamp', () => {
     });
   }
 });
+
+test.describe('tool keys', () => {
+  test('a key chooses its one tool (R: Blur, also from Sharpen), and the toolbar and Keyboard Shortcuts show just the keys that work', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
+    const tools = await app.evaluate(() => window.__photopane.app.tools.map(t => ({ id: t.id, key: t.key })));
+    const keys = tools.map(t => t.key).filter(Boolean);
+    expect(new Set(keys).size, `keys: ${keys}`).toBe(keys.length);
+
+    // each toolbar button's tooltip: the tool's name, and its key when it has one
+    const buttons = await app.locator('.tool-btn').evaluateAll(bs => bs.map(b => ({ name: b.getAttribute('aria-label')!, tip: (b as HTMLElement).dataset.tip })));
+    expect(buttons.length).toBe(tools.length);
+    buttons.forEach((b, i) => expect(b.tip, tools[i].id).toBe(tools[i].key ? `${b.name} (${tools[i].key})` : b.name));
+    const tip = async (name: string) => {
+      await app.locator(`.tool-btn[aria-label="${name}"]`).hover();
+      const t = app.locator('.pp-tip.on');
+      await expect(t).toBeVisible();
+      return t.textContent();
+    };
+    expect(await tip('Sharpen')).toBe('Sharpen');
+    expect(await tip('Blur')).toBe('Blur (R)');
+
+    // R chooses Blur, whichever tool is on: also Sharpen or Smudge, chosen in the toolbar (it does not keep them)
+    const tool = () => app.evaluate(() => window.__photopane.tool().id);
+    for (const [from, key, want] of [['Sharpen', 'r', 'blur'], ['Smudge', 'r', 'blur'], ['Smudge', 'Shift+R', 'blur'], ['Burn', 'o', 'dodge'],
+      ['Paint Bucket', 'g', 'gradient'], ['Color Replacement', 'b', 'brush'], ['Perspective Crop', 'c', 'crop']] as const) {
+      await app.locator(`.tool-btn[aria-label="${from}"]`).click();
+      expect(await tool()).not.toBe(want);
+      await app.keyboard.press(key);
+      expect(await tool(), `${key} from ${from}`).toBe(want);
+      await app.keyboard.press(key);
+      expect(await tool(), `${key} again`).toBe(want);
+    }
+
+    // Help → Keyboard Shortcuts lists the tools with keys, each with its own
+    await app.evaluate(() => window.__photopane.run('shortcuts'));
+    const rows = await dialog(app, 'Keyboard Shortcuts').locator('.sc-row').evaluateAll(rs => rs.map(r => [r.querySelector('span')!.textContent, r.querySelector('kbd')!.textContent]));
+    const listed = Object.fromEntries(rows);
+    for (const [i, t] of tools.entries()) expect(listed[buttons[i].name], t.id).toBe(t.key || undefined);
+  });
+});

@@ -763,7 +763,6 @@ function roundRect(r: Rect): Rect {
 export class PerspCropTool extends Tool {
   readonly id = 'perspCrop';
   readonly iconName = 'perspCrop';
-  readonly key = 'C';
   private quad: Quad | null = null;
   private docId = -1;
   private drag: { i: number; start: P; quad: Quad } | null = null;

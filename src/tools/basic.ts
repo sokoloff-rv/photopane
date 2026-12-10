@@ -576,7 +576,6 @@ interface BucketOpts { tolerance: number; contiguous: boolean; allLayers: boolea
 export class BucketTool extends Tool<BucketOpts> {
   readonly id = 'bucket';
   readonly iconName = 'bucket';
-  readonly key = 'G';
   cursor = arrowBadgeCursor('bucket');
   constructor() { super({ tolerance: 32, contiguous: true, allLayers: false, antialias: true, opacity: 100 }); }
 

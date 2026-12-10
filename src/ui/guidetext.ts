@@ -128,7 +128,7 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
-        t: ['Кадрирование перспективы', 'Perspective Crop'], k: 'C',
+        t: ['Кадрирование перспективы', 'Perspective Crop'],
         d: [
           'Выравнивает объекты, снятые под углом — например, страницу документа, картину на стене или экран. Перетащите четыре угла рамки на углы объекта и нажмите Enter, чтобы развернуть его в ровный прямоугольник.',
           'Straightens subjects photographed at an angle, such as documents, paintings, or screens. Drag the four corner handles onto the corners of the object and press Enter to flatten it into a clean rectangle.',
@@ -156,7 +156,7 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
-        t: ['Замена цвета', 'Color Replacement'], k: 'B',
+        t: ['Замена цвета', 'Color Replacement'],
         d: [
           'Перекрашивает выбранный цвет под кистью в основной, сохраняя объём и светотень — удобно, чтобы изменить цвет одежды или глаз, не задевая всё вокруг. «Допуск» задаёт, насколько близкие оттенки попадут под замену, а режим образца определяет, брать ли исходный цвет непрерывно под курсором или зафиксировать его один раз в начале мазка.',
           'Recolors matching shades under the brush to your foreground color while preserving lighting and shading — great for changing the color of clothing or eyes without affecting surrounding areas. Tolerance controls how wide a range of shades gets replaced, and the sampling mode chooses whether to keep picking up colors continuously or lock onto the color where your stroke began.',
@@ -184,7 +184,7 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
-        t: ['Заливка', 'Paint Bucket'], k: 'G',
+        t: ['Заливка', 'Paint Bucket'],
         d: [
           'Заполняет область близких по цвету пикселей основным цветом. Параметры «Допуск», «Сглаживание», «Смежные пиксели» и «Образец со всех слоёв» работают точно так же, как у «Волшебной палочки».',
           'Fills an area of similar colors with the foreground color. Its Tolerance, Anti-alias, Contiguous, and Sample All Layers options work the same way as the Magic Wand.',
@@ -193,15 +193,15 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Размытие, резкость и палец', 'Blur, Sharpen, and Smudge'], k: 'R',
         d: [
-          'Три кисти для локальной доработки: «Размытие» мягко сглаживает детали, «Резкость» подчёркивает контуры, а «Палец» растягивает и смешивает пиксели вдоль движения курсора. Ползунок «Интенсивность» задаёт силу одного прохода, а повторные мазки постепенно усиливают эффект.',
-          'Three brushes for local touch-ups: Blur softens details, Sharpen accentuates edges, and Smudge pushes and blends pixels along your stroke. Strength controls how much each pass changes the image, and going over an area again builds up the effect.',
+          'Три кисти для локальной доработки: «Размытие» мягко сглаживает детали, «Резкость» подчёркивает контуры, а «Палец» растягивает и смешивает пиксели вдоль движения курсора. Ползунок «Интенсивность» задаёт силу одного прохода, а повторные мазки постепенно усиливают эффект.\n\nКлавиша R выбирает «Размытие»; «Резкость» и «Палец» выбираются кнопками на панели инструментов.',
+          'Three brushes for local touch-ups: Blur softens details, Sharpen accentuates edges, and Smudge pushes and blends pixels along your stroke. Strength controls how much each pass changes the image, and going over an area again builds up the effect.\n\nPress R for Blur; choose Sharpen and Smudge with their buttons in the toolbar.',
         ],
       },
       {
         t: ['Осветлитель и затемнитель', 'Dodge and Burn'], k: 'O',
         d: [
-          'Локально осветляют или затемняют отдельные участки снимка, как при классической фотопечати. Выберите в «Диапазоне» тени, средние тона или света, чтобы воздействовать только на нужную часть яркости, а «Экспонирование» определит силу эффекта за один проход.',
-          'Selectively lighten or darken parts of a photo, inspired by traditional darkroom techniques. Pick Shadows, Midtones, or Highlights under Range to target specific brightness levels, and use Exposure to control the strength of each pass.',
+          'Локально осветляют или затемняют отдельные участки снимка, как при классической фотопечати. Выберите в «Диапазоне» тени, средние тона или света, чтобы воздействовать только на нужную часть яркости, а «Экспонирование» определит силу эффекта за один проход.\n\nКлавиша O выбирает «Осветлитель»; «Затемнитель» выбирается кнопкой на панели инструментов.',
+          'Selectively lighten or darken parts of a photo, inspired by traditional darkroom techniques. Pick Shadows, Midtones, or Highlights under Range to target specific brightness levels, and use Exposure to control the strength of each pass.\n\nPress O for Dodge; choose Burn with its button in the toolbar.',
         ],
       },
       {

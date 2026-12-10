@@ -700,15 +700,11 @@ export class App {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) { if (e.altKey) e.preventDefault(); return; }
     const key = combo.replace('Shift+', '');
-    // tool shortcuts
-    const group = this.tools.filter(x => x.key === key);
-    if (group.length) {
+    // tool shortcuts: a key chooses its one tool (each tool has its own button, none are grouped under another)
+    const keyed = this.tools.find(x => x.key === key);
+    if (keyed) {
       e.preventDefault();
-      let next: Tool;
-      if (group.includes(this.tool)) next = e.shiftKey ? group[(group.indexOf(this.tool) + 1) % group.length] : this.tool;
-      else next = group.find(x => x.id === this.settings.lastInGroup?.[key]) || group[0];
-      this.settings.lastInGroup = { ...(this.settings.lastInGroup || {}), [key]: next.id };
-      this.setTool(next.id);
+      this.setTool(keyed.id);
       return;
     }
     if (key === 'X') { const f = this.fg; this.fg = this.bg; this.bg = f; this.saveSettings(); this.update('colors'); }

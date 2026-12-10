@@ -289,7 +289,6 @@ export class BlurTool extends PixelBrush<PixOpts> {
 export class SmudgeTool extends PixelBrush<PixOpts> {
   readonly id = 'smudge';
   readonly iconName = 'smudge';
-  readonly key = 'R';
   readonly label = 'tool.smudge';
   protected margin = 3;
   /** The previous dab's centre and the shift from it to this dab (surface pixels). */
@@ -532,6 +531,8 @@ export class DodgeTool extends CoverageBrush<DBOpts> {
 export class BurnTool extends DodgeTool {
   readonly id = 'burn';
   readonly iconName = 'burn';
+  // (O is Dodge's)
+  readonly key = '';
   readonly label = 'tool.burn';
   protected dir = -1;
 }
@@ -576,7 +577,6 @@ function blur5(src: Float32Array, w: number, h: number): Float32Array {
 export class SharpenTool extends CoverageBrush<PixOpts> {
   readonly id = 'sharpen';
   readonly iconName = 'sharpen';
-  readonly key = 'R';
   readonly label = 'tool.sharpen';
   constructor() { super({ size: 60, hardness: 50, strength: 50 }); }
   protected gpuKind(): RetouchKind | null { return 'sharpen'; }
@@ -647,7 +647,6 @@ interface CROpts extends PixOpts { tolerance: number; sampling: 'once' | 'contin
 export class ReplaceTool extends CoverageBrush<CROpts> {
   readonly id = 'replace';
   readonly iconName = 'colorReplace';
-  readonly key = 'B';
   readonly label = 'tool.replace';
   private sample: [number, number, number] | null = null;
   /** Where the sample was taken (surface pixel): the video card reads the colour there. */

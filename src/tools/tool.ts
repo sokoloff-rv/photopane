@@ -15,7 +15,7 @@ export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>
 export abstract class Tool<O extends Record<string, any> = Record<string, any>> {
   abstract readonly id: string;
   abstract readonly iconName: string;
-  /** Shortcut key (KeyboardEvent.code letter). Tools with the same key cycle with Shift. */
+  /** Shortcut key (KeyboardEvent.code letter), this tool's alone (each tool has its own button); '' for none. */
   readonly key: string = '';
   cursor = 'crosshair';
   cursorAt?(p: PointerPosition): string;

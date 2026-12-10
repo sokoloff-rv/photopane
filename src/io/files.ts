@@ -328,6 +328,16 @@ async function encodedImageSize(blob: Blob): Promise<Size> {
 const ownCopySize = (): Size | null => (app.clipboard ? { w: app.clipboard.canvas.width, h: app.clipboard.canvas.height } : null);
 
 /**
+ * The size of the picture Edit → Paste takes when the system clipboard was found to hold `held` (`image`: the size of
+ * its picture, when it holds one): that picture's, or PhotoPane's own copy's where the copy comes first (see
+ * ownCopyFirst). null: no picture.
+ */
+function pastedSize(held: Held, image?: Size): Size | null {
+  if (ownCopyFirst(held)) return ownCopySize();
+  return held === 'image' ? image ?? null : null;
+}
+
+/**
  * The size of the picture Edit → Paste takes (see readClipboardImage): the system clipboard's, or PhotoPane's own
  * copy's (see ownCopyFirst; where the clipboard cannot be read: its Paste button dismissed, reading blocked). null: no
  * picture; 'refused': the system clipboard could not be read and PhotoPane has no copy of its own. Called straight from
@@ -338,7 +348,7 @@ export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
   try {
     const got = await systemClipboard();
     if (typeof got !== 'string') return await encodedImageSize(got);
-    return ownCopyFirst(got) ? ownCopySize() : null;
+    return pastedSize(got);
   } catch (e) {
     console.warn(e);
     return ownCopySize() ?? 'refused';
@@ -346,14 +356,15 @@ export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
 }
 
 /**
- * The size of the picture in the clipboard, only where it can be read without asking the user anything: Chromium
- * (Chrome, Edge, the Windows app) once reading the clipboard has been allowed. Elsewhere reading would ask (Chromium's
- * permission prompt, the Paste button Safari and the WebKit apps on macOS and Linux show), so it is not read: 'ask'.
- * Where the system clipboard cannot be read at all (reading blocked, no such API), or PhotoPane's own copy is still
- * being written there, that copy is what Edit → Paste takes: its size; so it is where the clipboard is read and the
- * copy comes first (see ownCopyFirst). null: no picture.
+ * The size of the picture in the clipboard, only where it can be read without asking the user anything: in the
+ * desktop app, which reads the system clipboard itself (desktopClipboardSize); in Chromium (Chrome, Edge) once reading
+ * the clipboard has been allowed. Elsewhere reading would ask (Chromium's permission prompt, the Paste button Safari
+ * shows), so it is not read: 'ask'. Where the system clipboard cannot be read at all (reading blocked, no such API),
+ * or PhotoPane's own copy is still being written there, that copy is what Edit → Paste takes: its size; so it is where
+ * the clipboard is read and the copy comes first (see ownCopyFirst). null: no picture.
  */
 export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> {
+  if (inTauri()) return await desktopClipboardSize();
   if (!navigator.clipboard?.read || ownCopyPending()) return ownCopySize();
   try {
     // (Safari and Firefox know no such permission: the query throws)
@@ -364,12 +375,45 @@ export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> 
   try {
     const got = await systemClipboard();
     if (typeof got !== 'string') return await encodedImageSize(got);
-    return ownCopyFirst(got) ? ownCopySize() : null;
+    return pastedSize(got);
   } catch (e) {
     // (Chromium reads only for a page that has the focus)
     console.warn(e);
     return 'ask';
   }
+}
+
+/**
+ * What the desktop app found in the system clipboard (clipboard_image_size in main.rs): a picture and its size (none:
+ * one it could not decode, of a size not known), text ('other'), neither ('nothing'). An answer not of these (none at
+ * all) counts as one that could not be read: 'unread'.
+ */
+export function desktopClipboardHeld(answer: unknown): { held: Held; size?: Size } {
+  const a = (answer ?? {}) as { kind?: unknown; width?: unknown; height?: unknown };
+  if (a.kind === 'other' || a.kind === 'nothing') return { held: a.kind };
+  if (a.kind !== 'image') return { held: 'unread' };
+  const side = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+  return side(a.width) && side(a.height) ? { held: 'image', size: { w: a.width, h: a.height } } : { held: 'image' };
+}
+
+/**
+ * The desktop app: the size of the picture Edit → Paste takes (see pastedSize), the system clipboard read by the app
+ * itself, which asks the user nothing (the web views of macOS and Linux would show their Paste button, WebView2 asked
+ * for permission). It decodes the picture in full to tell its size: a small one is answered at once, one as large as a
+ * screenshot of a 4K screen takes a few tenths of a second. Not read while PhotoPane's own copy is still being written
+ * there (it holds what was copied before). null: no picture; 'ask': a picture the app could not decode (some programs
+ * put one there in a form it does not take), whose size the page reads when asked to (clipboardImageSize: the Windows
+ * app asks the user nothing for it either).
+ */
+async function desktopClipboardSize(): Promise<Size | null | 'ask'> {
+  if (ownCopyPending()) return ownCopySize();
+  let got: { held: Held; size?: Size } = { held: 'unread' };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    got = desktopClipboardHeld(await invoke('clipboard_image_size'));
+  } catch (e) { console.warn('PhotoPane: clipboard', e); }
+  const size = pastedSize(got.held, got.size);
+  return !size && got.held === 'image' ? 'ask' : size;
 }
 
 /**

@@ -198,9 +198,9 @@ jobs:
           if-no-files-found: error
 
       # The desktop side's own unit tests (main.rs: the addresses the app opens in the browser, the PSD registration
-      # uninstalling removes, the page's origin the fonts are allowed for), with the build's profile and features, so
-      # they reuse what it compiled. After the files are kept: a failure holds back the release (the release job needs
-      # this one), not the test build's files
+      # uninstalling removes, the origins the fonts and the clipboard are allowed for, what the clipboard holds),
+      # with the build's profile and features, so they reuse what it compiled. After the files are kept: a failure holds
+      # back the release (the release job needs this one), not the test build's files
       - name: Rust tests
         if: runner.os == 'Windows'
         shell: bash

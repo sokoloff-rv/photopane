@@ -20,6 +20,11 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 # (tauri::generate_context! uses it for the plugins' settings in tauri.conf.json)
 serde_json = "1"
+# the system clipboard read by the app itself (clipboard_image_size in main.rs): the size of the picture in it for
+# File → New, without the Paste button the macOS and Linux web views show first. On Linux under Wayland its own
+# clipboard first, where the compositor offers it to such programs (KDE's passes it to X11 programs only while one of
+# their windows has the focus); X11 (or XWayland) otherwise
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

@@ -5,7 +5,7 @@ import { crc32 } from 'node:zlib';
 /** PhotoPane's own clipboard (what Copy kept), the only part of the app these functions use. */
 const fakeApp = vi.hoisted(() => ({ clipboard: null as null | { canvas: { width: number; height: number } } }));
 vi.mock(import('../../src/app'), async orig => ({ ...await orig(), app: fakeApp as any }));
-const { pngSize, clipboardImageSize, clipboardImageSizeQuietly, readClipboardImage, writeClipboard } = await import('../../src/io/files');
+const { pngSize, clipboardImageSize, clipboardImageSizeQuietly, readClipboardImage, writeClipboard, desktopClipboardHeld } = await import('../../src/io/files');
 
 /** The start of a PNG file of w × h: the signature and its IHDR chunk. */
 function pngHead(w: number, h: number): Uint8Array {
@@ -257,5 +257,109 @@ describe('the picture Edit → Paste and New from Clipboard take', () => {
       browser({ holds: 'denied' });
       expect(await readClipboardImage(), write).toEqual({ of: fakeApp.clipboard!.canvas });
     }
+  });
+});
+
+/**
+ * The desktop app, which reads the system clipboard itself (clipboard_image_size in main.rs): its answer, or 'fails'
+ * (the command fails: the clipboard held by another program). Counts the commands sent; the page's own clipboard API is
+ * there to show it is not used.
+ */
+function desktop(answer: unknown) {
+  const sent: string[] = [];
+  (window as any).__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string) => {
+      sent.push(cmd);
+      if (answer === 'fails') throw 'clipboard occupied';
+      return answer;
+    },
+  };
+  const reads = browser({ permission: 'granted', holds: png(250, 40) });
+  return { sent, reads };
+}
+const image = (width: number, height: number) => ({ kind: 'image', width, height });
+
+describe('the desktop app\'s answer about the system clipboard', () => {
+  afterEach(() => { delete (window as any).__TAURI_INTERNALS__; });
+
+  it('is read as a picture and its size, text, or nothing', () => {
+    expect(desktopClipboardHeld(image(250, 40))).toEqual({ held: 'image', size: { w: 250, h: 40 } });
+    expect(desktopClipboardHeld({ kind: 'other' })).toEqual({ held: 'other' });
+    expect(desktopClipboardHeld({ kind: 'nothing' })).toEqual({ held: 'nothing' });
+  });
+
+  it('is a picture of a size not known where the app could not decode it (or gave no usable size)', () => {
+    for (const answer of [{ kind: 'image' }, image(0, 40), image(250, 0), image(-1, 40), image(2.5, 40), { kind: 'image', width: '250', height: '40' }]) {
+      expect(desktopClipboardHeld(answer), JSON.stringify(answer)).toEqual({ held: 'image' });
+    }
+  });
+
+  it('is taken as one that could not be read when it is none of these', () => {
+    for (const answer of [null, undefined, 'image', 42, {}, { kind: 'text' }]) {
+      expect(desktopClipboardHeld(answer), JSON.stringify(answer)).toEqual({ held: 'unread' });
+    }
+  });
+
+  it('gives File → New the picture\'s size at once, without the page reading the clipboard', async () => {
+    const { sent, reads } = desktop(image(1366, 768));
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 1366, h: 768 });
+    expect(sent).toEqual(['clipboard_image_size']);
+    expect(reads.n).toBe(0);
+    expect(navigator.permissions.query).not.toHaveBeenCalled();
+  });
+
+  it('with no picture there: none, or PhotoPane\'s own copy where Edit → Paste takes it', async () => {
+    // text: none once the copy had reached the clipboard (copied after it), the copy's size when it never had
+    desktop({ kind: 'other' });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    await copy(50, 40, 'done');
+    desktop({ kind: 'other' });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    await copy(60, 30, 'refused');
+    desktop({ kind: 'other' });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 60, h: 30 });
+    // nothing at all: the copy, even once it had reached the clipboard
+    fakeApp.clipboard = null;
+    desktop({ kind: 'nothing' });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    await copy(50, 40, 'done');
+    desktop({ kind: 'nothing' });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+  });
+
+  it('where the clipboard could not be read: PhotoPane\'s own copy, else none', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    desktop('fails');
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    await copy(50, 40, 'done');
+    desktop('fails');
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+    desktop({ kind: 'what' });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+    vi.restoreAllMocks();
+  });
+
+  it('a picture there is taken over PhotoPane\'s own copy, as Edit → Paste takes it', async () => {
+    await copy(50, 40, 'done');
+    desktop(image(250, 40));
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 250, h: 40 });
+  });
+
+  it('a picture the app could not decode: its size is left to a click (which reads it through the page), also over PhotoPane\'s own copy', async () => {
+    const { reads } = desktop({ kind: 'image' });
+    expect(await clipboardImageSizeQuietly()).toBe('ask');
+    expect(reads.n).toBe(0);
+    await copy(50, 40, 'done');
+    desktop({ kind: 'image' });
+    expect(await clipboardImageSizeQuietly()).toBe('ask');
+    // (the click then reads the page's clipboard, as in a browser)
+    expect(await clipboardImageSize()).toEqual({ w: 250, h: 40 });
+  });
+
+  it('while PhotoPane\'s own copy is still being written into the clipboard: its size, the clipboard not read', async () => {
+    await copy(50, 40, 'pending');
+    const { sent } = desktop(image(250, 40));
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+    expect(sent).toEqual([]);
   });
 });

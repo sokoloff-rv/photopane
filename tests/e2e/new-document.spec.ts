@@ -2,10 +2,12 @@ import { test, expect, dialog, toastText, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /**
- * File → New with a picture in the clipboard: its size is a preset at the end of the row, «Clipboard 250×40», and the
- * window opens with it where the clipboard can be read without asking the user (Chromium, once reading it is
- * allowed). Where reading would ask (Chromium before it is allowed, Safari and the WebKit apps, which show a Paste
- * button), opening the window reads nothing: the preset reads the clipboard when clicked.
+ * File → New with a picture in the clipboard: its size is the first preset, «Clipboard 250×40», and the window opens
+ * with it where the clipboard can be read without asking the user (the desktop app, which reads it itself; Chromium,
+ * once reading it is allowed). Where reading would ask (Chromium before it is allowed, Safari, which shows a Paste
+ * button), opening the window reads nothing: the preset («Clipboard», first too) reads the clipboard when clicked. The
+ * window waits a moment for the answer before it opens; one slower than that comes into a place kept at the end of the
+ * row, where it moves no other preset.
  */
 
 /**
@@ -61,8 +63,12 @@ const copyPart = (page: Page) => page.evaluate(async () => {
   await pp.run('copy');
 });
 
-/** Ctrl+N, and the window standing still (its opening animation over, its first field focused). */
+/**
+ * Ctrl+N, and the window standing still (its opening animation over, its first field focused). (The window opens a
+ * moment after the keys, once the clipboard has answered: a window closed just before is gone first, not taken for it.)
+ */
 async function newDocument(page: Page) {
+  await expect(page.locator('.dlg-overlay.closing')).toHaveCount(0);
   await page.keyboard.press('Control+n');
   const dlg = dialog(page, 'New Document');
   await expect(dlg).toBeVisible();
@@ -91,7 +97,7 @@ test.describe('New Document and the clipboard', () => {
     await newDocument(app);
     await expect(field(app, 'Width')).toHaveValue('250');
     await expect(field(app, 'Height')).toHaveValue('40');
-    expect(await presets(app)).toEqual([...STANDARD, 'Clipboard 250×40 *']);
+    expect(await presets(app)).toEqual(['Clipboard 250×40 *', ...STANDARD]);
     expect(await reads(app)).toBe(1);
     await app.keyboard.press('Enter');
     await expect.poll(() => docCount(app)).toBe(1);
@@ -143,12 +149,12 @@ test.describe('New Document and the clipboard', () => {
     await app.evaluate(() => window.__photopane.settle());
     expect(await reads(app)).toBe(0);
     await expect(field(app, 'Width')).toHaveValue('1920');
-    expect(await presets(app)).toEqual(['Full HD 1920×1080 *', ...STANDARD.slice(1), 'Clipboard']);
+    expect(await presets(app)).toEqual(['Clipboard', 'Full HD 1920×1080 *', ...STANDARD.slice(1)]);
     await clipPreset(app).click();
     await expect(field(app, 'Width')).toHaveValue('250');
     await expect(field(app, 'Height')).toHaveValue('40');
     expect(await reads(app)).toBe(1);
-    expect(await presets(app)).toEqual([...STANDARD, 'Clipboard 250×40 *']);
+    expect(await presets(app)).toEqual(['Clipboard 250×40 *', ...STANDARD]);
     await dialog(app, 'New Document').locator('.btn.primary').click();
     await expect.poll(() => docCount(app)).toBe(1);
     expect(await size(app)).toEqual([250, 40]);
@@ -255,15 +261,41 @@ test.describe('New Document and the clipboard', () => {
     expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
   });
 
-  test('the clipboard\'s answer moves no other preset and leaves the window\'s size as it is', async ({ app }) => {
+  test('an answer slower than the window\'s wait: the window opens without it, and the answer, last, moves no other preset and leaves the window\'s size as it is', async ({ app }) => {
     for (const holds of [[3840, 2160], 'text'] as const) {
       await clipboard(app, { holds: holds as [number, number] | 'text', allowed: true, held: true });
       await newDocument(app);
       await expect.poll(() => reads(app)).toBe(1);
+      await expect(clipPreset(app)).toBeHidden();
+      expect(await presets(app)).toEqual(['Full HD 1920×1080 *', ...STANDARD.slice(1)]);
       const before = await layout(app);
       await app.evaluate(() => (window as any).__releaseClipboard());
       if (holds === 'text') { await app.evaluate(() => window.__photopane.settle()); await expect(clipPreset(app)).toBeHidden(); }
-      else await expect(clipPreset(app)).toHaveText('Clipboard 3840×2160');
+      else {
+        await expect(clipPreset(app)).toHaveText('Clipboard 3840×2160');
+        // (last; «4K» is of the same size)
+        expect(await presets(app)).toEqual(['Full HD 1920×1080', '4K 3840×2160 *', ...STANDARD.slice(2), 'Clipboard 3840×2160 *']);
+      }
+      expect(await layout(app), String(holds)).toEqual(before);
+      await app.keyboard.press('Escape');
+      await expect(dialog(app, 'New Document')).toHaveCount(0);
+    }
+  });
+
+  test('an answer in time: the window opens with the Clipboard preset first, or with none and no gap for it, and nothing moves after', async ({ app }) => {
+    // (the permission allowed once stays so in the page: asking first)
+    for (const holds of ['ask', [3840, 2160], 'text'] as const) {
+      await clipboard(app, holds === 'ask' ? { holds: [250, 40] } : { holds: holds as [number, number] | 'text', allowed: true });
+      await newDocument(app);
+      const row = dialog(app, 'New Document').locator('.preset-row');
+      const first = await row.evaluate(r => {
+        const c = r.firstElementChild!;
+        return { text: c.textContent, left: c.getBoundingClientRect().left - r.getBoundingClientRect().left, slots: r.querySelectorAll('.chip-slot').length };
+      });
+      expect(first, String(holds)).toEqual({ text: holds === 'text' ? STANDARD[0] : holds === 'ask' ? 'Clipboard' : 'Clipboard 3840×2160', left: 0, slots: 0 });
+      const before = await layout(app);
+      await app.evaluate(() => window.__photopane.settle());
+      await app.waitForTimeout(300);
       expect(await layout(app), String(holds)).toEqual(before);
       await app.keyboard.press('Escape');
       await expect(dialog(app, 'New Document')).toHaveCount(0);
@@ -362,5 +394,191 @@ test.describe('New Document and the clipboard', () => {
     await dialog(app, 'New Document').locator('.btn.primary').click();
     await expect.poll(() => docCount(app)).toBe(1);
     expect(await size(app)).toEqual([333, 77]);
+  });
+});
+
+/**
+ * The desktop app (its bridge, window.__TAURI_INTERNALS__, stood in for in the page already loaded): the app reads the
+ * system clipboard itself (clipboard_image_size, main.rs), without the Paste button of the macOS and Linux web views or
+ * WebView2's permission prompt, and answers what it holds: a picture and its size, 'undecoded' (a picture it could not
+ * decode, of a size not known), 'other' (text), 'nothing', or fails ('fails': held by another program). `held`: the
+ * answer waits until `window.__releaseApp()`. The commands sent are recorded in `window.__sent`.
+ */
+function desktopApp(page: Page, o: { answer: { width: number; height: number } | 'undecoded' | 'other' | 'nothing' | 'fails'; held?: boolean }) {
+  return page.evaluate(({ answer, held }) => {
+    const w = window as any;
+    const sent: string[] = (w.__sent = []);
+    const gate = held ? new Promise<void>(res => { w.__releaseApp = res; }) : null;
+    w.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+      transformCallback: () => 0,
+      invoke: async (cmd: string) => {
+        // (the window's own requests through the plugins left out)
+        if (cmd.startsWith('plugin:')) return undefined;
+        sent.push(cmd);
+        if (cmd !== 'clipboard_image_size') return undefined;
+        await gate;
+        if (answer === 'fails') throw 'The native clipboard is not accessible due to being held by another party.';
+        if (answer === 'undecoded') return { kind: 'image' };
+        return typeof answer === 'string' ? { kind: answer } : { kind: 'image', ...answer };
+      },
+    };
+  }, o);
+}
+const asked = (page: Page) => page.evaluate(() => ((window as any).__sent as string[]).filter(c => c === 'clipboard_image_size').length);
+
+test.describe('New Document in the desktop app', () => {
+  test('opens with the size of the picture in the clipboard, its preset first and chosen, the page reading nothing; Enter creates it', async ({ app }) => {
+    // (the page's own clipboard holds another picture: it is not read)
+    await clipboard(app, { holds: [640, 480], allowed: true });
+    await desktopApp(app, { answer: { width: 250, height: 40 } });
+    await newDocument(app);
+    await expect(field(app, 'Width')).toHaveValue('250');
+    await expect(field(app, 'Height')).toHaveValue('40');
+    expect(await presets(app)).toEqual(['Clipboard 250×40 *', ...STANDARD]);
+    expect(await asked(app)).toBe(1);
+    expect(await reads(app)).toBe(0);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => docCount(app)).toBe(1);
+    expect(await size(app)).toEqual([250, 40]);
+    // another preset, then the clipboard's again, by mouse
+    await newDocument(app);
+    await preset(app, '800×600').click();
+    await expect(field(app, 'Width')).toHaveValue('800');
+    await clipPreset(app).click();
+    await expect(field(app, 'Width')).toHaveValue('250');
+    await expect(field(app, 'Height')).toHaveValue('40');
+    expect((await presets(app)).filter(p => p.endsWith('*'))).toEqual(['Clipboard 250×40 *']);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => docCount(app)).toBe(2);
+    expect(await size(app)).toEqual([250, 40]);
+    expect(await asked(app)).toBe(2);
+    expect(await reads(app)).toBe(0);
+  });
+
+  test('with no picture in the clipboard: no Clipboard preset and no gap for it; the size used last', async ({ app }) => {
+    await clipboard(app, { holds: [640, 480], allowed: true });
+    for (const answer of ['other', 'nothing', 'fails'] as const) {
+      await desktopApp(app, { answer });
+      await newDocument(app);
+      await expect(field(app, 'Width')).toHaveValue('1920');
+      await expect(clipPreset(app)).toHaveCount(0);
+      expect(await presets(app), answer).toEqual(['Full HD 1920×1080 *', ...STANDARD.slice(1)]);
+      expect(await dialog(app, 'New Document').locator('.preset-row').evaluate(r => r.firstElementChild!.getBoundingClientRect().left - r.getBoundingClientRect().left)).toBe(0);
+      await app.keyboard.press('Escape');
+      await expect(dialog(app, 'New Document')).toHaveCount(0);
+    }
+    expect(await reads(app)).toBe(0);
+  });
+
+  test('the picture copied in PhotoPane: taken as Edit → Paste takes it, by what the app finds in the clipboard', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    await clipboard(app, { holds: [640, 480], allowed: true });
+    /** The window's presets for what the app finds, then closed. */
+    const offered = async (answer: Parameters<typeof desktopApp>[1]['answer']) => {
+      await desktopApp(app, { answer });
+      await newDocument(app);
+      const shown = await presets(app);
+      const width = await field(app, 'Width').inputValue();
+      await app.keyboard.press('Escape');
+      await expect(dialog(app, 'New Document')).toHaveCount(0);
+      return [shown[0], width];
+    };
+    // the copy reached the system clipboard: text there was copied after it (none); nothing at all there, or the
+    // clipboard not read, leaves the copy (as some systems hand over nothing of what PhotoPane wrote)
+    await systemWrites(app, true);
+    await copyPart(app);
+    expect(await offered('other')).toEqual(['Full HD 1920×1080 *', '1920']);
+    expect(await offered('nothing')).toEqual(['Clipboard 50×40 *', '50']);
+    expect(await offered('fails')).toEqual(['Clipboard 50×40 *', '50']);
+    // a picture there is newer than the copy
+    expect(await offered({ width: 300, height: 200 })).toEqual(['Clipboard 300×200 *', '300']);
+    // the copy never reached the clipboard (its write refused, as WebKit may refuse it): newer than the text there
+    await systemWrites(app, false);
+    await copyPart(app);
+    expect(await offered('other')).toEqual(['Clipboard 50×40 *', '50']);
+    // while the copy is still being written there, the clipboard holds what was copied before: not asked
+    await systemWrites(app, 'held');
+    await copyPart(app);
+    expect(await offered({ width: 300, height: 200 })).toEqual(['Clipboard 50×40 *', '50']);
+    expect(await asked(app)).toBe(0);
+    expect(await reads(app)).toBe(0);
+  });
+
+  test('an answer slower than the window\'s wait: the window opens without it; a size typed meanwhile is kept, the preset comes last', async ({ app }) => {
+    await desktopApp(app, { answer: { width: 250, height: 40 }, held: true });
+    // (Ctrl+N twice while the window waits for the answer: the one window)
+    await app.keyboard.press('Control+n');
+    await newDocument(app);
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual(['New Document']);
+    expect(await asked(app)).toBe(1);
+    await expect(clipPreset(app)).toBeHidden();
+    const before = await layout(app);
+    // typed, not yet taken by the field (no Enter, no Tab)
+    await field(app, 'Width').fill('64');
+    await app.evaluate(() => (window as any).__releaseApp());
+    await expect(clipPreset(app)).toHaveText('Clipboard 250×40');
+    // (the width typed counts once the field takes it)
+    expect(await presets(app)).toEqual(['Full HD 1920×1080 *', ...STANDARD.slice(1), 'Clipboard 250×40']);
+    expect(await layout(app)).toEqual(before);
+    await expect(field(app, 'Width')).toHaveValue('64');
+    await expect(field(app, 'Height')).toHaveValue('1080');
+    await field(app, 'Width').press('Tab');
+    await dialog(app, 'New Document').locator('.btn.primary').click();
+    await expect.poll(() => docCount(app)).toBe(1);
+    expect(await size(app)).toEqual([64, 1080]);
+  });
+
+  test('a picture the app could not decode: «Clipboard» first, its size read through the page when clicked, also over a picture copied in PhotoPane', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    for (const ownCopy of [false, true]) {
+      if (ownCopy) { await systemWrites(app, true); await copyPart(app); }
+      await clipboard(app, { holds: [250, 40] });
+      await desktopApp(app, { answer: 'undecoded' });
+      await newDocument(app);
+      expect(await presets(app), String(ownCopy)).toEqual(['Clipboard', 'Full HD 1920×1080 *', ...STANDARD.slice(1)]);
+      await expect(field(app, 'Width')).toHaveValue('1920');
+      expect(await reads(app)).toBe(0);
+      await clipPreset(app).click();
+      await expect(field(app, 'Width')).toHaveValue('250');
+      await expect(field(app, 'Height')).toHaveValue('40');
+      expect(await presets(app)).toEqual(['Clipboard 250×40 *', ...STANDARD]);
+      expect(await reads(app)).toBe(1);
+      await app.keyboard.press('Escape');
+      await expect(dialog(app, 'New Document')).toHaveCount(0);
+    }
+  });
+
+  test('keys pressed while the window waits for the clipboard\'s answer do not reach the editor under it', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    await app.evaluate(() => window.__photopane.setTool('brush'));
+    await desktopApp(app, { answer: { width: 250, height: 40 }, held: true });
+    await app.keyboard.press('Control+n');
+    // V (the Move tool), Ctrl+Alt+I (Image Size), still before the window opens
+    await app.keyboard.press('v');
+    await app.keyboard.press('Control+Alt+i');
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    await expect(dialog(app, 'New Document')).toBeVisible();
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual(['New Document']);
+    expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
+    await app.evaluate(() => (window as any).__releaseApp());
+    await expect(clipPreset(app)).toHaveText('Clipboard 250×40');
+    await app.keyboard.press('Escape');
+    await expect(dialog(app, 'New Document')).toHaveCount(0);
+    // the editor's keys work again once the window is gone
+    await app.keyboard.press('v');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('move');
+  });
+
+  test('Russian: «Буфер обмена 250×40» first', async ({ app }) => {
+    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await desktopApp(app, { answer: { width: 250, height: 40 } });
+    await app.keyboard.press('Control+n');
+    const dlg = dialog(app, 'Новый документ');
+    await expect(dlg.locator('.preset-row .chip').first()).toHaveText('Буфер обмена 250×40');
+    await expect(dlg.locator('.preset-row .chip.clip')).toHaveAttribute('data-tip', 'Размер изображения из буфера обмена');
   });
 });

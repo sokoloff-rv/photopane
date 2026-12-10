@@ -367,6 +367,8 @@ export function installTestHooks(app: App) {
     async run(id: string) {
       if (!app.commands.has(id)) throw new Error(`no command ${id}`);
       app.run(id);
+      // (File → New waits a moment for the clipboard's answer before its window opens)
+      await docdialogs.newDocWindowComing();
       await settle();
     },
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),

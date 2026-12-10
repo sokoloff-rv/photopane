@@ -384,7 +384,12 @@ async fn allow_local_fonts(window: tauri::WebviewWindow) -> Result<(), String> {
         let (tx, rx) = std::sync::mpsc::channel();
         window
             .with_webview(move |webview| {
-                if let Err(e) = allow_local_fonts_in(&webview.controller(), &origin, tx.clone()) {
+                use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS;
+                let done = tx.clone();
+                let stored = move |result: Result<(), String>| {
+                    let _ = done.send(result);
+                };
+                if let Err(e) = allow_permission_in(&webview.controller(), COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, &origin, stored) {
                     let _ = tx.send(Err(e.to_string()));
                 }
             })
@@ -409,22 +414,23 @@ fn web_origin(url: &tauri::Url) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
-/// Windows: the web view's profile allows `origin` the computer's fonts; `done` gets the outcome once WebView2 has
-/// stored it (on the main thread, where the web view lives, as this runs). An error here means it was not asked to.
+/// Windows: the web view's profile allows `origin` the permission `kind` (the computer's fonts, reading the clipboard),
+/// and keeps it, also over a "Block" given before in the web view's own window; `done` gets the outcome once WebView2
+/// has stored it (on the main thread, where the web view lives, as this runs). An error here means it was not asked to.
 #[cfg(windows)]
-fn allow_local_fonts_in(
+fn allow_permission_in(
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND,
     origin: &str,
-    done: std::sync::mpsc::Sender<Result<(), String>>,
+    done: impl FnOnce(Result<(), String>) + 'static,
 ) -> windows_core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     };
     use windows_core::{Interface, HSTRING};
     let handler = webview2_com::SetPermissionStateCompletedHandler::create(Box::new(
         move |result: windows_core::Result<()>| -> windows_core::Result<()> {
-            let _ = done.send(result.map_err(|e| e.to_string()));
+            done(result.map_err(|e| e.to_string()));
             Ok(())
         },
     ));
@@ -435,12 +441,114 @@ fn allow_local_fonts_in(
     unsafe {
         let webview = controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?;
         let profile = webview.Profile()?.cast::<ICoreWebView2Profile4>()?;
-        profile.SetPermissionState(
-            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
-            &HSTRING::from(origin),
-            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-            &handler,
-        )
+        profile.SetPermissionState(kind, &HSTRING::from(origin), COREWEBVIEW2_PERMISSION_STATE_ALLOW, &handler)
+    }
+}
+
+/// Windows: the page reads the clipboard (Edit → Paste, File → New from Clipboard) without WebView2 asking first, in a
+/// window of its own on behalf of "http://tauri.localhost": PhotoPane, of which the web view is a part, allows its own
+/// page to, and no other. `own` is PhotoPane's own web origin (own_web_origin), worked out from the app's settings,
+/// not from the address the web view shows: a page it was taken to could be another site's. The web view's profile is
+/// given the permission for that origin, and keeps it; it also replaces a "Block" given in that window before
+/// (PhotoPane 0.9.0). A request WebView2 raises all the same (a WebView2 too old to be given it so) is answered for that
+/// origin only. Only reading the clipboard; every other request is left to WebView2.
+///
+/// Once, at setup (with_webview runs it on the main thread, where the web view lives).
+#[cfg(windows)]
+fn allow_clipboard_read(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    own: String,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use windows_core::PWSTR;
+    let ours = own.clone();
+    let handler = webview2_com::PermissionRequestedEventHandler::create(Box::new(
+        move |_: Option<ICoreWebView2>, args: Option<ICoreWebView2PermissionRequestedEventArgs>| -> windows_core::Result<()> {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: COM calls on the web view's own interfaces, on its thread (WebView2 raises the event there). The
+            // address comes back as a string WebView2 allocated for the caller (CoTaskMemAlloc); take_pwstr copies it
+            // and frees it.
+            unsafe {
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind != COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+                    return Ok(());
+                }
+                let mut asking = PWSTR::null();
+                args.Uri(&mut asking)?;
+                if of_web_origin(&webview2_com::take_pwstr(asking), &ours) {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                }
+            }
+            Ok(())
+        },
+    ));
+    let mut token = 0i64;
+    // SAFETY: as above; WebView2 holds the handler (reference-counted) for as long as the web view lives, and writes
+    // the registration's token into `token`, which is not needed again (the handler stays).
+    unsafe { controller.CoreWebView2()?.add_PermissionRequested(&handler, &mut token)? };
+    // (should the profile not take it, a WebView2 too old for that, the requests are answered as above)
+    let _ = allow_permission_in(controller, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, &own, |_| {});
+    Ok(())
+}
+
+/// PhotoPane's own web origin on Windows, where its page comes from: `tauri dev`'s server (`dev_url`, given only in
+/// development), otherwise the app's own protocol, `http://tauri.localhost` (`https://tauri.localhost` where the window
+/// is set to use https, `https_scheme`). None for a development address that is no web page's.
+#[cfg(any(windows, test))]
+fn own_web_origin(dev_url: Option<&tauri::Url>, https_scheme: bool) -> Option<String> {
+    match dev_url {
+        Some(url) => web_origin(url),
+        None => Some(if https_scheme { "https://tauri.localhost" } else { "http://tauri.localhost" }.to_string()),
+    }
+}
+
+/// Whether `address` (the one WebView2 names for a request) is of the web origin `origin`. An address that is no web
+/// page's (no origin) never is.
+#[cfg(any(windows, test))]
+fn of_web_origin(address: &str, origin: &str) -> bool {
+    tauri::Url::parse(address).ok().as_ref().and_then(web_origin).is_some_and(|o| o == origin)
+}
+
+/// What the system clipboard holds, for File → New's preset of the size of the picture in it (newDocDialog in
+/// docdialogs.ts): a picture and its size (none where it could not be decoded), text ("other"), or neither
+/// ("nothing"). PhotoPane reads it itself: the web views of macOS and Linux show a Paste button of their own before the
+/// page may read the clipboard, and WebView2 asked for permission. An error: the clipboard could not be read (another
+/// program holding it, none to be had).
+///
+/// Async, off the main thread: the picture is decoded in full to tell its size (a large one takes a few tenths of a
+/// second), and the program that holds the clipboard may be PhotoPane's own web view, which hands it over on the main
+/// thread.
+#[tauri::command]
+async fn clipboard_image_size() -> Result<serde_json::Value, String> {
+    let read = tauri::async_runtime::spawn_blocking(|| -> Result<serde_json::Value, String> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        let image = clipboard.get_image().map(|image| (image.width, image.height));
+        clipboard_answer(image, || clipboard.get_text())
+    });
+    read.await.map_err(|e| e.to_string())?
+}
+
+/// The answer of clipboard_image_size: `image`, the size of the clipboard's picture or why there is none; `text`, read
+/// only where there is no picture, whether the clipboard holds text instead. A picture that could not be decoded
+/// (some programs put one there in a form the decoder does not take) is still a picture, of a size not known: the page
+/// reads it itself when asked to.
+fn clipboard_answer(
+    image: Result<(usize, usize), arboard::Error>,
+    text: impl FnOnce() -> Result<String, arboard::Error>,
+) -> Result<serde_json::Value, String> {
+    match image {
+        Ok((width, height)) => Ok(serde_json::json!({ "kind": "image", "width": width, "height": height })),
+        Err(arboard::Error::ConversionFailure) => Ok(serde_json::json!({ "kind": "image" })),
+        Err(arboard::Error::ContentNotAvailable) => match text() {
+            Ok(_) => Ok(serde_json::json!({ "kind": "other" })),
+            Err(arboard::Error::ContentNotAvailable) => Ok(serde_json::json!({ "kind": "nothing" })),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -663,12 +771,24 @@ fn main() {
             if portable_dir().is_none() {
                 std::thread::spawn(refresh_psd_icon);
             }
+            // PhotoPane's own page reads the clipboard without WebView2 asking first (see allow_clipboard_read)
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                let config = app.config();
+                let dev_url = config.build.dev_url.as_ref().filter(|_| tauri::is_dev());
+                let https_scheme = config.app.windows.iter().any(|c| c.label == "main" && c.use_https_scheme);
+                if let Some(own) = own_web_origin(dev_url, https_scheme) {
+                    let _ = w.with_webview(move |webview| {
+                        let _ = allow_clipboard_read(&webview.controller(), own);
+                    });
+                }
+            }
             // quitting asks about unsaved work, as closing the window does
             #[cfg(target_os = "macos")]
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -757,6 +877,64 @@ mod tests {
         for url in ["tauri://localhost", "file:///C:/PhotoPane/index.html", "about:blank", "data:text/html,x"] {
             assert_eq!(origin(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn photopanes_own_web_origin_comes_from_its_settings() {
+        // the installed app's page: the app's own protocol, http or https as the window is set
+        assert_eq!(own_web_origin(None, false).as_deref(), Some("http://tauri.localhost"));
+        assert_eq!(own_web_origin(None, true).as_deref(), Some("https://tauri.localhost"));
+        // `tauri dev`: its server
+        let dev: tauri::Url = "http://localhost:5178/".parse().unwrap();
+        assert_eq!(own_web_origin(Some(&dev), false).as_deref(), Some("http://localhost:5178"));
+        assert_eq!(own_web_origin(Some(&dev), true).as_deref(), Some("http://localhost:5178"));
+        let file: tauri::Url = "file:///C:/PhotoPane/index.html".parse().unwrap();
+        assert_eq!(own_web_origin(Some(&file), false), None);
+    }
+
+    #[test]
+    fn the_clipboard_is_allowed_to_photopanes_own_web_origin_only() {
+        let own = "http://tauri.localhost";
+        // any address of PhotoPane's own page
+        for asking in ["http://tauri.localhost/", "http://tauri.localhost", "http://tauri.localhost/index.html?x=1#y", "HTTP://Tauri.LocalHost:80/a"] {
+            assert!(of_web_origin(asking, own), "{asking}");
+        }
+        assert!(of_web_origin("http://localhost:5178/index.html", "http://localhost:5178"));
+        // another site (one the web view was taken to, a frame within the page), scheme or port
+        for asking in [
+            "https://tauri.localhost/",
+            "http://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "http://localhost/",
+            "https://example.com/",
+            "http://example.com/http://tauri.localhost/",
+        ] {
+            assert!(!of_web_origin(asking, own), "{asking}");
+        }
+        assert!(!of_web_origin("http://localhost:5179/", "http://localhost:5178"));
+        // no web origin: never
+        for asking in ["about:blank", "data:text/html,x", "file:///C:/PhotoPane/index.html", "tauri://localhost", "", "not an address"] {
+            assert!(!of_web_origin(asking, own), "{asking}");
+        }
+    }
+
+    #[test]
+    fn the_clipboard_answer_tells_a_picture_text_and_nothing_apart() {
+        use arboard::Error;
+        use serde_json::json;
+        let no_text = || -> Result<String, Error> { Err(Error::ContentNotAvailable) };
+        let text = || -> Result<String, Error> { Ok("words".into()) };
+        // a picture: its size, the text not read
+        let unread = || -> Result<String, Error> { panic!("text read where there is a picture") };
+        assert_eq!(clipboard_answer(Ok((250, 40)), unread), Ok(json!({ "kind": "image", "width": 250, "height": 40 })));
+        assert_eq!(clipboard_answer(Err(Error::ContentNotAvailable), text), Ok(json!({ "kind": "other" })));
+        assert_eq!(clipboard_answer(Err(Error::ContentNotAvailable), no_text), Ok(json!({ "kind": "nothing" })));
+        // a picture that could not be decoded: a picture all the same, its size not known (the text not read)
+        assert_eq!(clipboard_answer(Err(Error::ConversionFailure), unread), Ok(json!({ "kind": "image" })));
+        // not read (held by another program, no clipboard to be had): an error, whatever the text
+        assert!(clipboard_answer(Err(Error::ClipboardOccupied), text).is_err());
+        assert!(clipboard_answer(Err(Error::ClipboardNotSupported), no_text).is_err());
+        assert!(clipboard_answer(Err(Error::ContentNotAvailable), || Err(Error::ClipboardOccupied)).is_err());
     }
 
     #[test]

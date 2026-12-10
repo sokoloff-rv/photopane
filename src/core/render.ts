@@ -84,7 +84,7 @@ function release(g: CanvasRenderingContext2D) {
 export function emptyPool() {
   for (const c of pool) c.width = c.height = 0;
   pool.length = 0;
-  if (blendCanvas) { blendCanvas.width = blendCanvas.height = 0; blendCanvas = null; }
+  for (let i = 0; i < scratch.length; i++) { const c = scratch[i]; if (c) c.width = c.height = 0; scratch[i] = null; }
 }
 
 /**
@@ -192,30 +192,58 @@ function blitArea(g: CanvasRenderingContext2D, src: HTMLCanvasElement, a: Box, a
 }
 
 /**
- * The canvas a clipped layer in a blend mode is blended on (see drawClipped), holding the area `a` of src at its top
- * left: one, kept while areas fit in it, else made anew of the area's size (in the pool, its many sizes would push out
- * the canvases of the sizes composited into; grown side by side to fit them all, a wide and a tall picture left a
- * canvas as wide as one and as tall as the other).
+ * Canvases the clipped layers are drawn on from the first one in a blend mode on (see drawClipped), one for each
+ * clipping mask being drawn (one may hold another, in a group clipped to its base): each kept while areas fit in it,
+ * else made anew of the area's size (in the pool, their many sizes would push out the canvases of the sizes composited
+ * into; grown side by side to fit them all, a wide and a tall picture left a canvas as wide as one and as tall as the
+ * other).
  */
-let blendCanvas: HTMLCanvasElement | null = null;
-function blendCopy(src: HTMLCanvasElement, a: Box): CanvasRenderingContext2D {
-  let c = blendCanvas;
+const scratch: (HTMLCanvasElement | null)[] = [];
+let scratchLevel = 0;
+function scratchFor(i: number, a: Box): CanvasRenderingContext2D {
+  let c = scratch[i];
   if (!c || c.width < a.w || c.height < a.h) {
     if (c) c.width = c.height = 0;
-    c = blendCanvas = createCanvas(a.w, a.h);
+    c = scratch[i] = createCanvas(a.w, a.h);
   }
   const g = ctx2d(c);
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
   g.imageSmoothingQuality = 'low';
-  // (of the canvas's size, the copy replaces all of it at once: clearing it first was a draw as long again)
-  const whole = c.width === a.w && c.height === a.h;
-  if (!whole) g.clearRect(0, 0, a.w, a.h);
-  g.globalCompositeOperation = whole ? 'copy' : 'source-over';
-  g.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
-  g.globalCompositeOperation = 'source-over';
   return g;
+}
+
+/**
+ * The colour of the area `a` of src as it is where src covers it at all, opaque, at the top left of the scratch canvas
+ * of this level: src holds its colour times its coverage (k), as a canvas does; drawn over black that is the colour
+ * times k, which Colour Dodge by an opaque grey of 1 − k divides by k. (Nothing covered stays black.) The grey is made
+ * on a canvas of src's size from the pool, in the same area, and given back.
+ */
+function straightColour(src: HTMLCanvasElement, a: Box, level: number): CanvasRenderingContext2D {
+  const i = pool.findIndex(c => c.width === src.width && c.height === src.height);
+  const k = ctx2d(i >= 0 ? pool.splice(i, 1)[0] : createCanvas(src.width, src.height));
+  k.setTransform(1, 0, 0, 1, 0, 0);
+  k.globalAlpha = 1;
+  k.globalCompositeOperation = 'source-over';
+  k.filter = 'none';
+  k.fillStyle = '#fff';
+  k.fillRect(a.x, a.y, a.w, a.h);
+  k.globalCompositeOperation = 'destination-out';
+  k.drawImage(src, a.x, a.y, a.w, a.h, a.x, a.y, a.w, a.h);
+  k.globalCompositeOperation = 'destination-over';
+  k.fillStyle = '#000';
+  k.fillRect(a.x, a.y, a.w, a.h);
+  const u = scratchFor(level, a);
+  u.fillStyle = '#000';
+  u.fillRect(0, 0, a.w, a.h);
+  u.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
+  u.globalCompositeOperation = 'color-dodge';
+  u.drawImage(k.canvas, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
+  u.globalCompositeOperation = 'source-over';
+  release(k);
+  return u;
 }
 
 /**
@@ -299,13 +327,16 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
  *
  * The base's coverage counts once: on its soft (antialiased) edge an opaque clipped layer shows its own colour, as
  * transparent as the base is there, and the base does not show through it. (Cut to the base and then drawn atop it as
- * well, the clipped layer let a dark base show as a thin outline around it.)
+ * well, the clipped layer let a dark base show as a thin outline around it.) A layer in a blend mode blends there with
+ * the colour of the base (and of the layers clipped below it), not with the base's transparency: blended with that, its
+ * own colour showed through it, and black in Screen drew a grey outline.
  */
 function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
   const fx = hasEffects(base.effects) && !!hooks.compose;
   const fill = base.isGroup ? 1 : base.fillOpacity;
   const outer = space, grow = fx ? grownFor(base.effects, W, H) : null;
   if (grow) space = grow.sp;
+  const level = scratchLevel++;
   try {
     const shape = acquire(W, H);
     // (whole, not only within the part being composited again: the base's effects are made from it)
@@ -316,10 +347,24 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     blitPx(t, shape.canvas, 1, 'source-over');
     // (a clipped layer changes t only where it meets the base, and only the part being composited again is used)
     const baseBox = reachOf(base, true), only = fx ? null : partial;
-    let changed = false;
-    for (const c of clips) {
-      const area = pixelArea(W, H, [baseBox, reachOf(c, false), only]);
+    const areas = clips.map(c => pixelArea(W, H, [baseBox, reachOf(c, false), only]));
+    // Normal: drawn atop t as it is. From the first one in a blend mode on, all are drawn on the colour of what is
+    // there made opaque (the base itself while nothing has been drawn over it), within the part they reach, which then
+    // takes the base's coverage once: in a blend mode a layer blends with that colour, and on a soft edge its own
+    // colour does not show through what is not covered (a colour that changes nothing in its mode, black in Screen or
+    // white in Multiply, changes nothing there either)
+    const first = clips.findIndex((c, i) => areas[i] && compositeOp(c.blend) !== 'source-over');
+    let reach: Box | null = null;
+    for (const a of first < 0 ? [] : areas.slice(first)) {
+      if (!a) continue;
+      const x = Math.min(reach?.x ?? a.x, a.x), y = Math.min(reach?.y ?? a.y, a.y);
+      reach = { x, y, w: Math.max(reach ? reach.x + reach.w : 0, a.x + a.w) - x, h: Math.max(reach ? reach.y + reach.h : 0, a.y + a.h) - y };
+    }
+    let changed = false, u: CanvasRenderingContext2D | null = null;
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i], area = areas[i];
       if (!area) continue;
+      if (i === first) u = straightColour((changed ? t : shape).canvas, reach!, level);
       // a layer of pixels alone (no mask, style or preview drawing) is drawn straight from its canvas, the others
       // through a temporary one
       const direct = !c.isGroup && !previews.has(c.id) && !c.mask?.enabled && !(hasEffects(c.effects) && hooks.compose);
@@ -327,27 +372,33 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
       if (ct) drawNode(c, ct, W, H, true);
       const alpha = direct ? c.opacity * c.fillOpacity : c.opacity;
       const op = compositeOp(c.blend);
-      if (op === 'source-over') {
+      if (!u) {
         if (ct) blitArea(t, ct.canvas, area, alpha, 'source-atop');
         else blitLayer(t, c, alpha, 'source-atop');
+      } else if (ct) {
+        u.globalAlpha = alpha; u.globalCompositeOperation = op;
+        u.drawImage(ct.canvas, reach!.x, reach!.y, reach!.w, reach!.h, 0, 0, reach!.w, reach!.h);
+        u.globalAlpha = 1; u.globalCompositeOperation = 'source-over';
       } else {
-        // (a blend mode cannot be drawn atop at once: blended over a copy of what is there, which then goes atop it;
-        // the copy is made from the base itself while nothing has been drawn over it)
-        const u = blendCopy((changed ? t : shape).canvas, area);
-        if (ct) {
-          u.globalAlpha = alpha; u.globalCompositeOperation = op;
-          u.drawImage(ct.canvas, area.x, area.y, area.w, area.h, 0, 0, area.w, area.h);
-        } else {
-          // (the space of the copy: the area of t's)
-          const sp = space;
-          space = sp && { w: area.w, h: area.h, sx: sp.sx, sy: sp.sy, ox: sp.ox - area.x, oy: sp.oy - area.y };
-          u.setTransform(sp?.sx ?? 1, 0, 0, sp?.sy ?? 1, (sp?.ox ?? 0) - area.x, (sp?.oy ?? 0) - area.y);
-          try { blitLayer(u, c, alpha, op); } finally { space = sp; }
-        }
-        blitArea(t, u.canvas, area, 1, 'source-atop', 0, 0);
+        // (in the space of u: the part of t's it holds)
+        const sp = space, r = reach!;
+        space = sp && { w: r.w, h: r.h, sx: sp.sx, sy: sp.sy, ox: sp.ox - r.x, oy: sp.oy - r.y };
+        u.setTransform(sp?.sx ?? 1, 0, 0, sp?.sy ?? 1, (sp?.ox ?? 0) - r.x, (sp?.oy ?? 0) - r.y);
+        try { blitLayer(u, c, alpha, op); } finally { space = sp; u.setTransform(1, 0, 0, 1, 0, 0); }
       }
       if (ct) release(ct);
       changed = true;
+    }
+    if (u) {
+      const r = reach!;
+      u.globalCompositeOperation = 'destination-in';
+      u.drawImage(shape.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+      t.save();
+      t.setTransform(1, 0, 0, 1, 0, 0);
+      t.beginPath(); t.rect(r.x, r.y, r.w, r.h); t.clip();
+      t.globalCompositeOperation = 'copy';
+      t.drawImage(u.canvas, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
+      t.restore();
     }
     if (fill < 1) {
       t.save(); t.setTransform(1, 0, 0, 1, 0, 0);
@@ -361,7 +412,7 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);
-  } finally { space = outer; }
+  } finally { space = outer; scratchLevel--; }
 }
 
 /**

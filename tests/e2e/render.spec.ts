@@ -179,12 +179,11 @@ test.describe('rendering: clipping masks', () => {
       await pp.addLayer({ name: 'Base', x: 10, y: 5, width: W, height: H, pixels: px });
       await pp.addLayer({ name: 'Photo', fill: clip as string, clipped: true, blend: 'multiply', opacity: opacity as number });
     }, [css(CLIP), GREY, HALF, OPACITY] as const);
-    // the clipped layer blended with the base (Multiply), at its opacity αc, within the base's coverage αb (over a
-    // backdrop of that coverage: (1 − αb)·Cs + αb·B), over white
+    // the clipped layer blended with the base's colour (Multiply) at its opacity αc, the result within the base's
+    // coverage αb, over white
     const shown = (ab: number) => [...CLIP.map(v => {
       const cb = GREY / 255, cs = v / 255, ac = OPACITY;
-      const group = ab * ((1 - ac) * cb + ac * ((1 - ab) * cs + ab * cb * cs));
-      return Math.round((group + (1 - ab)) * 255);
+      return Math.round((ab * ((1 - ac) * cb + ac * cb * cs) + (1 - ab)) * 255);
     }), 255];
     const check = async (what: string) => {
       expectColor(await pixel(app, 15, 8), shown(1), 3, `${what}, inside the base`);
@@ -195,6 +194,34 @@ test.describe('rendering: clipping masks', () => {
     await app.evaluate(() => window.__photopane.run('maskReveal'));
     expect((await app.evaluate(() => window.__photopane.layer())).mask).toBeTruthy();
     await check('Multiply, with a mask');
+  });
+
+  test('a clipped layer of a colour that changes nothing in its blend mode changes nothing, on a feathered edge too', async ({ app }) => {
+    // a base fading from nothing to full over 17 columns, and a layer of one colour clipped to it, shown and hidden
+    const cases: [string, string, number, string, string][] = [
+      ['Screen, black, over a white base on white', '#ffffff', 255, '#000000', 'screen'],
+      ['Overlay, mid grey, over a white base on white', '#ffffff', 255, '#808080', 'overlay'],
+      ['Screen, black, over a grey base on black', '#000000', 128, '#000000', 'screen'],
+      ['Multiply, white, over a grey base on black', '#000000', 128, '#ffffff', 'multiply'],
+    ];
+    for (const [what, back, grey, colour, blend] of cases) {
+      const r = await app.evaluate(async ([back, grey, colour, blend]) => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 21, height: 4, background: back as string });
+        const W = 17, H = 4, px = new Uint8ClampedArray(W * H * 4);
+        for (let i = 0; i < W * H; i++) { px.fill(grey as number, i * 4, i * 4 + 3); px[i * 4 + 3] = Math.round((i % W) * 255 / 16); }
+        await pp.addLayer({ name: 'Base', x: 2, y: 0, width: W, height: H, pixels: px });
+        const row = () => Array.from(pp.pixels({ y: 1, h: 1 }).data);
+        const before = row();
+        const l = await pp.addLayer({ name: 'Colour', fill: colour as string, clipped: true, blend: blend as never });
+        const shown = row();
+        await pp.setLayer(l.id, { visible: false });
+        return { before, shown, hidden: row() };
+      }, [back, grey, colour, blend] as const);
+      expect(r.hidden, what).toEqual(r.before);
+      const off = r.shown.map((v, i) => Math.abs(v - r.before[i]));
+      expect(Math.max(...off), `${what}: the row with the layer shown against without it`).toBeLessThanOrEqual(2);
+    }
   });
 
   test('the style of a clipped layer shows on its base beyond the layer\'s own pixels: a drop shadow', async ({ app }) => {

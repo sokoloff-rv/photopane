@@ -1,11 +1,11 @@
 import { test, expect, chromium, type Browser, type Page } from '@playwright/test';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import { localPort, stopApp } from './launch';
 
 const width = 64, height = 48;
 const original = [30, 70, 140, 255];
@@ -81,41 +81,11 @@ function readPng(file: Buffer) {
 /** The largest difference of two colours in one channel. */
 const difference = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
-async function localPort() {
-  const server = createServer();
-  return new Promise<number>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      server.close(err => {
-        if (err) reject(err);
-        else if (!address || typeof address === 'string') reject(new Error('Could not allocate a WebView2 port'));
-        else resolve(address.port);
-      });
-    });
-  });
-}
-
 async function shownColor(page: Page, expected: number[]) {
   await expect.poll(() => page.locator('.vp-main:visible').evaluate((canvas: HTMLCanvasElement, target) => {
     const data = canvas.getContext('2d')!.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
     return Math.max(...data.map((value, channel) => Math.abs(value - target[channel])));
   }, expected)).toBeLessThanOrEqual(2);
-}
-
-async function stopApp(app: ChildProcess, closed: Promise<void>) {
-  if (app.pid && app.exitCode === null && app.signalCode === null) {
-    // Stop the copy launched by this test and its WebView2 processes before removing the profile.
-    try {
-      await run('taskkill.exe', ['/PID', String(app.pid), '/T', '/F'], { timeout: 5000 });
-    } catch (err) {
-      if (app.exitCode === null && app.signalCode === null) {
-        if (app.kill()) await closed;
-        throw err;
-      }
-    }
-  }
-  await closed;
 }
 
 test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen it', async () => {

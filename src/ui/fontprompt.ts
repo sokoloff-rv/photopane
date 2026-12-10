@@ -3,7 +3,7 @@ import { Doc } from '../core/document';
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { openDialog, toast } from './dialog';
-import { localFontsPermission, registerNeeded } from '../core/fonts';
+import { localFontsPermission, registerNeeded, inDesktopApp } from '../core/fonts';
 import { clearFontCaches, renderTextLayer } from '../core/text';
 import { isGoogleFamily, ensureGoogleFont } from '../core/gfonts';
 
@@ -32,10 +32,14 @@ export async function ensureDocFonts(d: Doc) {
     else if (found.length && perm !== 'granted') toast(t('fonts.loaded'));
   };
   if (perm === 'granted') { await run(); return; }
-  if (perm === 'unsupported' || perm === 'denied') { toast(t('fonts.unavailable', names), 'info', 6000); return; }
+  // (the desktop app's texts speak of no browser: its web view on macOS and Linux shows every installed font by name,
+  // so one it does not show is not found on the computer; in the Windows app only PhotoPane asks, see
+  // localFontsPermission)
+  const desktop = inDesktopApp();
+  if (perm === 'unsupported' || perm === 'denied') { toast(t(desktop ? 'fonts.unavailableApp' : 'fonts.unavailable', names), 'info', 6000); return; }
   openDialog({
     title: t('fonts.title'),
-    body: el('div', {}, el('p', { class: 'dlg-text' }, t('fonts.text')), el('p', { class: 'dlg-text mono' }, names)),
+    body: el('div', {}, el('p', { class: 'dlg-text' }, t(desktop ? 'fonts.textApp' : 'fonts.text')), el('p', { class: 'dlg-text mono' }, names)),
     okLabel: t('fonts.allow'), cancelLabel: t('fonts.later'), width: 440,
     onOk: () => { run(); },
   });

@@ -401,11 +401,13 @@ const D: Record<string, [string, string]> = {
 
   'fonts.title': ['Шрифты документа', 'Document fonts'],
   'fonts.text': ['В этом документе используются шрифты, которые браузер не видит напрямую — так бывает со шрифтами, установленными только для текущего пользователя Windows. Разрешите доступ к локальным шрифтам, чтобы PhotoPane смог загрузить их для редактирования. Выбор запоминается.', 'This document uses fonts the browser can\'t see by name — which often happens with fonts installed only for the current Windows user. Allow access to local fonts so PhotoPane can load them for editing. Your choice is remembered.'],
+  'fonts.textApp': ['В этом документе используются шрифты, которые PhotoPane не видит напрямую — так бывает со шрифтами, установленными только для текущего пользователя Windows. Разрешите доступ к шрифтам компьютера, чтобы PhotoPane смог загрузить их для редактирования. Выбор запоминается.', 'This document uses fonts PhotoPane can\'t see by name — which often happens with fonts installed only for the current Windows user. Allow access to this computer\'s fonts so PhotoPane can load them for editing. Your choice is remembered.'],
   'fonts.allow': ['Разрешить доступ к шрифтам', 'Allow font access'],
   'fonts.later': ['Позже', 'Later'],
   'fonts.loaded': ['Шрифты документа загружены', 'Document fonts loaded'],
   'fonts.notInstalled': ['Шрифты не найдены в системе: {0}', 'Fonts not found on this computer: {0}'],
   'fonts.unavailable': ['Браузер не разрешил доступ к локальным шрифтам: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'The browser didn\'t grant access to local fonts: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
+  'fonts.unavailableApp': ['Шрифты документа не найдены на этом компьютере: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'This document\'s fonts weren\'t found on this computer: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
 
   'layers.effects': ['Эффекты', 'Effects'],
   'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],

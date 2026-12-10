@@ -367,6 +367,83 @@ fn set_window_animations(window: &tauri::WebviewWindow, on: bool) -> bool {
     }
 }
 
+/// The page's access to the computer's fonts (the Local Font Access API), given by PhotoPane itself: the page asks once
+/// the user has agreed in PhotoPane's own window (fonts.ts). Windows: left to WebView2, the access was asked a second
+/// time, in a window of the web view's own on behalf of "http://tauri.localhost". The web view's profile keeps it, so
+/// the page finds it granted from then on; it also replaces a "Block" given in that window before (PhotoPane 0.9.0).
+/// macOS and Linux: their web views have no such API (and show every installed font by name), nothing to do.
+///
+/// Async, off the main thread: the web view is reached on the main thread (with_webview), and WebView2 tells there
+/// when it has stored the permission; this waits for that, which the main thread itself could not.
+#[tauri::command]
+async fn allow_local_fonts(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let url = window.url().map_err(|e| e.to_string())?;
+        let origin = web_origin(&url).ok_or_else(|| format!("no web origin: {url}"))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |webview| {
+                if let Err(e) = allow_local_fonts_in(&webview.controller(), &origin, tx.clone()) {
+                    let _ = tx.send(Err(e.to_string()));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        // (WebView2 answers in a moment. Should it never, the page goes on and the web view asks in its own window,
+        // within the few seconds the user's click counts for asking)
+        let answer = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(3)));
+        answer.await.map_err(|e| e.to_string())?.map_err(|e| format!("no answer from WebView2 ({e})"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+/// The web origin of a page's address, which WebView2 keeps permissions for: its scheme, host and port, as
+/// `http://tauri.localhost` (the installed app's page, `http://tauri.localhost/`) or `http://localhost:5178` (`tauri
+/// dev`). Only a web page's (http or https) has one.
+#[cfg(any(windows, test))]
+fn web_origin(url: &tauri::Url) -> Option<String> {
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+/// Windows: the web view's profile allows `origin` the computer's fonts; `done` gets the outcome once WebView2 has
+/// stored it (on the main thread, where the web view lives, as this runs). An error here means it was not asked to.
+#[cfg(windows)]
+fn allow_local_fonts_in(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    origin: &str,
+    done: std::sync::mpsc::Sender<Result<(), String>>,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use windows_core::{Interface, HSTRING};
+    let handler = webview2_com::SetPermissionStateCompletedHandler::create(Box::new(
+        move |result: windows_core::Result<()>| -> windows_core::Result<()> {
+            let _ = done.send(result.map_err(|e| e.to_string()));
+            Ok(())
+        },
+    ));
+    // SAFETY: plain COM calls on the web view's own interfaces, made on the thread that created it (with_webview runs
+    // this on the main thread), each interface holding its own reference while it is used. The origin's string lives
+    // until SetPermissionState returns, and WebView2 copies what it keeps; the handler is reference-counted, WebView2
+    // holds it until it has called it.
+    unsafe {
+        let webview = controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?;
+        let profile = webview.Profile()?.cast::<ICoreWebView2Profile4>()?;
+        profile.SetPermissionState(
+            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+            &HSTRING::from(origin),
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            &handler,
+        )
+    }
+}
+
 // The page-opening commands run off the main thread ("async"): the window does not wait while the system starts the
 // browser.
 
@@ -591,7 +668,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -665,6 +742,21 @@ mod tests {
             assert!(!is_web_address(url), "{url}");
         }
         assert!(!is_web_address(&format!("https://example.com/{}", "a".repeat(2048))));
+    }
+
+    #[test]
+    fn fonts_are_allowed_for_the_pages_web_origin_only() {
+        let origin = |url: &str| web_origin(&url.parse().unwrap());
+        // the installed app's page, `tauri dev`'s
+        assert_eq!(origin("http://tauri.localhost/").as_deref(), Some("http://tauri.localhost"));
+        assert_eq!(origin("http://tauri.localhost/index.html?x=1#y").as_deref(), Some("http://tauri.localhost"));
+        assert_eq!(origin("https://tauri.localhost/").as_deref(), Some("https://tauri.localhost"));
+        assert_eq!(origin("http://localhost:5178/").as_deref(), Some("http://localhost:5178"));
+        // (the default port and the host's case as the browser writes them)
+        assert_eq!(origin("HTTP://Tauri.LocalHost:80/").as_deref(), Some("http://tauri.localhost"));
+        for url in ["tauri://localhost", "file:///C:/PhotoPane/index.html", "about:blank", "data:text/html,x"] {
+            assert_eq!(origin(url), None, "{url}");
+        }
     }
 
     #[test]

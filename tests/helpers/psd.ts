@@ -306,14 +306,14 @@ export function alphaNames(...names: string[]): [number, number[]] {
 /**
  * A 20 × 10 PSD with text: a red layer Plain, and above it Words, the text "Hi" over its pixels (blue 6 × 4 at
  * (8, 2)). `blankStyle`: the text's styling (its EngineData) blanked, as a damaged file may have it: the reader fails
- * on it after it has taken the text itself.
+ * on it after it has taken the text itself. `font`: the PostScript name of the text's font (Arial's by default).
  */
-export function textPsdFile(o: { blankStyle?: boolean } = {}): Uint8Array {
+export function textPsdFile(o: { blankStyle?: boolean; font?: string } = {}): Uint8Array {
   const children: Layer[] = [
     { name: 'Plain', left: 0, top: 0, right: 6, bottom: 4, imageData: flat(6, 4, [200, 30, 30, 255]) },
     {
       name: 'Words', left: 8, top: 2, right: 14, bottom: 6, imageData: flat(6, 4, [30, 30, 200, 255]),
-      text: { text: 'Hi', transform: [1, 0, 0, 1, 8, 6], style: { font: { name: 'ArialMT' }, fontSize: 4, fillColor: { r: 30, g: 30, b: 200 } } },
+      text: { text: 'Hi', transform: [1, 0, 0, 1, 8, 6], style: { font: { name: o.font ?? 'ArialMT' }, fontSize: 4, fillColor: { r: 30, g: 30, b: 200 } } },
     },
   ];
   const bytes = new Uint8Array(writePsd({ width: 20, height: 10, imageData: flat(20, 10, [0, 0, 0, 255]), children }, { generateThumbnail: false }));

@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import pkg from './package.json';
+import { webPages } from './vite-webpage';
 
 // Прокси для облачных сервисов (обход CORS при работе в браузере).
 const proxy = {
@@ -35,6 +36,8 @@ export default defineConfig({
   preview: { port: 5178, proxy },
   build: { target: 'es2022' },
   worker: { format: 'es' },
+  // the web version's two pages (/ and /ru/), its app manifest, robots.txt and sitemap.xml; nothing in the desktop app
+  plugins: [webPages()],
   // shown in Help > About
   define: { __APP_VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(testBuild()) },
 });

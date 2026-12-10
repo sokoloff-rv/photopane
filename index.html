@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- the web version's build puts each page's own title, description and links in place of this one (vite-webpage.ts:
+       the English page at /, the Russian one at /ru/); the desktop app keeps the name on its window -->
   <title>PhotoPane</title>
   <link rel="icon" href="/favicon.svg" />
   <!-- the theme's colour from the first paint, before the styles load (no flash of another colour): the theme
@@ -16,6 +18,14 @@
   </style>
   <script>
     (function () {
+      // the interface's language from the first moment (i18n.ts: Russian on the web version's Russian page /ru/, else
+      // the one chosen in Settings, or the system's), so that the browser never takes the page for one in another
+      // language (and offers to translate it) while it starts
+      var lang = null;
+      if (!window.__TAURI_INTERNALS__ && /^\/ru(\/|$)/.test(location.pathname)) lang = 'ru';
+      else try { lang = localStorage.getItem('pp.lang'); } catch (e) {}
+      if (lang !== 'ru' && lang !== 'en') lang = (navigator.language || '').indexOf('ru') === 0 ? 'ru' : 'en';
+      document.documentElement.lang = lang;
       try {
         var theme = localStorage.getItem('pp.theme');
         if (theme === 'grey' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);

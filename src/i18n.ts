@@ -1,3 +1,5 @@
+import { langOfPath } from './pagetext';
+
 export type Lang = 'ru' | 'en';
 
 const D: Record<string, [string, string]> = {
@@ -1062,7 +1064,13 @@ const D: Record<string, [string, string]> = {
 
 /** The language PhotoPane starts in until one is chosen: the system's. */
 const systemLang = (): Lang => (navigator.language.startsWith('ru') ? 'ru' : 'en');
-let lang: Lang = (localStorage.getItem('pp.lang') as Lang) || systemLang();
+/**
+ * The web version's Russian page (/ru/, pagetext.ts) opens in Russian whatever was chosen before (and becomes the
+ * choice: app.ts saves the language at start). The English page and the desktop app, which has no address, open in
+ * the language chosen before, or the system's.
+ */
+const pageLang = (): Lang | null => ((window as any).__TAURI_INTERNALS__ ? null : langOfPath(location.pathname));
+let lang: Lang = pageLang() || (localStorage.getItem('pp.lang') as Lang) || systemLang();
 
 export function getLang(): Lang { return lang; }
 

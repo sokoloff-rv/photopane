@@ -3,8 +3,8 @@ import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd/dist/index.js';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor, ReadOptions } from 'ag-psd/dist/index.js';
 import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
 import { largeAdditionalInfoKeys } from 'ag-psd/dist/helpers.js';
-import { Doc } from '../core/document';
-import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
+import { Doc, PsdGuides } from '../core/document';
+import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, KeptGradient, keptGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
 import { createCanvas, ctx2d, uid } from '../core/util';
@@ -13,6 +13,7 @@ import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
 import { validPpi } from './resolution';
 import { rgbIcc } from '../core/colormgmt';
+import { exifFromTiff, exifToTiff } from './exif';
 
 /* ---------------- blend modes ---------------- */
 const FROM_PSD: Partial<Record<PsdBlend, BlendMode>> = {
@@ -42,8 +43,8 @@ const blendFrom = (b?: string): BlendMode => {
  * over the file: the keys of their names (psd.loss.*), in the order they are listed.
  */
 const LOSSES = ['flat', 'pixels', 'adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'smartData', 'textData', 'blend', 'blendIf',
-  'fx', 'glowGradient', 'textWarp', 'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray',
-  'indexed', 'bitmap', 'unread'] as const;
+  'fx', 'textWarp', 'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray',
+  'indexed', 'bitmap', 'exif', 'unread'] as const;
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
@@ -97,12 +98,22 @@ const units = (u: { value: number } | undefined, def: number) => (u ? u.value : 
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 const first = <T,>(v: T | T[] | undefined): T | undefined => (Array.isArray(v) ? v[0] : v);
 const pct = (v: number | undefined, def: number) => (v ?? def) * 100;
-/** A glow's color: its own, or the first color of the gradient it is drawn with (the gradient itself is lost). */
-function glowColor(g: { color?: PsdColor; gradient?: any }, def: RGB): RGB {
-  if (g.color) return colorFrom(g.color, def);
-  if (g.gradient) lose('glowGradient');
-  const stop = g.gradient?.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
-  return colorFrom(stop?.color, def);
+/**
+ * A glow's color: its own, or the first color of the gradient it is drawn with. The gradient itself is not drawn: it
+ * is kept with the glow as the file has it, and written back while the glow still has that color (see glowFillTo).
+ */
+function glowFillFrom(g: { color?: PsdColor; gradient?: any; interpolationMethod?: string }, def: RGB): { color: RGB; fileGradient?: KeptGradient } {
+  if (g.color || !g.gradient) return { color: colorFrom(g.color, def) };
+  const stop = g.gradient.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
+  const color = colorFrom(stop?.color, def);
+  // (a copy of plain values, as the history and a duplicated layer keep it)
+  const gradient = JSON.parse(JSON.stringify(g.gradient)) as Record<string, unknown>;
+  return { color, fileGradient: { gradient, ...(g.interpolationMethod ? { method: g.interpolationMethod } : {}), shown: { ...color } } };
+}
+/** What a glow is drawn with, for the file: the gradient it came with, while the glow is still of its color; or its color. */
+function glowFillTo(g: { color: RGB; fileGradient?: KeptGradient }) {
+  const k = keptGradient(g);
+  return k ? { gradient: k.gradient as any, ...(k.method ? { interpolationMethod: k.method as any } : {}) } : { color: colorTo(g.color) };
 }
 /** The linear contour, written with the glows and shadows as their files have it. */
 const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
@@ -166,12 +177,12 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   }), () => defaultEffect('innerShadow'));
   const ow = e.outerGlow;
   if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => ({
-    ...onOf(ow), color: glowColor(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
+    ...onOf(ow), ...glowFillFrom(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
     spread: units(ow.choke, 0), range: pct(ow.range, 0.5), technique: ow.technique === 'precise' ? 'precise' : 'softer', blend: blendFrom(ow.blendMode),
   })));
   const ig = e.innerGlow;
   if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => ({
-    ...onOf(ig), color: glowColor(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
+    ...onOf(ig), ...glowFillFrom(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
     choke: units(ig.choke, 0), range: pct(ig.range, 0.5), technique: ig.technique === 'precise' ? 'precise' : 'softer',
     source: ig.source === 'center' ? 'center' : 'edge', blend: blendFrom(ig.blendMode),
   })));
@@ -231,12 +242,12 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   }));
   const [ow] = toWrite([fx.outerGlow]);
   if (ow) e.outerGlow = {
-    ...shown(ow), color: colorTo(ow.color), opacity: ow.opacity, size: px(ow.size), choke: px(ow.spread),
+    ...shown(ow), ...glowFillTo(ow), opacity: ow.opacity, size: px(ow.size), choke: px(ow.spread),
     range: ow.range / 100, technique: ow.technique, blendMode: TO_PSD[ow.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
   };
   const [ig] = toWrite([fx.innerGlow]);
   if (ig) e.innerGlow = {
-    ...shown(ig), color: colorTo(ig.color), opacity: ig.opacity, size: px(ig.size), choke: px(ig.choke),
+    ...shown(ig), ...glowFillTo(ig), opacity: ig.opacity, size: px(ig.size), choke: px(ig.choke),
     range: ig.range / 100, technique: ig.technique, source: ig.source, blendMode: TO_PSD[ig.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
   };
   const st = toWrite(fx.stroke);
@@ -779,6 +790,18 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
   if (res) d.ppi = res;
   d.missingFonts = importNeeds;
   importNeeds = [];
+  // (the picture's pixels are upright in a PSD: the orientation its EXIF states is not applied, and is set to normal)
+  d.exif = exifFromTiff(psd.imageResources?.exifData);
+  // (EXIF that cannot be kept with the picture, longer than a JPEG segment holds or not a TIFF structure, is not
+  // written back)
+  if (!d.exif && psd.imageResources?.exifData?.length) lose('exif');
+  const gg = psd.imageResources?.gridAndGuidesInformation;
+  if (gg) {
+    const guides = (gg.guides ?? []).filter(g => Number.isFinite(g.location));
+    d.psdGuides = { ...(gg.grid ? { grid: { ...gg.grid } } : {}), guides: guides.map(g => ({ ...g })) };
+    const at = (dir: 'horizontal' | 'vertical') => guides.filter(g => g.direction === dir).map(g => g.location);
+    d.guides = { h: at('horizontal'), v: at('vertical') };
+  }
   // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
   if (psd.bitsPerChannel === 16) lose('bits16');
   if (psd.bitsPerChannel === 32) lose('bits32');
@@ -845,11 +868,32 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
   return p;
 }
 
+/**
+ * The document's guides for the file (in pixels: the file keeps them to 1/32 of one), with the grid of the PSD it
+ * was opened from. A guide still where that file has it keeps its color and id. Nothing for a document that has no
+ * guides and did not come from a PSD.
+ */
+function guidesTo(d: Doc): PsdGuides | undefined {
+  const of = (list: number[], direction: 'horizontal' | 'vertical') => list.filter(Number.isFinite).map(location => ({ location, direction }));
+  const now = [...of(d.guides.v, 'vertical'), ...of(d.guides.h, 'horizontal')];
+  const file = d.psdGuides;
+  if (!file && !now.length) return undefined;
+  const left = [...(file?.guides ?? [])];
+  const guides = now.map(g => {
+    const i = left.findIndex(f => f.direction === g.direction && f.location === g.location);
+    return i < 0 ? g : left.splice(i, 1)[0];
+  });
+  return { ...(file?.grid ? { grid: file.grid } : {}), guides };
+}
+
+/** The document as a PSD, with its guides and the EXIF kept with the picture. */
 export function docToPsd(d: Doc): ArrayBuffer {
   // the link groups in force, numbered from 1 (the file keeps them in 16 bits; a layer left alone in one is not linked)
   const ids = new Map<number, number>();
   for (const id of linkGroups(d.layers).keys()) ids.set(id, ids.size + 1);
   const link = (l: Layer) => ids.get(l.link) ?? 0;
+  const exif = exifToTiff(d.exif);
+  const guides = guidesTo(d);
   const psd: Psd = {
     width: d.width, height: d.height,
     children: d.root.children.map(l => layerTo(l, link)),
@@ -860,6 +904,8 @@ export function docToPsd(d: Doc): ArrayBuffer {
         horizontalResolution: d.ppi, horizontalResolutionUnit: 'PPI', widthUnit: 'Inches',
         verticalResolution: d.ppi, verticalResolutionUnit: 'PPI', heightUnit: 'Inches',
       },
+      ...(guides ? { gridAndGuidesInformation: guides } : {}),
+      ...(exif ? { exifData: exif } : {}),
     },
   };
   return writePsd(psd, { generateThumbnail: true, noBackground: true, invalidateTextLayers: true });

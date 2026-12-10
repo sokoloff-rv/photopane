@@ -34,10 +34,25 @@ export interface FxBase { enabled: boolean; _hidden?: boolean }
 export interface DropShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; spread: number; blend: BlendMode; knockout: boolean }
 /** A shadow cast inside the shape by its edges. `choke`: the part of the size kept solid, % (as a shadow's spread). */
 export interface InnerShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; choke: number; blend: BlendMode }
+/**
+ * The gradient a glow is drawn with in the PSD it came from, as the file has it (`method`: how the file says its
+ * colors are mixed). Such a glow is drawn here in one color, the gradient's first (`shown`), and the gradient is kept
+ * for the file: it goes with the glow wherever its style is copied, and is written back to a PSD for as long as the
+ * glow still has that color (see keptGradient). Picking a color for the glow in Layer Style drops it.
+ */
+export interface KeptGradient { gradient: Record<string, unknown>; method?: string; shown: RGB }
 /** `range`: the part of the glow's falloff that is drawn, % (less: a firmer glow, more: a fainter one). */
-export interface OuterGlowFx extends FxBase { color: RGB; opacity: number; size: number; spread: number; range: number; technique: GlowTechnique; blend: BlendMode }
+export interface OuterGlowFx extends FxBase { color: RGB; opacity: number; size: number; spread: number; range: number; technique: GlowTechnique; blend: BlendMode; fileGradient?: KeptGradient }
 /** `source`: the glow comes in from the edges, or out of the middle towards them. */
-export interface InnerGlowFx extends FxBase { color: RGB; opacity: number; size: number; choke: number; range: number; technique: GlowTechnique; source: 'edge' | 'center'; blend: BlendMode }
+export interface InnerGlowFx extends FxBase { color: RGB; opacity: number; size: number; choke: number; range: number; technique: GlowTechnique; source: 'edge' | 'center'; blend: BlendMode; fileGradient?: KeptGradient }
+/**
+ * The gradient a glow keeps for its file, while it is still in force: the glow's color is the one the gradient was
+ * read as. (A color set any other way than in Layer Style makes the glow one of that color too.)
+ */
+export function keptGradient(g: { color: RGB; fileGradient?: KeptGradient }): KeptGradient | null {
+  const k = g.fileGradient;
+  return k && k.shown.r === g.color.r && k.shown.g === g.color.g && k.shown.b === g.color.b ? k : null;
+}
 /** A gradient of a style: colors and opacity, how it lies over the shape (aligned to its bounds). */
 export interface FxGradient { stops: GradientStop[]; alpha: OpacityStop[]; type: GradientStyle; angle: number; scale: number; reverse: boolean }
 /** `fill`: a stroke of one color or of a gradient (its colors along the gradient laid over the shape). */

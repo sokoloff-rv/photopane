@@ -1,0 +1,295 @@
+// @vitest-environment happy-dom
+/**
+ * What a PSD keeps through PhotoPane, written and read back through the real bytes: guides (with the file's grid),
+ * the picture's EXIF, and the gradient of a glow, which PhotoPane shows in one colour. The files are synthetic:
+ * written by ag-psd or byte by byte (tests/helpers/psd.ts), the EXIF built by hand (tests/helpers/exif.ts).
+ */
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
+import { psdFile, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
+import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif } from '../helpers/exif';
+import { psdToDoc, docToPsd } from '../../src/io/psd';
+import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
+import { readExif } from '../../src/io/exifread';
+import { cloneDoc } from '../../src/core/document';
+import { duplicateLayers } from '../../src/core/ops';
+import { scaledEffects } from '../../src/core/effects';
+import { keptGradient } from '../../src/core/layer';
+
+// (the file's thumbnail is a scaled drawing the canvas of these tests does not make: written without it)
+vi.mock('ag-psd/dist/index.js', async importOriginal => {
+  const real = await importOriginal<typeof import('ag-psd')>();
+  return { ...real, writePsd: (psd: any, o: any) => real.writePsd(psd, { ...o, generateThumbnail: false }) };
+});
+vi.mock('../../src/core/text', async importOriginal => ({ ...await importOriginal<typeof import('../../src/core/text')>(), fontAvailable: () => true }));
+
+beforeAll(() => installFakeCanvas());
+
+const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
+const open = (b: Uint8Array) => psdToDoc(buf(b), 'x');
+const save = (d: Parameters<typeof docToPsd>[0]) => new Uint8Array(docToPsd(d));
+const GUIDES = 1032, EXIF = 1058;
+
+describe('guides in a PSD', () => {
+  it('are written in 1/32 of a pixel, down and across, and read back where they were', () => {
+    const d = open(psdFile());
+    expect(d.guides).toEqual({ h: [], v: [] });
+    // (a guide on a half pixel, guides outside the picture on both sides)
+    d.guides = { v: [10, 25.5, -4], h: [7, 1000] };
+    const bytes = save(d);
+    expect(readGuidesResource(psdResource(bytes, GUIDES)!)).toEqual({
+      version: 1, grid: [576, 576],
+      guides: [{ at: 320, horizontal: false }, { at: 816, horizontal: false }, { at: -128, horizontal: false }, { at: 224, horizontal: true }, { at: 32000, horizontal: true }],
+    });
+    expect(open(bytes).guides).toEqual({ v: [10, 25.5, -4], h: [7, 1000] });
+  });
+
+  it('a place between the file\'s steps is written to the nearest 1/32 of a pixel', () => {
+    const d = open(psdFile());
+    d.guides = { v: [100 / 3], h: [] };
+    const back = open(save(d)).guides.v[0];
+    expect(back).toBe(Math.round(100 / 3 * 32) / 32);
+    expect(Math.abs(back - 100 / 3)).toBeLessThan(1 / 64 + 1e-9);
+  });
+
+  it('a document with no guides that did not come from a PSD writes no guides resource; what is not a number is left out', () => {
+    const d = open(psdFile());
+    expect(d.psdGuides).toBeNull();
+    expect(psdResource(save(d), GUIDES)).toBeNull();
+    d.guides = { v: [NaN, 12], h: [Infinity] };
+    expect(psdGuides(save(d))!.guides!.map(g => [g.direction, g.location])).toEqual([['vertical', 12]]);
+  });
+
+  it('are read from a file that has only the plain resource, as older programs write it, with its grid kept on saving', () => {
+    // (the grid every 10 and 20 pixels; guides at 12.5 across the picture's width and at 6 down, one above the picture)
+    const file = rawPsd({
+      width: 40, height: 30, mode: 3, composite: [10, 20, 30],
+      layers: [{ name: 'A', left: 0, top: 0, width: 40, height: 30, channels: [[-1, 255], [0, 200], [1, 30], [2, 30]] }],
+      resources: [guidesResource([320, 640], [{ at: 400, horizontal: false }, { at: 192, horizontal: true }, { at: -64, horizontal: true }])],
+    });
+    const d = open(file);
+    expect(d.guides).toEqual({ v: [12.5], h: [6, -2] });
+    // one guide moved, one removed, one added: the file gets the document's guides as they are now, and its grid
+    d.guides = { v: [12.5, 30], h: [8] };
+    expect(readGuidesResource(psdResource(save(d), GUIDES)!)).toEqual({
+      version: 1, grid: [320, 640],
+      guides: [{ at: 400, horizontal: false }, { at: 960, horizontal: false }, { at: 256, horizontal: true }],
+    });
+    // every guide removed: none in the file, the grid still there
+    d.guides = { v: [], h: [] };
+    expect(readGuidesResource(psdResource(save(d), GUIDES)!)).toEqual({ version: 1, grid: [320, 640], guides: [] });
+  });
+
+  it('a guide still where the file has it keeps its colour and id; a moved or new one gets the usual colour', () => {
+    const red = { r: 255, g: 0, b: 0 }, green = { r: 0, g: 200, b: 0 };
+    const file = psdFile({
+      guides: {
+        grid: { horizontal: 320, vertical: 320 },
+        guides: [{ location: 10, direction: 'vertical', color: red, id: 'aaaaaaaa-0000-0000-0000-000000000001' }, { location: 5, direction: 'horizontal', color: green, id: 'aaaaaaaa-0000-0000-0000-000000000002' }],
+      },
+    });
+    const d = open(file);
+    expect(d.guides).toEqual({ v: [10], h: [5] });
+    expect(psdGuides(save(d))).toEqual(psdGuides(file));
+    d.guides = { v: [10, 20], h: [6] };
+    const now = psdGuides(save(d))!;
+    expect(now.grid).toEqual({ horizontal: 320, vertical: 320 });
+    expect(now.guides).toEqual([
+      { location: 10, direction: 'vertical', color: red },
+      { location: 20, direction: 'vertical', color: { r: 74, g: 255, b: 255 } },
+      { location: 6, direction: 'horizontal', color: { r: 74, g: 255, b: 255 } },
+    ]);
+  });
+
+  it('go with a copy of the document (Compare), the file\'s grid too', () => {
+    const d = open(psdFile({ guides: { grid: { horizontal: 320, vertical: 320 }, guides: [{ location: 10, direction: 'vertical' }] } }));
+    const copy = cloneDoc(d, 'copy');
+    expect(copy.guides).toEqual({ v: [10], h: [] });
+    expect(psdGuides(save(copy))!.grid).toEqual({ horizontal: 320, vertical: 320 });
+  });
+});
+
+describe('EXIF in a PSD', () => {
+  const tiffOf = (seg: Uint8Array) => seg.slice(10);
+
+  it.each([false, true])('a PSD\'s EXIF is kept with the picture, read by the Metadata window\'s reader, and written back byte for byte (big-endian: %s)', bigEndian => {
+    const tiff = tiffOf(exifSegment({ orientation: 1, thumbnail: null, bigEndian, make: 'Synthetic Cam', date: '2021:05:06 07:08:09' }));
+    const d = open(psdFile({ exif: tiff }));
+    expect(d.exif).not.toBeNull();
+    // the segment a JPEG would carry: its marker, its own length, "Exif\0\0", the file's bytes
+    expect([...d.exif!.subarray(0, 10)]).toEqual([0xff, 0xe1, (tiff.length + 8) >> 8, (tiff.length + 8) & 255, 0x45, 0x78, 0x69, 0x66, 0, 0]);
+    expect(readExif(d.exif)).toMatchObject({ make: 'Synthetic Cam', date: '2021:05:06 07:08:09' });
+    expect(psdResource(save(d), EXIF)).toEqual(tiff);
+  });
+
+  it('a photo opened from a JPEG and saved as PSD carries its EXIF, which comes back from the PSD and goes into a JPEG again', async () => {
+    const jpeg = jpegOf(jfifSegment(72), exifSegment({ orientation: 6, make: 'Synthetic Cam' }));
+    const d = open(psdFile());
+    expect(d.exif).toBeNull();
+    d.exif = extractExif(buf(jpeg));   // (as opening the JPEG keeps it: turned upright, the thumbnail dropped)
+    const psd = save(d);
+    expect(psdResource(psd, EXIF)).toEqual(d.exif!.slice(10));
+    const back = open(psd);
+    expect(back.exif).toEqual(d.exif);
+    expect(readExifSegment(back.exif!)).toMatchObject({ make: 'Synthetic Cam', orientation: 1, date: '2020:01:02 03:04:05' });
+    const out = new Uint8Array(await (await insertExif(new Blob([jpegOf(jfifSegment(72)) as BlobPart]), back.exif!)).arrayBuffer());
+    expect(findExif(out)).toEqual(d.exif);
+  });
+
+  it('an orientation a PSD\'s EXIF states is not applied to its pixels and is set to normal; an embedded thumbnail is dropped', () => {
+    const thumb = new Uint8Array(200).fill(0xab);
+    const file = psdFile({ exif: tiffOf(exifSegment({ orientation: 6, thumbnail: thumb })) });
+    const d = open(file);
+    expect([d.width, d.height]).toEqual([40, 30]);
+    expect(pixelOf(d.layers[1].canvas, 0, 0)).toEqual([30, 60, 200, 255]);
+    expect([d.layers[1].x, d.layers[1].y, d.layers[1].canvas.width, d.layers[1].canvas.height]).toEqual([5, 5, 20, 15]);
+    const r = readExifSegment(d.exif!);
+    expect(r).toMatchObject({ orientation: 1, nextIfd: 0, make: 'PhotoPane Test Camera' });
+    expect((d.exif![2] << 8) | d.exif![3]).toBe(d.exif!.length - 2);
+    const written = psdResource(save(d), EXIF)!;
+    expect(written.length).toBe(d.exif!.length - 10);
+    expect(written.includes(0xab)).toBe(false);
+  });
+
+  it('is always written into a PSD when the picture has it; a picture without it writes none', () => {
+    const tiff = tiffOf(exifSegment({ orientation: 1, thumbnail: null }));
+    const d = open(psdFile({ exif: tiff }));
+    expect(d.psdLosses).toEqual([]);
+    expect(psdResource(save(d), EXIF)).toEqual(tiff);
+    expect(psdResource(save(open(psdFile())), EXIF)).toBeNull();
+  });
+
+  it('EXIF that cannot be kept with the picture (too long for a JPEG segment, or not a TIFF structure) is noted as lost by saving over the file', () => {
+    const tiff = tiffOf(exifSegment({ orientation: 1, thumbnail: null }));
+    // (65 527 bytes is the most a segment holds after its marker, length and "Exif\0\0")
+    const most = new Uint8Array(65527), over = new Uint8Array(65528);
+    most.set(tiff); over.set(tiff);
+    const kept = open(psdFile({ exif: most }));
+    expect(kept.exif).not.toBeNull();
+    expect(kept.psdLosses).toEqual([]);
+    expect(psdResource(save(kept), EXIF)).toEqual(most);
+    const long = open(psdFile({ exif: over }));
+    expect(long.exif).toBeNull();
+    expect(long.psdLosses).toEqual(['exif']);
+    expect(open(psdFile({ exif: new Uint8Array(40).fill(7) })).psdLosses).toEqual(['exif']);
+    expect(open(psdFile()).psdLosses).toEqual([]);
+  });
+
+  it('what is not a TIFF structure is not taken for EXIF; one with the JPEG\'s "Exif" before it is; one too long for a JPEG segment is not kept', () => {
+    const tiff = tiffOf(exifSegment({ orientation: 1, thumbnail: null }));
+    expect(exifFromTiff(undefined)).toBeNull();
+    expect(exifFromTiff(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))).toBeNull();
+    expect(exifFromTiff(tiff.subarray(0, 6))).toBeNull();
+    expect(open(psdFile({ exif: new Uint8Array(40).fill(7) })).exif).toBeNull();
+    const prefixed = new Uint8Array([0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff]);
+    expect(exifFromTiff(prefixed)).toEqual(exifFromTiff(tiff));
+    expect(exifToTiff(exifFromTiff(tiff))).toEqual(tiff);
+    expect(exifToTiff(null)).toBeNull();
+    expect(exifToTiff(new Uint8Array(30))).toBeNull();
+    const long = new Uint8Array(70000);
+    long.set(tiff);
+    expect(exifFromTiff(long)).toBeNull();
+    // (the bytes it is made from are not changed)
+    const src = tiffOf(exifSegment({ orientation: 6 })), before = src.slice();
+    exifFromTiff(src);
+    expect(src).toEqual(before);
+  });
+});
+
+describe('a glow drawn with a gradient in a PSD', () => {
+  it.each([[false, 'outerGlow'], [true, 'innerGlow']] as const)('is shown in the gradient\'s first colour, is no loss, and is written back as it came (inner: %s)', (inner, kind) => {
+    const file = psdFile({ glow: 'gradient', inner });
+    expect(psdGlow(file, inner)).toMatchObject({ gradient: GLOW_GRADIENT, interpolationMethod: 'classic' });
+    const d = open(file);
+    expect(d.psdLosses).toEqual([]);
+    const glow = d.layers[1].effects[kind];
+    expect(glow).toMatchObject({ enabled: true, color: { r: 255, g: 230, b: 40 }, size: 8 });
+    expect(keptGradient(glow)).not.toBeNull();
+    const back = psdGlow(save(d), inner)!;
+    expect(back.gradient).toEqual(GLOW_GRADIENT);
+    expect(back.interpolationMethod).toBe('classic');
+    expect(back.color).toBeUndefined();
+    // and once more, from the file PhotoPane wrote
+    expect(psdGlow(save(open(save(d))), inner)!.gradient).toEqual(GLOW_GRADIENT);
+  });
+
+  it('a noise gradient is kept too, the glow shown in the usual glow colour', () => {
+    const file = psdFile({ glow: 'noise' });
+    const d = open(file);
+    expect(d.psdLosses).toEqual([]);
+    expect(d.layers[1].effects.outerGlow.color).toEqual({ r: 255, g: 255, b: 190 });
+    const back = psdGlow(save(d))!;
+    expect(back.gradient).toEqual(psdGlow(file)!.gradient);
+    expect(back.gradient).toMatchObject(GLOW_NOISE);
+    expect(back.color).toBeUndefined();
+  });
+
+  it('stays through the glow\'s other settings being changed', () => {
+    const d = open(psdFile({ glow: 'gradient' }));
+    Object.assign(d.layers[1].effects.outerGlow, { size: 20, opacity: 0.4, blend: 'normal', spread: 10, range: 80, technique: 'precise' });
+    const back = psdGlow(save(d))!;
+    expect(back.gradient).toEqual(GLOW_GRADIENT);
+    expect(back).toMatchObject({ size: { value: 20 }, opacity: 0.4, blendMode: 'normal', technique: 'precise' });
+  });
+
+  it('goes with the style through History, a duplicated layer, a resized picture and a copy of the document', () => {
+    const d = open(psdFile({ glow: 'gradient' }));
+    d.history.push('open');
+    const l = d.layers[1];
+    l.effects.outerGlow.size = 12; d.history.push('size');
+    d.history.undo();
+    expect(d.layers[1].effects.outerGlow.size).toBe(8);
+    expect(psdGlow(save(d))!.gradient).toEqual(GLOW_GRADIENT);
+    d.history.redo();
+    expect(psdGlow(save(d))!.gradient).toEqual(GLOW_GRADIENT);
+
+    const [[, copy]] = duplicateLayers(d, [d.layers[1]], ' copy');
+    expect(copy.effects.outerGlow.fileGradient).toEqual(d.layers[1].effects.outerGlow.fileGradient);
+    expect(copy.effects.outerGlow.fileGradient).not.toBe(d.layers[1].effects.outerGlow.fileGradient);
+    const saved = save(d);
+    expect(psdGlow(saved)!.gradient).toEqual(GLOW_GRADIENT);
+    expect(open(saved).layers[2].effects.outerGlow.fileGradient?.gradient).toEqual(GLOW_GRADIENT);
+
+    d.layers[1].effects = scaledEffects(d.layers[1].effects, 2);
+    expect(psdGlow(save(d))).toMatchObject({ gradient: GLOW_GRADIENT, size: { value: 24 } });
+    expect(psdGlow(save(cloneDoc(d, 'copy')))!.gradient).toEqual(GLOW_GRADIENT);
+  });
+
+  it('a colour picked for the glow makes it a glow of that colour in the file; undoing the pick brings the gradient back', () => {
+    const d = open(psdFile({ glow: 'gradient' }));
+    d.history.push('open');
+    const glow = d.layers[1].effects.outerGlow;
+    // (as Layer Style does on a picked colour)
+    glow.color = { r: 10, g: 200, b: 90 }; delete glow.fileGradient;
+    d.history.push('colour');
+    const back = psdGlow(save(d))!;
+    expect(back.color).toEqual({ r: 10, g: 200, b: 90 });
+    expect(back.gradient).toBeUndefined();
+    expect(back.interpolationMethod).toBeUndefined();
+    expect(open(save(d)).layers[1].effects.outerGlow).toMatchObject({ color: { r: 10, g: 200, b: 90 } });
+    expect(open(save(d)).layers[1].effects.outerGlow.fileGradient).toBeUndefined();
+    d.history.undo();
+    expect(psdGlow(save(d))).toMatchObject({ gradient: GLOW_GRADIENT });
+  });
+
+  it('a colour set some other way, the gradient left with the glow, is written as that colour too', () => {
+    const d = open(psdFile({ glow: 'gradient', inner: true }));
+    const glow = d.layers[1].effects.innerGlow;
+    glow.color = { r: 255, g: 230, b: 41 };
+    expect(keptGradient(glow)).toBeNull();
+    const back = psdGlow(save(d), true)!;
+    expect(back.color).toEqual({ r: 255, g: 230, b: 41 });
+    expect(back.gradient).toBeUndefined();
+  });
+
+  it('a glow of one colour, and one not in use, are read and written as before', () => {
+    const solid = open(psdFile({ glow: 'solid' }));
+    expect(solid.layers[1].effects.outerGlow.fileGradient).toBeUndefined();
+    expect(psdGlow(save(solid))).toMatchObject({ color: { r: 255, g: 230, b: 40 } });
+    expect(psdGlow(save(solid))!.gradient).toBeUndefined();
+    const listed = open(psdFile({ glow: 'listed' }));
+    expect(listed.psdLosses).toEqual([]);
+    expect(listed.layers[1].effects.outerGlow.enabled).toBe(false);
+    expect(psdGlow(save(listed))).toBeUndefined();
+  });
+});

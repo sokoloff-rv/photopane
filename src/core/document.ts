@@ -6,6 +6,13 @@ import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
 import { maskValues } from './maskpixels';
 import type { GrayImage } from './fill';
+import type { RGB } from './color';
+
+/** The grid and guides a PSD keeps (a guide's place in pixels; its color and id, where the file has them). */
+export interface PsdGuides {
+  grid?: { horizontal: number; vertical: number };
+  guides: { location: number; direction: 'horizontal' | 'vertical'; color?: RGB; id?: string }[];
+}
 
 export class Doc {
   id = uid();
@@ -35,7 +42,10 @@ export class Doc {
   viewH = 0;
   fileHandle: any = null;
   fileName: string | null = null;
-  /** EXIF segment of the original JPEG (orientation reset), kept for export. */
+  /**
+   * The EXIF of the file the picture came from, a JPEG or a PSD, kept for saving and export: a JPEG's segment
+   * (orientation reset, see io/exif.ts).
+   */
   exif: Uint8Array | null = null;
   /** Fonts used by imported text that the browser cannot see by name (see core/fonts). */
   missingFonts: { psName: string; family: string; bold: boolean; italic: boolean; weight?: number }[] = [];
@@ -45,7 +55,15 @@ export class Doc {
    */
   psdLosses: string[] = [];
   dirty = false;
+  /** Where the guides are, in the picture's pixels (fractions and places outside the picture are fine). */
   guides: { h: number[]; v: number[] } = { h: [], v: [] };
+  /**
+   * The grid and guides of the PSD the document was opened from, as the file has them (the grid's spacing, each
+   * guide's color and id): written back to a PSD with the guides that are still where they were (see docToPsd).
+   */
+  psdGuides: PsdGuides | null = null;
+  /** How many times the guides were changed by hand (see App.guidesEdited): such a change is no step in History. */
+  guideEdits = 0;
 
   private _composite: HTMLCanvasElement | null = null;
   private _compositeValid = false;
@@ -389,6 +407,7 @@ export function cloneDoc(src: Doc, name: string): Doc {
   d.exif = src.exif;
   d.missingFonts = src.missingFonts.map(f => ({ ...f }));
   d.guides = { h: [...src.guides.h], v: [...src.guides.v] };
+  d.psdGuides = src.psdGuides;
   if (src.iccProfile) d.setIccProfile(src.iccProfile);
   d.dirty = true;
   d.invalidate();

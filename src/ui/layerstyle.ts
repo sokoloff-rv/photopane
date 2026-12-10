@@ -1,7 +1,7 @@
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
-import { Layer, LayerEffects, BLEND_MODES, BlendMode, FX_KINDS, FxKind, FxBase, FxGradient, GradientStyle, MULTI_KINDS, MAX_OF_KIND, fxOf, defaultEffects } from '../core/layer';
+import { Layer, LayerEffects, BLEND_MODES, BlendMode, FX_KINDS, FxKind, FxBase, FxGradient, GradientStyle, OuterGlowFx, InnerGlowFx, MULTI_KINDS, MAX_OF_KIND, fxOf, defaultEffects, keptGradient } from '../core/layer';
 import { RGB } from '../core/color';
 import { openDialog } from './dialog';
 import { select, checkbox, colorSwatch, iconButton } from './controls';
@@ -78,6 +78,18 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
     sliderRow({ key, label, min, max, def: Math.round(obj[key] * scale), unit }, Math.round(obj[key] * scale * 10) / 10, v => { obj[key] = v / scale; changed(); });
   const colorRow = (label: string, obj: any, key: string) =>
     el('div', { class: 'form-row' }, el('label', {}, label), colorSwatch(obj[key] as RGB, label, c => { obj[key] = c; changed(); }));
+  /**
+   * A glow's color. A glow drawn with a gradient in the PSD it came from is shown in one color, and says so: the
+   * gradient is kept for the file until a color is picked here, which makes the glow one of that color.
+   */
+  const glowColorRows = (s: OuterGlowFx | InnerGlowFx) => [
+    el('div', { class: 'form-row' }, el('label', {}, t('dlg.color')), colorSwatch(s.color, t('dlg.color'), c => {
+      const had = !!s.fileGradient;
+      s.color = c; delete s.fileGradient; changed();
+      if (had) renderPane();
+    })),
+    ...(keptGradient(s) ? [el('div', { class: 'form-row' }, el('label', {}), el('span', { class: 'muted sm ls-note' }, t('fx.glowGradient')))] : []),
+  ];
   const blendRow = (obj: any, key: string, label = t('fx.blendMode')) =>
     el('div', { class: 'form-row' }, el('label', {}, label),
       select(BLEND_MODES.map(m => ({ value: m as BlendMode, label: m === '-' ? '-' : t('blend.' + m) })), obj[key], v => { obj[key] = v; changed(); }));
@@ -123,12 +135,12 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
         slider(t('fx.distance'), s, 'distance', 0, 300, ' px'), slider(t('fx.choke'), s, 'choke', 0, 100, '%'), slider(t('opt.size'), s, 'size', 0, 250, ' px'));
     } else if (current === 'outerGlow') {
       const s = fx.outerGlow;
-      pane.append(blendRow(s, 'blend'), slider(t('opt.opacity'), s, 'opacity', 0, 100, '%', 100), colorRow(t('dlg.color'), s, 'color'),
+      pane.append(blendRow(s, 'blend'), slider(t('opt.opacity'), s, 'opacity', 0, 100, '%', 100), ...glowColorRows(s),
         technique(s), slider(t('fx.spread'), s, 'spread', 0, 100, '%'), slider(t('opt.size'), s, 'size', 0, 250, ' px'),
         slider(t('fx.range'), s, 'range', 1, 100, '%'));
     } else if (current === 'innerGlow') {
       const s = fx.innerGlow;
-      pane.append(blendRow(s, 'blend'), slider(t('opt.opacity'), s, 'opacity', 0, 100, '%', 100), colorRow(t('dlg.color'), s, 'color'),
+      pane.append(blendRow(s, 'blend'), slider(t('opt.opacity'), s, 'opacity', 0, 100, '%', 100), ...glowColorRows(s),
         technique(s), choice(t('fx.source'), s, 'source', [['center', 'fx.center'], ['edge', 'fx.edge']]),
         slider(t('fx.choke'), s, 'choke', 0, 100, '%'), slider(t('opt.size'), s, 'size', 0, 250, ' px'),
         slider(t('fx.range'), s, 'range', 1, 100, '%'));

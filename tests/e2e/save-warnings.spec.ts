@@ -122,19 +122,16 @@ test.describe('Ctrl+S on a PSD with what PhotoPane cannot keep', () => {
     expect(used.psdLosses).toEqual(['blend']);
   });
 
-  test('a glow drawn with a gradient, read in one color, is a loss; a glow of one color, or one not in use, is none', async ({ app }) => {
-    const open = (o: { glow: 'gradient' | 'solid' | 'listed'; inner?: boolean }, name: string) =>
+  test('a glow drawn with a gradient is no loss (the gradient is kept for the file), nor is a glow of one color or one not in use', async ({ app }) => {
+    const open = (o: { glow: 'gradient' | 'noise' | 'solid' | 'listed'; inner?: boolean }, name: string) =>
       app.evaluate(([b, name]) => window.__photopane.openFile(b, name), [b64(psdFile(o)), name] as const);
     await app.evaluate(() => window.__photopane.savePicker('memory'));
-    expect((await open({ glow: 'gradient', inner: true }, 'inner.psd')).psdLosses).toEqual(['glowGradient']);
-    expect((await open({ glow: 'gradient' }, 'glow.psd')).psdLosses).toEqual(['glowGradient']);
+    expect((await open({ glow: 'gradient', inner: true }, 'inner.psd')).psdLosses).toEqual([]);
+    expect((await open({ glow: 'noise' }, 'noise.psd')).psdLosses).toEqual([]);
+    expect((await open({ glow: 'gradient' }, 'glow.psd')).psdLosses).toEqual([]);
     await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
     await app.keyboard.press('Control+s');
-    const save = dialog(app, 'Save As');
-    await expect(save.locator('.warn-text')).toContainText('glow gradients');
-    await expect(save.locator('input.text-input')).toHaveValue('glow (copy)');
-    expect(await writes(app, 'glow.psd')).toBe(0);
-    await app.keyboard.press('Escape');
+    await waitForWrites(app, 'glow.psd');
     await expect(app.locator('.dlg')).toHaveCount(0);
 
     expect((await open({ glow: 'listed' }, 'listed.psd')).psdLosses).toEqual([]);

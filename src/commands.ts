@@ -598,7 +598,7 @@ export function registerCommands(app: App) {
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });
-  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; d.history.guidesChanged(); app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
+  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.guidesEdited(d); app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);

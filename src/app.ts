@@ -561,6 +561,20 @@ export class App {
   }
 
   /**
+   * The guides of a document were changed by hand (one dragged, added from a ruler, or all cleared): no step of
+   * their own in History (see History.guidesChanged). A PSD keeps its guides, so a picture kept in one has unsaved
+   * changes once its guides are not where they were.
+   */
+  guidesEdited(d: Doc) {
+    const was = d.history.entries[d.history.index]?.snap.guides;
+    d.history.guidesChanged();
+    const same = !!was && ['h', 'v'].every(k => String(was[k as 'h' | 'v']) === String(d.guides[k as 'h' | 'v']));
+    if (same) return;
+    d.guideEdits++;
+    if (d.fileName && /\.psd$/i.test(d.fileName)) { d.dirty = true; this.update('tabs'); }
+  }
+
+  /**
    * Record a history step for the current document (or the one a long operation started on). `shown`: the picture on
    * screen is already as the step leaves it (a brush stroke, composited and drawn part by part as it was painted):
    * composited and drawn again as a whole, it cost a pause after every stroke on a large picture.

@@ -56,7 +56,8 @@ export class Viewport {
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
-  private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
+  /** The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler). */
+  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
@@ -792,7 +793,7 @@ export class Viewport {
     }
     if (app.tool.id === 'move') {
       const gh = this.guideAt(pe);
-      if (gh) { this.guideDrag = gh; this.dragging = 'guide'; return; }
+      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index] }; this.dragging = 'guide'; return; }
     }
     this.dragging = 'tool';
     app.tool.down(pe);
@@ -851,9 +852,11 @@ export class Viewport {
       const g = this.guideDrag;
       const d = this.doc;
       const pos = d.guides[g.axis][g.index];
+      // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
+      // PSD can have such) and was only clicked stays where it is
       const outside = g.axis === 'h' ? pe.sy < RB || pos < 0 || pos > d.height : pe.sx < RB || pos < 0 || pos > d.width;
-      if (outside) d.guides[g.axis].splice(g.index, 1);
-      d.history.guidesChanged();
+      if (outside && pos !== g.from) d.guides[g.axis].splice(g.index, 1);
+      app.guidesEdited(d);
       this.guideDrag = null;
       this.renderOverlay();
     }

@@ -5,7 +5,7 @@
  * with it too.
  */
 import { deflateSync } from 'node:zlib';
-import { writePsd, readPsd, type Layer, type LayerColor, type Psd } from 'ag-psd';
+import { writePsd, readPsd, type Layer, type LayerColor, type Psd, type LayerEffectsOuterGlow, type LayerEffectInnerGlow } from 'ag-psd';
 
 const flat = (w: number, h: number, c: [number, number, number, number]) => {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -23,12 +23,33 @@ export interface PsdOptions {
    */
   shadow?: 'off' | 'on';
   /**
-   * the second layer has an outer glow (`inner`: an inner glow) drawn with 'gradient' (yellow to transparent) or with a
-   * 'solid' color; 'listed' — a gradient one listed in the style but not in use
+   * the second layer has an outer glow (`inner`: an inner glow) drawn with 'gradient' (GLOW_GRADIENT: yellow to a
+   * transparent blue, its colors mixed the "classic" way), with a 'noise' gradient (GLOW_NOISE) or with a 'solid'
+   * color; 'listed' — a gradient one listed in the style but not in use
    */
-  glow?: 'gradient' | 'solid' | 'listed';
+  glow?: 'gradient' | 'noise' | 'solid' | 'listed';
   inner?: boolean;
+  /** the file's grid and guides, as its resource has them (a guide's place in pixels) */
+  guides?: NonNullable<Psd['imageResources']>['gridAndGuidesInformation'];
+  /** the file's EXIF: a TIFF structure, as the "EXIF data 1" resource has it */
+  exif?: Uint8Array;
 }
+
+/** The gradient of psdFile's glow, as the library reads it back from a file. */
+export const GLOW_GRADIENT = {
+  name: 'Sunset', type: 'solid' as const, smoothness: 0.75,
+  colorStops: [
+    { color: { r: 255, g: 230, b: 40 }, location: 0, midpoint: 0.5 },
+    { color: { r: 220, g: 60, b: 30 }, location: 0.5, midpoint: 0.25 },
+    { color: { r: 40, g: 120, b: 255 }, location: 1, midpoint: 0.5 },
+  ],
+  opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.75 }],
+};
+/** A noise gradient (it has no colors of its own: such a glow is shown in the usual glow color). */
+export const GLOW_NOISE = {
+  name: 'Noise', type: 'noise' as const, roughness: 0.5, colorModel: 'hsb' as const, randomSeed: 12345,
+  restrictColors: true, addTransparency: false, min: [0, 0.25, 0.5, 0], max: [1, 0.75, 1, 1],
+};
 
 /** A 40 × 30 PSD: a grey background and a blue 20 × 15 layer at (5, 5). */
 export function psdFile(o: PsdOptions = {}): Uint8Array {
@@ -50,19 +71,59 @@ export function psdFile(o: PsdOptions = {}): Uint8Array {
     const glow = {
       enabled: on, present: on, size: px(8), choke: px(0), opacity: 0.75, blendMode: 'screen' as const, technique: 'softer' as const,
       range: 0.5, jitter: 0, noise: 0, antialiased: false,
-      ...(o.glow === 'solid' ? { color: { r: 255, g: 230, b: 40 } } : {
-        gradient: {
-          name: 'Custom', type: 'solid' as const, smoothness: 1,
-          colorStops: [{ color: { r: 255, g: 230, b: 40 }, location: 0, midpoint: 0.5 }, { color: { r: 255, g: 230, b: 40 }, location: 1, midpoint: 0.5 }],
-          opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.5 }],
-        },
-      }),
+      ...(o.glow === 'solid' ? { color: { r: 255, g: 230, b: 40 } }
+        : o.glow === 'noise' ? { gradient: GLOW_NOISE }
+          : { gradient: GLOW_GRADIENT, interpolationMethod: 'classic' as const }),
     };
     children[1].effects = { scale: 1, ...(o.inner ? { innerGlow: { ...glow, source: 'edge' as const } } : { outerGlow: glow }) };
   }
   if (o.adjustment) children.push({ name: 'Brightness', adjustment: { type: 'brightness/contrast', brightness: 20, contrast: 10, useLegacy: false } });
   const psd: Psd = { width: 40, height: 30, imageData: flat(40, 30, [200, 200, 200, 255]), children };
+  if (o.guides || o.exif) psd.imageResources = { ...(o.guides ? { gridAndGuidesInformation: o.guides } : {}), ...(o.exif ? { exifData: o.exif } : {}) };
   return new Uint8Array(writePsd(psd, { generateThumbnail: false }));
+}
+
+/** The glow of a PSD's second layer (see psdFile), as the library reads it from the file. */
+export function psdGlow(bytes: Uint8Array, inner = false): LayerEffectsOuterGlow | LayerEffectInnerGlow | undefined {
+  const fx = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children?.[1].effects;
+  return inner ? fx?.innerGlow : fx?.outerGlow;
+}
+
+/** The grid and guides of a PSD, as the library reads them from the file. */
+export const psdGuides = (bytes: Uint8Array) =>
+  readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).imageResources?.gridAndGuidesInformation;
+
+/** The bytes of an image resource of a PSD, read from the file itself (null: it has none of this id). */
+export function psdResource(bytes: Uint8Array, id: number): Uint8Array | null {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let p = 26;
+  p += 4 + dv.getUint32(p);
+  const end = p + 4 + dv.getUint32(p);
+  p += 4;
+  while (p + 12 <= end) {
+    const rid = dv.getUint16(p + 4), name = 1 + bytes[p + 6];
+    const at = p + 6 + name + (name % 2), size = dv.getUint32(at);
+    if (rid === id) return bytes.slice(at + 4, at + 4 + size);
+    p = at + 4 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
+ * The "Grid and guides" resource (1032) as files have it: the grid's spacing and each guide's place in 1/32 of a
+ * pixel (`at`), across (a horizontal guide) or down.
+ */
+export function guidesResource(grid: [number, number], guides: { at: number; horizontal: boolean }[]): [number, number[]] {
+  const out = new Out().u32(1).u32(grid[0]).u32(grid[1]).u32(guides.length);
+  for (const g of guides) out.u32(g.at >>> 0).u8(g.horizontal ? 1 : 0);
+  return [1032, [...out.out()]];
+}
+/** What a "Grid and guides" resource (1032) says, read from its bytes. */
+export function readGuidesResource(b: Uint8Array) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const guides: { at: number; horizontal: boolean }[] = [];
+  for (let i = 0, n = dv.getUint32(12); i < n; i++) guides.push({ at: dv.getInt32(16 + i * 5), horizontal: b[20 + i * 5] === 1 });
+  return { version: dv.getUint32(0), grid: [dv.getUint32(4), dv.getUint32(8)], guides };
 }
 
 /**

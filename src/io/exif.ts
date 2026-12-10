@@ -1,4 +1,7 @@
-/** Minimal EXIF handling: extract the APP1 Exif segment from a JPEG and insert it into another JPEG. */
+/**
+ * Minimal EXIF handling: extract the APP1 Exif segment from a JPEG and insert it into another JPEG; the same segment
+ * from and for a PSD, which keeps the TIFF structure alone.
+ */
 
 export function extractExif(buf: ArrayBuffer): Uint8Array | null {
   const b = new Uint8Array(buf);
@@ -17,6 +20,41 @@ export function extractExif(buf: ArrayBuffer): Uint8Array | null {
     p += 2 + len;
   }
   return null;
+}
+
+/** "Exif\0\0", which a JPEG puts before the TIFF structure. */
+const EXIF_ID = [0x45, 0x78, 0x69, 0x66, 0, 0];
+/** The most a JPEG segment holds after its marker (its two length bytes counted). */
+const SEGMENT_MAX = 0xffff;
+
+/**
+ * The EXIF of a PSD (its "EXIF data 1" resource: a TIFF structure, with no "Exif" before it) as it is kept with a
+ * picture: the segment a JPEG would have it in, the orientation set to normal (a PSD's pixels are stored upright,
+ * whatever its EXIF says) and the thumbnail dropped, as from a JPEG. Null for what is not a TIFF structure, or one
+ * too long for a JPEG segment.
+ */
+export function exifFromTiff(data: Uint8Array | undefined | null): Uint8Array | null {
+  if (!data) return null;
+  // (a writer that put the JPEG's "Exif\0\0" before it)
+  const tiff = EXIF_ID.every((v, i) => data[i] === v) ? data.subarray(6) : data;
+  const le = tiff[0] === 0x49 && tiff[1] === 0x49 && tiff[2] === 42 && tiff[3] === 0;
+  const be = tiff[0] === 0x4d && tiff[1] === 0x4d && tiff[2] === 0 && tiff[3] === 42;
+  if (tiff.length < 8 || !(le || be)) return null;
+  let seg: Uint8Array = new Uint8Array(10 + tiff.length);
+  seg.set([0xff, 0xe1, 0, 0, ...EXIF_ID]);
+  seg.set(tiff, 10);
+  resetOrientation(seg);
+  seg = dropThumbnail(seg);
+  const len = seg.length - 2;
+  if (len > SEGMENT_MAX) return null;
+  seg[2] = len >> 8; seg[3] = len & 0xff;
+  return seg;
+}
+
+/** The EXIF kept with a picture as a PSD keeps it: the TIFF structure alone (null when the segment has none). */
+export function exifToTiff(seg: Uint8Array | null): Uint8Array | null {
+  if (!seg || seg.length < 18 || seg[0] !== 0xff || seg[1] !== 0xe1 || !EXIF_ID.every((v, i) => seg[4 + i] === v)) return null;
+  return seg.slice(10);
 }
 
 /** Reading the TIFF structure of an Exif segment, in its byte order. */

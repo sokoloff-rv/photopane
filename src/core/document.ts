@@ -4,7 +4,8 @@ import { History } from './history';
 import { createCanvas, ctx2d, uid } from './util';
 import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
-import { maskGrayPixels } from './maskpixels';
+import { maskValues } from './maskpixels';
+import type { GrayImage } from './fill';
 
 export class Doc {
   id = uid();
@@ -358,11 +359,14 @@ export class Doc {
     return img;
   }
 
-  /** The layer's mask as an opaque grey picture of the document's size (see maskGrayPixels), kept as layerImageData's. */
-  maskImageData(l: Layer): ImageData {
+  /**
+   * The layer's mask over the document, one value per pixel (Magic Wand, Paint Bucket), kept while the mask is unchanged
+   * (one byte a pixel, a quarter of a picture's copy; it goes with the document).
+   */
+  maskGray(l: Layer): GrayImage {
     const m = l.mask!, k = maskRead;
     if (k && k.layer === l && k.canvas === m.canvas && k.ver === l.version && k.x === m.x && k.y === m.y && k.img.width === this.width && k.img.height === this.height) return k.img;
-    const img = maskGrayPixels(m, { x: 0, y: 0, w: this.width, h: this.height });
+    const img = { width: this.width, height: this.height, gray: maskValues(m, { x: 0, y: 0, w: this.width, h: this.height }) };
     maskRead = { layer: l, canvas: m.canvas, ver: l.version, x: m.x, y: m.y, img };
     return img;
   }
@@ -385,9 +389,9 @@ export function cloneDoc(src: Doc, name: string): Doc {
   return d;
 }
 
-type ReadCopy = { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: ImageData };
-let layerRead: ReadCopy | null = null;
-let maskRead: ReadCopy | null = null;
+type ReadCopy<T> = { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: T };
+let layerRead: ReadCopy<ImageData> | null = null;
+let maskRead: ReadCopy<GrayImage> | null = null;
 /** A document closed: its layer copy for the magic wand (if any) must not keep the layers alive. */
 export function forgetLayerRead() { layerRead = maskRead = null; }
 

@@ -3,7 +3,8 @@ import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { AdjustSession } from '../core/adjust';
 import { gaussianBlur, smoothstep } from '../core/filters';
-import { createCanvas, ctx2d, clamp, el } from '../core/util';
+import { createCanvas, ctx2d, clamp, el, cloneCanvas, readPixels } from '../core/util';
+import { grayToAlpha } from '../core/maskpixels';
 import { previews } from '../core/render';
 import { numberField } from '../ui/controls';
 import { spacer, textButton, span } from './transform';
@@ -48,6 +49,8 @@ export class BlurGalleryTool extends Tool {
   private srcCanvas: HTMLCanvasElement | null = null;
   /** reused for the preview with a selection (not a new document-sized canvas every frame) */
   private selTmp: HTMLCanvasElement | null = null;
+  /** The mask edited is blurred: the mask as it was, which the preview is shown over in the mask itself (showOnMask). */
+  private maskWas: HTMLCanvasElement | null = null;
   private proxy: { k: number; canvas: HTMLCanvasElement; levels: Uint8ClampedArray[]; R: number; out: HTMLCanvasElement } | null = null;
   private pins: Pin[] = [];
   private selPin = 0;
@@ -95,7 +98,8 @@ export class BlurGalleryTool extends Tool {
     this.gpu = GpuBlur.create(pg.getImageData(0, 0, pc.width, pc.height));
     this.active = true;
     const l = s.target.layer;
-    previews.set(l.id, g => {
+    this.maskWas = s.target.isMask ? cloneCanvas(s.target.surface.canvas) : null;
+    if (!this.maskWas) previews.set(l.id, g => {
       const p = this.proxy, s = this.s;
       if (!p || !s) { g.drawImage(l.canvas, l.x, l.y); return; }
       const sel = app.doc?.selection;
@@ -238,7 +242,7 @@ export class BlurGalleryTool extends Tool {
     const R = this.maxBlur();
     if (this.gpu) {
       const c = this.gpu.render(this.shape(), R, p.canvas.width / s.w, s.ox, s.oy, 'screen');
-      if (c) { p.out = c; s.target.layer.touch(); app.update('canvas'); return; }
+      if (c) { p.out = c; this.showOnMask(); s.target.layer.touch(); app.update('canvas'); return; }
       this.gpu = null;
       p.out = createCanvas(p.canvas.width, p.canvas.height);
     }
@@ -247,8 +251,42 @@ export class BlurGalleryTool extends Tool {
     const img = new ImageData(w, h);
     this.composite(p.levels, R * p.k, w, h, p.k * (w / (s.w * p.k)), s.ox, s.oy, img.data);
     ctx2d(p.out).putImageData(img, 0, 0);
+    this.showOnMask();
     s.target.layer.touch();
     app.update('canvas');
+  }
+
+  /**
+   * The mask edited: the blurred greys (at the preview's size) shown in the mask itself, as its values, over the mask
+   * as it was: right of the before/after line, within the selection. (A layer's preview is drawn over it instead.)
+   */
+  private showOnMask() {
+    const p = this.proxy, s = this.s, was = this.maskWas;
+    if (!p || !s || !was) return;
+    const img = readPixels(p.out, 0, 0, p.out.width, p.out.height);
+    grayToAlpha(img.data);
+    const vc = createCanvas(p.out.width, p.out.height);
+    ctx2d(vc).putImageData(img, 0, 0);
+    const m = s.target.surface, g = m.ctx, sel = app.doc?.selection;
+    g.save();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(was, 0, 0);
+    if (this.split != null) { g.beginPath(); g.rect(this.split - m.x, -1e6, 2e6, 2e6); g.clip(); }
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    if (!sel) g.drawImage(vc, 0, 0, s.w, s.h);
+    else {
+      // within the selection: m(1 − s) + blurred·s
+      if (!this.selTmp || this.selTmp.width !== m.w || this.selTmp.height !== m.h) this.selTmp = createCanvas(m.w, m.h);
+      const tg = ctx2d(this.selTmp);
+      tg.globalCompositeOperation = 'copy';
+      tg.imageSmoothingEnabled = true; tg.imageSmoothingQuality = 'high';
+      tg.drawImage(vc, 0, 0, s.w, s.h);
+      tg.globalCompositeOperation = 'destination-in'; tg.drawImage(sel.mask, -m.x, -m.y);
+      tg.globalCompositeOperation = 'source-over';
+      g.globalCompositeOperation = 'destination-out'; g.drawImage(sel.mask, -m.x, -m.y);
+      g.globalCompositeOperation = 'lighter'; g.drawImage(this.selTmp, 0, 0);
+    }
+    g.restore();
   }
 
   private schedule() {
@@ -295,11 +333,14 @@ export class BlurGalleryTool extends Tool {
     this.s = null;
     this.srcCanvas = null;
     this.selTmp = null;
+    this.maskWas = null;
   }
 
   cancel() {
     if (!this.active) return;
     const s = this.s;
+    // (a mask shows the preview in itself: put back as it was)
+    if (s && this.maskWas) s.restore();
     this.cleanup();
     s?.target.layer.touch();
     app.update('canvas', 'overlay');

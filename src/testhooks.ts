@@ -17,7 +17,7 @@ import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffe
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
-import { maskGrayPixels } from './core/maskpixels';
+import { maskValues } from './core/maskpixels';
 import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
@@ -321,9 +321,7 @@ export function installTestHooks(app: App) {
       const d = docOf(o.doc), m = layerOf(d, o.layer).mask;
       if (!m) return null;
       const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
-      const px = maskGrayPixels(m, { x, y, w, h }).data, data: number[] = [];
-      for (let i = 0; i < px.length; i += 4) data.push(px[i]);
-      return { width: w, height: h, data };
+      return { width: w, height: h, data: Array.from(maskValues(m, { x, y, w, h })) };
     },
     /** A layer's mask at one point (see maskValues), or null without a mask. */
     maskValue(x: number, y: number, o: { layer?: number; doc?: number } = {}): number | null {

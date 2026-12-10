@@ -7,7 +7,7 @@ import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
 import { css, RGB } from '../core/color';
-import { floodMask, coverageToImageData } from '../core/fill';
+import { floodMask, coverageToImageData, GrayImage } from '../core/fill';
 import { previews } from '../core/render';
 import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
 import { applyBuffer, compositeStroke, sampleColor } from './paint';
@@ -232,8 +232,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       this.startBounds = b;
     }
     this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
-    // dragged onto another document's tab, the layers are copied there (layerdrag.ts)
-    if (e.button === 0) dragLayersToTabs(d, this);
+    // dragged onto another document's tab, the layers are copied there (layerdrag.ts); a piece of a mask is not a
+    // layer: it stays in this document, and no tab takes it
+    if (e.button === 0 && !this.mfloat) dragLayersToTabs(d, this);
   }
 
   /**
@@ -241,7 +242,6 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
    * drag, or the lifted pixels of each layer as a new layer, in their order; the move here is undone.
    */
   takeCopies(): { layers: Layer[]; label: string } | null {
-    // (a piece of a mask is not a layer: it stays in this document)
     if (!this.start || this.mfloat) return null;
     const d = app.doc!;
     const out: { src: Layer; copy: Layer }[] = this.floats.map(f => {
@@ -740,9 +740,9 @@ export class BucketTool extends Tool<BucketOpts> {
     if (!target) return;
     if (e.x < 0 || e.y < 0 || e.x >= d.width || e.y >= d.height) return;
     // (without All Layers, what it fills is read: the layer's pixels, or the mask's greys)
-    let img: ImageData;
+    let img: ImageData | GrayImage;
     if (this.o.allLayers) img = d.compositeRead().getImageData(0, 0, d.width, d.height);
-    else if (target.isMask) img = d.maskImageData(target.layer);
+    else if (target.isMask) img = d.maskGray(target.layer);
     else img = d.layerImageData(target.layer);
     // only the filled area: the paint, and what history keeps
     const b = { x0: 0, y0: 0, x1: 0, y1: 0 };

@@ -1,7 +1,8 @@
 /**
  * Image → Apply Image («Внешний канал»): the window. Source (document, layer or the merged picture, channel,
  * invert), blending (mode, opacity; scale and offset for Add and Subtract), preserve transparency; the result is
- * shown live on the active layer and written into it on OK. The selection limits it.
+ * shown live on the active layer and written into it on OK. The selection limits it. On the mask edited it is blended
+ * with the mask's greys and goes into the mask as its values (the layer's pixels stay).
  */
 import { app } from '../app';
 import { t } from '../i18n';
@@ -12,6 +13,7 @@ import { sliderRow } from './adjustdialogs';
 import { previews } from '../core/render';
 import type { Doc } from '../core/document';
 import { ApplyImageGpu, ApplyParams, ApplyChannel, ApplyMode, APPLY_MODES, applyImageCpu } from '../core/applyimage';
+import { maskPicture, putMaskPixels } from '../core/maskpixels';
 
 /**
  * Normal blending at first: the window shows its result at once, and Multiply with the
@@ -25,16 +27,21 @@ export function applyImageDialog() {
   const d = app.doc;
   const l = d?.active;
   if (!d || !l) return;
-  if (l.isGroup || l.kind === 'text') { toast(t('ai.needRaster'), 'error'); return; }
+  const mask = d.maskEdited;
+  if (!mask && (l.isGroup || l.kind === 'text')) { toast(t('ai.needRaster'), 'error'); return; }
   const W = d.width, H = d.height;
   delete app.settings.applyImage;
   const p: ApplyParams = { ...DEFAULTS, ...(app.settings[SETTINGS_KEY] || {}) };
   if (!APPLY_MODES.includes(p.mode as any)) p.mode = DEFAULTS.mode;
 
-  // the active layer and this document's merged picture as they are now (before the preview changes them)
-  const target = createCanvas(W, H);
-  ctx2d(target).drawImage(l.canvas, l.x, l.y);
+  // the active layer and this document's merged picture as they are now (before the preview changes them); what is
+  // blended onto: the layer, or the mask's greys
+  const layerNow = createCanvas(W, H);
+  if (!l.isGroup) ctx2d(layerNow).drawImage(l.canvas, l.x, l.y);
+  const target = mask ? maskPicture(mask, null, W, H).canvas : layerNow;
   const mergedHere = cloneCanvas(d.composite());
+  // (the mask as it was, put back on Cancel: it is changed as the result is shown)
+  const maskWas = mask ? { c: cloneCanvas(mask.canvas), x: mask.x, y: mask.y } : null;
   const docs = app.docs.filter(x => x === d || (x.width === W && x.height === H));
   let srcDoc: Doc = d;
   let srcLayer: 'merged' | number = 'merged';
@@ -42,7 +49,7 @@ export function applyImageDialog() {
     if (srcLayer === 'merged') return srcDoc === d ? mergedHere : srcDoc.composite();
     const sl = srcDoc.find(srcLayer);
     const c = createCanvas(W, H);
-    if (sl && !sl.isGroup) ctx2d(c).drawImage(sl === l ? target : sl.canvas, sl === l ? 0 : sl.x, sl === l ? 0 : sl.y);
+    if (sl && !sl.isGroup) ctx2d(c).drawImage(sl === l ? layerNow : sl.canvas, sl === l ? 0 : sl.x, sl === l ? 0 : sl.y);
     return c;
   };
 
@@ -57,13 +64,26 @@ export function applyImageDialog() {
     const c = sourceCanvas();
     if (gpu) gpu.setSource(c); else cpu!.s = readPx(c);
   };
-  let timer = 0;
+  /** A mask: the result shown in the mask itself, its greys as the mask's values. */
+  const showOnMask = (res: HTMLCanvasElement | Uint8ClampedArray) => {
+    if (!mask) return;
+    putMaskPixels(mask, res instanceof Uint8ClampedArray ? res : readPx(res), { x: 0, y: 0, w: W, h: H });
+    l.touch();
+  };
+  let timer = 0, frame = 0;
   const render = () => {
+    // (on a mask the result is read back from the video card to go into it: once a frame, not on every move of a
+    // slider)
+    if (gpu && mask) {
+      frame ||= requestAnimationFrame(() => { frame = 0; showOnMask(gpu.render(p)); app.update('canvas'); });
+      return;
+    }
     if (gpu) { gpu.render(p); app.update('canvas'); return; }
     clearTimeout(timer);
     timer = window.setTimeout(() => {
       const res = applyImageCpu(cpu!.t, cpu!.s, cpu!.sel, p);
       ctx2d(cpu!.out).putImageData(new ImageData(res as any, W, H), 0, 0);
+      showOnMask(res);
       app.update('canvas');
     }, 120);
   };
@@ -74,7 +94,7 @@ export function applyImageDialog() {
     return cpu!.out;
   };
   setSource();
-  previews.set(l.id, g => g.drawImage(gpu ? gpu.canvas : cpu!.out, 0, 0));
+  if (!mask) previews.set(l.id, g => g.drawImage(gpu ? gpu.canvas : cpu!.out, 0, 0));
   render();
 
   /* ----- the window ----- */
@@ -115,6 +135,7 @@ export function applyImageDialog() {
 
   const close = () => {
     clearTimeout(timer);
+    cancelAnimationFrame(frame);
     previews.delete(l.id);
     gpu?.dispose();
     app.update('canvas');
@@ -123,6 +144,14 @@ export function applyImageDialog() {
     title: t('cmd.applyImage'), body, width: 360, side: true, sideKey: 'applyImage', posKey: 'applyImage', autoFocus: false,
     onOk: () => {
       const out = result();
+      if (mask) {
+        showOnMask(out);
+        close();
+        app.settings[SETTINGS_KEY] = { ...p };
+        app.saveSettings();
+        app.commit('cmd.applyImage');
+        return;
+      }
       // into the layer, over the document area only (the layer may reach beyond it)
       const s = l.content;
       s.ensureCovers({ x: 0, y: 0, w: W, h: H });
@@ -139,7 +168,11 @@ export function applyImageDialog() {
       app.saveSettings();
       app.commit('cmd.applyImage');
     },
-    onCancel: close,
+    onCancel: () => {
+      cancelAnimationFrame(frame);
+      if (mask && maskWas) { mask.replace(maskWas.c, maskWas.x, maskWas.y); l.touch(); }
+      close();
+    },
   });
 }
 

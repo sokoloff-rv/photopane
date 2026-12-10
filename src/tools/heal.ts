@@ -32,7 +32,8 @@ export class HealTool extends Tool<HealOpts> {
   down(e: PEvent) {
     const tg = app.paintTarget();
     if (!tg) return;
-    if (tg.isMask) { toast(t('app.layerLocked')); return; }
+    // (it repairs a picture's texture from around it: a mask has none to repair)
+    if (tg.isMask) { toast(t('app.maskNotFor', t(this.nameKey))); return; }
     const d = app.doc!;
     tg.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.target = tg;

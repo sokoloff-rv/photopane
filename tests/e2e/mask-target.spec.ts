@@ -230,6 +230,15 @@ test.describe('tools and commands with the mask chosen', () => {
       await expect.poll(() => selectionBounds(app), { message: group ? 'group' : 'layer' }).toEqual({ x: 40, y: 20, w: 40, h: 40 });
       expect(await wholeMask(app)).toEqual(mask);
       await layerKept(app, ids.layer, before, 'selected');
+      // the mask changed (its square made smaller): a click reads it anew
+      await app.evaluate(async () => {
+        const pp = window.__photopane, l = pp.app.doc!.active!, m = l.mask!;
+        m.ctx.fillStyle = '#fff'; m.ctx.fillRect(60 - m.x, 20 - m.y, 20, 40); m.markDirty(); l.touch(); pp.app.commit('h.layerProps');
+        // (a click in the selection would take hold of it)
+        await pp.select(null);
+      });
+      await clickAt(app, 50, 40);
+      await expect.poll(() => selectionBounds(app), { message: `${group ? 'group' : 'layer'}: the mask changed` }).toEqual({ x: 40, y: 20, w: 20, h: 40 });
     }
   });
 
@@ -248,20 +257,49 @@ test.describe('tools and commands with the mask chosen', () => {
     }
   });
 
-  test('Ctrl+click on a mask\'s thumbnail loads the mask as the selection, and adds no layer to the ones selected', async ({ app }) => {
-    // L's mask shows it only in the square; B, above it, active
+  test('Ctrl+click on a mask\'s or a layer\'s thumbnail loads it as the selection; the active layer and what is edited stay', async ({ app }) => {
+    // L's mask shows it only in the square; B above it, a green part of it, its mask chosen
     const ids = await masked(app, { base: 0, grey: 255 });
-    await app.evaluate(() => window.__photopane.addLayer({ name: 'B', fill: '#00ff00' }));
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.addLayer({ name: 'B', x: 0, y: 0, width: 60, height: 30, fill: '#00ff00' });
+      await pp.run('maskReveal');
+    });
+    await row(app, 'B').locator('.lthumb.mask').click();
+    await expect.poll(() => target(app)).toEqual({ active: 'B', mask: true, marked: 'mask' });
     const before = await pixels(app, ids.layer), mask = await wholeMask(app, ids.layer), steps = (await history(app)).index;
     await row(app, 'L').locator('.lthumb.mask').click({ modifiers: ['Control'] });
     await expect.poll(() => selectionBounds(app)).toEqual({ x: 40, y: 20, w: 40, h: 40 });
-    expect(await app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['L']);
+    expect(await target(app)).toEqual({ active: 'B', mask: true, marked: 'mask' });
+    expect(await app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['B']);
     expect(await history(app)).toMatchObject({ index: steps + 1 });
     expect((await history(app)).steps.at(-1)).toBe('h.select');
     expect(await wholeMask(app, ids.layer)).toEqual(mask);
     await layerKept(app, ids.layer, before, 'loaded');
     await app.keyboard.press('Control+z');
     await expect.poll(() => selectionBounds(app)).toBeNull();
+    // a layer's thumbnail: its pixels; B and its mask still chosen
+    await row(app, 'L').locator('.lthumb:not(.mask)').click({ modifiers: ['Control'] });
+    await expect.poll(() => selectionBounds(app)).toEqual({ x: 0, y: 0, w: 120, h: 80 });
+    expect(await target(app)).toEqual({ active: 'B', mask: true, marked: 'mask' });
+  });
+
+  test('Ctrl+click on a mask that hides everything, or on an empty layer, keeps the selection there is and makes no step', async ({ app }) => {
+    await masked(app, { base: 0, grey: 0 });
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.addLayer({ name: 'Empty' });
+      await pp.select({ rect: [10, 10, 20, 20] });
+      pp.app.commit('h.select');
+    });
+    const steps = (await history(app)).index;
+    await row(app, 'L').locator('.lthumb.mask').click({ modifiers: ['Control'] });
+    await expect.poll(() => toasts(app)).toContain('Nothing to select');
+    await row(app, 'Empty').locator('.lthumb').click({ modifiers: ['Control'] });
+    // (the same from the menu: Load Layer Pixels of the empty layer, the active one)
+    await app.evaluate(() => window.__photopane.run('selectLayerPixels'));
+    expect(await selectionBounds(app)).toEqual({ x: 10, y: 10, w: 20, h: 20 });
+    expect(await history(app)).toMatchObject({ index: steps });
   });
 
   test('the Move tool with a selection moves the selected part of the mask, not the layer; a second move gives back what the first covered; Esc puts it back', async ({ app }) => {
@@ -310,6 +348,72 @@ test.describe('tools and commands with the mask chosen', () => {
     await expect.poll(() => wholeMask(app)).toEqual(mask);
     expect(await history(app)).toMatchObject({ index: steps });
     await layerKept(app, ids.layer, before, 'Esc');
+  });
+
+  test('the Move tool on the mask: Alt+drag copies the selected part, the arrows nudge it; each Undo gives the mask back', async ({ app }) => {
+    const ids = await masked(app, { sq: [20, 20, 20, 20], grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [20, 20, 20, 20] });
+      pp.app.commit('h.select');
+      await pp.setTool('move', { autoSelect: false });
+    });
+    // Alt+drag: a copy at the new place, the square stays where it was
+    await app.keyboard.down('Alt');
+    await drag(app, [30, 30], [70, 30]);
+    await app.keyboard.up('Alt');
+    await expectMask(app, [[70, 30, 100], [30, 30, 100], [50, 30, 255]], 'copied');
+    expect(await lastStep(app)).toBe('h.move');
+    await layerKept(app, ids.layer, before, 'copied');
+    const copied = await wholeMask(app);
+    await undoRedo(app, was, copied, ids.layer, before, 'Alt+drag');
+    // the arrows: one step each, 10 px with Shift (the copy floats on: where it lay shows what it covered)
+    await app.keyboard.press('Shift+ArrowDown');
+    await app.keyboard.press('ArrowDown');
+    await expectMask(app, [[70, 45, 100], [70, 22, 255], [30, 30, 100]], 'nudged');
+    expect((await history(app)).steps.slice(-2)).toEqual(['h.move', 'h.move']);
+    await layerKept(app, ids.layer, before, 'nudged');
+    await app.keyboard.press('Control+z');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => wholeMask(app)).toEqual(copied);
+  });
+
+  test('a mask\'s piece dragged over another picture\'s tab is not taken there: no tab is offered, that picture stays as it was', async ({ app }) => {
+    const [, b] = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      const t = await pp.newDocument({ width: 120, height: 80, name: 'Target' });
+      return [0, t.id];
+    });
+    const ids = await masked(app, { sq: [20, 20, 20, 20], grey: 100 });
+    const before = await pixels(app, ids.layer), src = (await app.evaluate(() => window.__photopane.document().id));
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [20, 20, 20, 20] });
+      await pp.setTool('move', { autoSelect: false });
+    });
+    const from = await app.evaluate(() => window.__photopane.toScreen(30, 30));
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    await app.mouse.move(from.x + 10, from.y + 10, { steps: 3 });
+    const tab = app.locator('.tab', { has: app.locator('.tab-name', { hasText: /^Target/ }) });
+    const box = (await tab.boundingBox())!;
+    await app.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
+    await app.mouse.move(box.x + box.width / 2 + 2, box.y + box.height / 2);
+    // not marked as a place to drop it (read at once: a layer's drag marks it until its picture is shown), nor shown
+    // after a rest there
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await tab.getAttribute('class')).not.toMatch(/drop-target/);
+    await app.waitForTimeout(800);
+    expect(await tab.getAttribute('class')).not.toMatch(/drop-target/);
+    expect(await app.evaluate(() => window.__photopane.document().id)).toBe(src);
+    // let go back over its own picture: an ordinary move there
+    const to = await app.evaluate(() => window.__photopane.toScreen(70, 30));
+    await app.mouse.move(to.x, to.y, { steps: 5 });
+    await app.mouse.up();
+    await expectMask(app, [[70, 30, 100], [30, 30, 0]], 'moved in its own picture');
+    expect(await app.evaluate(id => window.__photopane.layers(id).length, b)).toBe(1);
+    await layerKept(app, ids.layer, before, 'moved');
   });
 
   test('Copy and Cut take the mask as a grey picture; Cut leaves the area hidden, as Delete does; on a group too', async ({ app }) => {
@@ -422,5 +526,311 @@ test.describe('tools and commands with the mask chosen', () => {
     expect((await history(app)).steps.at(-1)).toBe('cmd.strokeSel');
     await layerKept(app, ids.layer, before, 'stroked');
     await undo('Stroke');
+  });
+});
+
+/* ---------------- corrections, filters, retouching, the Clone Stamp, Free Transform, Apply Image ---------------- */
+
+/** Undo gives back `was` and Redo `now` (the whole mask), and the layer's own pixels stay as `before` either way. */
+async function undoRedo(app: Page, was: number[], now: number[], layer: number, before: Awaited<ReturnType<typeof pixels>>, what: string) {
+  await app.keyboard.press('Control+z');
+  await expect.poll(() => wholeMask(app), { message: `${what}: undone` }).toEqual(was);
+  await layerKept(app, layer, before, `${what}: undone`);
+  await app.keyboard.press('Control+Shift+z');
+  await expect.poll(() => wholeMask(app), { message: `${what}: redone` }).toEqual(now);
+  await layerKept(app, layer, before, `${what}: redone`);
+}
+const lastStep = (app: Page) => app.evaluate(() => window.__photopane.history().steps.at(-1));
+const toasts = (app: Page) => app.evaluate(() => window.__photopane.toasts().map(x => x.text));
+
+test.describe('corrections, filters and retouching on the mask chosen', () => {
+  test('Ctrl+I inverts the mask, of a group too; Gaussian Blur and Field Blur show on the mask while set and apply to it; Cancel puts it back', async ({ app }) => {
+    for (const group of [false, true]) {
+      const what = group ? 'group' : 'layer';
+      const ids = await masked(app, { group, grey: 100 });
+      const before = await pixels(app, ids.layer), was = await wholeMask(app);
+      await app.keyboard.press('Control+i');
+      await expectMask(app, [[60, 40, 155], [10, 10, 0]], `${what}: inverted`);
+      expect(await lastStep(app)).toBe('cmd.invert');
+      await layerKept(app, ids.layer, before, `${what}: inverted`);
+      await undoRedo(app, was, await wholeMask(app), ids.layer, before, `${what}: Ctrl+I`);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => wholeMask(app)).toEqual(was);
+    }
+    const ids = await masked(app, { grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    for (const [cmd, title, label] of [['gaussian', 'Gaussian Blur', 'cmd.gaussian'], ['fieldBlur', 'Field Blur', 'cmd.fieldBlur']]) {
+      // shown on the mask as soon as the window is open: the square's edge softened
+      await app.evaluate(id => window.__photopane.run(id), cmd);
+      const win = dialog(app, title);
+      await expect(win).toBeVisible();
+      await expect.poll(async () => (await maskAt(app, [[40, 40]]))[0]!, { message: `${title}: shown` }).toBeGreaterThan(110);
+      await layerKept(app, ids.layer, before, `${title}: shown`);
+      // Cancel: the mask as it was
+      await win.locator('.btn', { hasText: 'Cancel' }).click();
+      await expect.poll(() => wholeMask(app), { message: `${title}: cancelled` }).toEqual(was);
+      // OK: a step of its own
+      await app.evaluate(id => window.__photopane.run(id), cmd);
+      await expect.poll(async () => (await maskAt(app, [[40, 40]]))[0]!).toBeGreaterThan(110);
+      await dialog(app, title).locator('.btn.primary').click();
+      await expect.poll(() => lastStep(app)).toBe(label);
+      await expect(dialog(app, title)).toHaveCount(0);
+      const now = await wholeMask(app);
+      expect((await maskAt(app, [[40, 40]]))[0]).toBeGreaterThan(110);
+      await layerKept(app, ids.layer, before, `${title}: applied`);
+      await undoRedo(app, was, now, ids.layer, before, title);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => wholeMask(app)).toEqual(was);
+    }
+  });
+
+  test('the corrections that only change colours say so on the mask, and change nothing', async ({ app }) => {
+    const ids = await masked(app, { grey: 100 });
+    const was = await wholeMask(app), steps = (await history(app)).index;
+    for (const [cmd, name] of [['hslMixer', 'HSL Mixer'], ['toning', 'Toning'], ['sepia', 'Sepia'], ['desaturateNow', 'Desaturate']]) {
+      await app.evaluate(id => window.__photopane.run(id), cmd);
+      await expect.poll(() => toasts(app)).toContain(`${name} changes colors, but a mask has only shades of gray`);
+      expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    }
+    expect(await wholeMask(app)).toEqual(was);
+    expect(await history(app)).toMatchObject({ index: steps });
+    void ids;
+  });
+
+  test('Blur, Smudge, Sharpen, Dodge and Burn retouch the mask; Color Replacement and Spot Healing say why they do not', async ({ app }) => {
+    // each stroke, and where it changes the mask which way
+    const strokes: { tool: string; from: [number, number]; to: [number, number]; at: [number, number]; check: (v: number) => boolean; o?: Record<string, unknown> }[] = [
+      // across the square's left edge: the edge softened
+      { tool: 'blur', from: [30, 40], to: [50, 40], at: [40, 40], check: v => v > 105 },
+      // from the grey square down onto white: grey dragged out
+      { tool: 'smudge', from: [60, 50], to: [60, 72], at: [60, 64], check: v => v < 250 },
+      // along the edge: the darker side a little darker
+      { tool: 'sharpen', from: [40, 30], to: [40, 50], at: [40, 40], check: v => v < 99 },
+      { tool: 'dodge', from: [55, 40], to: [65, 40], at: [60, 40], check: v => v > 115, o: { range: 'midtones' } },
+      { tool: 'burn', from: [55, 40], to: [65, 40], at: [60, 40], check: v => v < 85, o: { range: 'midtones' } },
+    ];
+    for (const s of strokes) {
+      const ids = await masked(app, { grey: 100 });
+      const before = await pixels(app, ids.layer), was = await wholeMask(app);
+      await app.evaluate(([tool, o]) => window.__photopane.setTool(tool as string, { size: 20, hardness: 100, strength: 100, ...(o as object) }), [s.tool, s.o ?? {}] as const);
+      await drag(app, s.from, s.to, 10);
+      await expect.poll(() => lastStep(app), { message: s.tool }).toBe('tool.' + s.tool);
+      const v = (await maskAt(app, [s.at]))[0]!;
+      expect(s.check(v), `${s.tool}: the mask at ${s.at} is ${v}`).toBe(true);
+      await layerKept(app, ids.layer, before, s.tool);
+      await undoRedo(app, was, await wholeMask(app), ids.layer, before, s.tool);
+    }
+    const ids = await masked(app, { grey: 100 });
+    const was = await wholeMask(app), steps = (await history(app)).index;
+    for (const [tool, text] of [['replace', 'Color Replacement changes colors, but a mask has only shades of gray'], ['heal', 'Spot Healing Brush does not work on a mask: choose the layer thumbnail']]) {
+      await app.evaluate(tool => window.__photopane.setTool(tool), tool);
+      await drag(app, [55, 40], [65, 40]);
+      await expect.poll(() => toasts(app)).toContain(text);
+    }
+    expect(await wholeMask(app)).toEqual(was);
+    expect(await history(app)).toMatchObject({ index: steps });
+    void ids;
+  });
+
+  test('Ctrl+Z in the middle of a retouch stroke on the mask puts the mask back as it was before the stroke, with no step', async ({ app }) => {
+    const ids = await masked(app, { grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app), steps = (await history(app)).index;
+    await app.evaluate(() => window.__photopane.setTool('blur', { size: 20, hardness: 100, strength: 100 }));
+    const at = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+    let p = await at(30, 40);
+    await app.mouse.move(p.x, p.y);
+    await app.mouse.down();
+    p = await at(50, 40);
+    await app.mouse.move(p.x, p.y, { steps: 10 });
+    await expect.poll(async () => (await maskAt(app, [[40, 40]]))[0]!).toBeGreaterThan(105);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => wholeMask(app)).toEqual(was);
+    await app.mouse.up();
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await wholeMask(app)).toEqual(was);
+    expect(await history(app)).toMatchObject({ index: steps });
+    await layerKept(app, ids.layer, before, 'cancelled');
+  });
+
+  test('without a video card, a large mask shows a reduced draft while a slider is held, then the full result', async ({ app }) => {
+    // (Settings → hardware acceleration off: the filters run on the CPU, and a large picture shows a draft meanwhile)
+    await app.evaluate(() => localStorage.setItem('pp.settings', JSON.stringify({ gpu: false })));
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    const id = await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.newDocument({ width: 1300, height: 900 });
+      const l = await pp.addLayer({ name: 'L', fill: '#ff0000' });
+      await pp.run('maskReveal');
+      const m = a.doc!.active!.mask!;
+      m.ctx.clearRect(300 - m.x, 300 - m.y, 400, 300); m.markDirty(); a.doc!.active!.touch(); a.commit('h.layerProps');
+      await pp.settle();
+      return l.id;
+    });
+    await row(app, 'L').locator('.lthumb.mask').click();
+    // (sums made in the page: the whole of a picture this large is slow to hand over)
+    const sums = () => app.evaluate(id => {
+      const pp = window.__photopane, add = (a: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * ((i % 97) + 1); return s; };
+      return { mask: add(pp.maskValues()!.data), layer: add(pp.pixels({ layer: id }).data) };
+    }, id);
+    const was = await sums();
+    await app.evaluate(() => window.__photopane.run('gaussian'));
+    const win = dialog(app, 'Gaussian Blur');
+    await expect(win).toBeVisible();
+    const r = (await win.locator('input.range').first().boundingBox())!;
+    await app.mouse.move(r.x + 2, r.y + r.height / 2);
+    await app.mouse.down();
+    await app.mouse.move(r.x + r.width * 0.1, r.y + r.height / 2, { steps: 5 });
+    // held: the draft on the mask (its hidden part's edge softened)
+    await expect.poll(async () => (await maskAt(app, [[300, 450]]))[0]!, { message: 'the draft' }).toBeGreaterThan(40);
+    await app.mouse.up();
+    await win.locator('.btn.primary').click();
+    await expect.poll(() => lastStep(app)).toBe('cmd.gaussian');
+    // (the edge softened; the middle of the hidden part still nearly hidden, far from it still shown)
+    const v = (await maskAt(app, [[300, 450], [500, 450], [100, 100]])) as number[];
+    expect(v[0]).toBeGreaterThan(40);
+    expect(v[1]).toBeLessThan(40);
+    expect(v[2]).toBeGreaterThan(250);
+    expect((await sums()).layer).toBe(was.layer);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => sums()).toEqual(was);
+  });
+
+  test('the Clone Stamp clones the mask\'s greys, or with All Layers the picture\'s brightness', async ({ app }) => {
+    const ids = await masked(app, { sq: [20, 20, 20, 20], grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    await app.evaluate(() => window.__photopane.setTool('stamp', { size: 10, hardness: 100, opacity: 100, flow: 100, aligned: true, allLayers: false }));
+    // the source in the square, a click on white 60 px to the right of it
+    await app.keyboard.down('Alt');
+    await clickAt(app, 30, 30);
+    await app.keyboard.up('Alt');
+    await clickAt(app, 90, 30);
+    await expectMask(app, [[90, 30, 100], [90, 15, 255], [30, 30, 100]], 'cloned grey');
+    expect(await lastStep(app)).toBe('tool.stamp');
+    await layerKept(app, ids.layer, before, 'cloned');
+    const now = await wholeMask(app);
+    await undoRedo(app, was, now, ids.layer, before, 'Clone Stamp');
+    // All Layers: the brightness of the picture 60 px to the left, red (0.299 × 255)
+    await app.evaluate(() => window.__photopane.setTool('stamp', { allLayers: true }));
+    await clickAt(app, 90, 60);
+    await expectMask(app, [[90, 60, 76], [90, 30, 100]], 'the picture\'s brightness');
+    await layerKept(app, ids.layer, before, 'cloned from all layers');
+    await undoRedo(app, now, await wholeMask(app), ids.layer, before, 'Clone Stamp, All Layers');
+  });
+});
+
+test.describe('Free Transform and Apply Image on the mask chosen', () => {
+  /** Ctrl+T, waited for; the box's corners. */
+  const startTransform = async (app: Page) => {
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('transform');
+    return app.evaluate(() => ((window.__photopane.app.tool as any).quad as { x: number; y: number }[]).map(p => [Math.round(p.x), Math.round(p.y)]));
+  };
+
+  test('transforms what the mask holds, shown in the mask as the box is dragged; Enter applies, Esc puts it back', async ({ app }) => {
+    // a black square on a mask that shows the layer, the picture shown at two device pixels to one (at one, a Mac's
+    // screen shows this small picture at half its size, and the square's middle is within reach of the box's handles)
+    const ids = await masked(app, { sq: [20, 20, 30, 30], grey: 0 });
+    await app.evaluate(async () => { window.__photopane.app.viewport.setDeviceZoom(2); await window.__photopane.settle(); });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app), steps = (await history(app)).index;
+    // the box around the square, not around the layer
+    expect(await startTransform(app)).toEqual([[20, 20], [50, 20], [50, 50], [20, 50]]);
+    // dragged right: shown in the mask on the way (the mask stays on)
+    const at = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+    let p = await at(35, 35);
+    await app.mouse.move(p.x, p.y);
+    await app.mouse.down();
+    p = await at(75, 35);
+    await app.mouse.move(p.x, p.y, { steps: 8 });
+    await expectMask(app, [[75, 35, 0], [35, 35, 255]], 'shown while dragged');
+    expect(await app.evaluate(() => window.__photopane.layer().mask!.enabled)).toBe(true);
+    await app.mouse.up();
+    await layerKept(app, ids.layer, before, 'dragged');
+    // its corner pulled out (in proportion): about 41 px a side
+    p = await at(90, 50);
+    await app.mouse.move(p.x, p.y);
+    await app.mouse.down();
+    p = await at(100, 62);
+    await app.mouse.move(p.x, p.y, { steps: 8 });
+    await app.mouse.up();
+    await expectMask(app, [[95, 55, 0], [65, 25, 0], [110, 30, 255]], 'scaled while dragged');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    await expectMask(app, [[95, 55, 0], [65, 25, 0], [35, 35, 255], [110, 30, 255]], 'applied');
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect(await lastStep(app)).toBe('cmd.freeTransform');
+    await layerKept(app, ids.layer, before, 'applied');
+    await undoRedo(app, was, await wholeMask(app), ids.layer, before, 'Free Transform');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => wholeMask(app)).toEqual(was);
+
+    // moved with the arrows, then Esc: the mask exactly as it was, no step
+    await startTransform(app);
+    for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowRight');
+    await expectMask(app, [[65, 35, 0], [25, 35, 255]], 'moved with the arrows');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    await expect.poll(() => wholeMask(app)).toEqual(was);
+    expect(await history(app)).toMatchObject({ index: steps });
+    await layerKept(app, ids.layer, before, 'Esc');
+  });
+
+  test('a distorted box (Ctrl on a corner) shows the mask evenly while dragged, without lines where the preview\'s pieces meet', async ({ app }) => {
+    const ids = await masked(app, { sq: [20, 20, 40, 40], grey: 128 });
+    await app.evaluate(async () => { window.__photopane.app.viewport.setDeviceZoom(2); await window.__photopane.settle(); });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    expect(await startTransform(app)).toEqual([[20, 20], [60, 20], [60, 60], [20, 60]]);
+    const at = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+    let p = await at(60, 60);
+    await app.keyboard.down('Control');
+    await app.mouse.move(p.x, p.y);
+    await app.mouse.down();
+    p = await at(72, 68);
+    await app.mouse.move(p.x, p.y, { steps: 6 });
+    await app.mouse.up();
+    await app.keyboard.up('Control');
+    await expect.poll(() => app.evaluate(() => (window.__photopane.app.tool as any).aff)).toBeNull();
+    // inside the square, all of it the same grey (the triangles of the preview overlap: added twice, they drew lines)
+    const inside = await app.evaluate(() => window.__photopane.maskValues({ x: 24, y: 24, w: 30, h: 30 })!.data);
+    expect(Math.max(...inside) - 128, `the lightest ${Math.max(...inside)}`).toBeLessThanOrEqual(3);
+    expect(128 - Math.min(...inside), `the darkest ${Math.min(...inside)}`).toBeLessThanOrEqual(3);
+    await layerKept(app, ids.layer, before, 'distorted');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => wholeMask(app)).toEqual(was);
+  });
+
+  test('with a selection, transforms the selected part of the mask (what it leaves is hidden), the selection with it', async ({ app }) => {
+    const ids = await masked(app, { sq: [20, 20, 20, 20], grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.select({ rect: [20, 20, 20, 20] }); pp.app.commit('h.select'); });
+    expect(await startTransform(app)).toEqual([[20, 20], [40, 20], [40, 40], [20, 40]]);
+    for (let i = 0; i < 4; i++) await app.keyboard.press('Shift+ArrowRight');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    await expectMask(app, [[70, 30, 100], [30, 30, 0], [10, 10, 255]], 'moved');
+    expect(await selectionBounds(app)).toEqual({ x: 60, y: 20, w: 20, h: 20 });
+    await layerKept(app, ids.layer, before, 'moved');
+    await undoRedo(app, was, await wholeMask(app), ids.layer, before, 'Free Transform of a selection');
+  });
+
+  test('Image → Apply Image blends into the mask\'s greys, shown on the mask while it is open; Cancel puts it back', async ({ app }) => {
+    const ids = await masked(app, { grey: 100 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    expect(await enabled(app, ['applyImage'])).toEqual([['applyImage', true]]);
+    // the merged picture, Normal, 100 %: the mask takes its brightness (red 0.299, blue 0.114 of 255)
+    await app.evaluate(() => window.__photopane.run('applyImage'));
+    const win = dialog(app, 'Apply Image');
+    await expect(win).toBeVisible();
+    await expectMask(app, [[10, 10, 76], [110, 10, 29]], 'shown');
+    await layerKept(app, ids.layer, before, 'shown');
+    await win.locator('.btn', { hasText: 'Cancel' }).click();
+    await expect.poll(() => wholeMask(app), { message: 'cancelled' }).toEqual(was);
+    await app.evaluate(() => window.__photopane.run('applyImage'));
+    await expectMask(app, [[10, 10, 76], [110, 10, 29]], 'shown again');
+    await dialog(app, 'Apply Image').locator('.btn.primary').click();
+    await expect.poll(() => lastStep(app)).toBe('cmd.applyImage');
+    await expectMask(app, [[10, 10, 76], [110, 10, 29]], 'applied');
+    await layerKept(app, ids.layer, before, 'applied');
+    await undoRedo(app, was, await wholeMask(app), ids.layer, before, 'Apply Image');
   });
 });

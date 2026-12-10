@@ -2,7 +2,7 @@ import { app } from '../app';
 import { t, keyLabels } from '../i18n';
 import { Tool, PEvent, PointerPosition } from './tool';
 import { Selection, SelMode } from '../core/selection';
-import { floodMask } from '../core/fill';
+import { floodMask, GrayImage } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { snapPoint, clearSmart } from '../core/snap';
@@ -684,8 +684,8 @@ export class WandTool extends SelectionTool<WandOpts> {
     const mode = modeFromEvent(e, this.o.mode);
     const l = d.active;
     // (without All Layers: the layer's pixels, the mask's greys when the mask is edited, a group's too)
-    let img: ImageData;
-    if (!this.o.allLayers && l && d.maskEdited) img = d.maskImageData(l);
+    let img: ImageData | GrayImage;
+    if (!this.o.allLayers && l && d.maskEdited) img = d.maskGray(l);
     else if (this.o.allLayers || !l || l.isGroup) {
       img = d.compositeRead().getImageData(0, 0, d.width, d.height);
     } else img = d.layerImageData(l);

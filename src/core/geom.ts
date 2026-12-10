@@ -70,17 +70,19 @@ export function isParallelogram(q: Quad, eps = 0.01): boolean {
  * points to document source points. Returns a canvas covering `dst` (document rect).
  * Bilinear sampling with premultiplied alpha.
  */
-export function warp(src: HTMLCanvasElement, sx: number, sy: number, inv: H, dst: Rect): HTMLCanvasElement {
+export function warp(src: HTMLCanvasElement | ImageData, sx: number, sy: number, inv: H, dst: Rect, k = 1): HTMLCanvasElement {
   const sw = src.width, shh = src.height;
-  const sd = ctx2d(src).getImageData(0, 0, sw, shh).data;
-  const out = createCanvas(dst.w, dst.h);
+  // (pixels already read may be given; `k` < 1: the result that much smaller, a preview)
+  const sd = src instanceof ImageData ? src.data : ctx2d(src).getImageData(0, 0, sw, shh).data;
+  const ow = Math.max(1, Math.round(dst.w * k)), oh = Math.max(1, Math.round(dst.h * k));
+  const out = createCanvas(ow, oh);
   const og = ctx2d(out);
-  const img = og.createImageData(dst.w, dst.h);
+  const img = og.createImageData(ow, oh);
   const od = img.data;
-  for (let j = 0; j < dst.h; j++) {
-    const Y = dst.y + j + 0.5;
-    for (let i = 0; i < dst.w; i++) {
-      const X = dst.x + i + 0.5;
+  for (let j = 0; j < oh; j++) {
+    const Y = dst.y + (j + 0.5) / k;
+    for (let i = 0; i < ow; i++) {
+      const X = dst.x + (i + 0.5) / k;
       const w = inv[6] * X + inv[7] * Y + 1;
       const u = (inv[0] * X + inv[1] * Y + inv[2]) / w - sx - 0.5;
       const v = (inv[3] * X + inv[4] * Y + inv[5]) / w - sy - 0.5;
@@ -97,7 +99,7 @@ export function warp(src: HTMLCanvasElement, sx: number, sy: number, inv: H, dst
         r += sd[p] * aw; g += sd[p + 1] * aw; b += sd[p + 2] * aw; a += aw;
       }
       if (a <= 0) continue;
-      const o = (j * dst.w + i) * 4;
+      const o = (j * ow + i) * 4;
       od[o] = r / a; od[o + 1] = g / a; od[o + 2] = b / a; od[o + 3] = a;
     }
   }

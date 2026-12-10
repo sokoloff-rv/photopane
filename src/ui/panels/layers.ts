@@ -56,6 +56,14 @@ export class LayersPanel extends Panel {
 
   clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
 
+  /** The thumbnail Ctrl+clicked (a layer's pixels, or its mask), while its command loads it as the selection. */
+  ctrlThumb: { layer: Layer; mask: boolean } | null = null;
+  /** Ctrl+click on a thumbnail: what it shows loaded as the selection, as a command; nothing else changes. */
+  private loadThumb(l: Layer, mask: boolean) {
+    this.ctrlThumb = { layer: l, mask };
+    try { app.run('loadThumb'); } finally { this.ctrlThumb = null; }
+  }
+
   /**
    * The active layer's mask is what is edited (its thumbnail chosen) and no other layer is selected: Delete (with no
    * selection on the canvas) and the bin take the mask away, and the layer stays.
@@ -204,7 +212,7 @@ export class LayersPanel extends Panel {
       (th as any)._layer = l;
       th.addEventListener('click', e => {
         e.stopPropagation();
-        if (e.ctrlKey || e.metaKey) { d.setActive(l); app.run('selectLayerPixels'); return; }
+        if (e.ctrlKey || e.metaKey) { this.loadThumb(l, false); return; }
         // double click on the thumbnail: edit a text layer, else Layer Style
         if (this.isDouble(`${l.id}:thumb`, e)) {
           if (l.kind === 'text') { app.setTool('text'); (app.tool as any).edit?.(l); } else app.run('layerStyle');
@@ -221,7 +229,7 @@ export class LayersPanel extends Panel {
       mt.addEventListener('click', e => {
         e.stopPropagation();
         // Ctrl+click: the mask loaded as the selection, as the layer's pixels are from its thumbnail
-        if (e.ctrlKey || e.metaKey) { d.setActive(l); app.run('maskToSel'); return; }
+        if (e.ctrlKey || e.metaKey) { this.loadThumb(l, true); return; }
         if (e.shiftKey) { if (this.finishTool(l)) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); } return; }
         this.activate(d, l, e, true);
       });

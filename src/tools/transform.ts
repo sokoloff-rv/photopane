@@ -1,9 +1,10 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer, Surface } from '../core/layer';
+import { Layer, LayerMask, Surface } from '../core/layer';
+import { maskCanvas, maskContentBounds, putMaskPiece } from '../core/maskpixels';
 import { Selection } from '../core/selection';
-import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion } from '../core/util';
+import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels } from '../core/util';
 import { previews } from '../core/render';
 import { layerBounds } from '../core/ops';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, drawMesh, H } from '../core/geom';
@@ -15,7 +16,8 @@ import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLi
 import type { Doc } from '../core/document';
 import { withLinked } from '../core/links';
 
-interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' }
+/** `maskFloat`: the piece of the mask edited that is transformed (see beginMask). */
+interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat' }
 interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M2 9l3 4 3-4" fill="#fff" stroke="#000" stroke-width="1"/></svg>')}") 12 12, crosshair`;
@@ -42,6 +44,16 @@ export class TransformTool extends Tool {
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
   private floatInfo: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number; sel: Selection } | null = null;
+  /**
+   * The mask edited being transformed (beginMask): the mask as it was (`was`, at wx, wy), the mask without the piece
+   * (`rest`, at the mask's place), the piece's coverage (`cov`: all of it, or the selection's strength), the selection,
+   * and where the piece was last shown in the mask (`shown`, document coordinates).
+   */
+  private maskInfo: {
+    layer: Layer; m: LayerMask; was: HTMLCanvasElement; wx: number; wy: number; rest: HTMLCanvasElement; cov: HTMLCanvasElement; sel: Selection | null; shown: Rect;
+    /** the piece's and its coverage's pixels, read once for the distorted previews */
+    px?: [ImageData, ImageData];
+  } | null = null;
   private maskStates: { s: Layer; enabled: boolean }[] = [];
   /** Type layer being transformed: its text is transformed (stays editable) instead of its pixels */
   private textLayer: Layer | null = null;
@@ -65,6 +77,7 @@ export class TransformTool extends Tool {
     this.doc = d;
     this.items = [];
     this.floatInfo = null;
+    this.maskInfo = null;
     this.maskStates = [];
     this.selOnly = selOnly;
     this.textLayer = null;
@@ -74,8 +87,10 @@ export class TransformTool extends Tool {
       this.B = { ...d.selection.bounds };
       app.hideSelection = true;
     } else if (!l) return false;
+    const mask = d.maskEdited;
     if (selOnly) { /* set up above */ }
-    else if (d.selection && !l!.isGroup && l!.kind !== 'text' && !(d.editMask && l!.mask)) {
+    else if (mask) { if (!this.beginMask(l!, mask, d.selection)) return false; }
+    else if (d.selection && !l!.isGroup && l!.kind !== 'text') {
       const sel = d.selection;
       const fc = createCanvas(sel.bounds.w, sel.bounds.h);
       const g = ctx2d(fc);
@@ -94,10 +109,6 @@ export class TransformTool extends Tool {
       lg.globalCompositeOperation = 'source-over';
       this.items.push({ layer: l!, surface: null, src: piece, sx: sel.bounds.x + ab.x, sy: sel.bounds.y + ab.y, kind: 'float' });
       this.B = { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h };
-    } else if (d.editMask && l!.mask) {
-      const m = l!.mask;
-      this.items.push({ layer: l!, surface: m, src: m.canvas, sx: m.x, sy: m.y, kind: 'mask' });
-      this.B = layerBounds(l!) || m.bounds();
     } else {
       // the layer and the layers linked with it, in one box around them all (type among several is transformed as in
       // a group: a distortion asks to rasterize it)
@@ -123,8 +134,89 @@ export class TransformTool extends Tool {
     this.quad = this.quadFromAffine(this.aff);
     this.active = true;
     this.installPreview();
-    app.update('canvas', 'overlay');
+    this.redraw('overlay');
     return true;
+  }
+
+  /**
+   * The mask edited is transformed, not the layer: what it holds (where it differs from its value beyond its own
+   * area), or its part in the selection. That piece is lifted: what it leaves is the mask's value beyond its own area,
+   * or, from a selection, hidden (as after Delete). While the box is changed the piece is shown in the mask, over the
+   * rest (see showMask); the layer's pixels stay as they are. False: nothing to transform.
+   */
+  private beginMask(l: Layer, m: LayerMask, sel: Selection | null): boolean {
+    const d = this.doc!;
+    const B = sel ? sel.bounds : maskContentBounds(m);
+    if (!B) { toast(t('app.maskEmpty')); return false; }
+    const was = cloneCanvas(m.canvas), wx = m.x, wy = m.y;
+    // (the mask covers the picture and the piece, so what is shown and lifted is the mask's own pixels)
+    m.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
+    m.ensureCovers(B);
+    const piece = maskCanvas(m, B), cov = createCanvas(B.w, B.h), cg = ctx2d(cov);
+    if (sel) {
+      cg.drawImage(sel.mask, -B.x, -B.y);
+      const pg = ctx2d(piece);
+      pg.globalCompositeOperation = 'destination-in'; pg.drawImage(cov, 0, 0);
+    } else { cg.fillStyle = '#fff'; cg.fillRect(0, 0, B.w, B.h); }
+    const rest = cloneCanvas(m.canvas), rg = ctx2d(rest);
+    if (sel) { rg.globalCompositeOperation = 'destination-out'; rg.drawImage(sel.mask, -m.x, -m.y); }
+    else {
+      rg.clearRect(B.x - m.x, B.y - m.y, B.w, B.h);
+      if (m.fill === 255) { rg.fillStyle = '#fff'; rg.fillRect(B.x - m.x, B.y - m.y, B.w, B.h); }
+    }
+    this.maskInfo = { layer: l, m, was, wx, wy, rest, cov, sel, shown: { ...B } };
+    this.items.push({ layer: l, surface: m, src: piece, sx: B.x, sy: B.y, kind: 'maskFloat' });
+    this.B = { ...B };
+    return true;
+  }
+
+  /**
+   * The mask being transformed as it would come out now: the piece transformed, over the rest (see putMaskPiece). Only
+   * where the piece was shown and where it is now is drawn again (a whole large mask on every step was slow).
+   */
+  private showMask() {
+    const mi = this.maskInfo, it = this.items.find(x => x.kind === 'maskFloat');
+    if (!mi || !it) return;
+    const m = mi.m, g = m.ctx;
+    const q = quadBounds(this.quad), now = { x: q.x - 2, y: q.y - 2, w: q.w + 4, h: q.h + 4 };
+    const r = rectIntersect(rectUnion(mi.shown, now)!, m.bounds());
+    mi.shown = now;
+    if (!r) return;
+    g.save();
+    g.beginPath(); g.rect(r.x - m.x, r.y - m.y, r.w, r.h); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(mi.rest, 0, 0);
+    if (this.aff) {
+      g.translate(-m.x, -m.y);
+      g.globalCompositeOperation = 'destination-out';
+      this.drawItem(g, { ...it, src: mi.cov });
+      g.globalCompositeOperation = 'lighter';
+      this.drawItem(g, it);
+    } else {
+      // distorted: as it will be applied (warp). The quick mesh a layer's preview is drawn with has triangles that
+      // overlap a little to hide their seams; on a mask, whose values add up there, they showed as a grid of lines
+      // (a large one is shown at a reduced size, about half a million pixels, while it is changed: at full size a step
+      // took half a second on a large mask)
+      const q = rectIntersect(now, m.bounds());
+      if (q) {
+        const inv = homography(this.quad, rectQuad(this.B)), k = Math.min(1, Math.sqrt(5e5 / (q.w * q.h)));
+        const [pp, cp] = mi.px ??= [readPixels(it.src, 0, 0, it.src.width, it.src.height), readPixels(mi.cov, 0, 0, mi.cov.width, mi.cov.height)];
+        const piece = warp(pp, it.sx, it.sy, inv, q, k), cov = warp(cp, it.sx, it.sy, inv, q, k);
+        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+        g.globalCompositeOperation = 'destination-out';
+        g.drawImage(cov, q.x - m.x, q.y - m.y, q.w, q.h);
+        g.globalCompositeOperation = 'lighter';
+        g.drawImage(piece, q.x - m.x, q.y - m.y, q.w, q.h);
+      }
+    }
+    g.restore();
+    mi.layer.touch();
+  }
+
+  /** The box changed: the picture is drawn again (with the mask being transformed shown as it now is). */
+  private redraw(...also: ('overlay' | 'options')[]) {
+    if (this.active) this.showMask();
+    app.update('canvas', ...also);
   }
 
   private quadFromAffine(a: Affine): Quad {
@@ -286,7 +378,20 @@ export class TransformTool extends Tool {
         d.selection = Selection.fromMask(m);
         continue;
       }
-      if (it.kind === 'float') {
+      if (it.kind === 'maskFloat') {
+        // the rest, then the transformed piece over it (the mask grows to hold it), and the selection with it
+        const mi = this.maskInfo!, m = mi.m;
+        const res = xform(it.src, it.sx, it.sy, 0), cov = xform(mi.cov, it.sx, it.sy, 0);
+        m.replace(mi.rest, m.x, m.y);
+        m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
+        putMaskPiece(m.ctx, res.c, cov.c, res.x - m.x, res.y - m.y);
+        if (mi.sel) {
+          const sres = xform(mi.sel.mask, 0, 0, 0, true);
+          const sc = createCanvas(d.width, d.height);
+          ctx2d(sc).drawImage(sres.c, sres.x, sres.y);
+          d.selection = Selection.fromMask(sc);
+        }
+      } else if (it.kind === 'float') {
         const fi = this.floatInfo!;
         const res = xform(it.src, it.sx, it.sy, 0);
         fi.layer.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
@@ -308,7 +413,7 @@ export class TransformTool extends Tool {
     app.hideSelection = false;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     // (a closed picture is not kept in memory by the tool)
-    this.doc = null; this.floatInfo = null;
+    this.doc = null; this.floatInfo = null; this.maskInfo = null;
     if (pop) app.popTool();
   }
 
@@ -340,6 +445,7 @@ export class TransformTool extends Tool {
       if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       // (a piece cut from a selection goes back into its layer, which grows to hold it)
       if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
+      if (it.kind === 'maskFloat' && it.surface) r = unionRect(r, it.surface.bounds());
       // (a canvas's own limits, not a new picture's: a picture opened wider than a new one may be is still transformed)
       const why = docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
       if (why) return why;
@@ -360,7 +466,13 @@ export class TransformTool extends Tool {
       fi.layer.content.dirty = 'all';
       fi.layer.touch();
     }
-    this.doc = null; this.floatInfo = null;
+    // (the mask as it was, exactly)
+    if (this.maskInfo) {
+      const mi = this.maskInfo;
+      mi.m.replace(mi.was, mi.wx, mi.wy);
+      mi.layer.touch();
+    }
+    this.doc = null; this.floatInfo = null; this.maskInfo = null;
     this.items = [];
     app.hideSelection = false;
     app.update('canvas', 'overlay');
@@ -496,7 +608,7 @@ export class TransformTool extends Tool {
         if (snap) this.snapScale(snap, hi, anchor, proportional, e.alt);
       }
     }
-    app.update('canvas', 'options');
+    this.redraw('options');
   }
 
   /** Scale from a handle dragged to p; returns the point that stays (the opposite handle, or the centre). */
@@ -589,7 +701,7 @@ export class TransformTool extends Tool {
     if (dx || dy) {
       this.quad = this.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff) { this.aff.cx += dx; this.aff.cy += dy; }
-      app.update('canvas', 'overlay');
+      this.redraw('overlay');
       return true;
     }
     return false;
@@ -638,7 +750,7 @@ export class TransformTool extends Tool {
         }
         f[axis] = s;
         this.quad = this.quadFromAffine(f);
-        app.update('canvas');
+        this.redraw();
         if (fin) app.update('options');
       };
       const wField = numberField({ label: 'W', value: pct(a.sx), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sx', v, fin) });
@@ -651,10 +763,10 @@ export class TransformTool extends Tool {
       }, 'toggle' + (keepRatio() ? ' on' : ''));
       els.push(
         wField, link, hField,
-        numberField({ label: t('opt.angle'), value: Math.round(a.rot * 1800 / Math.PI) / 10, min: -360, max: 360, step: 0.1, unit: '°', width: 44, onChange: v => { if (!this.aff) return; this.aff.rot = v * Math.PI / 180; this.quad = this.quadFromAffine(this.aff); app.update('canvas'); } }),
+        numberField({ label: t('opt.angle'), value: Math.round(a.rot * 1800 / Math.PI) / 10, min: -360, max: 360, step: 0.1, unit: '°', width: 44, onChange: v => { if (!this.aff) return; this.aff.rot = v * Math.PI / 180; this.quad = this.quadFromAffine(this.aff); this.redraw(); } }),
         sep(),
-        iconButton('flipH', t('cmd.flipLayerH'), () => { if (!this.aff) return; this.aff.sx = -this.aff.sx; this.quad = this.quadFromAffine(this.aff); app.update('canvas', 'options'); }),
-        iconButton('flipV', t('cmd.flipLayerV'), () => { if (!this.aff) return; this.aff.sy = -this.aff.sy; this.quad = this.quadFromAffine(this.aff); app.update('canvas', 'options'); }),
+        iconButton('flipH', t('cmd.flipLayerH'), () => { if (!this.aff) return; this.aff.sx = -this.aff.sx; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
+        iconButton('flipV', t('cmd.flipLayerV'), () => { if (!this.aff) return; this.aff.sy = -this.aff.sy; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
       );
     } else {
       els.push(span(t('opt.distortMode')));

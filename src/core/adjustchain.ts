@@ -10,12 +10,15 @@
  * - OK writes a stage into the layer as its own history step as soon as every stage before it is done;
  *   until then it waits (the window closes, the picture stays the same). Cancel removes only its stage.
  * - Each stage is blended with the selection; the before/after line shows the layer as it was.
+ * - On the mask edited the chain works on the mask's greys (an opaque grey picture), and what it makes of them goes
+ *   into the mask as its values whenever it is shown or written.
  */
 import { app, PaintTarget } from '../app';
 import type { Doc } from './document';
 import { createCanvas, ctx2d, readPixels } from './util';
 import { t } from '../i18n';
 import { toast } from '../ui/dialog';
+import { alphaToGray, grayToAlpha } from './maskpixels';
 import { GpuChain, GpuStageDesc, GPU_FX } from './gpuchain';
 import { runJob, FxJob } from './fxjobs';
 import { keepAlpha } from './fx';
@@ -121,7 +124,6 @@ export class AdjustChain {
     if (!c) {
       const target = app.paintTarget();
       if (!target) return null;
-      if (target.isMask) { toast(t('app.layerLocked')); return null; }
       c = AdjustChain.current = new AdjustChain(target);
     }
     const stage = new Stage(spec);
@@ -176,9 +178,12 @@ export class AdjustChain {
     this.target = target;
     const d = this.doc = app.doc!;
     const s = target.surface;
+    // (a mask is given the whole picture first: what it shows beyond its own area changes too)
+    if (target.isMask) s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.w = s.w; this.h = s.h; this.ox = s.x; this.oy = s.y;
     d.holdPreview = () => AdjustChain.current === this && !!this.shown && (!!this.fullTimer || this.fullBusy);
     this.base = readPixels(s.canvas, 0, 0, s.w, s.h).data;
+    if (target.isMask) alphaToGray(this.base);
     if (d.selection) {
       const c = createCanvas(s.w, s.h);
       ctx2d(c).drawImage(d.selection.mask, -s.x, -s.y);
@@ -424,7 +429,29 @@ export class AdjustChain {
   private setShown(p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null) {
     this.shown = p;
     const l = this.target.layer;
+    if (this.target.isMask) { if (p) this.drawShownOnMask(p); return; }
     if (p) previews.set(l.id, this.drawShown); else if (previews.get(l.id) === this.drawShown) previews.delete(l.id);
+  }
+
+  /**
+   * A mask: the preview's greys go into the mask itself, as its values, over their part (right of the before/after
+   * line); the full result, or the end of the chain, draws the whole mask anew.
+   */
+  private drawShownOnMask(p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number }) {
+    const x0 = Math.max(p.x, this.splitCut() ?? 0);
+    if (x0 >= p.x + p.w) return;
+    const img = readPixels(p.c, 0, 0, p.c.width, p.c.height);
+    grayToAlpha(img.data);
+    const vc = createCanvas(p.c.width, p.c.height);
+    ctx2d(vc).putImageData(img, 0, 0);
+    const g = this.target.surface.ctx;
+    g.save();
+    g.beginPath(); g.rect(x0, p.y, p.x + p.w - x0, p.h); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    g.drawImage(vc, p.x, p.y, p.w, p.h);
+    g.restore();
+    this.target.layer.touch();
   }
 
   /** The layer with the preview over its part (the original left of the before/after line, as drawSplitFromBase). */
@@ -457,21 +484,28 @@ export class AdjustChain {
 
   private drawCanvas(c: HTMLCanvasElement, split = false) {
     this.setShown(null);
-    const g = this.target.surface.ctx;
+    // (a mask: the greys are drawn into a canvas of their own, then go into the mask as its values)
+    const mask = this.target.isMask;
+    const g = mask ? (this.greys ??= createCanvas(this.w, this.h).getContext('2d', { willReadFrequently: true })!) : this.target.surface.ctx;
     g.save();
     g.globalCompositeOperation = 'copy';
     g.drawImage(c, 0, 0, this.w, this.h);
     g.restore();
-    if (split) this.drawSplitFromBase();
+    if (split) this.drawSplitFromBase(g);
+    if (mask) {
+      const img = g.getImageData(0, 0, this.w, this.h);
+      grayToAlpha(img.data);
+      this.target.surface.ctx.putImageData(img, 0, 0);
+    }
     this.target.layer.touch();
     app.update('canvas');
   }
+  private greys: CanvasRenderingContext2D | null = null;
 
-  /** The original left of the before/after line, on top of a drawn result. */
-  private drawSplitFromBase() {
+  /** The original left of the before/after line, on top of a drawn result (on g: the layer's, or a mask's greys). */
+  private drawSplitFromBase(g: CanvasRenderingContext2D) {
     const cut = this.splitCut();
     if (!cut) return;
-    const g = this.target.surface.ctx;
     g.save();
     g.globalCompositeOperation = 'copy';
     g.beginPath(); g.rect(0, 0, cut, this.h); g.clip();
@@ -483,6 +517,7 @@ export class AdjustChain {
     this.setShown(null);
     const out = (this.outImg ??= new ImageData(this.w, this.h));
     out.data.set(data);
+    if (this.target.isMask) grayToAlpha(out.data);
     this.target.surface.ctx.putImageData(out, 0, 0);
     this.target.layer.touch();
     app.update('canvas');
@@ -578,8 +613,8 @@ export class AdjustChain {
         finally { document.body.classList.remove('busy-cursor'); this.settlingBusy = false; }
         if (this.stages[0] !== st) continue;   // the chain changed while it was computed
         data ??= this.computeSync(1);
-        const s = this.target.surface;
-        s.ctx.putImageData(new ImageData(new Uint8ClampedArray(data), this.w, this.h), 0, 0);
+        const s = this.target.surface, px = new Uint8ClampedArray(data);
+        s.ctx.putImageData(new ImageData(this.target.isMask ? grayToAlpha(px) : px, this.w, this.h), 0, 0);
         this.target.layer.touch();
         s.markDirty();
         app.commit(st.spec.label, this.doc);

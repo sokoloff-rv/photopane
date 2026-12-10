@@ -5,7 +5,11 @@ import { Surface, LayerMask } from '../../src/core/layer';
 import { Doc } from '../../src/core/document';
 import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
-import { alphaToGray, maskGrayPixels, maskPicture, maskSelection, clearMaskArea, putMaskPiece } from '../../src/core/maskpixels';
+import {
+  alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
+  putMaskPixels, maskContentBounds,
+} from '../../src/core/maskpixels';
+import { floodMask } from '../../src/core/fill';
 
 // A layer mask read and changed as a picture (src/core/maskpixels.ts): its values are the alpha of white over its own
 // area, its `fill` beyond it.
@@ -109,8 +113,61 @@ describe('mask pixels', () => {
     const m = l.addMask(4, 1, 255);
     d.editMask = true;
     expect(d.maskEdited).toBe(m);
-    expect(greys(d.maskImageData(l).data)).toEqual([255, 255, 255, 255]);
     d.editMask = false;
     expect(d.maskEdited).toBeNull();
+  });
+
+  it("keeps the mask's values read for the Magic Wand and the Paint Bucket while it is unchanged, and reads them anew once it changes", () => {
+    const d = new Doc('Test', 4, 1);
+    const l = d.add(newRasterLayer('L', 4, 1));
+    const m = l.addMask(4, 1, 255);
+    const a = d.maskGray(l);
+    expect([...a.gray]).toEqual([255, 255, 255, 255]);
+    expect(d.maskGray(l)).toBe(a);
+    // (a change to the mask, as the tools make one: its pixels and the layer's version)
+    m.ctx.clearRect(1, 0, 2, 1); l.touch();
+    const b = d.maskGray(l);
+    expect(b).not.toBe(a);
+    expect([...b.gray]).toEqual([255, 0, 0, 255]);
+  });
+
+  it("reads a mask's values one byte a pixel, and the Magic Wand's fill compares them as greys", () => {
+    const m = mask(0, 0, 5, 1, 255, 200);
+    m.ctx.clearRect(3, 0, 2, 1);                                   // 200 200 200 0 0
+    const v = maskValues(m, { x: 0, y: 0, w: 6, h: 1 });          // (its fill, 255, beyond it)
+    expect([...v]).toEqual([200, 200, 200, 0, 0, 255]);
+    const img = { width: 6, height: 1, gray: v };
+    expect([...floodMask(img, 1, 0, 10, true, false)]).toEqual([255, 255, 255, 0, 0, 0]);
+    expect([...floodMask(img, 4, 0, 10, true, false)]).toEqual([0, 0, 0, 255, 255, 0]);
+    // not contiguous: every pixel of that grey; a wider tolerance takes in the 255
+    expect([...floodMask(img, 5, 0, 60, false, false)]).toEqual([255, 255, 255, 0, 0, 255]);
+  });
+
+  it("turns a picture's pixels into a mask's values (their grey, over black) and into opaque greys", () => {
+    // white, red, half-transparent white
+    const px = () => Uint8ClampedArray.of(255, 255, 255, 255, 255, 0, 0, 255, 255, 255, 255, 128);
+    expect([...grayToAlpha(px())]).toEqual([255, 255, 255, 255, 255, 255, 255, 76, 255, 255, 255, 128]);
+    expect([...toGray(px())]).toEqual([255, 255, 255, 255, 76, 76, 76, 255, 128, 128, 128, 255]);
+  });
+
+  it('puts a picture into a mask as its values, growing it to hold them', () => {
+    const m = mask(0, 0, 2, 1, 0, 255);
+    putMaskPixels(m, Uint8ClampedArray.of(0, 0, 0, 255, 255, 0, 0, 255, 128, 128, 128, 255), { x: 1, y: 0, w: 3, h: 1 });
+    expect([m.x, m.w]).toEqual([0, 4]);
+    expect(row(m, 0, 4)).toEqual([255, 0, 76, 128]);
+  });
+
+  it('finds what a mask holds: where it differs from its value beyond its own area', () => {
+    const shows = mask(0, 0, 10, 10, 255, 255);
+    expect(maskContentBounds(shows)).toBeNull();
+    shows.ctx.clearRect(2, 3, 4, 2);
+    expect(maskContentBounds(shows)).toEqual({ x: 2, y: 3, w: 4, h: 2 });
+    const hides = mask(5, 5, 10, 10, 0, 0);
+    expect(maskContentBounds(hides)).toBeNull();
+    hides.ctx.fillStyle = '#fff'; hides.ctx.fillRect(1, 1, 3, 3);
+    expect(maskContentBounds(hides)).toEqual({ x: 6, y: 6, w: 3, h: 3 });
+    // (its values over a rectangle as the alpha of white, its fill beyond it)
+    expect(pixelOf(maskCanvas(shows, { x: -1, y: 3, w: 4, h: 1 }), 0, 0)).toEqual([255, 255, 255, 255]);
+    expect(pixelOf(maskCanvas(shows, { x: -1, y: 3, w: 4, h: 1 }), 3, 0)[3]).toBe(0);
   });
 });

@@ -212,41 +212,46 @@ export function registerCommands(app: App) {
   docXform('rotCCW', 'ccw');
   docXform('flipCanvasH', 'flipH');
   docXform('flipCanvasV', 'flipV');
-  // adjustments & filters
-  R('enhance', () => enhanceDialog(false), ['Ctrl+U'], hasPixelLayer);
+  // adjustments & filters (on the mask edited they work on its greys; those that only change colour say why they do
+  // nothing there)
+  const colorOnly = (id: string, run: () => unknown) => () => {
+    if (app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.' + id))); return; }
+    return run();
+  };
+  R('enhance', () => enhanceDialog(false), ['Ctrl+U'], hasPixels);
   R('upscale', () => upscaleDialog(), [], hasDoc);
   R('removeBg', () => removeBackground(), [], hasPixelLayer);
   R('selectSubject', () => selectSubject(), [], hasDoc);
-  R('motionBlur', () => motionBlurDialog(), [], hasPixelLayer);
-  R('radialBlur', () => radialBlurDialog(), [], hasPixelLayer);
-  R('surfaceBlur', () => surfaceBlurDialog(), [], hasPixelLayer);
-  R('highPass', () => highPassDialog(), [], hasPixelLayer);
-  R('dehaze', () => dehazeDialog(), [], hasPixelLayer);
-  R('denoise', () => denoiseDialog(), [], hasPixelLayer);
-  R('glow', () => glowDialog(), [], hasPixelLayer);
-  R('chromatic', () => chromaticDialog(), [], hasPixelLayer);
-  R('pixelate', () => pixelateDialog(), [], hasPixelLayer);
-  R('halftone', () => halftoneDialog(), [], hasPixelLayer);
-  R('gradientMap', () => gradientMapDialog(), [], hasPixelLayer);
-  R('sepia', () => sepiaDialog(), [], hasPixelLayer);
-  R('posterize', () => posterizeDialog(), [], hasPixelLayer);
-  R('threshold', () => thresholdDialog(), [], hasPixelLayer);
-  R('emboss', () => embossDialog(), [], hasPixelLayer);
-  R('findEdges', () => findEdgesDialog(), [], hasPixelLayer);
-  R('lut', () => lutDialog(), [], hasPixelLayer);
-  R('levels', () => levelsDialog(), ['Ctrl+L'], hasPixelLayer);
-  R('curves', () => curvesDialog(), ['Ctrl+M'], hasPixelLayer);
-  R('hslMixer', () => hslMixerDialog(), [], hasPixelLayer);
-  R('toning', () => toningDialog(), [], hasPixelLayer);
+  R('motionBlur', () => motionBlurDialog(), [], hasPixels);
+  R('radialBlur', () => radialBlurDialog(), [], hasPixels);
+  R('surfaceBlur', () => surfaceBlurDialog(), [], hasPixels);
+  R('highPass', () => highPassDialog(), [], hasPixels);
+  R('dehaze', () => dehazeDialog(), [], hasPixels);
+  R('denoise', () => denoiseDialog(), [], hasPixels);
+  R('glow', () => glowDialog(), [], hasPixels);
+  R('chromatic', colorOnly('chromatic', () => chromaticDialog()), [], hasPixels);
+  R('pixelate', () => pixelateDialog(), [], hasPixels);
+  R('halftone', () => halftoneDialog(), [], hasPixels);
+  R('gradientMap', () => gradientMapDialog(), [], hasPixels);
+  R('sepia', colorOnly('sepia', () => sepiaDialog()), [], hasPixels);
+  R('posterize', () => posterizeDialog(), [], hasPixels);
+  R('threshold', () => thresholdDialog(), [], hasPixels);
+  R('emboss', () => embossDialog(), [], hasPixels);
+  R('findEdges', () => findEdgesDialog(), [], hasPixels);
+  R('lut', colorOnly('lut', () => lutDialog()), [], hasPixels);
+  R('levels', () => levelsDialog(), ['Ctrl+L'], hasPixels);
+  R('curves', () => curvesDialog(), ['Ctrl+M'], hasPixels);
+  R('hslMixer', colorOnly('hslMixer', () => hslMixerDialog()), [], hasPixels);
+  R('toning', colorOnly('toning', () => toningDialog()), [], hasPixels);
   // from the Filters menu: a window with a strength slider; the shortcuts apply them at once, at 100 %
-  R('invert', () => invertDialog(), [], hasPixelLayer);
-  R('desaturate', () => desaturateDialog(), [], hasPixelLayer);
-  R('invertNow', () => instantAdjust('cmd.invert', invert), ['Ctrl+I'], hasPixelLayer, { label: 'cmd.invert' });
-  R('desaturateNow', () => instantAdjust('cmd.desaturate', desaturate), ['Ctrl+Shift+U'], hasPixelLayer, { label: 'cmd.desaturate' });
-  R('gaussian', () => gaussianDialog(), [], hasPixelLayer);
-  R('unsharp', () => unsharpDialog(), [], hasPixelLayer);
-  R('noise', () => noiseDialog(), [], hasPixelLayer);
-  const gallery = (id: string, mode: 'field' | 'iris' | 'tilt') => R(id, () => { if (blurGalleryTool.begin(mode)) app.pushTool(blurGalleryTool); }, [], hasPixelLayer);
+  R('invert', () => invertDialog(), [], hasPixels);
+  R('desaturate', colorOnly('desaturate', () => desaturateDialog()), [], hasPixels);
+  R('invertNow', () => instantAdjust('cmd.invert', invert), ['Ctrl+I'], hasPixels, { label: 'cmd.invert' });
+  R('desaturateNow', colorOnly('desaturate', () => instantAdjust('cmd.desaturate', desaturate)), ['Ctrl+Shift+U'], hasPixels, { label: 'cmd.desaturate' });
+  R('gaussian', () => gaussianDialog(), [], hasPixels);
+  R('unsharp', () => unsharpDialog(), [], hasPixels);
+  R('noise', () => noiseDialog(), [], hasPixels);
+  const gallery = (id: string, mode: 'field' | 'iris' | 'tilt') => R(id, () => { if (blurGalleryTool.begin(mode)) app.pushTool(blurGalleryTool); }, [], hasPixels);
   gallery('fieldBlur', 'field');
   gallery('irisBlur', 'iris');
   gallery('tiltShift', 'tilt');
@@ -254,7 +259,7 @@ export function registerCommands(app: App) {
   R('imageSize', () => imageSizeDialog(), ['Ctrl+Alt+I'], hasDoc);
   R('metadata', () => metadataDialog(), [], hasDoc);
   R('colorProfile', () => colorProfileDialog(), [], hasDoc);
-  R('applyImage', () => applyImageDialog(), [], hasPixelLayer);
+  R('applyImage', () => applyImageDialog(), [], hasPixels);
   R('canvasSize', () => canvasSizeDialog(), ['Ctrl+Alt+C'], hasDoc);
   R('rotArbitrary', () => rotateArbitraryDialog(), [], hasDoc);
   R('cropToSel', () => {
@@ -490,18 +495,27 @@ export function registerCommands(app: App) {
   modify('expand', [], (s, v) => s.grow(v));
   modify('contract', [], (s, v) => s.grow(-v));
   modify('smooth', [], (s, v) => s.smooth(v), 100);
-  R('selectLayerPixels', () => {
-    const d = D(), l = A();
+  /** A layer's pixels as a selection (a group's: the picture's); null when it has none. */
+  const pixelSelection = (l: Layer) => {
+    const d = D();
     const c = createCanvas(d.width, d.height);
     const g = ctx2d(c);
     if (l.isGroup) g.drawImage(d.composite(), 0, 0); else g.drawImage(l.canvas, l.x, l.y);
     g.globalCompositeOperation = 'source-in';
     g.fillStyle = '#fff'; g.fillRect(0, 0, d.width, d.height);
-    setSel(Selection.fromMask(c), 'h.select');
-  }, [], hasLayer);
-  // the active layer's mask loaded as the selection (Ctrl+click on its thumbnail in the Layers panel), as strong as
-  // the mask shows the layer
-  R('maskToSel', () => setSel(maskSelection(A().mask!, D().width, D().height), 'h.select'), [], () => !!app.doc?.active?.mask);
+    return Selection.fromMask(c);
+  };
+  // (nothing to select: the selection there is stays, and no step is made only to drop it)
+  const loadSel = (s: Selection | null) => { if (s) setSel(s, 'h.select'); else toast(t('app.nothingToSelect')); };
+  R('selectLayerPixels', () => loadSel(pixelSelection(A())), [], hasLayer);
+  // Ctrl+click on a thumbnail in the Layers panel (LayersPanel.ctrlThumb): the layer's pixels, or its mask as strong
+  // as it shows the layer, loaded as the selection; the active layer and what is edited stay as they are
+  R('loadThumb', () => {
+    const d = D(), th = app.layersPanel.ctrlThumb;
+    if (!th || !d.find(th.layer.id)) return;
+    const m = th.layer.mask;
+    loadSel(th.mask ? m && maskSelection(m, d.width, d.height) : pixelSelection(th.layer));
+  }, [], hasDoc);
 
   /* ---------- View ---------- */
   R('zoomIn', () => app.viewport.zoomStep(1), ['Ctrl+=', 'Ctrl+Shift+='], hasDoc);

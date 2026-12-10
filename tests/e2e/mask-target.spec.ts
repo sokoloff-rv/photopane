@@ -909,6 +909,71 @@ test.describe('Free Transform and Apply Image on the mask chosen', () => {
     }
   });
 
+  test('flipped or turned in place with a feathered selection, a mask that shows the layer stays as it was, with no fainter rim along the feather', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 80 });
+      await pp.addLayer({ name: 'L', fill: '#ff0000' });
+      await pp.run('maskReveal');
+    });
+    await row(app, 'L').locator('.lthumb.mask').click();
+    await expect.poll(() => target(app)).toEqual({ active: 'L', mask: true, marked: 'mask' });
+    await app.evaluate(() => window.__photopane.select({ rect: [30, 20, 60, 40] }));
+    await app.keyboard.press('Shift+F6');
+    const feather = dialog(app, 'Feather');
+    await expect(feather).toBeVisible();
+    await feather.locator('input').first().fill('10');
+    await feather.locator('.btn.primary').click();
+    await expect.poll(() => lastStep(app)).toBe('h.select');
+    const was = await wholeMask(app), steps = (await history(app)).index;
+    for (const how of ['flip', 'turn']) {
+      await startTransform(app);
+      if (how === 'flip') await app.locator('.optionsbar').getByRole('button', { name: 'Flip Horizontal', exact: true }).click();
+      else {
+        const angle = app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: 'Angle' }) }).locator('input.num-input');
+        await angle.fill('180');
+        await angle.press('Enter');
+      }
+      await app.keyboard.press('Enter');
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+      expect((await history(app)).index, how).toBe(steps + 1);
+      const now = await wholeMask(app);
+      expect(Math.min(...now), `${how}: the faintest value`).toBeGreaterThanOrEqual(252);
+      expect(Math.max(...now.map((v, i) => Math.abs(v - was[i]))), how).toBeLessThanOrEqual(3);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => wholeMask(app)).toEqual(was);
+    }
+  });
+
+  test('the Move tool with Auto-Select taking another layer moves that layer\'s pixels, not its mask, though a mask was chosen', async ({ app }) => {
+    // A on the left and B on the right, each with a mask that shows it; A's mask chosen
+    const ids = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 100, height: 60 });
+      const a = await pp.addLayer({ name: 'A', width: 50, fill: '#ff0000' });
+      await pp.run('maskReveal');
+      const b = await pp.addLayer({ name: 'B', x: 50, width: 50, fill: '#0000ff' });
+      await pp.run('maskReveal');
+      return { a: a.id, b: b.id };
+    });
+    await row(app, 'A').locator('.lthumb.mask').click();
+    await expect.poll(() => target(app)).toEqual({ active: 'A', mask: true, marked: 'mask' });
+    const masks = async () => [await wholeMask(app, ids.a), await wholeMask(app, ids.b)];
+    const before = await masks();
+    // a marquee over B, and the Move tool with Auto-Select dragged inside it, on B
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [60, 10, 20, 20] });
+      await pp.setTool('move', { autoSelect: true });
+    });
+    await drag(app, [70, 20], [70, 40]);
+    await expect.poll(() => target(app)).toEqual({ active: 'B', mask: false, marked: 'pixels' });
+    await expect.poll(() => lastStep(app)).toBe('h.move');
+    expect(await masks()).toEqual(before);
+    // B's pixels moved down: where they were taken from is empty, where they went is B's blue
+    expect(await app.evaluate(id => [window.__photopane.pixel(70, 15, { layer: id })[3], window.__photopane.pixel(70, 45, { layer: id })], ids.b)).toEqual([0, [0, 0, 255, 255]]);
+  });
+
   test('Enter at once with a feathered selection changes nothing and makes no step, on the mask and on the layer\'s pixels', async ({ app }) => {
     // (lifted and laid down again, the selected part came out fainter along the selection's soft edge)
     const ids = await masked(app, { sq: [0, 0, 1, 1], grey: 255 });

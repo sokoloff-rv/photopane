@@ -405,6 +405,27 @@ test.describe('Undo of a step made on several layers selected', () => {
     }
   });
 
+  test('an empty group taken apart with a layer selected beside it: Undo selects both again, and Ctrl+Shift+G takes it apart again', async ({ app }) => {
+    await squares(app);
+    await only(app, 'D');
+    await button(app, 'New group').click();
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D', 'Group 1']);
+    // the group selected, B added with Ctrl (B the active one)
+    await name(app, 'B').click({ modifiers: ['ControlOrMeta'] });
+    await expect.poll(() => chosen(app)).toEqual({ names: ['B', 'Group 1'], active: 'B' });
+    let steps = (await history(app)).index;
+    await app.keyboard.press('Control+Shift+g');
+    await oneStep(app, steps, 'cmd.ungroup');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D', 'Group 1']);
+    await expect.poll(() => chosen(app)).toEqual({ names: ['B', 'Group 1'], active: 'B' });
+    steps = (await history(app)).index;
+    await app.keyboard.press('Control+Shift+g');
+    await oneStep(app, steps, 'cmd.ungroup');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
+  });
+
   test('a layer chosen by hand after a step is what the next step undone gives back', async ({ app }) => {
     await squares(app);
     await app.evaluate(async () => { const pp = window.__photopane; await pp.setLayer(pp.layers().find(l => l.name === 'D')!.id, { opacity: 0.5 }); });
@@ -417,6 +438,37 @@ test.describe('Undo of a step made on several layers selected', () => {
     await app.keyboard.press('Control+z');
     await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
     await expect.poll(() => chosen(app)).toEqual({ names: ['B'], active: 'B' });
+  });
+});
+
+test.describe('Delete with a group\'s mask chosen and a layer in the group selected too', () => {
+  test('Delete and the bin delete the layers (the mask commands are not one layer\'s then); each one step', async ({ app }) => {
+    await squares(app);
+    await groupOf(app, 'B');
+    // the group's mask, chosen; the group and B linked with each other
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!;
+      await pp.run('maskReveal');
+      for (const l of d.layers) if (l.name === 'Group 1' || l.name === 'B') l.link = 777;
+      pp.app.commit('cmd.linkLayers');
+      await pp.settle();
+    });
+    for (const how of ['Delete', 'bin']) {
+      // Select Linked Layers from the group's menu: the group and B, the group's mask still chosen
+      await name(app, 'Group 1').click({ button: 'right' });
+      await app.locator('.ctx-menu > .menu-item', { hasText: /^Select Linked Layers/ }).click();
+      await expect.poll(() => chosen(app)).toEqual({ names: ['Group 1', 'B'], active: 'Group 1' });
+      expect(await app.evaluate(() => window.__photopane.document().editMask)).toBe(true);
+      const steps = (await history(app)).index;
+      if (how === 'bin') {
+        await expect(button(app, 'Delete layer')).toBeEnabled();
+        await button(app, 'Delete layer').click();
+      } else await app.keyboard.press('Delete');
+      await oneStep(app, steps, 'cmd.deleteLayer');
+      await expect.poll(() => tree(app), { message: how }).toEqual(['Background', 'A', 'C', 'D']);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'Group 1', '  B', 'C', 'D']);
+    }
   });
 });
 

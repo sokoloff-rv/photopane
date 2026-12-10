@@ -220,7 +220,7 @@ export function openCanvasContextMenu(e: MouseEvent, pe: PEvent) {
   if (app.tool.brushSize() > 0) { brushPopover(e.clientX, e.clientY); return; }
   if (id === 'move') {
     const ls = layersAt(pe.x, pe.y);
-    const items: CtxItem[] = ls.map(l => ({ label: l.name, checked: l.id === d.activeId, run: () => { d.setActive(l); app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers', 'options'); } }));
+    const items: CtxItem[] = ls.map(l => ({ label: l.name, checked: l.id === d.activeId, run: () => { if (l.id !== d.activeId) { d.setActive(l); d.editMask = false; } app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers', 'options'); } }));
     if (d.selection) items.push('-', ...selectionMenu());
     else items.push(...(items.length ? ['-' as const] : []), { cmd: 'freeTransform' });
     showContextMenu(e.clientX, e.clientY, items);

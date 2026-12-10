@@ -322,8 +322,11 @@ export class History {
     // several layers selected in the Layers panel stay selected while they are the same layers, each in the same group,
     // with the active layer the step gives back among them (a flip undone leaves the layers it turned selected);
     // otherwise the step's own are taken back, those the next step was made on (see selectionChanged): Undo of Ungroup
-    // selects the groups again, not the layers it took out of them, Undo of Group or Merge the layers grouped or merged
-    const keep = !own && pickedIn.size > 0 && d.picked.has(d.activeId) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p);
+    // selects the groups again, not the layers it took out of them, Undo of Group or Merge the layers grouped or merged.
+    // So too when the step's own include a layer it brings back (an empty group taken apart with a layer selected
+    // beside it: the layer is still selected, but the group is selected again too)
+    const keep = !own && pickedIn.size > 0 && d.picked.has(d.activeId) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p)
+      && !snap.picked?.some(id => !existing.has(id) && d.find(id));
     if (!keep) d.picked = new Set(snap.picked);
   }
 }

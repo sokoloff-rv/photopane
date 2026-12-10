@@ -2,7 +2,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
-import { maskCanvas, maskContentBounds, putMaskPiece } from '../core/maskpixels';
+import { maskCanvas, maskContentBounds } from '../core/maskpixels';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels } from '../core/util';
 import { previews } from '../core/render';
@@ -54,8 +54,12 @@ export class TransformTool extends Tool {
    */
   private maskInfo: {
     layer: Layer; m: LayerMask; was: HTMLCanvasElement; wx: number; wy: number; rest: HTMLCanvasElement; cov: HTMLCanvasElement; sel: Selection | null; shown: Rect;
+    /** the piece's place (document coordinates), and the mask's values there before it was lifted (with a selection) */
+    box: Rect; whole: HTMLCanvasElement | null;
     /** the piece's and its coverage's pixels, read once for the distorted previews */
     px?: [ImageData, ImageData];
+    /** the values under the piece and its coverage, read once (see clearOnce) */
+    under?: [Uint8ClampedArray, Uint8ClampedArray];
   } | null = null;
   private maskStates: { s: Layer; enabled: boolean }[] = [];
   /** Type layer being transformed: its text is transformed (stays editable) instead of its pixels */
@@ -189,6 +193,7 @@ export class TransformTool extends Tool {
     // (the mask covers the picture and the piece, so what is shown and lifted is the mask's own pixels)
     m.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     m.ensureCovers(B);
+    const whole = sp ? maskCanvas(m, B) : null;
     const piece = maskCanvas(m, B), cov = createCanvas(B.w, B.h), cg = ctx2d(cov);
     if (sp) {
       cg.drawImage(sp.mask, 0, 0);
@@ -201,14 +206,15 @@ export class TransformTool extends Tool {
       rg.clearRect(B.x - m.x, B.y - m.y, B.w, B.h);
       if (m.fill === 255) { rg.fillStyle = '#fff'; rg.fillRect(B.x - m.x, B.y - m.y, B.w, B.h); }
     }
-    this.maskInfo = { layer: l, m, was, wx, wy, rest, cov, sel, shown: { ...B } };
+    this.maskInfo = { layer: l, m, was, wx, wy, rest, cov, sel, shown: { ...B }, box: { ...B }, whole };
     this.items.push({ layer: l, surface: m, src: piece, sx: B.x, sy: B.y, kind: 'maskFloat' });
     this.B = { ...B };
     return true;
   }
 
   /**
-   * The mask being transformed as it would come out now: the piece transformed, over the rest (see putMaskPiece). Only
+   * The mask being transformed as it would come out now: the piece transformed, over the rest (as putMaskPiece puts a
+   * piece down; where its places overlap, see clearOnce). Only
    * where the piece was shown and where it is now is drawn again (a whole large mask on every step was slow).
    */
   private showMask() {
@@ -227,6 +233,7 @@ export class TransformTool extends Tool {
       g.translate(-m.x, -m.y);
       g.globalCompositeOperation = 'destination-out';
       this.drawItem(g, { ...it, src: mi.cov });
+      this.clearOnce(cg => this.drawItem(cg, { ...it, src: mi.cov }), now, r, true);
       g.globalCompositeOperation = 'lighter';
       this.drawItem(g, it);
     } else {
@@ -242,12 +249,42 @@ export class TransformTool extends Tool {
         g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
         g.globalCompositeOperation = 'destination-out';
         g.drawImage(cov, q.x - m.x, q.y - m.y, q.w, q.h);
+        this.clearOnce(cg => { cg.imageSmoothingEnabled = true; cg.imageSmoothingQuality = 'high'; cg.drawImage(cov, q.x, q.y, q.w, q.h); }, q, r, true);
         g.globalCompositeOperation = 'lighter';
         g.drawImage(piece, q.x - m.x, q.y - m.y, q.w, q.h);
       }
     }
     g.restore();
     mi.layer.touch();
+  }
+
+  /**
+   * A piece cut with a selection, where its place before and where it goes overlap (a flip or a turn in place): the mask
+   * under it is cleared there once, as far as the stronger of the two coverages goes, m(1 − max(s, s′)). Cleared by the
+   * one and then by the other, it lost m·s·s′ more, and a feathered selection left a fainter rim (a mask that shows the
+   * layer, flipped in place: 191 for 255 along the feather). Called once the mask has been cleared by both, before the
+   * piece is added; `cover` draws the coverage where the piece goes (in document coordinates, over `at`), and only
+   * `within` is drawn again. (`preview`: while the box is changed, a large overlap, read and worked out pixel by pixel
+   * on every step, is left as it shows: Enter applies it exactly.)
+   */
+  private clearOnce(cover: (g: CanvasRenderingContext2D) => void, at: Rect, within: Rect, preview = false) {
+    const mi = this.maskInfo!, m = mi.m, B = mi.box;
+    if (!mi.whole) return;
+    const a = rectIntersect(B, at), b = a && rectIntersect(a, within), I = b && rectIntersect(b, m.bounds());
+    if (!I || (preview && I.w * I.h > 2e6)) return;
+    const [m0, s1] = mi.under ??= [readPixels(mi.whole, 0, 0, B.w, B.h).data, readPixels(mi.cov, 0, 0, B.w, B.h).data];
+    const c = createCanvas(I.w, I.h), cg = ctx2d(c);
+    cg.translate(-I.x, -I.y);
+    cover(cg);
+    const s2 = readPixels(c, 0, 0, I.w, I.h).data, out = new ImageData(I.w, I.h), o = out.data;
+    for (let y = 0; y < I.h; y++) {
+      let i = ((I.y - B.y + y) * B.w + I.x - B.x) * 4 + 3, j = y * I.w * 4 + 3;
+      for (let x = 0; x < I.w; x++, i += 4, j += 4) {
+        o[j - 3] = o[j - 2] = o[j - 1] = 255;
+        o[j] = Math.round(m0[i] * (255 - Math.max(s1[i], s2[j])) / 255);
+      }
+    }
+    m.ctx.putImageData(out, I.x - m.x, I.y - m.y);
   }
 
   /** The box changed: the picture is drawn again (with the mask being transformed shown as it now is). */
@@ -450,7 +487,15 @@ export class TransformTool extends Tool {
         const res = xform(it.src, it.sx, it.sy, 0), cov = xform(mi.cov, it.sx, it.sy, 0);
         m.replace(mi.rest, m.x, m.y);
         m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
-        putMaskPiece(m.ctx, res.c, cov.c, res.x - m.x, res.y - m.y);
+        const g = m.ctx, at = { x: cov.x, y: cov.y, w: cov.c.width, h: cov.c.height };
+        g.globalCompositeOperation = 'destination-out';
+        g.drawImage(cov.c, cov.x - m.x, cov.y - m.y);
+        g.globalCompositeOperation = 'source-over';
+        // (cleared once where the piece's places overlap, see clearOnce)
+        this.clearOnce(cg => cg.drawImage(cov.c, cov.x, cov.y), at, at);
+        g.globalCompositeOperation = 'lighter';
+        g.drawImage(res.c, res.x - m.x, res.y - m.y);
+        g.globalCompositeOperation = 'source-over';
         // (the piece's coverage is the selection's, transformed: past the picture's edges too, as a move keeps it)
         if (mi.sel) d.selection = Selection.fromPiece({ mask: cov.c, x: cov.x, y: cov.y }, d.width, d.height);
       } else if (it.kind === 'float') {

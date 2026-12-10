@@ -64,27 +64,109 @@ test.describe('a side window writes into the picture it was opened on', () => {
   });
 });
 
-test('in the desktop app, a file the system hands over while Apply Image is open waits until the window is closed', async ({ app }) => {
-  const a = await open(app, await pngFile(app, 'rgb(200, 100, 50)'), 'a.png');
-  await app.evaluate(() => window.__photopane.run('applyImage'));
-  const win = dialog(app, 'Apply Image');
-  await expect(win).toBeVisible();
-  await win.locator('.check', { hasText: 'Invert' }).click();
-  // the system opens b.png with PhotoPane (double click in the file manager): read through the desktop app's file access
-  const bytes = await pngFile(app, 'rgb(20, 40, 60)');
-  await app.evaluate(b => {
-    const data = window.__photopane.bytes(b).slice().buffer;
-    (window as any).__TAURI_INTERNALS__ = { invoke: (cmd: string) => Promise.resolve(cmd === 'plugin:fs|read_file' ? data : undefined) };
-    void window.__photopane.internals.desktop.openPaths(['C:\\Pictures\\b.png']);
-  }, bytes);
-  // the window shakes, and the file, read, waits
-  await expect(win).toHaveClass(/\bnudge\b/);
-  // (the desktop app's side is needed no more: the editor drawn anew would draw its Windows title bar for it)
-  await app.evaluate(() => { delete (window as any).__TAURI_INTERNALS__; });
-  expect(await app.evaluate(() => window.__photopane.documents().map(d => d.name))).toEqual(['a']);
-  await win.locator('.btn.primary').click();
-  await expect(win).toHaveCount(0);
-  await expect.poll(() => app.evaluate(() => window.__photopane.documents().map(d => d.name))).toEqual(['a', 'b']);
-  expect(await app.evaluate(() => window.__photopane.document().name)).toBe('b');
-  expect((await state(app, a)).steps).toEqual(['h.open', 'cmd.applyImage']);
+/**
+ * The desktop app's side of a file it is handed by the system, faked: its disk (files by path, base64), read when the
+ * editor asks, and as much of its window as the editor asks about once it draws its own title bar (Windows).
+ */
+async function fakeDesktop(app: Page, files: Record<string, string>) {
+  await app.evaluate(files => {
+    const w = window as any;
+    w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice().buffer]));
+    w.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+      transformCallback: () => 0,
+      invoke: (cmd: string, args: { path?: string }) => Promise.resolve(cmd === 'plugin:fs|read_file' ? w.__disk[args.path!].slice(0) : undefined),
+    };
+  }, files);
+}
+/** A file of the faked desktop's disk written anew (Save As onto it, say). */
+const writeDisk = (app: Page, path: string, bytes: string) =>
+  app.evaluate(([p, b]) => { (window as any).__disk[p] = window.__photopane.bytes(b).slice().buffer; }, [path, bytes] as const);
+/** The system hands the file over (opened with PhotoPane from the file manager). */
+const handOver = (app: Page, path: string) => app.evaluate(p => { void window.__photopane.internals.desktop.openPaths([p]); }, path);
+const names = (app: Page) => app.evaluate(() => window.__photopane.documents().map(d => d.name));
+
+test.describe('in the desktop app, a file the system hands over', () => {
+  test('while Apply Image is open waits until the window is closed', async ({ app }) => {
+    const a = await open(app, await pngFile(app, 'rgb(200, 100, 50)'), 'a.png');
+    await app.evaluate(() => window.__photopane.run('applyImage'));
+    const win = dialog(app, 'Apply Image');
+    await expect(win).toBeVisible();
+    await win.locator('.check', { hasText: 'Invert' }).click();
+    await fakeDesktop(app, { 'C:\\Pictures\\b.png': await pngFile(app, 'rgb(20, 40, 60)') });
+    await handOver(app, 'C:\\Pictures\\b.png');
+    // the window shakes, and the file waits
+    await expect(win).toHaveClass(/\bnudge\b/);
+    expect(await names(app)).toEqual(['a']);
+    await win.locator('.btn.primary').click();
+    await expect(win).toHaveCount(0);
+    await expect.poll(() => names(app)).toEqual(['a', 'b']);
+    expect(await app.evaluate(() => window.__photopane.document().name)).toBe('b');
+    expect((await state(app, a)).steps).toEqual(['h.open', 'cmd.applyImage']);
+  });
+
+  test('while a window is open is read once it is closed: written over meanwhile, it opens as it is then', async ({ app }) => {
+    await open(app, await pngFile(app, 'rgb(200, 100, 50)'), 'a.png');
+    const path = 'C:\\Pictures\\photo.png';
+    await fakeDesktop(app, { [path]: await pngFile(app, 'rgb(20, 40, 60)') });
+    // Save As open, and the file handed over meanwhile (Open with PhotoPane in Explorer)
+    await app.keyboard.press('Control+Shift+s');
+    const win = dialog(app, 'Save As');
+    await expect(win).toBeVisible();
+    await handOver(app, path);
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await names(app)).toEqual(['a']);
+    // the file written over before the window closes (as the save there does)
+    await writeDisk(app, path, await pngFile(app, 'rgb(240, 220, 10)'));
+    await win.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.poll(() => names(app)).toEqual(['a', 'photo']);
+    expectColor(await app.evaluate(() => window.__photopane.pixel(10, 10)), [240, 220, 10, 255], 2, 'the file as it is now');
+  });
+
+  test('is opened with the editor held: a correction cannot be opened over the picture shown meanwhile', async ({ app }) => {
+    await open(app, await pngFile(app, 'rgb(200, 100, 50)'), 'a.png');
+    await fakeDesktop(app, { 'C:\\Pictures\\b.png': await pngFile(app, 'rgb(20, 40, 60)', 400, 300) });
+    // the picture's decoding held (a large file takes a while)
+    await app.evaluate(() => {
+      const w = window as any, decode = w.createImageBitmap.bind(w);
+      w.__go = new Promise(res => { w.__release = res; });
+      w.createImageBitmap = async (...a: unknown[]) => { w.__decoding = true; await w.__go; return decode(...a); };
+    });
+    await handOver(app, 'C:\\Pictures\\b.png');
+    await expect.poll(() => app.evaluate(() => !!(window as any).__decoding)).toBe(true);
+    // Levels asked for while it is decoded: nothing opens
+    await app.keyboard.press('Control+l');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    await app.evaluate(() => (window as any).__release());
+    await expect.poll(() => names(app)).toEqual(['a', 'b']);
+    expect(await app.evaluate(() => window.__photopane.document().name)).toBe('b');
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    // and the editor takes keys again
+    await app.keyboard.press('Control+l');
+    await expect(dialog(app, 'Levels')).toBeVisible();
+  });
+
+  test('while a modal window is open over a correction does not bring the correction above it: Esc still closes the window on top', async ({ app }) => {
+    await open(app, await pngFile(app, 'rgb(200, 100, 50)'), 'a.png');
+    await app.keyboard.press('Control+l');
+    const levels = dialog(app, 'Levels');
+    await expect(levels).toBeVisible();
+    // Edit → Settings, over it
+    await app.getByRole('button', { name: 'Edit', exact: true }).click();
+    await app.locator('.menu.open .mi-label', { hasText: /^Settings/ }).click();
+    const settings = dialog(app, 'Settings');
+    await expect(settings).toBeVisible();
+    await fakeDesktop(app, { 'C:\\Pictures\\b.png': await pngFile(app, 'rgb(20, 40, 60)') });
+    await handOver(app, 'C:\\Pictures\\b.png');
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(levels).not.toHaveClass(/\bnudge\b/);
+    await app.keyboard.press('Escape');
+    await expect(settings).toHaveCount(0);
+    await expect(levels).toBeVisible();
+    expect(await names(app)).toEqual(['a']);
+    // the correction closed too: the file opens
+    await levels.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.poll(() => names(app)).toEqual(['a', 'b']);
+  });
 });

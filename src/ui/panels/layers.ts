@@ -71,11 +71,11 @@ export class LayersPanel extends Panel {
 
   /**
    * The active layer's mask is what is edited (its thumbnail chosen) and no other layer is selected: Delete (with no
-   * selection on the canvas) and the bin take the mask away, and the layer stays.
+   * selection on the canvas) and the bin take the mask away, and the layer stays. (Rows counted as the mask commands
+   * count them: a group's mask chosen with a layer in the group selected too is not one layer's, and the layers go.)
    */
   deletesMask(): boolean {
-    const l = app.doc?.maskEdited ? app.doc.active : null, sel = this.selected();
-    return !!l && sel.length === 1 && sel[0] === l;
+    return !!app.doc?.maskEdited && !this.several();
   }
 
   /** These layers selected together (layers copied in from another document); the active one stays active. */

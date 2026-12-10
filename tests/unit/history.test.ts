@@ -243,6 +243,23 @@ describe('History', () => {
     expect(d.active).toBe(l);
   });
 
+  it('takes back the step\'s own selected layers when they include one it brings back', () => {
+    const { d, l } = setup();
+    const g = d.add(new Layer('group', 'G'));
+    d.history.push('new group');
+    // the empty group and the layer selected, the layer active; the group taken apart, the layer left selected
+    d.picked = new Set([g.id, l.id]);
+    d.setActive(l);
+    d.history.selectionChanged();
+    d.remove(g);
+    d.picked = new Set([l.id]);
+    d.history.push('ungroup');
+    d.history.undo();
+    expect(d.find(g.id)).toBeTruthy();
+    expect([...d.picked].sort()).toEqual([g.id, l.id].sort());
+    expect(d.active).toBe(l);
+  });
+
   it('brings back the size, the resolution and the guides of a step that changed them', () => {
     const { d, l } = setup();
     d.guides = { h: [100], v: [50, 200] };

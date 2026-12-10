@@ -189,9 +189,12 @@ export function onDialogClose(card: Element, fn: () => void): () => void {
 
 /**
  * Briefly shake a side window to show it is already open or has to be finished first: the one opened by
- * `key`, else the topmost. Returns false if there is none.
+ * `key`, else the topmost. Returns false if there is none, or if another window or the busy screen is above the side
+ * windows (raised over a modal window, the side window took its keys, Esc closing it instead of the window on top).
  */
 export function nudgeSideDialog(key?: string): boolean {
+  const top = stack[stack.length - 1];
+  if (blockers.length || (top && !sides.some(s => s.card === top))) return false;
   const d = (key && sides.find(x => x.key === key)) || [...sides].sort((a, b) => stack.indexOf(b.card) - stack.indexOf(a.card))[0];
   if (!d) return false;
   const c = d.card;
@@ -398,7 +401,8 @@ export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) 
 }
 
 /* ---------------- busy overlay with progress and cancel ---------------- */
-export function busy(text: string, onCancel?: () => void) {
+/** `after`: the card shows only after so many ms (the editor takes nothing from the start); a quick operation shows none. */
+export function busy(text: string, onCancel?: () => void, o: { after?: number } = {}) {
   const label = el('div', { class: 'busy-text' }, text);
   // a second line under the status (what a cloud operation costs), empty and hidden until set
   const sub = el('div', { class: 'busy-note muted sm' });
@@ -406,7 +410,10 @@ export function busy(text: string, onCancel?: () => void) {
   const bar = el('div', { class: 'busy-bar' }, el('div', { class: 'busy-fill' }));
   const cancel = onCancel ? el('button', { class: 'btn sm' }, t('dlg.cancel')) : null;
   cancel?.addEventListener('click', () => onCancel?.());
-  const root = el('div', { class: 'busy' }, el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel));
+  const card = el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel);
+  const root = el('div', { class: 'busy' }, card);
+  let shown = 0;
+  if (o.after) { card.style.visibility = 'hidden'; shown = window.setTimeout(() => { card.style.visibility = ''; }, o.after); }
   document.body.append(root);
   // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives; Tab reaches nothing under it
   const release = holdDialog();
@@ -418,7 +425,7 @@ export function busy(text: string, onCancel?: () => void) {
       if (p !== undefined) (bar.firstChild as HTMLElement).style.width = Math.round(p * 100) + '%';
     },
     note(text: string) { sub.textContent = text; sub.style.display = text ? '' : 'none'; },
-    close() { root.remove(); release(); unblock(); },
+    close() { clearTimeout(shown); root.remove(); release(); unblock(); },
   };
 }
 

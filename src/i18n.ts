@@ -12,6 +12,9 @@ const D: Record<string, [string, string]> = {
   'file.images': ['Изображения', 'Images'],
   'app.error': ['Ошибка', 'Error'],
   'app.openFailed': ['Не удалось открыть файл', 'Could not open file'],
+  // a file the system hands over (opened from Explorer or Finder) is being read and opened
+  'app.opening': ['Открытие файла…', 'Opening the file…'],
+  'app.openingMany': ['Открытие файлов…', 'Opening the files…'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
   // files dragged into the window: the hint in the zone they go to
   'drop.open': ['Открыть в новой вкладке', 'Open in a new tab'],

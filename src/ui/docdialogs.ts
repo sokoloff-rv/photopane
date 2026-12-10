@@ -8,7 +8,8 @@ import { transformText } from '../core/text';
 import { cropDocument, transformLayer } from '../core/ops';
 import { scaledEffects } from '../core/effects';
 import { t, fmtNum } from '../i18n';
-import { openDialog, toast } from './dialog';
+import { openDialog, onDialogClose, toast } from './dialog';
+import { clipboardImageSize, clipboardImageSizeQuietly, type Size } from '../io/files';
 import { numberField, select, checkbox } from './controls';
 
 type Method = 'auto' | 'bicubic' | 'bilinear' | 'nearest';
@@ -115,6 +116,100 @@ function sizeFields(d: Doc, linked: boolean) {
     formRow('', checkbox(t('dlg.constrain'), linked, v => (linked = v))),
   ];
   return { size, rows, line, focus: wf.querySelector<HTMLInputElement>('input.num-input')! };
+}
+
+/**
+ * File → New. The size is the one used last (1920 × 1080 at first). When the clipboard holds a picture, its size is
+ * a preset at the end of the row («Clipboard 250×40»), and it is set at once where the clipboard can be read without
+ * asking the user (clipboardImageSizeQuietly): the window opens straight away and takes the size when the answer
+ * comes, unless a size has been typed or chosen by then. Where reading would ask, the preset («Clipboard») reads it
+ * when clicked. The presets of the size set are marked; Enter creates the document, also right after a preset is
+ * clicked.
+ */
+export function newDocDialog() {
+  const s = app.settings.newDoc || { w: 1920, h: 1080, bg: 'white' };
+  let w = s.w, h = s.h, bg = s.bg;
+  // a size typed or chosen: the clipboard's answer, coming later, leaves it as it is
+  let chosen = false;
+  const name = el('input', { class: 'text-input', value: t('app.untitled') }) as HTMLInputElement;
+  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { w = v; chosen = true; mark(); } });
+  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { h = v; chosen = true; mark(); } });
+  // (a number being typed counts at once: the field takes it only on Enter or when left)
+  for (const f of [wf, hf]) f.addEventListener('input', () => { chosen = true; });
+  const setSize = (pw: number, ph: number) => { w = pw; h = ph; wf.set(pw); hf.set(ph); mark(); };
+  // a preset clicked takes no focus (Chrome gives a clicked button the focus, and Enter then clicked it again instead
+  // of creating the document); one reached with Tab still answers Enter and Space
+  const chip = (label: string, attrs: Record<string, string> = {}) => {
+    const b = el('button', { class: 'chip', ...attrs }, label);
+    b.addEventListener('mousedown', e => e.preventDefault());
+    return b;
+  };
+  // (a size for print comes with its resolution: a document of that size gets it, the others 72)
+  const presets: [string, number, number, number?][] = [['Full HD 1920×1080', 1920, 1080], ['4K 3840×2160', 3840, 2160], ['Instagram 1080×1080', 1080, 1080],
+    ['Instagram Story 1080×1920', 1080, 1920], ['YouTube 1280×720', 1280, 720], ['A4 300 dpi 2480×3508', 2480, 3508, 300], ['800×600', 800, 600]];
+  const chips = presets.map(([label, pw, ph]) => {
+    const b = chip(label);
+    b.addEventListener('click', () => { chosen = true; setSize(pw, ph); });
+    return { b, w: pw, h: ph };
+  });
+  // the clipboard's picture: its size once known. Its preset has its place kept from the start, last and as wide as
+  // its longest label: shown when the answer comes, named anew or left hidden, it moves no other preset and leaves
+  // the window's height as it is (a preset moved under the pointer as it is clicked was clicked by mistake)
+  let clip: Size | null = null;
+  const clipChip = chip(t('dlg.clipboard'), { class: 'chip clip', title: t('dlg.clipboardTip') });
+  clipChip.style.visibility = 'hidden';
+  const clipSlot = el('span', { class: 'chip-slot' }, el('span', { class: 'chip', 'aria-hidden': 'true' }, `${t('dlg.clipboard')} 30000×30000`), clipChip);
+  const presetRow = el('div', { class: 'preset-row' }, ...chips.map(c => c.b), clipSlot);
+  const showClip = (size: Size | null) => {
+    clip = size;
+    clipChip.textContent = size ? `${t('dlg.clipboard')} ${size.w}×${size.h}` : t('dlg.clipboard');
+    clipChip.style.visibility = '';
+    mark();
+  };
+  let closed = false;
+  clipChip.addEventListener('click', async () => {
+    chosen = true;
+    if (clip) { setSize(clip.w, clip.h); return; }
+    // (read straight from the click: Safari and the WebKit apps show their Paste button for it)
+    const size = await clipboardImageSize();
+    if (closed) return;
+    // (the Paste button dismissed, or reading refused: nothing said, as by Edit → Paste)
+    if (size === 'refused') return;
+    if (!size) { toast(t('dlg.noClipboardImage')); return; }
+    showClip(size);
+    setSize(size.w, size.h);
+  });
+  function mark() {
+    for (const c of chips) c.b.classList.toggle('on', c.w === w && c.h === h);
+    clipChip.classList.toggle('on', !!clip && clip.w === w && clip.h === h);
+  }
+  mark();
+  const body = el('div', { class: 'form' },
+    formRow(t('dlg.name'), name),
+    formRow(t('dlg.width'), wf),
+    formRow(t('dlg.height'), hf),
+    formRow(t('dlg.background'),
+      select([{ value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }, { value: 'transparent', label: t('dlg.bg.transparent') }, { value: 'bgcolor', label: t('dlg.bg.bgColor') }], bg, v => (bg = v))),
+    el('div', { class: 'form-label' }, t('dlg.presets')), presetRow);
+  const dlg = openDialog({
+    title: t('dlg.new.title'), body, width: 460, okLabel: t('dlg.create'),
+    onOk: () => {
+      const why = docSizeProblem(w, h);
+      if (why) { toast(why, 'error', 6000); return false; }
+      app.settings.newDoc = { w, h, bg }; app.saveSettings();
+      const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : bg === 'bgcolor' ? css(app.bg) : null;
+      const d = Doc.blank(name.value || t('app.untitled'), w, h, color);
+      d.root.children[0].name = color ? t('layers.background') : t('layers.layer') + ' 1';
+      d.ppi = presets.find(p => p[1] === w && p[2] === h)?.[3] ?? d.ppi;
+      app.addDoc(d, 'h.new');
+    },
+  });
+  onDialogClose(dlg.root, () => { closed = true; });
+  void clipboardImageSizeQuietly().then(r => {
+    if (closed || r === null) return;
+    showClip(r === 'ask' ? null : r);
+    if (r !== 'ask' && !chosen) setSize(r.w, r.h);
+  });
 }
 
 export function imageSizeDialog() {

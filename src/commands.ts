@@ -1,5 +1,4 @@
 import { App } from './app';
-import { Doc } from './core/document';
 import { Layer, newRasterLayer } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas, ctx2d, el, rectUnion, Rect } from './core/util';
@@ -7,12 +6,11 @@ import { css } from './core/color';
 import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
-import { numberField, select } from './ui/controls';
 import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
-import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, docSizeProblem } from './ui/docdialogs';
+import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog } from './ui/docdialogs';
 import { fillDialog, strokeDialog } from './ui/filldialogs';
 import { batchDialog } from './ui/batchdialog';
 import { printDoc } from './io/print';
@@ -63,10 +61,10 @@ export function registerCommands(app: App) {
   };
 
   /* ---------- File ---------- */
-  R('new', () => newDocDialog(app), ['Ctrl+N']);
+  R('new', () => newDocDialog(), ['Ctrl+N']);
   R('newFromClipboard', async () => {
     const img = await readClipboardImage();
-    if (!img) { toast(t('app.noSelection')); return; }
+    if (!img) { toast(t('dlg.noClipboardImage')); return; }
     newDocFromPaste(img);
   }, ['Ctrl+Alt+N']);
   R('open', async () => openFiles(await pickFiles(), 'open'), ['Ctrl+O']);
@@ -551,42 +549,6 @@ export function registerCommands(app: App) {
 }
 
 /* ---------------- dialogs ---------------- */
-function newDocDialog(app: App) {
-  const s = app.settings.newDoc || { w: 1920, h: 1080, bg: 'white' };
-  let w = s.w, h = s.h, bg = s.bg;
-  const name = el('input', { class: 'text-input', value: t('app.untitled') }) as HTMLInputElement;
-  const wf = numberField({ value: w, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => (w = v) });
-  const hf = numberField({ value: h, min: 1, max: 30000, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => (h = v) });
-  // (a size for print comes with its resolution: a document of that size gets it, the others 72)
-  const presets: [string, number, number, number?][] = [['Full HD 1920×1080', 1920, 1080], ['4K 3840×2160', 3840, 2160], ['Instagram 1080×1080', 1080, 1080],
-    ['Instagram Story 1080×1920', 1080, 1920], ['YouTube 1280×720', 1280, 720], ['A4 300 dpi 2480×3508', 2480, 3508, 300], ['800×600', 800, 600]];
-  const presetRow = el('div', { class: 'preset-row' }, ...presets.map(([label, pw, ph]) => {
-    const b = el('button', { class: 'chip' }, label);
-    b.addEventListener('click', () => { w = pw; h = ph; wf.set(pw); hf.set(ph); });
-    return b;
-  }));
-  const body = el('div', { class: 'form' },
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.name')), name),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.width')), wf),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.height')), hf),
-    el('div', { class: 'form-row' }, el('label', {}, t('dlg.background')),
-      select([{ value: 'white', label: t('dlg.bg.white') }, { value: 'black', label: t('dlg.bg.black') }, { value: 'transparent', label: t('dlg.bg.transparent') }, { value: 'bgcolor', label: t('dlg.bg.bgColor') }], bg, v => (bg = v))),
-    el('div', { class: 'form-label' }, t('dlg.presets')), presetRow);
-  openDialog({
-    title: t('dlg.new.title'), body, width: 460, okLabel: t('dlg.create'),
-    onOk: () => {
-      const why = docSizeProblem(w, h);
-      if (why) { toast(why, 'error', 6000); return false; }
-      app.settings.newDoc = { w, h, bg }; app.saveSettings();
-      const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : bg === 'bgcolor' ? css(app.bg) : null;
-      const d = Doc.blank(name.value || t('app.untitled'), w, h, color);
-      d.root.children[0].name = color ? t('layers.background') : t('layers.layer') + ' 1';
-      d.ppi = presets.find(p => p[1] === w && p[2] === h)?.[3] ?? d.ppi;
-      app.addDoc(d, 'h.new');
-    },
-  });
-}
-
 function shortcutsDialog(app: App) {
   const rows: HTMLElement[] = [];
   for (const tl of app.tools) if (tl.key) rows.push(el('div', { class: 'sc-row' }, el('span', {}, t(tl.nameKey)), el('kbd', {}, tl.key)));

@@ -229,6 +229,12 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 
 .chip { display: inline-flex; align-items: center; gap: 5px; border: 0; background: var(--fill); color: var(--text2); border-radius: 6px; padding: 3px 8px; font-size: calc(11.5px + var(--text-d)); }
 .chip:hover { color: var(--text); background: var(--fill-hover); }
+/* the preset of the size set now (File → New) */
+.chip.on { color: var(--text-hi); background: var(--accent-soft); }
+/* a preset that comes later, in a place kept from the start as wide as its first, unseen child (its longest label) */
+.chip-slot { display: inline-grid; }
+.chip-slot > * { grid-area: 1 / 1; justify-self: start; }
+.chip-slot > :first-child { visibility: hidden; }
 
 /* ---------- options bar ---------- */
 .optionsbar { display: flex; align-items: center; gap: 12px; min-height: calc(40px + var(--line-d)); padding: 4px 12px; border-bottom: 1px solid var(--sep); flex-wrap: wrap; }

@@ -981,6 +981,10 @@ const D: Record<string, [string, string]> = {
   'dlg.bg.transparent': ['Прозрачный', 'Transparent'],
   'dlg.bg.bgColor': ['Фоновый цвет', 'Background Color'],
   'dlg.presets': ['Наборы', 'Presets'],
+  // File → New: the preset of the clipboard picture's size («Буфер обмена 250×40» once known)
+  'dlg.clipboard': ['Буфер обмена', 'Clipboard'],
+  'dlg.clipboardTip': ['Размер изображения из буфера обмена', 'The size of the image in the clipboard'],
+  'dlg.noClipboardImage': ['В буфере обмена нет изображения', 'There is no image in the clipboard'],
   'dlg.px': ['пикс.', 'px'],
   'dlg.color.title': ['Выбор цвета', 'Color Picker'],
   'dlg.color.fg': ['Основной цвет', 'Foreground Color'],

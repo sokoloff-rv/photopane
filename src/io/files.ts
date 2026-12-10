@@ -218,16 +218,96 @@ export function internalCopyOf(img: CanvasImageSource & { width: number; height:
   return samePixels(img, ic.canvas) ? ic : null;
 }
 
+/**
+ * The picture in the system clipboard, encoded as the browser hands it over, or null when it holds none. Throws where
+ * it cannot be read (not allowed, or no such API). In Safari and the WebKit apps it has to be called straight from the
+ * user's action, with nothing awaited before.
+ */
+async function systemClipboardImage(): Promise<Blob | null> {
+  const items = await navigator.clipboard.read();
+  for (const it of items) {
+    const type = it.types.find(x => x.startsWith('image/'));
+    if (type) return await it.getType(type);
+  }
+  return null;
+}
+
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
   try {
-    const items = await navigator.clipboard.read();
-    for (const it of items) {
-      const type = it.types.find(x => x.startsWith('image/'));
-      if (type) return await decodeImage(await it.getType(type));
-    }
+    const blob = await systemClipboardImage();
+    if (blob) return await decodeImage(blob);
   } catch (e) { console.warn(e); }
   if (app.clipboard) return await createImageBitmap(app.clipboard.canvas);
   return null;
+}
+
+export interface Size { w: number; h: number }
+
+/** The size a PNG file states in its header (IHDR, the first chunk), or null when the bytes do not start one. */
+export function pngSize(b: Uint8Array): Size | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (b.length < 24 || sig.some((v, i) => b[i] !== v) || String.fromCharCode(...b.subarray(12, 16)) !== 'IHDR') return null;
+  const dv = new DataView(b.buffer, b.byteOffset, 24), w = dv.getUint32(16), h = dv.getUint32(20);
+  return w && h ? { w, h } : null;
+}
+
+/**
+ * The size of an encoded picture: from its first bytes when it is a PNG (as the browsers hand clipboard pictures
+ * over: a large screenshot is not decoded for it), else decoded as a paste decodes it.
+ */
+async function encodedImageSize(blob: Blob): Promise<Size> {
+  const head = pngSize(new Uint8Array(await blob.slice(0, 24).arrayBuffer()));
+  if (head) return head;
+  const bmp = await decodeImage(blob);
+  const size = { w: bmp.width, h: bmp.height };
+  bmp.close();
+  return size;
+}
+
+/** The size of what was copied in PhotoPane, or null when nothing was. */
+const ownCopySize = (): Size | null => (app.clipboard ? { w: app.clipboard.canvas.width, h: app.clipboard.canvas.height } : null);
+
+/**
+ * The size of the picture in the clipboard, read the way Edit → Paste reads it: from the system clipboard, else
+ * PhotoPane's own copy. null: neither holds a picture; 'refused': the system clipboard could not be read (its Paste
+ * button dismissed, reading blocked) and PhotoPane has no copy of its own. Called straight from the user's click: the
+ * browser may ask first (Chrome its permission, Safari and the WebKit apps their Paste button).
+ */
+export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
+  try {
+    const blob = await systemClipboardImage();
+    if (blob) return await encodedImageSize(blob);
+  } catch (e) {
+    console.warn(e);
+    return ownCopySize() ?? 'refused';
+  }
+  return ownCopySize();
+}
+
+/**
+ * The size of the picture in the clipboard, only where it can be read without asking the user anything: Chromium
+ * (Chrome, Edge, the Windows app) once reading the clipboard has been allowed. Elsewhere reading would ask (Chromium's
+ * permission prompt, the Paste button Safari and the WebKit apps on macOS and Linux show), so it is not read: 'ask'.
+ * Where the system clipboard cannot be read at all (reading blocked, no such API), PhotoPane's own copy is what
+ * Edit → Paste takes: its size. null: no picture.
+ */
+export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> {
+  if (!navigator.clipboard?.read) return ownCopySize();
+  try {
+    // (Safari and Firefox know no such permission: the query throws)
+    const p = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+    if (p.state === 'denied') return ownCopySize();
+    if (p.state !== 'granted') return 'ask';
+  } catch { return 'ask'; }
+  try {
+    // (read and holding no picture: PhotoPane's own copy is older than what the clipboard holds now)
+    const blob = await systemClipboardImage();
+    return blob ? await encodedImageSize(blob) : null;
+  } catch (e) {
+    // (Chromium reads only for a page that has the focus)
+    console.warn(e);
+    return 'ask';
+  }
 }
 
 /**

@@ -1,0 +1,153 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { crc32 } from 'node:zlib';
+
+/** PhotoPane's own clipboard (what Copy kept), the only part of the app these functions use. */
+const fakeApp = vi.hoisted(() => ({ clipboard: null as null | { canvas: { width: number; height: number } } }));
+vi.mock(import('../../src/app'), async orig => ({ ...await orig(), app: fakeApp as any }));
+const { pngSize, clipboardImageSize, clipboardImageSizeQuietly } = await import('../../src/io/files');
+
+/** The start of a PNG file of w × h: the signature and its IHDR chunk. */
+function pngHead(w: number, h: number): Uint8Array {
+  const out = new Uint8Array(33), dv = new DataView(out.buffer);
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  dv.setUint32(8, 13);
+  out.set([...'IHDR'].map(c => c.charCodeAt(0)), 12);
+  dv.setUint32(16, w); dv.setUint32(20, h);
+  out.set([8, 6, 0, 0, 0], 24);
+  dv.setUint32(29, crc32(out.subarray(12, 29)));
+  return out;
+}
+const png = (w: number, h: number) => new Blob([pngHead(w, h) as BlobPart, new Uint8Array(40) as BlobPart], { type: 'image/png' });
+
+/**
+ * The browser's side: what the permission query answers ('throws' as in Safari and Firefox, which know no such
+ * permission), and what the system clipboard holds (pictures, text, or 'denied': reading it fails). Counts the reads.
+ */
+function browser(o: { permission?: PermissionState | 'throws'; holds?: Blob | 'text' | 'denied'; api?: boolean }) {
+  const reads = { n: 0 };
+  const item = (b: Blob) => ({ types: [b.type], getType: async () => b });
+  const clipboard = o.api === false ? undefined : {
+    read: vi.fn(async () => {
+      reads.n++;
+      if (o.holds === 'denied') throw new DOMException('Read permission denied.', 'NotAllowedError');
+      return o.holds === 'text' || !o.holds ? [item(new Blob(['words'], { type: 'text/plain' }))] : [item(new Blob(['words'], { type: 'text/plain' })), item(o.holds)];
+    }),
+  };
+  const permissions = {
+    query: vi.fn(async (d: { name: string }) => {
+      if (o.permission === 'throws' || d.name !== 'clipboard-read') throw new TypeError('Type error');
+      return { state: o.permission ?? 'prompt' };
+    }),
+  };
+  Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+  Object.defineProperty(navigator, 'permissions', { value: permissions, configurable: true });
+  return reads;
+}
+
+afterEach(() => { fakeApp.clipboard = null; vi.unstubAllGlobals(); });
+
+describe('the size in a PNG header', () => {
+  it('is read from the IHDR chunk', () => {
+    expect(pngSize(pngHead(250, 40))).toEqual({ w: 250, h: 40 });
+    expect(pngSize(pngHead(30000, 16384))).toEqual({ w: 30000, h: 16384 });
+    // (24 bytes are enough)
+    expect(pngSize(pngHead(7, 3).subarray(0, 24))).toEqual({ w: 7, h: 3 });
+    // (a view into a larger buffer)
+    const big = new Uint8Array(100);
+    big.set(pngHead(640, 480), 10);
+    expect(pngSize(big.subarray(10))).toEqual({ w: 640, h: 480 });
+  });
+
+  it('is null for anything else: another format, a cut header, another first chunk, a zero side', () => {
+    expect(pngSize(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(40).fill(0)]))).toBeNull();
+    expect(pngSize(pngHead(250, 40).subarray(0, 23))).toBeNull();
+    const other = pngHead(250, 40); other.set([...'IDAT'].map(c => c.charCodeAt(0)), 12);
+    expect(pngSize(other)).toBeNull();
+    expect(pngSize(pngHead(0, 40))).toBeNull();
+    expect(pngSize(pngHead(250, 0))).toBeNull();
+  });
+});
+
+describe('the clipboard picture\'s size when File → New opens', () => {
+  it('is read where reading is allowed already (Chromium), from the PNG header without decoding it', async () => {
+    const decode = vi.fn();
+    vi.stubGlobal('createImageBitmap', decode);
+    const reads = browser({ permission: 'granted', holds: png(250, 40) });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 250, h: 40 });
+    expect(reads.n).toBe(1);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it('is not read where reading would ask the user: not allowed yet (Chromium), or no such permission (Safari, the WebKit apps, Firefox)', async () => {
+    for (const permission of ['prompt', 'throws'] as const) {
+      const reads = browser({ permission, holds: png(250, 40) });
+      expect(await clipboardImageSizeQuietly(), permission).toBe('ask');
+      expect(reads.n, permission).toBe(0);
+    }
+  });
+
+  it('where the user has blocked reading it, is the size of PhotoPane\'s own copy (what Edit → Paste takes), else none', async () => {
+    const reads = browser({ permission: 'denied', holds: png(250, 40) });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    fakeApp.clipboard = { canvas: { width: 50, height: 40 } };
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+    expect(reads.n).toBe(0);
+  });
+
+  it('is none when the clipboard holds no picture, even with PhotoPane\'s own copy (the system clipboard is newer)', async () => {
+    fakeApp.clipboard = { canvas: { width: 50, height: 40 } };
+    browser({ permission: 'granted', holds: 'text' });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+  });
+
+  it('is left to a click when reading fails after all (a page without the focus)', async () => {
+    browser({ permission: 'granted', holds: 'denied' });
+    expect(await clipboardImageSizeQuietly()).toBe('ask');
+  });
+
+  it('in a browser without the clipboard API, is the size of PhotoPane\'s own copy, else none', async () => {
+    browser({ api: false });
+    expect(await clipboardImageSizeQuietly()).toBeNull();
+    fakeApp.clipboard = { canvas: { width: 50, height: 40 } };
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+  });
+
+  it('decodes a picture that is not a PNG', async () => {
+    const close = vi.fn();
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 120, height: 90, close })));
+    browser({ permission: 'granted', holds: new Blob([new Uint8Array(64) as BlobPart], { type: 'image/jpeg' }) });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 120, h: 90 });
+    expect(close).toHaveBeenCalled();
+  });
+});
+
+describe('the clipboard picture\'s size on a click of the Clipboard preset', () => {
+  it('reads the system clipboard whatever the permission says (the browser asks the user itself)', async () => {
+    const reads = browser({ permission: 'throws', holds: png(1366, 768) });
+    expect(await clipboardImageSize()).toEqual({ w: 1366, h: 768 });
+    expect(reads.n).toBe(1);
+  });
+
+  it('asks for the clipboard straight from the click, with nothing awaited before (Safari refuses otherwise)', () => {
+    const reads = browser({ permission: 'throws', holds: png(10, 10) });
+    void clipboardImageSize();
+    expect(reads.n).toBe(1);
+  });
+
+  it('takes PhotoPane\'s own copy when the system clipboard cannot be read, as Edit → Paste does', async () => {
+    fakeApp.clipboard = { canvas: { width: 50, height: 40 } };
+    browser({ permission: 'throws', holds: 'denied' });
+    expect(await clipboardImageSize()).toEqual({ w: 50, h: 40 });
+  });
+
+  it('is none when the clipboard was read and neither holds a picture', async () => {
+    browser({ permission: 'throws', holds: 'text' });
+    expect(await clipboardImageSize()).toBeNull();
+  });
+
+  it('tells a refused read (the Paste button dismissed, reading blocked) from an empty clipboard', async () => {
+    browser({ permission: 'throws', holds: 'denied' });
+    expect(await clipboardImageSize()).toBe('refused');
+  });
+});

@@ -22,15 +22,17 @@ const png = (w: number, h: number) => new Blob([pngHead(w, h) as BlobPart, new U
 
 /**
  * The browser's side: what the permission query answers ('throws' as in Safari and Firefox, which know no such
- * permission), and what the system clipboard holds (pictures, text, or 'denied': reading it fails). Counts the reads.
+ * permission), and what the system clipboard holds (pictures, text, 'nothing' at all, or 'denied': reading it fails).
+ * Counts the reads.
  */
-function browser(o: { permission?: PermissionState | 'throws'; holds?: Blob | 'text' | 'denied'; api?: boolean }) {
+function browser(o: { permission?: PermissionState | 'throws'; holds?: Blob | 'text' | 'nothing' | 'denied'; api?: boolean }) {
   const reads = { n: 0 };
   const item = (b: Blob) => ({ types: [b.type], getType: async () => b });
   const clipboard = o.api === false ? undefined : {
     read: vi.fn(async () => {
       reads.n++;
       if (o.holds === 'denied') throw new DOMException('Read permission denied.', 'NotAllowedError');
+      if (o.holds === 'nothing') return [];
       return o.holds === 'text' || !o.holds ? [item(new Blob(['words'], { type: 'text/plain' }))] : [item(new Blob(['words'], { type: 'text/plain' })), item(o.holds)];
     }),
   };
@@ -123,6 +125,19 @@ describe('the clipboard picture\'s size when File → New opens', () => {
     expect(await clipboardImageSizeQuietly()).toEqual({ w: 60, h: 30 });
   });
 
+  it('is the size of PhotoPane\'s own copy when the clipboard holds nothing at all, even once the copy had reached it', async () => {
+    await copy(50, 40, 'done');
+    browser({ permission: 'granted', holds: 'nothing' });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+  });
+
+  it('is the size of PhotoPane\'s own copy while it is still being written into the clipboard, which is not read (it holds what was copied before)', async () => {
+    await copy(50, 40, 'pending');
+    const reads = browser({ permission: 'granted', holds: png(250, 40) });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 50, h: 40 });
+    expect(reads.n).toBe(0);
+  });
+
   it('is left to a click when reading fails after all (a page without the focus)', async () => {
     browser({ permission: 'granted', holds: 'denied' });
     expect(await clipboardImageSizeQuietly()).toBe('ask');
@@ -177,6 +192,16 @@ describe('the clipboard picture\'s size on a click of the Clipboard preset', () 
     expect(await clipboardImageSize()).toEqual({ w: 60, h: 30 });
   });
 
+  it('is the size of PhotoPane\'s own copy when the clipboard holds nothing at all, or while the copy is still being written there (the clipboard not read)', async () => {
+    await copy(50, 40, 'done');
+    browser({ permission: 'throws', holds: 'nothing' });
+    expect(await clipboardImageSize()).toEqual({ w: 50, h: 40 });
+    await copy(60, 30, 'pending');
+    const reads = browser({ permission: 'throws', holds: png(250, 40) });
+    expect(await clipboardImageSize()).toEqual({ w: 60, h: 30 });
+    expect(reads.n).toBe(0);
+  });
+
   it('tells a refused read (the Paste button dismissed, reading blocked) from an empty clipboard', async () => {
     browser({ permission: 'throws', holds: 'denied' });
     expect(await clipboardImageSize()).toBe('refused');
@@ -205,6 +230,24 @@ describe('the picture Edit → Paste and New from Clipboard take', () => {
     await copy(60, 30, 'refused');
     browser({ holds: 'text' });
     expect(await readClipboardImage()).toEqual({ of: fakeApp.clipboard!.canvas });
+  });
+
+  it('PhotoPane\'s own copy when the system clipboard holds nothing at all, even once the copy had reached it', async () => {
+    bitmaps();
+    await copy(50, 40, 'done');
+    browser({ holds: 'nothing' });
+    expect(await readClipboardImage()).toEqual({ of: fakeApp.clipboard!.canvas });
+    // (and none with no copy of its own)
+    fakeApp.clipboard = null;
+    expect(await readClipboardImage()).toBeNull();
+  });
+
+  it('PhotoPane\'s own copy, not the picture copied before it, while the copy is still being written into the system clipboard', async () => {
+    bitmaps();
+    await copy(50, 40, 'pending');
+    const reads = browser({ holds: png(250, 40) });
+    expect(await readClipboardImage()).toEqual({ of: fakeApp.clipboard!.canvas });
+    expect(reads.n).toBe(0);
   });
 
   it('PhotoPane\'s own copy where the system clipboard cannot be read, whether or not it had reached it', async () => {

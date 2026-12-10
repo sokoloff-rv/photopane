@@ -277,6 +277,23 @@ describe('files that cannot be opened: the reason', () => {
 });
 
 describe('files that opened before open as before', () => {
+  it('a saved selection named "Transparency" is noted as lost; the merged image\'s transparency named so is not', () => {
+    // (an opaque layered file, its merged image with one extra channel named "Transparency" and nothing saying it is
+    // the image's transparency: the reader takes it for a saved selection, which PhotoPane does not keep)
+    const losses = (o: Partial<RawPsd>) => psdToDoc(buf(rgb({ layers: [layer('A', [200, 30, 30])], ...o })), 'x').psdLosses;
+    expect(losses({ composite: [10, 20, 30, 0], resources: [alphaNames('Transparency')] })).toEqual(['alpha']);
+    expect(losses({ composite: [10, 20, 30, 255, 0], resources: [alphaNames('Transparency', 'Alpha 1')] })).toEqual(['alpha']);
+    // the merged image's transparency: said by a negative count of layers or by a block, or named so in a file of 16
+    // bits keeping its layers in the block Lr16
+    expect(losses({ composite: [10, 20, 30, 255], resources: [alphaNames('Transparency')], mergedAlpha: true })).toEqual([]);
+    expect(losses({ composite: [10, 20, 30, 255], resources: [alphaNames('Transparency')], info: [['Mtrn', []]] })).toEqual([]);
+    expect(losses({ bits: 16, composite: [2570, 5140, 7710, 65535], resources: [alphaNames('Transparency')], layersIn: 'Lr16', layers: [layer('A', [50000, 0, 0])] })).toEqual(['bits16']);
+    // and a saved selection besides it
+    expect(losses({ composite: [10, 20, 30, 255, 0], resources: [alphaNames('Transparency', 'Alpha 1')], mergedAlpha: true })).toEqual(['alpha']);
+    // (a saved selection of another name, as before)
+    expect(losses({ composite: [10, 20, 30, 0], resources: [alphaNames('Alpha 1')] })).toEqual(['alpha']);
+  });
+
   it.each<[string, Partial<RawPsd>, string[]]>([
     ['CMYK with a layer', { mode: 4, composite: [0, 255, 255, 0], layers: [{ name: 'C', left: 1, top: 1, width: 4, height: 2, channels: [[-1, 255], [0, 0], [1, 255], [2, 255], [3, 255]] }] }, ['cmyk']],
     ['16 bits', { bits: 16, composite: [1000, 2000, 3000], layers: [{ name: 'X', left: 1, top: 1, width: 4, height: 2, channels: [[-1, 65535], [0, 60000], [1, 0], [2, 0]] }] }, ['bits16']],

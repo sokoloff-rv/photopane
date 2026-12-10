@@ -516,15 +516,7 @@ function reading(buffer: ArrayBuffer, options: ReadOptions): { psd: Psd; skips: 
  * transparency, its colours not mixed with white).
  */
 function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
-  const dv = new DataView(buffer);
-  const large = dv.getUint16(4) === 2;
-  let at = 26;
-  at += 4 + dv.getUint32(at);
-  at += 4 + dv.getUint32(at);
-  const head = large ? 8 : 4;
-  const length = (p: number) => (large ? dv.getUint32(p) * 2 ** 32 + dv.getUint32(p + 4) : dv.getUint32(p));
-  const rest = at + head + length(at);
-  if (rest > buffer.byteLength) throw new Error('The layer section is longer than the file');
+  const { dv, large, head, at, rest } = layerSection(buffer);
   const marks = sectionMarks(dv, at + head, rest, large);
   // (a block of additional information, its length of `head` bytes, as both of these have it in a large document)
   const block = (key: string, data: number[]) => [...[...`8BIM${key}`].map(c => c.charCodeAt(0)), ...new Array(head - 1).fill(0), data.length, ...data];
@@ -541,6 +533,42 @@ function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
   out.set(section, at + head);
   out.set(new Uint8Array(buffer, rest), at + head + section.length);
   return out.buffer;
+}
+
+/**
+ * Where the layer section of a file is: its length at `at`, of `head` bytes (8 in a large document), and the rest of
+ * the file from `rest`.
+ */
+function layerSection(buffer: ArrayBuffer) {
+  const dv = new DataView(buffer);
+  const large = dv.getUint16(4) === 2;
+  let at = 26;
+  at += 4 + dv.getUint32(at);
+  at += 4 + dv.getUint32(at);
+  const head = large ? 8 : 4;
+  const rest = at + head + (large ? dv.getUint32(at) * 2 ** 32 + dv.getUint32(at + 4) : dv.getUint32(at));
+  if (rest > buffer.byteLength) throw new Error('The layer section is longer than the file');
+  return { dv, large, head, at, rest };
+}
+
+/**
+ * Whether a file keeps alpha channels (saved selections, which PhotoPane does not keep): the extra channels of its
+ * merged image it names, but for the image's transparency. That one is its first extra channel, named "Transparency",
+ * where the file says so as the reader takes it: by a mark of transparency, or by the block the layers of a file of 16
+ * or 32 bits are in (see sectionMarks), the names naming every extra channel. Another channel of that name, in a file
+ * saying nothing of it, is a saved selection.
+ */
+function keepsAlphaChannels(buffer: ArrayBuffer, psd: Psd): boolean {
+  const names = psd.imageResources?.alphaChannelNames ?? [];
+  if (!names.length) return false;
+  const colours = psd.colorMode === 3 ? 3 : psd.colorMode === 4 ? 4 : 1;
+  let marks: { alpha: boolean; layers: string | null } = { alpha: false, layers: null };
+  try {
+    const { dv, large, head, at, rest } = layerSection(buffer);
+    marks = sectionMarks(dv, at + head, rest, large);
+  } catch { /* (a damaged section says nothing) */ }
+  const transparency = names[0] === 'Transparency' && names.length === (psd.channels ?? colours) - colours && (marks.alpha || !!marks.layers);
+  return names.length > (transparency ? 1 : 0);
 }
 
 /**
@@ -756,8 +784,7 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
   if (psd.bitsPerChannel === 32) lose('bits32');
   const mode = ({ 0: 'bitmap', 1: 'gray', 2: 'indexed', 4: 'cmyk' } as Record<number, PsdLoss>)[psd.colorMode ?? 3];
   if (mode) lose(mode);
-  // (a file may list its merged transparency as the first, named "Transparency")
-  if (psd.imageResources?.alphaChannelNames?.some(n => n !== 'Transparency')) lose('alpha');
+  if (keepsAlphaChannels(buffer, psd)) lose('alpha');
   // a link turned off that linked two layers or more
   if (linksOff.size) {
     const n = new Map<number, number>();

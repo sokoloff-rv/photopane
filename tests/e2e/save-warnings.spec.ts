@@ -1,5 +1,5 @@
 import { test, expect, expectColor, quartersFile, memoryFile, waitForWrites, decode, dialog, b64 } from './helpers';
-import { psdFile, bmpFile } from '../helpers/psd';
+import { psdFile, bmpFile, rawPsd, alphaNames } from '../helpers/psd';
 
 const doc = (page: import('@playwright/test').Page) => page.evaluate(() => window.__photopane.document());
 const writes = (page: import('@playwright/test').Page, name: string) => page.evaluate(n => window.__photopane.file(n)?.writes ?? 0, name);
@@ -91,6 +91,23 @@ test.describe('Ctrl+S on a PSD with what PhotoPane cannot keep', () => {
     await app.keyboard.press('Control+s');
     await waitForWrites(app, 'art (copy).psd', 2);
     await expect(app.locator('.dlg')).toHaveCount(0);
+  });
+
+  test('a saved selection named "Transparency" counts as lost: Ctrl+S offers a copy instead of writing over the file', async ({ app }) => {
+    // (an opaque file with layers, its merged image keeping a saved selection named "Transparency"; nothing in the file
+    // says it is the merged image's transparency)
+    const bytes = rawPsd({
+      width: 8, height: 6, mode: 3, composite: [10, 20, 30, 0], resources: [alphaNames('Transparency')],
+      layers: [{ name: 'A', left: 0, top: 0, width: 8, height: 6, channels: [[-1, 255], [0, 200], [1, 30], [2, 30]] }],
+    });
+    const d = await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'mask.psd'); }, b64(bytes));
+    expect(d.psdLosses).toEqual(['alpha']);
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.warn-text')).toContainText('alpha channels');
+    await expect(save.locator('input.text-input')).toHaveValue('mask (copy)');
+    expect(await writes(app, 'mask.psd')).toBe(0);
   });
 
   test('a layer style that only lists an effect it does not use is no loss; the same effect in use is', async ({ app }) => {

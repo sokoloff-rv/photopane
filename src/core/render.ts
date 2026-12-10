@@ -41,6 +41,21 @@ let space: Space | null = null;
 /* ---------- temp canvas pool ---------- */
 const pool: HTMLCanvasElement[] = [];
 /**
+ * The most pixels the pool keeps: enough for one composite of the picture being drawn (as many canvases of its size as
+ * that takes, at most, see POOL_PICTURES), and at least about 128 MB. Beyond, the canvases given back longest ago are
+ * let go, and one larger than that alone is not kept at all: once a smaller picture is drawn, a large one's go.
+ */
+const POOL_PIXELS = 32_000_000;
+const POOL_PICTURES = 3;
+let poolLeast = POOL_PIXELS;
+let poolBudget = POOL_PIXELS;
+const pixelsOf = (c: HTMLCanvasElement) => c.width * c.height;
+/** A picture of W × H is drawn: the pool keeps what it needs, and lets go of what is beyond. */
+function poolFor(W: number, H: number) {
+  poolBudget = Math.max(poolLeast, POOL_PICTURES * W * H);
+  trimPool();
+}
+/**
  * A cleared temporary canvas of the size being composited, drawn on in document coordinates (W × H at full size, or
  * the current space). (One of that size from the pool: the screen's preview and the full picture use different sizes.)
  */
@@ -78,9 +93,27 @@ function release(g: CanvasRenderingContext2D) {
   toPool(g.canvas);
 }
 function toPool(c: HTMLCanvasElement) {
+  // (a canvas let go gives back its memory at once)
+  if (pixelsOf(c) > poolBudget) { c.width = c.height = 0; return; }
   pool.push(c);
-  // (the oldest one let go gives back its memory at once)
-  if (pool.length > 8) { const o = pool.shift()!; o.width = o.height = 0; }
+  trimPool();
+}
+function trimPool() {
+  let total = poolPixels();
+  while (pool.length > 8 || total > poolBudget) { const o = pool.shift()!; total -= pixelsOf(o); o.width = o.height = 0; }
+}
+
+/** How many pixels the pool of temporary canvases holds (read by the tests). */
+export function poolPixels(): number {
+  return pool.reduce((n, p) => n + pixelsOf(p), 0);
+}
+/**
+ * For the tests: the least pixels the pool keeps (see POOL_PIXELS), and a scratch canvas kept between drawings (see
+ * SCRATCH_KEEP), so that small pictures show what a large one does; left out, the usual ones.
+ */
+export function setPoolLimits(o: { pool?: number; scratch?: number } = {}) {
+  poolLeast = poolBudget = o.pool ?? POOL_PIXELS;
+  scratchKeep = o.scratch ?? SCRATCH_KEEP;
 }
 
 /** A picture was closed: the temporary canvases kept (a large picture's, maybe) go, and their memory with them. */
@@ -206,12 +239,13 @@ const scratch: (HTMLCanvasElement | null)[] = [];
 let scratchLevel = 0;
 /** Above this many pixels a scratch canvas is not kept between drawings (one of a large picture held its memory). */
 const SCRATCH_KEEP = 4_000_000;
+let scratchKeep = SCRATCH_KEEP;
 function scratchFor(i: number, a: Box): CanvasRenderingContext2D {
   let c = scratch[i];
   if (!c || c.width < a.w || c.height < a.h) {
     if (c) c.width = c.height = 0;
     let j = -1;
-    if (a.w * a.h > SCRATCH_KEEP) {
+    if (a.w * a.h > scratchKeep) {
       for (let k = 0; k < pool.length; k++) {
         const p = pool[k];
         if (p.width >= a.w && p.height >= a.h && (j < 0 || p.width * p.height < pool[j].width * pool[j].height)) j = k;
@@ -233,11 +267,14 @@ export function scratchPixels(): number {
   return scratch.reduce((n, c) => n + (c ? c.width * c.height : 0), 0);
 }
 
-/** The clipping masks are drawn: the large scratch canvases go to the pool (where they are let go in turn). */
+/**
+ * The clipping masks are drawn: the large scratch canvases go to the pool (let go there in turn, or at once when larger
+ * than it keeps).
+ */
 function dropScratch() {
   for (let i = 0; i < scratch.length; i++) {
     const c = scratch[i];
-    if (c && c.width * c.height > SCRATCH_KEEP) { toPool(c); scratch[i] = null; }
+    if (c && c.width * c.height > scratchKeep) { toPool(c); scratch[i] = null; }
   }
 }
 
@@ -324,6 +361,7 @@ export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: n
 export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D, part: { x: number; y: number; w: number; h: number } | null = null, sp: Space | null = null) {
   partial = sp ? null : part;
   space = sp;
+  poolFor(doc.width, doc.height);
   copyFrame = { start: performance.now(), made: 0 };
   if (sp) { g.save(); g.setTransform(sp.sx, 0, 0, sp.sy, sp.ox, sp.oy); }
   try { renderChildren(doc.root.children, g, doc.width, doc.height); }

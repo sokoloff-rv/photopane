@@ -44,9 +44,15 @@ function clipboard(page: Page, o: { holds: [number, number] | 'text' | 'refused'
   }, o);
 }
 const reads = (page: Page) => page.evaluate(() => (window as any).__clipboardReads as number);
-/** Whether the system clipboard takes what PhotoPane copies: `ok` false refuses the write, as WebKit may refuse it. */
-const systemWrites = (page: Page, ok: boolean) => page.evaluate(ok => {
-  navigator.clipboard.write = async () => { if (!ok) throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError'); };
+/**
+ * How the system clipboard takes what PhotoPane copies: true the write goes through, false it is refused (as WebKit may
+ * refuse it), 'held' it is under way until `window.__finishWrite()`.
+ */
+const systemWrites = (page: Page, ok: boolean | 'held') => page.evaluate(ok => {
+  navigator.clipboard.write = async () => {
+    if (ok === 'held') await new Promise(res => { (window as any).__finishWrite = res; });
+    else if (!ok) throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError');
+  };
 }, ok);
 /** Copies (30, 20) 50 × 40 of the picture open in PhotoPane (PhotoPane's own copy kept). */
 const copyPart = (page: Page) => page.evaluate(async () => {
@@ -274,6 +280,28 @@ test.describe('New Document and the clipboard', () => {
     expect(await size(app)).toEqual([800, 600]);
   });
 
+  test('Enter creates the document after a preset clicked with the mouse while another preset has the focus from Tab', async ({ app }) => {
+    await clipboard(app, { holds: 'text', allowed: true });
+    await newDocument(app);
+    // Tab to «4K» (Safari's way to buttons with Tab may be off: then it is given the focus as Tab would)
+    const fourK = preset(app, '4K 3840×2160');
+    for (let i = 0; i < 12 && !(await fourK.evaluate(b => b === document.activeElement)); i++) await app.keyboard.press('Tab');
+    if (!(await fourK.evaluate(b => b === document.activeElement))) await fourK.focus();
+    await preset(app, '800×600').click();
+    await expect(field(app, 'Width')).toHaveValue('800');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => docCount(app)).toBe(1);
+    expect(await size(app)).toEqual([800, 600]);
+    await expect(dialog(app, 'New Document')).toHaveCount(0);
+    // a preset chosen with the keyboard keeps the focus, and Enter on it chooses it again, as before
+    await newDocument(app);
+    for (let i = 0; i < 12 && !(await fourK.evaluate(b => b === document.activeElement)); i++) await app.keyboard.press('Tab');
+    if (!(await fourK.evaluate(b => b === document.activeElement))) await fourK.focus();
+    await app.keyboard.press('Space');
+    await expect(field(app, 'Width')).toHaveValue('3840');
+    expect(await fourK.evaluate(b => b === document.activeElement)).toBe(true);
+  });
+
   test('New from Clipboard with no picture in the clipboard says so', async ({ app }) => {
     await clipboard(app, { holds: 'text' });
     await app.evaluate(() => window.__photopane.run('newFromClipboard'));
@@ -297,6 +325,24 @@ test.describe('New Document and the clipboard', () => {
     await app.evaluate(() => window.__photopane.run('newFromClipboard'));
     await expect.poll(() => docCount(app)).toBe(2);
     expect(await size(app)).toEqual([50, 40]);
+  });
+
+  test('while PhotoPane\'s copy is still being written into the clipboard, New from Clipboard and the Clipboard preset take it, not the picture copied before', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    await clipboard(app, { holds: [250, 40] });
+    await systemWrites(app, 'held');
+    await copyPart(app);
+    await newDocument(app);
+    await clipPreset(app).click();
+    await expect(field(app, 'Width')).toHaveValue('50');
+    await expect(field(app, 'Height')).toHaveValue('40');
+    await app.keyboard.press('Escape');
+    await expect(dialog(app, 'New Document')).toHaveCount(0);
+    await app.evaluate(() => window.__photopane.run('newFromClipboard'));
+    await expect.poll(() => docCount(app)).toBe(2);
+    expect(await size(app)).toEqual([50, 40]);
+    // (the clipboard not read for either)
+    expect(await reads(app)).toBe(0);
   });
 
   test('Chromium\'s own clipboard, once reading it is allowed: the copied picture\'s size', async ({ app, browserName }) => {

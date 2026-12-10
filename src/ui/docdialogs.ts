@@ -138,10 +138,13 @@ export function newDocDialog() {
   for (const f of [wf, hf]) f.addEventListener('input', () => { chosen = true; });
   const setSize = (pw: number, ph: number) => { w = pw; h = ph; wf.set(pw); hf.set(ph); mark(); };
   // a preset clicked takes no focus (Chrome gives a clicked button the focus, and Enter then clicked it again instead
-  // of creating the document); one reached with Tab still answers Enter and Space
+  // of creating the document): Create takes it, so that Enter creates the document, also when another preset had the
+  // focus from Tab (Enter clicked that one). One reached with Tab still answers Enter and Space
   const chip = (label: string, attrs: Record<string, string> = {}) => {
     const b = el('button', { class: 'chip', ...attrs }, label);
     b.addEventListener('mousedown', e => e.preventDefault());
+    // (a click of the mouse: one by the keyboard has no count of clicks)
+    b.addEventListener('click', e => { if (e.detail > 0) b.closest('.dlg')?.querySelector<HTMLButtonElement>('.dlg-foot .btn.primary')?.focus(); });
     return b;
   };
   // (a size for print comes with its resolution: a document of that size gets it, the others 72)

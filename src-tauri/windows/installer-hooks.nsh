@@ -5,6 +5,19 @@
 ; tauri.conf.json) under the class named there, "PSD Document", with the app's icon; PhotoPane's own registration
 ; (Settings > Open PSD Files in PhotoPane, associate_psd in main.rs) uses the class "PhotoPane.psd". Both get the
 ; file icon. The uninstaller removes the "PSD Document" class, its icon with it.
+;
+; Uninstalling PhotoPane also removes PhotoPane's own registration where it opens this PhotoPane: the class
+; "PhotoPane.psd", its entry in the "Open with" list of .psd files and .psd's default while it names the class (the
+; MSI does the same, psd-icon.wxs). Another program's registration stays. Updating keeps it: the updater runs no
+; uninstaller (or one with /UPDATE), and the one PhotoPane's setup runs before installing ("Uninstall before
+; installing", its choice when another version is installed) knows it by PHOTOPANE_SETUP, which the setup puts in its
+; own environment for the uninstaller it starts.
+
+; (the setup, as its window opens: before the page that may run the uninstaller)
+!define MUI_CUSTOMFUNCTION_GUIINIT PhotoPaneSetupGuiInit
+Function PhotoPaneSetupGuiInit
+  System::Call 'kernel32::SetEnvironmentVariable(t "PHOTOPANE_SETUP", t "1")'
+FunctionEnd
 
 !macro NSIS_HOOK_POSTINSTALL
   ; (quoted, with the icon's index, as the installer writes the app's)
@@ -18,4 +31,27 @@
   Pop $0
   ; Explorer takes the new icon at once (SHCNE_ASSOCCHANGED)
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+; (after the template's own uninstall steps: one of them puts back .psd's default from before the installation, which
+; may name PhotoPane's class)
+!macro NSIS_HOOK_POSTUNINSTALL
+  Push $R0
+  ReadEnvStr $R0 PHOTOPANE_SETUP
+  ${If} $UpdateMode <> 1
+  ${AndIf} $R0 != "1"
+    ; (its open command as associate_psd writes it; the comparison ignores letter case)
+    ReadRegStr $R0 HKCU "Software\Classes\PhotoPane.psd\shell\open\command" ""
+    ${If} $R0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      DeleteRegKey HKCU "Software\Classes\PhotoPane.psd"
+      DeleteRegValue HKCU "Software\Classes\.psd\OpenWithProgids" "PhotoPane.psd"
+      ReadRegStr $R0 HKCU "Software\Classes\.psd" ""
+      ${If} $R0 == "PhotoPane.psd"
+        DeleteRegValue HKCU "Software\Classes\.psd" ""
+      ${EndIf}
+      ; (SHCNF_FLUSH: Explorer has it before the uninstaller ends)
+      System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+    ${EndIf}
+  ${EndIf}
+  Pop $R0
 !macroend

@@ -1,5 +1,5 @@
-// Hide the console window on Windows release builds.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Hide the console window on Windows release builds (not the tests': they print their results).
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -143,23 +143,146 @@ fn refresh_psd_icon() {
     }
 }
 
+/// The flag the MSI's uninstaller starts PhotoPane.exe with (windows/psd-icon.wxs): it removes PhotoPane's own PSD
+/// registration (forget_psd) and quits, nothing else starts.
+#[cfg(windows)]
+const FORGET_PSD: &str = "--forget-psd";
+
+/// Windows, uninstalling PhotoPane: its own PSD registration (Settings → Open PSD Files in PhotoPane, associate_psd)
+/// goes with it where it opens this PhotoPane, so double-clicking a PSD file does not start a program that is gone and
+/// "Open with" lists no dead entry. The class, its "Open with" entry and .psd's default while it still names the
+/// class; another PhotoPane's registration (another copy, the other installer's) and another program's stay. The MSI
+/// runs it (FORGET_PSD), not on an upgrade; the NSIS uninstaller does the same itself (installer-hooks.nsh).
+/// `classes`: the user's key of file classes (forget_psd_classes).
+#[cfg(windows)]
+fn forget_psd(classes: &str) {
+    use winreg::{enums::{HKEY_CURRENT_USER, KEY_SET_VALUE}, RegKey};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = |sub: &str| format!("{classes}\\{sub}");
+    let read = |sub: &str| -> Option<String> { hkcu.open_subkey(key(sub)).ok()?.get_value("").ok() };
+    let cleanup = psd_cleanup(
+        read("PhotoPane.psd\\shell\\open\\command").as_deref(),
+        read(".psd").as_deref(),
+        &exe.to_string_lossy(),
+    );
+    if !cleanup.class {
+        return;
+    }
+    let _ = hkcu.delete_subkey_all(key("PhotoPane.psd"));
+    if let Ok(with) = hkcu.open_subkey_with_flags(key(".psd\\OpenWithProgids"), KEY_SET_VALUE) {
+        let _ = with.delete_value("PhotoPane.psd");
+    }
+    if cleanup.ext_default {
+        if let Ok(ext) = hkcu.open_subkey_with_flags(key(".psd"), KEY_SET_VALUE) {
+            let _ = ext.delete_value("");
+        }
+    }
+    associations_changed_before_exit();
+}
+
+/// The user's key of file classes forget_psd works in: Software\Classes. The Windows desktop test (tests/desktop) gives
+/// one of its own after the flag, under Software\PhotoPaneDesktopTest-…; any other is ignored.
+#[cfg(any(windows, test))]
+fn forget_psd_classes(arg: Option<&str>) -> &str {
+    const TEST_KEYS: &str = "Software\\PhotoPaneDesktopTest-";
+    match arg {
+        Some(key) if key.len() > TEST_KEYS.len() && key.starts_with(TEST_KEYS) => key,
+        _ => "Software\\Classes",
+    }
+}
+
+/// What uninstalling removes of PhotoPane's own PSD registration (forget_psd): the class (with its "Open with" entry)
+/// where its open command starts this PhotoPane, .psd's default too while it names the class.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+struct PsdCleanup {
+    class: bool,
+    ext_default: bool,
+}
+
+/// `command`: the class's open command (`"C:\…\PhotoPane.exe" "%1"`, as associate_psd writes it), `ext_default`:
+/// .psd's default value, `exe`: this PhotoPane. None where there is none.
+#[cfg(any(windows, test))]
+fn psd_cleanup(command: Option<&str>, ext_default: Option<&str>, exe: &str) -> PsdCleanup {
+    // (Windows paths ignore case; one may come with the \\?\ prefix)
+    let path = |p: &str| p.trim().trim_start_matches("\\\\?\\").to_lowercase();
+    let program = command.and_then(|c| c.trim_start().strip_prefix('"')?.split('"').next());
+    let class = program.is_some_and(|p| !p.is_empty() && path(p) == path(exe));
+    let names_class = ext_default.is_some_and(|d| d.trim().eq_ignore_ascii_case("PhotoPane.psd"));
+    PsdCleanup { class, ext_default: class && names_class }
+}
+
 /// Windows: Explorer takes changed file associations and their icons at once, not after a restart.
 #[cfg(windows)]
 fn associations_changed() {
-    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
-    const SHCNF_IDLIST: u32 = 0;
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+    notify_associations(0);
 }
 
-/// An address of the project's page in the system's browser.
+/// The same, waiting until Explorer has it (SHCNF_FLUSH): for a PhotoPane that quits right after (forget_psd).
+#[cfg(windows)]
+fn associations_changed_before_exit() {
+    const SHCNF_FLUSH: u32 = 0x1000;
+    notify_associations(SHCNF_FLUSH);
+}
+
+#[cfg(windows)]
+fn notify_associations(flags: u32) {
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | flags, std::ptr::null(), std::ptr::null()) };
+}
+
+/// An address of the project's page in the system's browser. Only a web page's (is_web_address): nothing else, a file
+/// or a program, is opened this way.
 fn open_in_browser(url: &str) -> Result<(), String> {
+    if !is_web_address(url) {
+        return Err("not a web address".into());
+    }
+    // Windows: the system opens it with the program set for web pages, the whole address as it is. (explorer.exe,
+    // given one, opened the page without its query: the report form came without the version and the language.)
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(url).spawn();
+    let r = shell_open(url);
     #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
+    let r = std::process::Command::new("open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
     #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ()).map_err(|e| e.to_string())
+    let r = std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
+    r
+}
+
+/// Whether an address may go to the system's browser: a web page's (http or https), all of it made of the characters
+/// of an address (no spaces, quotes, line breaks or other characters a command line would read).
+fn is_web_address(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
+    rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && url.len() <= 2048
+        && url.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c))
+}
+
+/// Windows: an address in the program the system has for it (ShellExecuteW, "open"), as a double-click on a link
+/// does. On a thread of its own, its COM apartment set as the shell asks.
+#[cfg(windows)]
+fn shell_open(url: &str) -> Result<(), String> {
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const SW_SHOWNORMAL: i32 = 1;
+    let file: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    std::thread::spawn(move || {
+        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let (window, none) = (std::ptr::null_mut(), std::ptr::null());
+            let r = ShellExecuteW(window, verb.as_ptr(), file.as_ptr(), none, none, SW_SHOWNORMAL) as isize;
+            // (an instance handle above 32 is success; otherwise an error code)
+            let result = if r > 32 { Ok(()) } else { Err(format!("{} ({r})", std::io::Error::last_os_error())) };
+            if com >= 0 {
+                CoUninitialize();
+            }
+            result
+        }
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the address could not be opened".into()))
 }
 
 /// Shows the main window, which starts hidden: the page asks once its first frame is drawn.
@@ -195,11 +318,42 @@ extern "system" {
     fn DwmSetWindowAttribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: *const std::ffi::c_void, size: u32) -> i32;
 }
 
-/// Windows: tells Explorer that file associations changed (associate_psd).
+/// Windows: tells Explorer that file associations changed (associate_psd, forget_psd), opens an address in the
+/// system's program for it (shell_open), gives the app its taskbar identity (set_taskbar_id).
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
     fn SHChangeNotify(event_id: i32, flags: u32, item1: *const std::ffi::c_void, item2: *const std::ffi::c_void);
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        operation: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show_cmd: i32,
+    ) -> *mut std::ffi::c_void;
+    fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+}
+
+/// Windows: the COM apartment of the thread that opens an address (shell_open).
+#[cfg(windows)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *mut std::ffi::c_void, coinit: u32) -> i32;
+    fn CoUninitialize();
+}
+
+/// Windows: the installed PhotoPane's taskbar identity (AppUserModelID), the app's identifier, which both installers
+/// also give its shortcuts (the Start menu's and the desktop's). The taskbar takes a window, a pinned shortcut and a
+/// shortcut in the Start menu for one app only where they have the same one. Without one of its own, a PhotoPane not
+/// started from a shortcut (a double-clicked PSD file, the start after an update) got one the system made up from
+/// the program's path: its window stood apart from the pinned PhotoPane, and a pin made from it matched no shortcut.
+/// Set before any window opens. Not in the portable version: it is not the installed app (and has no shortcut).
+#[cfg(windows)]
+#[cfg_attr(debug_assertions, allow(dead_code))]
+fn set_taskbar_id(id: &str) {
+    let id: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
 }
 
 /// Windows: the system's animations of the window (opening, minimizing, restoring) off or back on.
@@ -213,37 +367,46 @@ fn set_window_animations(window: &tauri::WebviewWindow, on: bool) -> bool {
     }
 }
 
+// The page-opening commands run off the main thread ("async"): the window does not wait while the system starts the
+// browser.
+
 /// Help → About: the source code page in the system's browser (this one address only; the page asks no other).
-#[tauri::command]
+#[tauri::command(async)]
 fn open_source_page() -> Result<(), String> {
     open_in_browser("https://github.com/sokoloff-rv/photopane")
 }
 
 /// Help → About: the support page in the system's browser (this one address only; the page asks no other).
-#[tauri::command]
+#[tauri::command(async)]
 fn open_support_page() -> Result<(), String> {
     open_in_browser("https://boosty.to/sokoloff_rv/donate")
 }
 
-/// The update window's «What's new»: the release page of a version (letters, digits, dots and hyphens only, as in
-/// 0.9.0-beta.1) in the system's browser.
-#[tauri::command]
+/// The update window's «What's new»: the release page of a version in the system's browser.
+#[tauri::command(async)]
 fn open_release_page(version: String) -> Result<(), String> {
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err("bad version".into());
-    }
-    open_in_browser(&format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))
+    open_in_browser(&release_page(&version).ok_or("bad version")?)
 }
 
-/// Help → Report a Problem: the site's report page in the system's browser, with the query the page made (the
-/// version, the system, the language: letters, digits and . - _ = & only, so the address stays this page).
-#[tauri::command]
+/// The release page of a version (letters, digits, dots and hyphens only, as in 0.9.0-beta.1).
+fn release_page(version: &str) -> Option<String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+    (!version.is_empty() && version.chars().all(allowed))
+        .then(|| format!("https://github.com/sokoloff-rv/photopane/releases/tag/v{version}"))
+}
+
+/// Help → Report a Problem: the site's report page in the system's browser, with the query the page made.
+#[tauri::command(async)]
 fn open_report_page(query: String) -> Result<(), String> {
+    open_in_browser(&report_page(&query).ok_or("bad query")?)
+}
+
+/// The report page with its query, all of it (the version, the system, the language: letters, digits and . - _ = &
+/// only, so the address stays this page).
+fn report_page(query: &str) -> Option<String> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_=&".contains(c);
-    if query.is_empty() || query.len() > 200 || !query.chars().all(allowed) {
-        return Err("bad query".into());
-    }
-    open_in_browser(&format!("https://photopane.net/report?{query}"))
+    (!query.is_empty() && query.len() <= 200 && query.chars().all(allowed))
+        .then(|| format!("https://photopane.net/report?{query}"))
 }
 
 /// Whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), as the page says
@@ -361,6 +524,16 @@ mod mac_quit {
 }
 
 fn main() {
+    // Windows: the MSI's uninstaller (FORGET_PSD) wants only that done, before anything starts
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|a| a.as_os_str() == std::ffi::OsStr::new(FORGET_PSD)) {
+            let classes = args.next().map(|a| a.to_string_lossy().into_owned());
+            forget_psd(forget_psd_classes(classes.as_deref()));
+            return;
+        }
+    }
     let mut context = tauri::generate_context!();
     // The portable version: the app's folders (config, data and local data, its cache and logs below) are "PhotoPane
     // Data", and what resolves through them follows: the web view's storage (settings, downloaded AI models, fonts;
@@ -368,6 +541,11 @@ fn main() {
     if let Some(dir) = portable_dir() {
         context.config_mut().app.app_directories_override =
             Some(tauri::utils::config::AppDirectoriesOverride::Root(dir.clone()));
+    }
+    // (the installed app's build, not one run from the source by `tauri dev`)
+    #[cfg(all(windows, not(debug_assertions)))]
+    if portable_dir().is_none() {
+        set_taskbar_id(&context.config().identifier);
     }
     tauri::Builder::default()
         .manage(OpenedFiles::default())
@@ -429,4 +607,106 @@ fn main() {
                 open_files(_app, files);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pages_the_app_opens_are_web_addresses_with_all_their_query() {
+        let query = "lang=ru&version=0.9.0-beta.67.947f01a&os=windows-11&app=desktop";
+        let report = report_page(query).unwrap();
+        assert_eq!(report, format!("https://photopane.net/report?{query}"));
+        let release = release_page("0.9.0-beta.1").unwrap();
+        assert_eq!(release, "https://github.com/sokoloff-rv/photopane/releases/tag/v0.9.0-beta.1");
+        let (source, support) = ("https://github.com/sokoloff-rv/photopane", "https://boosty.to/sokoloff_rv/donate");
+        for url in [report.as_str(), release.as_str(), source, support] {
+            assert!(is_web_address(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_query_or_version_that_would_change_the_address_is_refused() {
+        let long = "a".repeat(201);
+        for query in ["", "lang=ru#x", "a=b c", "a=\"b\"", "a=b/../x", "a=%41", "a=b?c", long.as_str()] {
+            assert_eq!(report_page(query), None, "{query}");
+        }
+        for version in ["", "0.9.0/../../x", "0.9.0 x", "0.9.0?x", "v0.9.0\""] {
+            assert_eq!(release_page(version), None, "{version}");
+        }
+    }
+
+    #[test]
+    fn only_web_addresses_go_to_the_system() {
+        for url in ["https://example.com", "http://example.com/a?b=c&d=e#f", "https://a.b/%20x"] {
+            assert!(is_web_address(url), "{url}");
+        }
+        for url in [
+            "",
+            "https://",
+            "https:///etc",
+            "file:///C:/Windows/System32/calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"\\server\share\x.exe",
+            "calc.exe",
+            "ms-settings:display",
+            "javascript:alert(1)",
+            "HTTPS://EXAMPLE.COM",
+            " https://example.com",
+            "https://example.com/a b",
+            "https://example.com/\"&calc",
+            "https://example.com/a\nb",
+            "https://example.com/a^b|c",
+            "https://example.com/<x>",
+            r"https://example.com\x",
+            "https://пример.рф",
+        ] {
+            assert!(!is_web_address(url), "{url}");
+        }
+        assert!(!is_web_address(&format!("https://example.com/{}", "a".repeat(2048))));
+    }
+
+    #[test]
+    fn uninstalling_removes_the_psd_registration_that_opens_this_photopane() {
+        let exe = r"C:\Users\Роман\AppData\Local\PhotoPane\PhotoPane.exe";
+        let command = r#""C:\Users\Роман\AppData\Local\PhotoPane\PhotoPane.exe" "%1""#;
+        let all = PsdCleanup { class: true, ext_default: true };
+        assert_eq!(psd_cleanup(Some(command), Some("PhotoPane.psd"), exe), all);
+        // (paths in another case, the \\?\ prefix)
+        assert_eq!(psd_cleanup(Some(command.to_uppercase().as_str()), Some("photopane.PSD"), exe), all);
+        assert_eq!(psd_cleanup(Some(command), Some("PhotoPane.psd"), &format!(r"\\?\{exe}")), all);
+        // .psd's default names another program's class: it stays, the class goes
+        let class_only = PsdCleanup { class: true, ext_default: false };
+        assert_eq!(psd_cleanup(Some(command), Some("PSD Document"), exe), class_only);
+        assert_eq!(psd_cleanup(Some(command), None, exe), class_only);
+    }
+
+    #[test]
+    fn the_uninstaller_works_in_the_users_file_classes_and_only_a_tests_key_replaces_them() {
+        assert_eq!(forget_psd_classes(None), r"Software\Classes");
+        let test_key = r"Software\PhotoPaneDesktopTest-1234-5678\named\Classes";
+        assert_eq!(forget_psd_classes(Some(test_key)), test_key);
+        let others = ["", r"Software\PhotoPaneDesktopTest-", r"Software\Classes\x", r"Software\Microsoft", r"Software"];
+        for other in others {
+            assert_eq!(forget_psd_classes(Some(other)), r"Software\Classes", "{other}");
+        }
+    }
+
+    #[test]
+    fn another_photopanes_or_programs_psd_registration_stays() {
+        let exe = r"C:\Program Files\PhotoPane\PhotoPane.exe";
+        let none = PsdCleanup { class: false, ext_default: false };
+        for command in [
+            r#""C:\Users\R\AppData\Local\PhotoPane\PhotoPane.exe" "%1""#,
+            r#""C:\Program Files\PhotoPane\PhotoPane.exe.old" "%1""#,
+            r#""C:\Program Files\Other\Other.exe" "%1""#,
+            r"C:\Program Files\PhotoPane\PhotoPane.exe %1",
+            r#""" "%1""#,
+            "",
+        ] {
+            assert_eq!(psd_cleanup(Some(command), Some("PhotoPane.psd"), exe), none, "{command}");
+        }
+        assert_eq!(psd_cleanup(None, Some("PhotoPane.psd"), exe), none);
+    }
 }

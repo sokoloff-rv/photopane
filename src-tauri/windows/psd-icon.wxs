@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The MSI installer's addition (bundle.windows.wix in tauri.windows.conf.json): PSD files get an icon of their own in
-  Explorer, a page with PhotoPane's mark (psd-file.ico, installed next to the app: bundle.resources), instead of the
-  app's. The installer registers .psd (bundle.fileAssociations in tauri.conf.json) under the class "PhotoPane.psd"
-  (the product name and the extension), without an icon; this gives the class one. It goes with the app.
+  The MSI installer's additions for PSD files (bundle.windows.wix in tauri.windows.conf.json).
+
+  PSD files get an icon of their own in Explorer, a page with PhotoPane's mark (psd-file.ico, installed next to the
+  app: bundle.resources), instead of the app's. The installer registers .psd (bundle.fileAssociations in
+  tauri.conf.json) under the class "PhotoPane.psd" (the product name and the extension), without an icon; this gives
+  the class one. It goes with the app.
+
+  Uninstalling PhotoPane also removes PhotoPane's own registration of PSD files, the user's (Settings > Open PSD Files
+  in PhotoPane: the class "PhotoPane.psd", its entry in the "Open with" list of .psd files and .psd's default while it
+  names the class), where it opens this PhotoPane. PhotoPane.exe does it, started with the flag below before its files
+  go (forget_psd in main.rs), as the user, whose registry it is. Not when an update removes the version it replaces
+  (UPGRADINGPRODUCTCODE): the registration stays for the new one. A failure there stops nothing. (The NSIS installer
+  does the same, installer-hooks.nsh.)
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?if $(sys.BUILDARCH) = "x86" ?>
@@ -17,5 +26,10 @@
         <RegistryValue Root="HKCR" Key="PhotoPane.psd\DefaultIcon" Type="string" Value="&quot;[INSTALLDIR]psd-file.ico&quot;,0" KeyPath="yes" />
       </Component>
     </DirectoryRef>
+    <!-- (FileKey "Path": PhotoPane.exe in the installer's template, windows/main.wxs) -->
+    <CustomAction Id="PhotoPaneForgetPsd" FileKey="Path" ExeCommand="--forget-psd" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
   </Fragment>
 </Wix>

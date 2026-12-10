@@ -197,6 +197,14 @@ jobs:
           path: ${{ matrix.bundles }}
           if-no-files-found: error
 
+      # The desktop side's own unit tests (main.rs: the addresses the app opens in the browser, the PSD registration
+      # uninstalling removes), with the build's profile and features, so they reuse what it compiled. After the files
+      # are kept: a failure holds back the release (the release job needs this one), not the test build's files
+      - name: Rust tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo test --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')

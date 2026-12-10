@@ -40,6 +40,77 @@ export function duplicateLayers(d: Doc, layers: Layer[], suffix = ''): [Layer, L
   return pairs;
 }
 
+/** How layers go up or down their stack (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+[). */
+export type Arrange = 'front' | 'forward' | 'backward' | 'back';
+
+/**
+ * After layers changed places: the layer at the bottom of each of these stacks has nothing to clip to, and is not
+ * clipped any more (it was drawn so already; left clipped, it would clip to whatever came under it later).
+ */
+function unclipBottom(stacks: Iterable<Layer>) {
+  for (const p of stacks) if (p.children[0]?.clipped) p.children[0].clipped = false;
+}
+
+/**
+ * The layers selected in the Layers panel (in stack order, none inside another) moved up or down among the layers of
+ * their own group, each group of them on its own: one step up or down, or to the top or the bottom of it. They keep
+ * their order and none goes past another: one at the top (or the bottom) stays there, and those right under it (or
+ * over it) stay too. A layer left at the bottom of its stack is not clipped any more. Returns whether anything moved.
+ */
+export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
+  const byParent = new Map<Layer, Layer[]>();
+  for (const l of layers) {
+    const p = l.parent;
+    if (!p) continue;
+    const a = byParent.get(p);
+    if (a) a.push(l); else byParent.set(p, [l]);
+  }
+  let moved = false;
+  for (const [p, ls] of byParent) {
+    const before = [...p.children], kids = p.children, set = new Set(ls);
+    // (in the group's order, bottom to top)
+    const mine = kids.filter(l => set.has(l));
+    if (how === 'front' || how === 'back') {
+      const rest = kids.filter(l => !set.has(l));
+      kids.splice(0, kids.length, ...(how === 'front' ? [...rest, ...mine] : [...mine, ...rest]));
+    } else {
+      // from the end they move towards, each at most one step and never past the one moved before it
+      const up = how === 'forward';
+      let limit = up ? kids.length - 1 : 0;
+      for (const l of up ? [...mine].reverse() : mine) {
+        const i = kids.indexOf(l), j = up ? Math.min(i + 1, limit) : Math.max(i - 1, limit);
+        if (j !== i) { kids.splice(i, 1); kids.splice(j, 0, l); }
+        limit = up ? j - 1 : j + 1;
+      }
+    }
+    if (kids.some((l, i) => l !== before[i])) moved = true;
+  }
+  if (moved) { unclipBottom(byParent.keys()); d.invalidate(); }
+  return moved;
+}
+
+/**
+ * Layers dragged in the Layers panel (in stack order, none inside another) put down together, in their order: right
+ * above or below `target`, among the layers of its group, or at the top of the group `target` ('into'). One that is
+ * the target or holds it stays where it is (a group does not go into itself). A layer left at the bottom of its stack
+ * (one moved there, or one whose base was moved away) is not clipped any more. Returns whether anything moved.
+ */
+export function moveLayers(d: Doc, layers: Layer[], target: Layer, where: 'above' | 'below' | 'into'): boolean {
+  const holds = (l: Layer) => { for (let p: Layer | null = target; p; p = p.parent) if (p === l) return true; return false; };
+  const ls = layers.filter(l => l.parent && !holds(l));
+  const parent = where === 'into' ? target : target.parent;
+  if (!ls.length || !parent) return false;
+  const was = ls.map(l => [l.parent!, l.parent!.children.indexOf(l)] as const);
+  for (const l of ls) { const p = l.parent!; p.children.splice(p.children.indexOf(l), 1); }
+  const i = where === 'into' ? parent.children.length : parent.children.indexOf(target) + (where === 'above' ? 1 : 0);
+  parent.children.splice(i, 0, ...ls);
+  for (const l of ls) l.parent = parent;
+  if (ls.every((l, k) => l.parent === was[k][0] && l.parent!.children.indexOf(l) === was[k][1])) return false;
+  unclipBottom(new Set([parent, ...was.map(w => w[0])]));
+  d.invalidate();
+  return true;
+}
+
 function copyLayer(l: Layer, suffix = ''): Layer {
   const n = new Layer(l.kind, l.name + suffix);
   n.content = cloneSurface(l.content);

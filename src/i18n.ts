@@ -31,6 +31,7 @@ const D: Record<string, [string, string]> = {
   'app.emptyArea': ['Выделенная область пуста', 'Selected area is empty'],
   'app.nothingToSelect': ['Выделять нечего', 'Nothing to select'],
   'app.rasterizeAsk': ['Чтобы продолжить, текстовый слой нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слой?', 'This text layer needs to be rasterized first, and it won\'t be editable as text afterward. Rasterize it?'],
+  'app.rasterizeAskMany': ['Чтобы продолжить, текстовые слои нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слои?', 'These text layers need to be rasterized first, and they won\'t be editable as text afterward. Rasterize them?'],
 
   // stage 2
   'tool.transform': ['Свободное трансформирование', 'Free Transform'],
@@ -905,6 +906,7 @@ const D: Record<string, [string, string]> = {
   'layers.lockAlpha': ['Закрепить прозрачные пиксели', 'Lock transparent pixels'],
   'layers.new': ['Новый слой', 'New layer'],
   'layers.group': ['Новая группа', 'New group'],
+  'layers.groupSel': ['Сгруппировать слои', 'Group layers'],
   'layers.mask': ['Добавить маску', 'Add mask'],
   'layers.fx': ['Стиль слоя', 'Layer style'],
   'layers.delete': ['Удалить слой', 'Delete layer'],

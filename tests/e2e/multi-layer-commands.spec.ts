@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 
 // The commands of a layer's right-click menu with several layers selected in the Layers panel: Duplicate Layer, Merge
 // Layers (Merge Down with one), Create / Release Clipping Mask, Clear Layer Style and Rasterize act on all of them, each
-// as one History step; Layer Style still opens for the layer clicked. Their keys do the same.
+// as one History step; Layer Style, one layer's, is unavailable then. Their keys do the same.
 // (A click or a key reaches the page a moment after it is sent: what it changes is waited for with expect.poll.)
 
 /** A layer's name in the Layers panel (a click there selects the layer, with Ctrl adds it to the selected ones). */
@@ -170,7 +170,7 @@ test.describe('Duplicate Layer with several layers selected', () => {
 });
 
 test.describe('Merge Layers', () => {
-  test('the menu reads Merge Layers with several layers selected and Merge Down with one; Layer Style opens for the layer clicked', async ({ app }) => {
+  test('the menu reads Merge Layers with several layers selected and Merge Down with one; Layer Style is unavailable then', async ({ app }) => {
     await squares(app);
     expect((await chosen(app)).names).toEqual(['C']);
     await openMenu(app, 'C');
@@ -183,8 +183,11 @@ test.describe('Merge Layers', () => {
     await expect(menuItem(app, 'Merge Layers')).toHaveCount(1);
     await expect(menuItem(app, 'Merge Down')).toHaveCount(0);
     await expect(menuItem(app, 'Merge Layers').locator('.mi-key')).not.toBeEmpty();
+    // (a style is one layer's: grey, and a click on it opens nothing)
+    await expect(menuItem(app, 'Layer Style')).toHaveClass(/disabled/);
     await menuItem(app, 'Layer Style').click();
-    await expect.poll(() => app.evaluate(() => window.__photopane.dialogs())).toEqual(['Layer Style — A']);
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
     expect(await chosen(app)).toEqual({ names: ['A', 'C'], active: 'A' });
   });
 

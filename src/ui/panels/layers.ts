@@ -11,9 +11,12 @@ import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
 import { pointerHeld } from '../viewport';
 import { checkerPattern } from '../checker';
+import { moveLayers } from '../../core/ops';
 import { linkAction, linkGroups, chainRows, ChainMark } from '../../core/links';
 
 const TW = 40, TH = 30;
+/** What a layer dragged onto the panel's buttons does to all the selected layers when it is one of them (see renderBottom). */
+const MANY_DROP = new Set(['groupLayers', 'duplicate', 'deleteLayer']);
 /** The tooltips of the chains at the ends of the rows (see chainRows). */
 const CHAIN_TIPS = { selected: 'layers.linked', moves: 'layers.linkedMoves', inside: 'layers.linkedInside' };
 
@@ -55,6 +58,9 @@ export class LayersPanel extends Panel {
   }
 
   clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
+
+  /** More than one row selected in the panel: what works on one layer only (filters, Layer Style, masks) is unavailable. */
+  several(): boolean { const d = app.doc; return !!d && this.chosen(d).length > 1; }
 
   /** The thumbnail Ctrl+clicked (a layer's pixels, or its mask), while its command loads it as the selection. */
   ctrlThumb: { layer: Layer; mask: boolean } | null = null;
@@ -116,17 +122,41 @@ export class LayersPanel extends Panel {
   private renderTop() {
     this.top.innerHTML = '';
     const d = app.doc, l = d?.active;
+    // (they show the active layer's values, or «—» where the selected layers differ; what is set goes to every layer
+    // selected, as one step: from «—», the value the active layer has too)
+    const all = () => (d && app.doc === d ? this.chosen(d) : []);
+    const ls = all(), pct = (x: Layer) => Math.round(x.opacity * 100);
     const modes = BLEND_MODES.filter(m => m !== '-' || true).map(m => ({ value: m as BlendMode, label: m === '-' ? '-' : t('blend.' + m) }));
     if (l?.isGroup) modes.unshift({ value: 'pass-through', label: t('blend.pass-through') });
     const blend = select(modes, (l?.blend || 'normal') as BlendMode, v => {
-      if (!l || !this.finishTool(l)) return; l.blend = v; l.touch(); app.commit('h.layerProps');
+      if (!l || !this.finishTool(l)) return;
+      // (Pass Through is a group's only)
+      for (const x of all()) if (v !== 'pass-through' || x.isGroup) { x.blend = v; x.touch(); }
+      app.commit('h.layerProps');
     }, 'blend-select');
     blend.disabled = !l;
+    if (l && ls.some(x => x.blend !== l.blend)) {
+      const mixed = el('option', { value: '', disabled: true }, '—') as HTMLOptionElement;
+      blend.prepend(mixed);
+      mixed.selected = true;
+    }
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
-      onChange: (v, final) => { if (!l || !this.finishTool(l)) return; l.opacity = v / 100; l.touch(); app.update('canvas'); if (final) app.commit('h.layerProps'); },
+      onChange: (v, final) => {
+        if (!l || !this.finishTool(l)) return;
+        for (const x of all()) { x.opacity = v / 100; x.touch(); }
+        app.update('canvas');
+        if (final) app.commit('h.layerProps');
+      },
     });
-    const lock = el('button', { class: 'icon-btn toggle' + (l?.lockAlpha ? ' on' : ''), title: t('layers.lockAlpha') }, icon('lock', 15));
+    if (l && ls.some(x => pct(x) !== pct(l))) {
+      const input = opacity.querySelector<HTMLInputElement>('input.num-input')!;
+      input.value = ''; input.placeholder = '—';
+    }
+    // (on when every layer it would lock is locked; unavailable for groups alone, which have no such lock)
+    const lockCmd = app.commands.get('lockAlpha');
+    const lock = el('button', { class: 'icon-btn toggle' + (lockCmd?.checked?.() ? ' on' : ''), title: t('layers.lockAlpha') }, icon('lock', 15)) as HTMLButtonElement;
+    lock.disabled = !!l && !(lockCmd?.enabled?.() ?? true);
     lock.addEventListener('click', () => app.run('lockAlpha'));
     // one row: blend mode, opacity, lock (its tooltip names it); a narrow panel moves the last ones down
     this.top.append(el('div', { class: 'layers-top-row' }, blend, opacity, lock));
@@ -137,6 +167,9 @@ export class LayersPanel extends Panel {
     /**
      * Each button: its click, and what a layer dragged onto it does (onto the bin deletes it,
      * onto New Layer or Duplicate copies it, onto the folder groups it, onto the mask button adds a mask).
+     * A layer dragged from among the selected ones takes them all along onto the bin, New Layer, Duplicate and the
+     * folder. Layer Style and the mask button are one layer's: unavailable while several layers are selected, they
+     * take no layer dropped on them then.
      * The name shows as the toolbar's quick tooltip, above the button.
      */
     const btn = (name: string, tip: string, run: () => void, onDrop: string | null, end = false) => {
@@ -145,13 +178,18 @@ export class LayersPanel extends Panel {
       b.dataset.tip = tip;
       b.dataset.tipPos = end ? 'up-end' : 'up';
       if (onDrop) {
-        b.addEventListener('dragover', e => { if (this.dragId < 0) return; e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; b.classList.add('drop-on'); });
+        // (an unavailable button takes nothing)
+        b.addEventListener('dragover', e => { if (this.dragId < 0 || b.disabled) return; e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; b.classList.add('drop-on'); });
         b.addEventListener('dragleave', () => b.classList.remove('drop-on'));
         b.addEventListener('drop', e => {
           e.preventDefault(); b.classList.remove('drop-on');
           const d = app.doc, l = d?.find(this.dragId);
-          if (!d || !l) return;
-          if (d.activeId !== l.id) { d.setActive(l); this.clearMulti(); }
+          if (!d || !l || b.disabled) return;
+          const all = MANY_DROP.has(onDrop) && this.chosen(d).includes(l);
+          if (all) {
+            // (it becomes the active one, and all of them stay selected, as for the layer menu)
+            if (d.activeId !== l.id) { const ids = this.multi.get(d) ?? new Set<number>(); ids.add(d.activeId); this.multi.set(d, ids); d.setActive(l); d.editMask = false; }
+          } else if (d.activeId !== l.id || this.several()) { d.setActive(l); d.editMask = false; this.clearMulti(); }
           app.run(onDrop);
         });
       }
@@ -168,11 +206,15 @@ export class LayersPanel extends Panel {
     const link = btn('chain', t(linking === 'unlink' ? 'layers.unlink' : 'layers.link'), () => app.run('linkLayers'), null);
     link.classList.add('layers-link');
     link.disabled = !linking;
+    // (a style and a mask are one layer's: unavailable while several layers are selected)
+    const several = this.several();
+    const fx = btn('fx', t('layers.fx'), () => app.run('layerStyle'), 'layerStyle');
+    const mask = btn('mask', t('layers.mask'), () => app.run(app.doc?.active?.mask ? 'maskDelete' : 'maskReveal'), 'maskReveal');
+    fx.disabled = mask.disabled = several;
     this.bottom.append(
-      link,
-      btn('fx', t('layers.fx'), () => app.run('layerStyle'), 'layerStyle'),
-      btn('mask', t('layers.mask'), () => app.run(app.doc?.active?.mask ? 'maskDelete' : 'maskReveal'), 'maskReveal'),
-      btn('folderPlus', t('layers.group'), () => app.run('newGroup'), 'groupLayers'),
+      link, fx, mask,
+      // several layers selected: they are put into a new group; one: a new empty group
+      btn('folderPlus', t(several ? 'layers.groupSel' : 'layers.group'), () => app.run(this.several() ? 'groupLayers' : 'newGroup'), 'groupLayers'),
       btn('newLayer', t('layers.new'), () => app.run('newLayer'), 'duplicate'),
       btn('copy', t('layers.duplicate'), () => app.run('duplicate'), 'duplicate', true),
       bin,
@@ -326,10 +368,14 @@ export class LayersPanel extends Panel {
     return !!app.doc?.find(l.id);
   }
 
-  /** Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first. */
+  /**
+   * Layer Style from an effect's row or the fx button: as by the command, a tool's work under way is finished first.
+   * It is that layer's: the layer alone is selected then.
+   */
   private openStyle(d: Doc, l: Layer, tab?: Parameters<typeof layerStyleDialog>[0], index = 0) {
     if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
     if (app.doc !== d) return;
+    if (this.several()) { this.clearMulti(); app.update('layers', 'options'); }
     d.setActive(l);
     layerStyleDialog(tab, index);
   }
@@ -363,7 +409,10 @@ export class LayersPanel extends Panel {
       '-',
       // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
       { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: maskOnly ? undefined : delKey },
-      l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
+      // (several selected: they can be grouped, and the groups among them taken apart)
+      ...(this.several()
+        ? [{ cmd: 'groupLayers' }, ...(this.chosen(d).some(x => x.isGroup) ? [{ cmd: 'ungroup' }] : [])] as CtxItem[]
+        : [l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' }]),
       { cmd: 'linkLayers' },
       ...(linkGroups(d.layers).has(l.link) ? [{ label: t('layers.selectLinked'), run: () => this.selectLinked(d, l) }] : []),
       { label: t('layers.color'), sub: colors },
@@ -394,7 +443,8 @@ export class LayersPanel extends Panel {
   }
 
   /** Every layer and group selected in the panel (those inside a selected group too), in stack order. */
-  private chosen(d: Doc): Layer[] {
+  chosen(d: Doc | null = app.doc): Layer[] {
+    if (!d) return [];
     const ids = this.multi.get(d) || new Set<number>();
     return d.layers.filter(l => ids.has(l.id) || l.id === d.activeId);
   }
@@ -471,6 +521,16 @@ export class LayersPanel extends Panel {
     this.dropInfo = null;
   }
 
+  /**
+   * The layers a drag in the list moves: all those selected when the row dragged is one of them (in stack order, a
+   * selected group with what it holds), else that layer alone.
+   */
+  private dragged(d: Doc): Layer[] {
+    const l = d.find(this.dragId);
+    if (!l) return [];
+    return this.chosen(d).includes(l) ? this.selected() : [l];
+  }
+
   private onDragOver(e: DragEvent) {
     const d = app.doc;
     if (!d || this.dragId < 0) return;
@@ -479,7 +539,10 @@ export class LayersPanel extends Panel {
     this.clearDrop();
     if (!rowEl) return;
     const target = d.find(+rowEl.dataset.id!);
-    if (!target || target.id === this.dragId) return;
+    // (not onto a layer being dragged, nor into a group being dragged)
+    const moving = this.dragged(d);
+    if (!target) return;
+    for (let p: Layer | null = target; p; p = p.parent) if (moving.includes(p)) return;
     const rc = rowEl.getBoundingClientRect();
     const f = (e.clientY - rc.top) / rc.height;
     const where = target.isGroup && f > 0.3 && f < 0.7 ? 'into' : f < 0.5 ? 'above' : 'below';
@@ -496,14 +559,8 @@ export class LayersPanel extends Panel {
     const layer = d.find(this.dragId);
     if (!layer || !this.finishTool(layer)) return;
     const { target, where } = info;
-    if (where === 'into') d.move(layer, target, target.children.length);
-    else {
-      const p = target.parent!;
-      const idx = p.children.indexOf(target);
-      d.move(layer, p, where === 'above' ? idx + 1 : idx);
-    }
-    if (layer.parent && layer.parent.children[0] === layer) layer.clipped = false;
-    app.commit('h.reorder');
+    // the layers dragged go there together, in their order (see moveLayers); as one step, none when nothing moved
+    if (d.find(target.id) && moveLayers(d, this.dragged(d), target, where)) app.commit('h.reorder');
   }
 
   /* ---------- thumbnails ---------- */

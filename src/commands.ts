@@ -6,7 +6,7 @@ import { css } from './core/color';
 import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
-import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
+import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, Arrange } from './core/ops';
 import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
@@ -53,6 +53,11 @@ export function registerCommands(app: App) {
   const hasMask = () => !!app.doc?.maskEdited;
   // what pixels change: a layer's, or the mask edited
   const hasPixels = () => hasPixelLayer() || hasMask();
+  // one layer selected in the Layers panel (or none): what works on one layer's pixels or its mask (filters,
+  // corrections, Fill, Cut, Layer Style, the mask commands) is unavailable while several are, which they would not
+  // all take
+  const oneLayer = () => !app.layersPanel.several();
+  const editable = () => hasPixels() && oneLayer();
   const D = () => app.doc!;
   const A = () => app.doc!.active!;
   const done = (label: string) => app.commit(label);
@@ -118,7 +123,7 @@ export function registerCommands(app: App) {
     if (!copy(false) || !d.selection) return;
     if (m) { clearMaskArea(m, d.selection); A().touch(); } else clearSelected(A(), d.selection);
     done('cmd.cut');
-  }, ['Ctrl+X'], () => hasPixels() && hasSel());
+  }, ['Ctrl+X'], () => editable() && hasSel());
   R('paste', async () => {
     const img = await readClipboardImage();
     if (!img) return;
@@ -133,7 +138,7 @@ export function registerCommands(app: App) {
     id: 'clear',
     get label() { return app.doc && !app.doc.selection ? (app.layersPanel.deletesMask() ? 'cmd.maskDelete' : 'cmd.deleteLayer') : 'cmd.clear'; },
     keys: ['Delete', 'Backspace'],
-    enabled: () => (hasSel() ? hasPixels() : app.layersPanel.deletesMask() || canDeleteLayers()),
+    enabled: () => (hasSel() ? editable() : app.layersPanel.deletesMask() || canDeleteLayers()),
     run: () => {
       const d = D(), l = A();
       if (!d.selection) { app.run(app.layersPanel.deletesMask() ? 'maskDelete' : 'deleteLayer'); return; }
@@ -175,20 +180,22 @@ export function registerCommands(app: App) {
     done(bg ? 'cmd.fillBg' : 'cmd.fill');
   };
   // (the mask edited, a group's too)
-  R('fill', () => fillWith(false), ['Alt+Backspace', 'Alt+Delete'], hasPixels);
-  R('fillBg', () => fillWith(true), ['Ctrl+Backspace', 'Ctrl+Delete'], hasPixels);
+  R('fill', () => fillWith(false), ['Alt+Backspace', 'Alt+Delete'], editable);
+  R('fillBg', () => fillWith(true), ['Ctrl+Backspace', 'Ctrl+Delete'], editable);
 
   R('freeTransform', () => { if (transformTool.begin()) app.pushTool(transformTool); }, ['Ctrl+T'], hasLayer);
   R('transformSel', () => { if (transformTool.begin(true)) app.pushTool(transformTool); }, [], hasSel);
-  R('fillDialog', () => fillDialog(), ['Shift+F5'], hasPixels);
-  R('strokeSel', () => strokeDialog(), [], () => hasPixels() && hasSel());
+  R('fillDialog', () => fillDialog(), ['Shift+F5'], editable);
+  R('strokeSel', () => strokeDialog(), [], () => editable() && hasSel());
   // (the editor's own settings, the AI ones among them, in one window)
   R('settings', () => settingsDialog(), ['Ctrl+K']);
 
-  // (the layers linked with it turn with it, about the middle of them all)
+  // (every layer selected in the Layers panel, and the layers linked with them, turn together, about the middle of
+  // them all)
   const layerXform = (id: string, mk: (b: { x: number; y: number; w: number; h: number }) => DOMMatrix) => {
     R(id, () => {
-      const ls = withLinked([A()], D().layers);
+      const sel = app.layersPanel.selected();
+      const ls = withLinked(sel.length ? sel : [A()], D().layers);
       let b: Rect | null = null;
       for (const l of ls) b = rectUnion(b, layerBounds(l));
       if (!b) return;
@@ -218,40 +225,40 @@ export function registerCommands(app: App) {
     if (app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.' + id))); return; }
     return run();
   };
-  R('enhance', () => enhanceDialog(false), ['Ctrl+U'], hasPixels);
+  R('enhance', () => enhanceDialog(false), ['Ctrl+U'], editable);
   R('upscale', () => upscaleDialog(), [], hasDoc);
-  R('removeBg', () => removeBackground(), [], hasPixelLayer);
+  R('removeBg', () => removeBackground(), [], () => hasPixelLayer() && oneLayer());
   R('selectSubject', () => selectSubject(), [], hasDoc);
-  R('motionBlur', () => motionBlurDialog(), [], hasPixels);
-  R('radialBlur', () => radialBlurDialog(), [], hasPixels);
-  R('surfaceBlur', () => surfaceBlurDialog(), [], hasPixels);
-  R('highPass', () => highPassDialog(), [], hasPixels);
-  R('dehaze', () => dehazeDialog(), [], hasPixels);
-  R('denoise', () => denoiseDialog(), [], hasPixels);
-  R('glow', () => glowDialog(), [], hasPixels);
-  R('chromatic', colorOnly('chromatic', () => chromaticDialog()), [], hasPixels);
-  R('pixelate', () => pixelateDialog(), [], hasPixels);
-  R('halftone', () => halftoneDialog(), [], hasPixels);
-  R('gradientMap', () => gradientMapDialog(), [], hasPixels);
-  R('sepia', colorOnly('sepia', () => sepiaDialog()), [], hasPixels);
-  R('posterize', () => posterizeDialog(), [], hasPixels);
-  R('threshold', () => thresholdDialog(), [], hasPixels);
-  R('emboss', () => embossDialog(), [], hasPixels);
-  R('findEdges', () => findEdgesDialog(), [], hasPixels);
-  R('lut', colorOnly('lut', () => lutDialog()), [], hasPixels);
-  R('levels', () => levelsDialog(), ['Ctrl+L'], hasPixels);
-  R('curves', () => curvesDialog(), ['Ctrl+M'], hasPixels);
-  R('hslMixer', colorOnly('hslMixer', () => hslMixerDialog()), [], hasPixels);
-  R('toning', colorOnly('toning', () => toningDialog()), [], hasPixels);
+  R('motionBlur', () => motionBlurDialog(), [], editable);
+  R('radialBlur', () => radialBlurDialog(), [], editable);
+  R('surfaceBlur', () => surfaceBlurDialog(), [], editable);
+  R('highPass', () => highPassDialog(), [], editable);
+  R('dehaze', () => dehazeDialog(), [], editable);
+  R('denoise', () => denoiseDialog(), [], editable);
+  R('glow', () => glowDialog(), [], editable);
+  R('chromatic', colorOnly('chromatic', () => chromaticDialog()), [], editable);
+  R('pixelate', () => pixelateDialog(), [], editable);
+  R('halftone', () => halftoneDialog(), [], editable);
+  R('gradientMap', () => gradientMapDialog(), [], editable);
+  R('sepia', colorOnly('sepia', () => sepiaDialog()), [], editable);
+  R('posterize', () => posterizeDialog(), [], editable);
+  R('threshold', () => thresholdDialog(), [], editable);
+  R('emboss', () => embossDialog(), [], editable);
+  R('findEdges', () => findEdgesDialog(), [], editable);
+  R('lut', colorOnly('lut', () => lutDialog()), [], editable);
+  R('levels', () => levelsDialog(), ['Ctrl+L'], editable);
+  R('curves', () => curvesDialog(), ['Ctrl+M'], editable);
+  R('hslMixer', colorOnly('hslMixer', () => hslMixerDialog()), [], editable);
+  R('toning', colorOnly('toning', () => toningDialog()), [], editable);
   // from the Filters menu: a window with a strength slider; the shortcuts apply them at once, at 100 %
-  R('invert', () => invertDialog(), [], hasPixels);
-  R('desaturate', colorOnly('desaturate', () => desaturateDialog()), [], hasPixels);
-  R('invertNow', () => instantAdjust('cmd.invert', invert), ['Ctrl+I'], hasPixels, { label: 'cmd.invert' });
-  R('desaturateNow', colorOnly('desaturate', () => instantAdjust('cmd.desaturate', desaturate)), ['Ctrl+Shift+U'], hasPixels, { label: 'cmd.desaturate' });
-  R('gaussian', () => gaussianDialog(), [], hasPixels);
-  R('unsharp', () => unsharpDialog(), [], hasPixels);
-  R('noise', () => noiseDialog(), [], hasPixels);
-  const gallery = (id: string, mode: 'field' | 'iris' | 'tilt') => R(id, () => { if (blurGalleryTool.begin(mode)) app.pushTool(blurGalleryTool); }, [], hasPixels);
+  R('invert', () => invertDialog(), [], editable);
+  R('desaturate', colorOnly('desaturate', () => desaturateDialog()), [], editable);
+  R('invertNow', () => instantAdjust('cmd.invert', invert), ['Ctrl+I'], editable, { label: 'cmd.invert' });
+  R('desaturateNow', colorOnly('desaturate', () => instantAdjust('cmd.desaturate', desaturate)), ['Ctrl+Shift+U'], editable, { label: 'cmd.desaturate' });
+  R('gaussian', () => gaussianDialog(), [], editable);
+  R('unsharp', () => unsharpDialog(), [], editable);
+  R('noise', () => noiseDialog(), [], editable);
+  const gallery = (id: string, mode: 'field' | 'iris' | 'tilt') => R(id, () => { if (blurGalleryTool.begin(mode)) app.pushTool(blurGalleryTool); }, [], editable);
   gallery('fieldBlur', 'field');
   gallery('irisBlur', 'iris');
   gallery('tiltShift', 'tilt');
@@ -259,7 +266,7 @@ export function registerCommands(app: App) {
   R('imageSize', () => imageSizeDialog(), ['Ctrl+Alt+I'], hasDoc);
   R('metadata', () => metadataDialog(), [], hasDoc);
   R('colorProfile', () => colorProfileDialog(), [], hasDoc);
-  R('applyImage', () => applyImageDialog(), [], hasPixels);
+  R('applyImage', () => applyImageDialog(), [], editable);
   R('canvasSize', () => canvasSizeDialog(), ['Ctrl+Alt+C'], hasDoc);
   R('rotArbitrary', () => rotateArbitraryDialog(), [], hasDoc);
   R('cropToSel', () => {
@@ -302,20 +309,38 @@ export function registerCommands(app: App) {
     app.layersPanel.clearMulti();
     done('cmd.groupLayers');
   }, ['Ctrl+G'], hasLayer);
+  // every group selected in the panel taken apart (one inside another selected one too), as one step: what it held
+  // takes its place. With several layers selected, the layers taken out are selected after, with the other layers
+  // that were; the active group's top layer becomes the active one (an empty one's: the last of those selected, or
+  // the layer now in its place)
   R('ungroup', () => {
-    const d = D(), g = A();
-    if (!g.isGroup) return;
-    const p = g.parent!;
-    const idx = p.children.indexOf(g);
-    const kids = [...g.children];
-    // (its layers stay linked with the layers it was linked with)
-    ungroupLinks(g, d.layers);
-    p.children.splice(idx, 1, ...kids);
-    kids.forEach(k => (k.parent = p));
-    d.setActive(kids[kids.length - 1] || null);
+    const d = D(), act = A(), several = app.layersPanel.several(), chosen = app.layersPanel.chosen();
+    // (in stack order: the outer ones first)
+    const groups = chosen.filter(l => l.isGroup);
+    if (!groups.length) return;
+    const out: Layer[] = [];
+    let top: Layer | null = null, place: { p: Layer; i: number } | null = null;
+    for (const g of groups) {
+      const p = g.parent!;
+      const idx = p.children.indexOf(g);
+      const kids = [...g.children];
+      // (its layers stay linked with the layers it was linked with)
+      ungroupLinks(g, d.layers);
+      p.children.splice(idx, 1, ...kids);
+      kids.forEach(k => (k.parent = p));
+      out.push(...kids);
+      if (g === act) { top = kids[kids.length - 1] ?? null; place = { p, i: idx }; }
+    }
+    const gone = new Set(groups);
+    const left = several ? d.layers.filter(l => !gone.has(l) && (chosen.includes(l) || out.includes(l))) : [];
+    if (several) app.layersPanel.setSelected(d, left);
+    let active: Layer | null = gone.has(act) ? top : act;
+    if (active && gone.has(active)) active = null;
+    active ??= left[left.length - 1] ?? (place && (place.p.children[Math.min(place.i, place.p.children.length - 1)] ?? null)) ?? d.layers[d.layers.length - 1] ?? null;
+    d.setActive(active);
     d.invalidate();
     done('cmd.ungroup');
-  }, ['Ctrl+Shift+G'], () => !!app.doc?.active?.isGroup);
+  }, ['Ctrl+Shift+G'], () => app.layersPanel.chosen().some(l => l.isGroup));
   // each layer selected in the panel copied right above itself, as one step; the copies are selected after, the copy
   // of the active layer active
   R('duplicate', () => {
@@ -339,7 +364,7 @@ export function registerCommands(app: App) {
     d.selection = null;
     app.layersPanel.clearMulti();
     done('cmd.layerViaCopy');
-  }, ['Ctrl+J'], hasLayer);
+  }, ['Ctrl+J'], () => hasLayer() && (!hasSel() || oneLayer()));
   R('layerViaCut', () => {
     const d = D(), l = A();
     if (!d.selection || l.isGroup) return;
@@ -352,7 +377,7 @@ export function registerCommands(app: App) {
     d.selection = null;
     app.layersPanel.clearMulti();
     done('cmd.layerViaCut');
-  }, ['Ctrl+Shift+J'], () => hasPixelLayer() && hasSel());
+  }, ['Ctrl+Shift+J'], () => hasPixelLayer() && hasSel() && oneLayer());
   R('deleteLayer', () => {
     const d = D();
     const sel = app.layersPanel.selected();
@@ -371,7 +396,7 @@ export function registerCommands(app: App) {
       if (what) app.commit(what === 'unlink' ? 'cmd.unlinkLayers' : 'cmd.linkLayers', d, true);
     },
   });
-  R('layerStyle', () => layerStyleDialog(), [], hasLayer);
+  R('layerStyle', () => layerStyleDialog(), [], () => hasLayer() && oneLayer());
   // (these act on every layer selected in the panel that they apply to, as one step; available when there is one)
   const styled = (l: Layer) => hasEffects(l.effects) || l.fillOpacity !== 1;
   R('clearStyle', () => {
@@ -403,12 +428,14 @@ export function registerCommands(app: App) {
     d.editMask = true;
     done('cmd.layerMask');
   };
-  R('maskReveal', () => addMask(255, D().selection ? 'reveal' : null), [], hasLayer);
-  R('maskHide', () => addMask(0, null), [], hasLayer);
-  R('maskFromSel', () => addMask(0, 'reveal'), [], () => hasLayer() && hasSel());
-  R('maskHideSel', () => addMask(255, 'hide'), [], () => hasLayer() && hasSel());
-  R('maskDelete', () => { const l = A(); l.mask = null; D().editMask = false; l.touch(); done('cmd.maskDelete'); }, [], () => !!app.doc?.active?.mask);
-  R('maskToggle', () => { const l = A(); l.mask!.enabled = !l.mask!.enabled; l.touch(); done('cmd.maskToggle'); }, [], () => !!app.doc?.active?.mask);
+  // (a mask is one layer's: these are unavailable while several layers are selected)
+  const oneMasked = () => !!app.doc?.active?.mask && oneLayer();
+  R('maskReveal', () => addMask(255, D().selection ? 'reveal' : null), [], () => hasLayer() && oneLayer());
+  R('maskHide', () => addMask(0, null), [], () => hasLayer() && oneLayer());
+  R('maskFromSel', () => addMask(0, 'reveal'), [], () => hasLayer() && hasSel() && oneLayer());
+  R('maskHideSel', () => addMask(255, 'hide'), [], () => hasLayer() && hasSel() && oneLayer());
+  R('maskDelete', () => { const l = A(); l.mask = null; D().editMask = false; l.touch(); done('cmd.maskDelete'); }, [], oneMasked);
+  R('maskToggle', () => { const l = A(); l.mask!.enabled = !l.mask!.enabled; l.touch(); done('cmd.maskToggle'); }, [], oneMasked);
   R('maskApply', () => {
     const d = D(), l = A();
     if (l.isGroup || !l.mask) return;
@@ -422,7 +449,7 @@ export function registerCommands(app: App) {
     l.content.markDirty();
     l.mask = null; d.editMask = false; l.touch();
     done('cmd.maskApply');
-  }, [], () => !!app.doc?.active?.mask && !app.doc.active.isGroup);
+  }, [], () => oneMasked() && !app.doc!.active!.isGroup);
   // one layer selected in the panel: clipped to the layer below it, or released; several: the lowest of them stays as
   // it is, the base, and the others are each clipped to the layer below it, or all released when they all are
   // clipped already. A layer at the bottom of its group has nothing to clip to (one clipped there is only released)
@@ -437,12 +464,24 @@ export function registerCommands(app: App) {
     for (const l of ls) if (l.clipped !== clip && (!clip || l.parent!.children.indexOf(l) > 0)) { l.clipped = clip; l.touch(); }
     done('cmd.clipMask');
   }, ['Ctrl+Alt+G'], () => clipTargets().length > 0);
-  const arrange = (id: string, fn: (l: Layer) => void, keys: string[]) => R(id, () => { fn(A()); done('h.reorder'); }, keys, hasLayer);
-  arrange('bringFront', l => D().shift(l, 1e6), ['Ctrl+Shift+]']);
-  arrange('bringForward', l => D().shift(l, 1), ['Ctrl+]']);
-  arrange('sendBackward', l => D().shift(l, -1), ['Ctrl+[']);
-  arrange('sendBack', l => D().shift(l, -1e6), ['Ctrl+Shift+[']);
-  R('lockAlpha', () => { const l = A(); l.lockAlpha = !l.lockAlpha; done('h.layerProps'); }, ['/'], hasPixelLayer, { checked: () => !!app.doc?.active?.lockAlpha });
+  // the layers selected in the panel up or down their stacks, keeping their order (see arrangeLayers), as one step;
+  // none when nothing moves (they are at the top or the bottom already)
+  const arrange = (id: string, how: Arrange, keys: string[]) =>
+    R(id, () => { if (arrangeLayers(D(), app.layersPanel.selected(), how)) done('h.reorder'); }, keys, hasLayer);
+  arrange('bringFront', 'front', ['Ctrl+Shift+]']);
+  arrange('bringForward', 'forward', ['Ctrl+]']);
+  arrange('sendBackward', 'backward', ['Ctrl+[']);
+  arrange('sendBack', 'back', ['Ctrl+Shift+[']);
+  // the transparent pixels of every layer selected in the panel locked, or unlocked when they all are (groups have no
+  // such lock: they are left out, and alone they make it unavailable), as one step
+  const lockable = () => app.layersPanel.chosen().filter(l => !l.isGroup);
+  R('lockAlpha', () => {
+    const ls = lockable();
+    if (!ls.length) return;
+    const on = !ls.every(l => l.lockAlpha);
+    for (const l of ls) l.lockAlpha = on;
+    done('h.layerProps');
+  }, ['/'], () => lockable().length > 0, { checked: () => { const ls = lockable(); return ls.length > 0 && ls.every(l => l.lockAlpha); } });
   // one layer selected in the panel: merged into the layer below it; several: merged into one (Merge Layers, see
   // mergeLayers). As for Merge Down, all of them have to be shown, a layer in a hidden group too
   app.register({
@@ -495,26 +534,27 @@ export function registerCommands(app: App) {
   modify('expand', [], (s, v) => s.grow(v));
   modify('contract', [], (s, v) => s.grow(-v));
   modify('smooth', [], (s, v) => s.smooth(v), 100);
-  /** A layer's pixels as a selection (a group's: the picture's); null when it has none. */
-  const pixelSelection = (l: Layer) => {
+  /** The pixels of these layers together as a selection (a group's: the picture's); null when they have none. */
+  const pixelSelection = (ls: Layer[]) => {
     const d = D();
     const c = createCanvas(d.width, d.height);
     const g = ctx2d(c);
-    if (l.isGroup) g.drawImage(d.composite(), 0, 0); else g.drawImage(l.canvas, l.x, l.y);
+    for (const l of ls) if (l.isGroup) g.drawImage(d.composite(), 0, 0); else g.drawImage(l.canvas, l.x, l.y);
     g.globalCompositeOperation = 'source-in';
     g.fillStyle = '#fff'; g.fillRect(0, 0, d.width, d.height);
     return Selection.fromMask(c);
   };
   // (nothing to select: the selection there is stays, and no step is made only to drop it)
   const loadSel = (s: Selection | null) => { if (s) setSel(s, 'h.select'); else toast(t('app.nothingToSelect')); };
-  R('selectLayerPixels', () => loadSel(pixelSelection(A())), [], hasLayer);
+  // (the pixels of every layer selected in the panel)
+  R('selectLayerPixels', () => { const sel = app.layersPanel.selected(); loadSel(pixelSelection(sel.length ? sel : [A()])); }, [], hasLayer);
   // Ctrl+click on a thumbnail in the Layers panel (LayersPanel.ctrlThumb): the layer's pixels, or its mask as strong
   // as it shows the layer, loaded as the selection; the active layer and what is edited stay as they are
   R('loadThumb', () => {
     const d = D(), th = app.layersPanel.ctrlThumb;
     if (!th || !d.find(th.layer.id)) return;
     const m = th.layer.mask;
-    loadSel(th.mask ? m && maskSelection(m, d.width, d.height) : pixelSelection(th.layer));
+    loadSel(th.mask ? m && maskSelection(m, d.width, d.height) : pixelSelection([th.layer]));
   }, [], hasDoc);
 
   /* ---------- View ---------- */

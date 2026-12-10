@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { duplicateLayers, mergeLayers, mergeDown } from '../../src/core/ops';
+import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers } from '../../src/core/ops';
 
 beforeAll(() => installFakeCanvas());
 
@@ -159,5 +159,123 @@ describe('Merge Down', () => {
     expect(mergeDown(d, ls.A)).toBe(null);
     expect(tree(d)).toEqual(['G', '  A', 'B', 'C']);
     expect(g.children).toEqual([ls.A]);
+  });
+});
+
+describe('Arrange with several layers (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+[)', () => {
+  /** Layers A…F, bottom to top, each filled somewhere (their pixels do not matter here). */
+  const six = () => doc(['A', '#f00', 0, 5], ['B', '#0f0', 5, 10], ['C', '#00f', 10, 15], ['D', '#ff0', 15, 20], ['E', '#0ff', 20, 25], ['F', '#f0f', 25, 30]);
+
+  it('one step up or down: layers apart each move one step, keeping their order', () => {
+    const { d, ls } = six();
+    expect(arrangeLayers(d, [ls.B, ls.D], 'forward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'C', 'B', 'E', 'D', 'F']);
+    expect(arrangeLayers(d, [ls.B, ls.D], 'backward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+  });
+
+  it('layers next to each other move as a block; at the top or the bottom they stay, and none jumps over another', () => {
+    const { d, ls } = six();
+    expect(arrangeLayers(d, [ls.B, ls.C], 'forward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'D', 'B', 'C', 'E', 'F']);
+    // F at the top stays, E right under it stays too, B moves one step (not past them)
+    expect(arrangeLayers(d, [ls.B, ls.E, ls.F], 'forward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'D', 'C', 'B', 'E', 'F']);
+    // the same going down: A at the bottom stays, D right over it too, E moves one step
+    expect(arrangeLayers(d, [ls.A, ls.D, ls.E], 'backward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'D', 'C', 'E', 'B', 'F']);
+    // nothing to move: the top two already at the top, the bottom two at the bottom
+    expect(arrangeLayers(d, [ls.B, ls.F], 'forward')).toBe(false);
+    expect(arrangeLayers(d, [ls.A, ls.D], 'backward')).toBe(false);
+    expect(tree(d)).toEqual(['A', 'D', 'C', 'E', 'B', 'F']);
+  });
+
+  it('to the top or the bottom: all of them, in their order', () => {
+    const { d, ls } = six();
+    expect(arrangeLayers(d, [ls.A, ls.C, ls.E], 'front')).toBe(true);
+    expect(tree(d)).toEqual(['B', 'D', 'F', 'A', 'C', 'E']);
+    expect(arrangeLayers(d, [ls.D, ls.E], 'back')).toBe(true);
+    expect(tree(d)).toEqual(['D', 'E', 'B', 'F', 'A', 'C']);
+    expect(arrangeLayers(d, [ls.D, ls.E], 'back')).toBe(false);
+  });
+
+  it('a layer that ends at the bottom of its stack is not clipped any more: one sent there, or one whose base went up', () => {
+    const { d, ls } = six();
+    ls.B.clipped = ls.C.clipped = true;
+    expect(arrangeLayers(d, [ls.C], 'back')).toBe(true);
+    expect(tree(d)).toEqual(['C', 'A', 'B', 'D', 'E', 'F']);
+    expect([ls.C.clipped, ls.B.clipped]).toEqual([false, true]);
+    ls.A.clipped = true;
+    expect(arrangeLayers(d, [ls.C], 'forward')).toBe(true);
+    // (A, now at the bottom, its base gone up)
+    expect(tree(d)).toEqual(['A', 'C', 'B', 'D', 'E', 'F']);
+    expect([ls.A.clipped, ls.C.clipped, ls.B.clipped]).toEqual([false, false, true]);
+  });
+
+  it('each moves among the layers of its own group, and a group with what it holds', () => {
+    const { d, ls } = six();
+    const g = group(d, 'G', ls.B, ls.C, ls.D);
+    // C inside G goes up within G; E (beside G) goes down past G, not into it
+    expect(arrangeLayers(d, [ls.C, ls.E], 'forward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'G', '  B', '  D', '  C', 'F', 'E']);
+    expect(arrangeLayers(d, [ls.C, ls.E], 'back')).toBe(true);
+    expect(tree(d)).toEqual(['E', 'A', 'G', '  C', '  B', '  D', 'F']);
+    // at the top of its group a layer stays in it
+    expect(arrangeLayers(d, [ls.D], 'forward')).toBe(false);
+    expect(arrangeLayers(d, [g], 'front')).toBe(true);
+    expect(tree(d)).toEqual(['E', 'A', 'F', 'G', '  C', '  B', '  D']);
+  });
+});
+
+describe('Layers dragged together in the Layers panel', () => {
+  const five = () => doc(['A', '#f00', 0, 5], ['B', '#0f0', 5, 10], ['C', '#00f', 10, 15], ['D', '#ff0', 15, 20], ['E', '#0ff', 20, 25]);
+
+  it('go above or below a layer together, in their order', () => {
+    const { d, ls } = five();
+    expect(moveLayers(d, [ls.A, ls.C], ls.D, 'above')).toBe(true);
+    expect(tree(d)).toEqual(['B', 'D', 'A', 'C', 'E']);
+    expect(moveLayers(d, [ls.C, ls.E], ls.B, 'below')).toBe(true);
+    expect(tree(d)).toEqual(['C', 'E', 'B', 'D', 'A']);
+  });
+
+  it('go to the top of a group, from different groups too, in their order', () => {
+    const { d, ls } = five();
+    const g = group(d, 'G', ls.B);
+    const h = group(d, 'H', ls.D);
+    expect(moveLayers(d, [ls.A, ls.D, ls.E], g, 'into')).toBe(true);
+    expect(tree(d)).toEqual(['G', '  B', '  A', '  D', '  E', 'C', 'H']);
+    expect(h.children).toEqual([]);
+    expect([ls.A, ls.D, ls.E].every(l => l.parent === g)).toBe(true);
+  });
+
+  it('a group does not go into itself, nor next to a layer it holds; nothing moved is no change', () => {
+    const { d, ls } = five();
+    const g = group(d, 'G', ls.B, ls.C);
+    expect(moveLayers(d, [g], ls.B, 'above')).toBe(false);
+    expect(moveLayers(d, [g], g, 'into')).toBe(false);
+    // (the others still go)
+    expect(moveLayers(d, [g, ls.E], ls.C, 'above')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'G', '  B', '  C', '  E', 'D']);
+    // already there: no change
+    expect(moveLayers(d, [ls.A], g, 'below')).toBe(false);
+    expect(tree(d)).toEqual(['A', 'G', '  B', '  C', '  E', 'D']);
+  });
+
+  it('one left at the bottom of its stack is not clipped any more', () => {
+    const { d, ls } = five();
+    ls.C.clipped = ls.D.clipped = true;
+    expect(moveLayers(d, [ls.C, ls.D], ls.A, 'below')).toBe(true);
+    expect(tree(d)).toEqual(['C', 'D', 'A', 'B', 'E']);
+    expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
+  });
+
+  it('nor one left at the bottom of its group when its base is dragged out', () => {
+    const { d, ls } = five();
+    const g = group(d, 'G', ls.B, ls.C, ls.D);
+    ls.C.clipped = ls.D.clipped = true;
+    expect(moveLayers(d, [ls.B], ls.E, 'above')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'G', '  C', '  D', 'E', 'B']);
+    expect(g.children[0]).toBe(ls.C);
+    expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
   });
 });

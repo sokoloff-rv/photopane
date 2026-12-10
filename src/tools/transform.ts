@@ -43,7 +43,10 @@ export class TransformTool extends Tool {
   private B: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
-  private floatInfo: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number; sel: Selection } | null = null;
+  /** The layers whose selected pixels are lifted and transformed: each one's pixels as they were (at bx, by). */
+  private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number }[] = [];
+  /** The selection the pixels were lifted with (transformed with them). */
+  private floatSel: Selection | null = null;
   /**
    * The mask edited being transformed (beginMask): the mask as it was (`was`, at wx, wy), the mask without the piece
    * (`rest`, at the mask's place), the piece's coverage (`cov`: all of it, or the selection's strength), the selection,
@@ -76,7 +79,8 @@ export class TransformTool extends Tool {
     if (!d || (!l && !selOnly)) return false;
     this.doc = d;
     this.items = [];
-    this.floatInfo = null;
+    this.floats = [];
+    this.floatSel = null;
     this.maskInfo = null;
     this.maskStates = [];
     this.selOnly = selOnly;
@@ -87,47 +91,61 @@ export class TransformTool extends Tool {
       this.B = { ...d.selection.bounds };
       app.hideSelection = true;
     } else if (!l) return false;
-    const mask = d.maskEdited;
+    // Several layers selected in the Layers panel are transformed together, in one box (a mask chosen is then left
+    // out: it is one layer's). With a selection, the selected pixels of each of them that has pixels (a group stands
+    // for its layers; a type layer is transformed whole); without one, they and the layers linked with them.
+    const panelSel = app.layersPanel.selected(), several = app.layersPanel.several();
+    const chosen = panelSel.length ? panelSel : [l!];
+    const lifted: Layer[] = [], whole: Layer[] = [];
+    if (d.selection && !selOnly) {
+      const add = (x: Layer) => { if (x.isGroup) x.children.forEach(add); else if (!lifted.includes(x) && !whole.includes(x)) (x.kind === 'text' ? whole : lifted).push(x); };
+      // (one layer alone: its pixels when it has its own, else it whole, as before)
+      if (several) chosen.forEach(add); else if (!l!.isGroup && l!.kind !== 'text') lifted.push(l!);
+    }
+    const mask = several ? null : d.maskEdited;
     if (selOnly) { /* set up above */ }
     else if (mask) { if (!this.beginMask(l!, mask, d.selection)) return false; }
-    else if (d.selection && !l!.isGroup && l!.kind !== 'text') {
-      const sel = d.selection;
-      const fc = createCanvas(sel.bounds.w, sel.bounds.h);
-      const g = ctx2d(fc);
-      g.drawImage(l!.canvas, l!.x - sel.bounds.x, l!.y - sel.bounds.y);
-      g.globalCompositeOperation = 'destination-in';
-      g.drawImage(sel.mask, -sel.bounds.x, -sel.bounds.y);
-      const ab = alphaBounds(fc);
-      if (!ab) { toast(t('app.emptyArea')); return false; }
-      const piece = createCanvas(ab.w, ab.h);
-      ctx2d(piece).drawImage(fc, -ab.x, -ab.y);
-      const backup = cloneCanvas(l!.canvas);
-      this.floatInfo = { layer: l!, backup, bx: l!.x, by: l!.y, sel };
-      const lg = l!.content.ctx;
-      lg.globalCompositeOperation = 'destination-out';
-      lg.drawImage(sel.mask, -l!.x, -l!.y);
-      lg.globalCompositeOperation = 'source-over';
-      // (its pixels changed: what is kept by its version, as the box around them, is made again)
-      l!.touch();
-      this.items.push({ layer: l!, surface: null, src: piece, sx: sel.bounds.x + ab.x, sy: sel.bounds.y + ab.y, kind: 'float' });
-      this.B = { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h };
+    else if (lifted.length) {
+      const sel = d.selection!;
+      const pieces: { x: Layer; piece: HTMLCanvasElement; r: Rect }[] = [];
+      for (const x of lifted) {
+        const fc = createCanvas(sel.bounds.w, sel.bounds.h);
+        const g = ctx2d(fc);
+        g.drawImage(x.canvas, x.x - sel.bounds.x, x.y - sel.bounds.y);
+        g.globalCompositeOperation = 'destination-in';
+        g.drawImage(sel.mask, -sel.bounds.x, -sel.bounds.y);
+        const ab = alphaBounds(fc);
+        if (!ab) continue;
+        const piece = createCanvas(ab.w, ab.h);
+        ctx2d(piece).drawImage(fc, -ab.x, -ab.y);
+        pieces.push({ x, piece, r: { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h } });
+      }
+      if (!pieces.length) { toast(t('app.emptyArea')); return false; }
+      this.floatSel = sel;
+      let b: Rect | null = null;
+      for (const { x, piece, r } of pieces) {
+        this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y });
+        const lg = x.content.ctx;
+        lg.globalCompositeOperation = 'destination-out';
+        lg.drawImage(sel.mask, -x.x, -x.y);
+        lg.globalCompositeOperation = 'source-over';
+        // (its pixels changed: what is kept by its version, as the box around them, is made again)
+        x.touch();
+        this.items.push({ layer: x, surface: null, src: piece, sx: r.x, sy: r.y, kind: 'float' });
+        b = rectUnion(b, r);
+      }
+      for (const x of whole) { this.addWhole(x); b = rectUnion(b, layerBounds(x)); }
+      this.B = b!;
     } else {
-      // the layer and the layers linked with it, in one box around them all (type among several is transformed as in
-      // a group: a distortion asks to rasterize it)
-      const tops = withLinked([l!], d.layers);
+      // the layers and the layers linked with them, in one box around them all (type among several is transformed as
+      // in a group: a distortion asks to rasterize it)
+      const tops = withLinked(chosen, d.layers);
       let b: Rect | null = null;
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
-      for (const L of tops) {
-        const layers = L.isGroup ? [...L.descendants()] : [L];
-        for (const x of layers) {
-          if (!x.isGroup) this.items.push({ layer: x, surface: x.content, src: x.canvas, sx: x.x, sy: x.y, kind: 'content' });
-          if (x.mask) this.items.push({ layer: x, surface: x.mask, src: x.mask.canvas, sx: x.mask.x, sy: x.mask.y, kind: 'mask' });
-        }
-        if (L.isGroup && L.mask) this.items.push({ layer: L, surface: L.mask, src: L.mask.canvas, sx: L.mask.x, sy: L.mask.y, kind: 'mask' });
-      }
+      for (const x of tops) this.addWhole(x);
     }
     // masks are hidden while the preview is shown
     for (const it of this.items) if (it.kind === 'mask' && it.layer.mask) { this.maskStates.push({ s: it.layer, enabled: it.layer.mask.enabled }); it.layer.mask.enabled = false; }
@@ -138,6 +156,16 @@ export class TransformTool extends Tool {
     this.installPreview();
     this.redraw('overlay');
     return true;
+  }
+
+  /** A layer transformed whole: its pixels (a group's layers', each), and its mask and theirs. */
+  private addWhole(L: Layer) {
+    const layers = L.isGroup ? [...L.descendants()] : [L];
+    for (const x of layers) {
+      if (!x.isGroup) this.items.push({ layer: x, surface: x.content, src: x.canvas, sx: x.x, sy: x.y, kind: 'content' });
+      if (x.mask) this.items.push({ layer: x, surface: x.mask, src: x.mask.canvas, sx: x.mask.x, sy: x.mask.y, kind: 'mask' });
+    }
+    if (L.isGroup && L.mask) this.items.push({ layer: L, surface: L.mask, src: L.mask.canvas, sx: L.mask.x, sy: L.mask.y, kind: 'mask' });
   }
 
   /**
@@ -261,8 +289,10 @@ export class TransformTool extends Tool {
     const byLayer = new Map<Layer, Item[]>();
     for (const it of this.items) if (it.kind === 'content' || it.kind === 'float') { const a = byLayer.get(it.layer) || []; a.push(it); byLayer.set(it.layer, a); }
     for (const [l, its] of byLayer) {
+      // (a layer whose pixels are lifted shows what is left of it under the piece)
+      const lifted = this.floats.some(f => f.layer === l);
       previews.set(l.id, g => {
-        if (this.floatInfo) g.drawImage(l.canvas, l.x, l.y);
+        if (lifted) g.drawImage(l.canvas, l.x, l.y);
         for (const it of its) this.drawItem(g, it);
       });
     }
@@ -418,16 +448,11 @@ export class TransformTool extends Tool {
           d.selection = Selection.fromMask(sc);
         }
       } else if (it.kind === 'float') {
-        const fi = this.floatInfo!;
+        const fl = it.layer;
         const res = xform(it.src, it.sx, it.sy, 0);
-        fi.layer.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
-        fi.layer.content.ctx.drawImage(res.c, res.x - fi.layer.x, res.y - fi.layer.y);
-        fi.layer.content.markDirty();
-        // transform the selection too
-        const sres = xform(fi.sel.mask, 0, 0, 0, true);
-        const m = createCanvas(d.width, d.height);
-        ctx2d(m).drawImage(sres.c, sres.x, sres.y);
-        d.selection = Selection.fromMask(m);
+        fl.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
+        fl.content.ctx.drawImage(res.c, res.x - fl.x, res.y - fl.y);
+        fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
       else if (it.surface) {
         const res = xform(it.src, it.sx, it.sy, it.surface.fill);
@@ -435,18 +460,25 @@ export class TransformTool extends Tool {
       }
       it.layer.touch();
     }
+    // the selection the pixels were lifted with, transformed with them
+    if (this.floatSel) {
+      const sres = xform(this.floatSel.mask, 0, 0, 0, true);
+      const m = createCanvas(d.width, d.height);
+      ctx2d(m).drawImage(sres.c, sres.x, sres.y);
+      d.selection = Selection.fromMask(m);
+    }
     this.items = [];
     app.hideSelection = false;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     // (a closed picture is not kept in memory by the tool)
-    this.doc = null; this.floatInfo = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
     if (pop) app.popTool();
   }
 
   /** Distort / perspective cannot be expressed by type: ask, like a pixel operation would; rasterized, applied again. */
   private askRasterize(layers: Layer[], d: Doc, pop: boolean, leaving: boolean) {
     this.asking = true;
-    confirmDialog(t('app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
+    confirmDialog(t(layers.length > 1 ? 'app.rasterizeAskMany' : 'app.rasterizeAsk'), t('cmd.rasterize')).then(ok => {
       this.asking = false;
       if (!this.active) return;
       // declined after another picture or tool was chosen (the transform was being applied on leaving it):
@@ -486,8 +518,7 @@ export class TransformTool extends Tool {
     this.removePreview();
     // (a picture not shown any more, the Compare partner: drawn anew when it is)
     if (this.doc && this.doc !== app.doc) this.doc.invalidate();
-    if (this.floatInfo) {
-      const fi = this.floatInfo;
+    for (const fi of this.floats) {
       fi.layer.content.replace(fi.backup, fi.bx, fi.by);
       fi.layer.content.dirty = 'all';
       fi.layer.touch();
@@ -498,7 +529,7 @@ export class TransformTool extends Tool {
       mi.m.replace(mi.was, mi.wx, mi.wy);
       mi.layer.touch();
     }
-    this.doc = null; this.floatInfo = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
     this.items = [];
     app.hideSelection = false;
     app.update('canvas', 'overlay');

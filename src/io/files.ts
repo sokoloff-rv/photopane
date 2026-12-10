@@ -172,7 +172,8 @@ export async function handlePaste(e: ClipboardEvent) {
     else placeImage(bmp, t('layers.layer'), 'h.paste');
     return;
   }
-  if (app.clipboard && app.doc) {
+  // (no picture in the system clipboard: PhotoPane's own copy, unless something copied since has replaced it there)
+  if (app.clipboard && app.doc && ownCopyNewer()) {
     const ic = app.clipboard;
     const same = ic.docW === app.doc.width && ic.docH === app.doc.height;
     placeImage(ic.canvas, t('layers.layer'), 'h.paste', same ? ic.x : undefined, same ? ic.y : undefined);
@@ -251,10 +252,28 @@ async function systemClipboardImage(): Promise<Blob | null> {
   return null;
 }
 
+/**
+ * The picture last copied in PhotoPane that reached the system clipboard (its canvas, see writeClipboard). A write
+ * there can fail (WebKit may refuse it), and until it is done the system clipboard holds what it held before.
+ */
+let ownCopyInSystem: HTMLCanvasElement | null = null;
+
+/**
+ * Whether PhotoPane's own copy is newer than what the system clipboard holds, read and found holding no picture: it
+ * is when the copy never reached the system clipboard (its write failed or is under way); once it did, something
+ * copied since has replaced it there, and the copy is not taken.
+ */
+const ownCopyNewer = () => !!app.clipboard && ownCopyInSystem !== app.clipboard.canvas;
+
+/**
+ * The picture Edit → Paste and File → New from Clipboard take: the system clipboard's; where it cannot be read, or
+ * holds none and PhotoPane's own copy is newer (see ownCopyNewer), that copy. null: none.
+ */
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
   try {
     const blob = await systemClipboardImage();
     if (blob) return await decodeImage(blob);
+    if (!ownCopyNewer()) return null;
   } catch (e) { console.warn(e); }
   if (app.clipboard) return await createImageBitmap(app.clipboard.canvas);
   return null;
@@ -287,16 +306,17 @@ async function encodedImageSize(blob: Blob): Promise<Size> {
 const ownCopySize = (): Size | null => (app.clipboard ? { w: app.clipboard.canvas.width, h: app.clipboard.canvas.height } : null);
 
 /**
- * The size of the picture in the system clipboard; where it cannot be read (its Paste button dismissed, reading
- * blocked), of PhotoPane's own copy. null: no picture (the system clipboard read and holding none: what it holds is
- * newer than PhotoPane's copy); 'refused': the system clipboard could not be read and PhotoPane has no copy of its
- * own. Called straight from the user's click: the browser may ask first (Chrome its permission, Safari and the WebKit
- * apps their Paste button).
+ * The size of the picture Edit → Paste takes (see readClipboardImage): the system clipboard's; where it cannot be
+ * read (its Paste button dismissed, reading blocked), or holds none and PhotoPane's own copy is newer, of that copy.
+ * null: no picture; 'refused': the system clipboard could not be read and PhotoPane has no copy of its own. Called
+ * straight from the user's click: the browser may ask first (Chrome its permission, Safari and the WebKit apps their
+ * Paste button).
  */
 export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
   try {
     const blob = await systemClipboardImage();
-    return blob ? await encodedImageSize(blob) : null;
+    if (blob) return await encodedImageSize(blob);
+    return ownCopyNewer() ? ownCopySize() : null;
   } catch (e) {
     console.warn(e);
     return ownCopySize() ?? 'refused';
@@ -308,7 +328,8 @@ export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
  * (Chrome, Edge, the Windows app) once reading the clipboard has been allowed. Elsewhere reading would ask (Chromium's
  * permission prompt, the Paste button Safari and the WebKit apps on macOS and Linux show), so it is not read: 'ask'.
  * Where the system clipboard cannot be read at all (reading blocked, no such API), PhotoPane's own copy is what
- * Edit → Paste takes: its size. null: no picture.
+ * Edit → Paste takes: its size; so it is where the clipboard holds no picture and that copy is newer (see
+ * ownCopyNewer). null: no picture.
  */
 export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> {
   if (!navigator.clipboard?.read) return ownCopySize();
@@ -319,9 +340,9 @@ export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> 
     if (p.state !== 'granted') return 'ask';
   } catch { return 'ask'; }
   try {
-    // (read and holding no picture: PhotoPane's own copy is older than what the clipboard holds now)
     const blob = await systemClipboardImage();
-    return blob ? await encodedImageSize(blob) : null;
+    if (blob) return await encodedImageSize(blob);
+    return ownCopyNewer() ? ownCopySize() : null;
   } catch (e) {
     // (Chromium reads only for a page that has the focus)
     console.warn(e);
@@ -332,10 +353,15 @@ export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> 
 /**
  * Called straight from the user's action, with nothing awaited before: the write is asked for at once and the
  * picture handed over as a promise (Safari and the macOS app refuse a write asked for after the PNG is encoded).
+ * `canvas`: PhotoPane's own copy (app.clipboard), noted once it has reached the system clipboard.
  */
 export async function writeClipboard(canvas: HTMLCanvasElement) {
+  // (not there until its write is done; the copy before it not held on to)
+  ownCopyInSystem = null;
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': canvasToBlob(canvas, 'image/png') })]);
+    // (unless copied over meanwhile)
+    if (app.clipboard?.canvas === canvas) ownCopyInSystem = canvas;
   } catch (e) { console.warn('clipboard write failed', e); }
 }
 

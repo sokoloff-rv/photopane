@@ -4,6 +4,7 @@
  * programs write them, with colour labels on layers and with linked layers; and the labels and links a PSD has, read
  * with it too.
  */
+import { deflateSync } from 'node:zlib';
 import { writePsd, readPsd, type Layer, type LayerColor, type Psd } from 'ag-psd';
 
 const flat = (w: number, h: number, c: [number, number, number, number]) => {
@@ -197,6 +198,16 @@ export interface RawPsd {
    * then kept mixed with white)
    */
   mergedAlpha?: boolean;
+  /**
+   * the layers kept in this block of the file's additional information, as a file of 16 or 32 bits keeps them, the
+   * layer section's own list left empty
+   */
+  layersIn?: 'Lr16' | 'Lr32';
+  /**
+   * how the merged image is compressed: 0 not at all (the default), 2 ZIP, 3 ZIP with prediction (all its channels in
+   * one stream, as psd-tools writes it; 8 or 16 bits)
+   */
+  compression?: 0 | 2 | 3;
 }
 
 /** One channel of w × h pixels of one value, uncompressed. */
@@ -210,9 +221,29 @@ function plane(w: number, h: number, bits: number, v: number): Out {
 }
 
 /**
+ * Channels of w pixels a row (their rows one after another) compressed with ZIP, with prediction when `predict`: each
+ * value of a row stored as its difference from the one before it.
+ */
+function zip(planes: Uint8Array, w: number, bits: number, predict: boolean): Uint8Array {
+  if (bits !== 8 && bits !== 16) throw new Error(`ZIP of ${bits} bits is not written here`);
+  const data = planes.slice();
+  if (predict) {
+    const dv = new DataView(data.buffer), row = w * bits / 8;
+    for (let r = 0; r < data.length; r += row) {
+      for (let x = w - 1; x > 0; x--) {
+        if (bits === 8) data[r + x] = (data[r + x] - data[r + x - 1]) & 0xff;
+        else dv.setUint16(r + x * 2, (dv.getUint16(r + x * 2) - dv.getUint16(r + x * 2 - 2)) & 0xffff);
+      }
+    }
+  }
+  return new Uint8Array(deflateSync(data));
+}
+
+/**
  * A PSD written byte by byte as the format describes it (not by ag-psd, which writes RGB only): any colour mode
- * and bit depth, pixels uncompressed, layers with channels of one value each, and what a file made elsewhere may
- * have that the reader cannot take (a broken layer record, damaged channel data, an unknown or broken block).
+ * and bit depth, pixels uncompressed (the merged image ZIP-compressed if asked), layers with channels of one value
+ * each, and what a file made elsewhere may have that the reader cannot take (a broken layer record, damaged channel
+ * data, an unknown or broken block).
  */
 export function rawPsd(o: RawPsd): Uint8Array {
   const bits = o.bits ?? 8, large = o.version === 2;
@@ -254,13 +285,22 @@ export function rawPsd(o: RawPsd): Uint8Array {
       info.section(extra);
     });
     for (const ch of channels) for (const [, d] of ch) info.bytes(d.out());
-    const section = new Out().section(info, large, 2).u32(0);
+    const section = o.layersIn
+      ? new Out().section([], large, 2).u32(0).str('8BIM').str(o.layersIn).section(info, large, 4)
+      : new Out().section(info, large, 2).u32(0);
     for (const [key, data] of o.info ?? []) section.str('8BIM').str(key).section(data, false, 4);
     f.section(section, large);
   } else f.section([], large);
-  f.u16(0);
-  for (const v of o.composite) f.bytes(plane(o.width, o.height, bits, v).out());
+  f.u16(o.compression ?? 0);
+  const planes = new Out();
+  for (const v of o.composite) planes.bytes(plane(o.width, o.height, bits, v).out());
+  f.bytes(o.compression ? zip(planes.out(), o.width, bits, o.compression === 3) : planes.out());
   return f.out();
+}
+
+/** The resource naming the extra channels of the merged image (1045, the names in Unicode). */
+export function alphaNames(...names: string[]): [number, number[]] {
+  return [1045, names.flatMap(n => [0, 0, 0, n.length, ...[...n].flatMap(c => [0, c.charCodeAt(0)])])];
 }
 
 /**

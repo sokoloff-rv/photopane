@@ -29,6 +29,19 @@ async function copyPart(page: import('@playwright/test').Page) {
   });
 }
 const top = (page: import('@playwright/test').Page) => page.evaluate(() => { const ls = window.__photopane.layers(); return { count: ls.length, ...ls[ls.length - 1] }; });
+/** Whether the system clipboard takes what PhotoPane copies: `ok` false refuses the write, as WebKit may refuse it. */
+const systemWrites = (page: import('@playwright/test').Page, ok: boolean) => page.evaluate(ok => {
+  navigator.clipboard.write = async () => { if (!ok) throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError'); };
+}, ok);
+/** The system clipboard holding text only, as Edit → Paste reads it; the reads counted in `window.__clipboardReads`. */
+const holdsText = (page: import('@playwright/test').Page) => page.evaluate(() => {
+  const w = window as any;
+  w.__clipboardReads = 0;
+  navigator.clipboard.read = async () => {
+    w.__clipboardReads++;
+    return [{ types: ['text/plain'], getType: async () => new Blob(['words'], { type: 'text/plain' }), presentationStyle: 'unspecified' } as unknown as ClipboardItem];
+  };
+});
 
 test.describe('paste', () => {
   test('what was copied in PhotoPane is pasted where it was copied from', async ({ app }) => {
@@ -139,6 +152,34 @@ test.describe('paste', () => {
     await copyPart(app);
     await paste(app, null);
     await expect.poll(async () => (await top(app)).count).toBe(2);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+  });
+
+  test('PhotoPane\'s copy that reached the system clipboard is not pasted once something else is copied there; a copy that never reached it is', async ({ app }) => {
+    await systemWrites(app, true);
+    await copyPart(app);
+    // text copied in another program since: Ctrl+V gives no picture, and Edit → Paste reads none
+    await paste(app, null);
+    expect((await top(app)).count).toBe(1);
+    await holdsText(app);
+    await app.evaluate(() => window.__photopane.run('paste'));
+    await expect.poll(() => app.evaluate(() => (window as any).__clipboardReads)).toBe(1);
+    await app.evaluate(() => window.__photopane.settle());
+    expect((await top(app)).count).toBe(1);
+
+    // copied again, its write refused (as WebKit may refuse it): the system clipboard still holds the text, older
+    await systemWrites(app, false);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [30, 20, 50, 40] });
+      await pp.run('copy');
+      await pp.select(null);
+    });
+    await paste(app, null);
+    await expect.poll(async () => (await top(app)).count).toBe(2);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+    await app.evaluate(() => window.__photopane.run('paste'));
+    await expect.poll(async () => (await top(app)).count).toBe(3);
     expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
   });
 

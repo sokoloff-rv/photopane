@@ -5,7 +5,7 @@ import { crc32 } from 'node:zlib';
 /** PhotoPane's own clipboard (what Copy kept), the only part of the app these functions use. */
 const fakeApp = vi.hoisted(() => ({ clipboard: null as null | { canvas: { width: number; height: number } } }));
 vi.mock(import('../../src/app'), async orig => ({ ...await orig(), app: fakeApp as any }));
-const { pngSize, clipboardImageSize, clipboardImageSizeQuietly } = await import('../../src/io/files');
+const { pngSize, clipboardImageSize, clipboardImageSizeQuietly, readClipboardImage, writeClipboard } = await import('../../src/io/files');
 
 /** The start of a PNG file of w × h: the signature and its IHDR chunk. */
 function pngHead(w: number, h: number): Uint8Array {
@@ -43,6 +43,25 @@ function browser(o: { permission?: PermissionState | 'throws'; holds?: Blob | 't
   Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
   Object.defineProperty(navigator, 'permissions', { value: permissions, configurable: true });
   return reads;
+}
+
+/**
+ * Something w × h copied in PhotoPane (its own copy), and how its write into the system clipboard went: 'done', 'refused'
+ * (as WebKit may refuse it) or 'pending' (still under way). Call before browser(), which replaces the clipboard.
+ */
+async function copy(w: number, h: number, write: 'done' | 'refused' | 'pending') {
+  const canvas = { width: w, height: h, toBlob: (f: (b: Blob) => void) => f(new Blob()) };
+  fakeApp.clipboard = { canvas };
+  vi.stubGlobal('ClipboardItem', class { constructor(readonly items: unknown) {} });
+  const clipboard = {
+    write: async () => {
+      if (write === 'refused') throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError');
+      if (write === 'pending') await new Promise(() => {});
+    },
+  };
+  Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+  const done = writeClipboard(canvas as unknown as HTMLCanvasElement);
+  if (write !== 'pending') await done;
 }
 
 afterEach(() => { fakeApp.clipboard = null; vi.unstubAllGlobals(); });
@@ -95,10 +114,13 @@ describe('the clipboard picture\'s size when File → New opens', () => {
     expect(reads.n).toBe(0);
   });
 
-  it('is none when the clipboard holds no picture, even with PhotoPane\'s own copy (the system clipboard is newer)', async () => {
-    fakeApp.clipboard = { canvas: { width: 50, height: 40 } };
+  it('is none when the clipboard holds no picture and PhotoPane\'s own copy had reached it (something copied since replaced it); the copy\'s size when it never had', async () => {
+    await copy(50, 40, 'done');
     browser({ permission: 'granted', holds: 'text' });
     expect(await clipboardImageSizeQuietly()).toBeNull();
+    await copy(60, 30, 'refused');
+    browser({ permission: 'granted', holds: 'text' });
+    expect(await clipboardImageSizeQuietly()).toEqual({ w: 60, h: 30 });
   });
 
   it('is left to a click when reading fails after all (a page without the focus)', async () => {
@@ -146,8 +168,51 @@ describe('the clipboard picture\'s size on a click of the Clipboard preset', () 
     expect(await clipboardImageSize()).toBeNull();
   });
 
+  it('is none when the clipboard holds no picture and PhotoPane\'s own copy had reached it; the copy\'s size when it never had, as Edit → Paste', async () => {
+    await copy(50, 40, 'done');
+    browser({ permission: 'throws', holds: 'text' });
+    expect(await clipboardImageSize()).toBeNull();
+    await copy(60, 30, 'refused');
+    browser({ permission: 'throws', holds: 'text' });
+    expect(await clipboardImageSize()).toEqual({ w: 60, h: 30 });
+  });
+
   it('tells a refused read (the Paste button dismissed, reading blocked) from an empty clipboard', async () => {
     browser({ permission: 'throws', holds: 'denied' });
     expect(await clipboardImageSize()).toBe('refused');
+  });
+});
+
+describe('the picture Edit → Paste and New from Clipboard take', () => {
+  const bitmaps = () => vi.stubGlobal('createImageBitmap', vi.fn(async (c: unknown) => ({ of: c })));
+
+  it('with the system clipboard holding no picture: none once PhotoPane\'s own copy had reached it, as text copied elsewhere since replaced it', async () => {
+    bitmaps();
+    await copy(50, 40, 'done');
+    browser({ holds: 'text' });
+    expect(await readClipboardImage()).toBeNull();
+  });
+
+  it('with the system clipboard holding no picture: PhotoPane\'s own copy when it never reached it (its write refused, or still under way)', async () => {
+    bitmaps();
+    for (const write of ['refused', 'pending'] as const) {
+      await copy(50, 40, write);
+      browser({ holds: 'text' });
+      expect(await readClipboardImage(), write).toEqual({ of: fakeApp.clipboard!.canvas });
+    }
+    // (one copied after another that had reached it)
+    await copy(50, 40, 'done');
+    await copy(60, 30, 'refused');
+    browser({ holds: 'text' });
+    expect(await readClipboardImage()).toEqual({ of: fakeApp.clipboard!.canvas });
+  });
+
+  it('PhotoPane\'s own copy where the system clipboard cannot be read, whether or not it had reached it', async () => {
+    bitmaps();
+    for (const write of ['done', 'refused'] as const) {
+      await copy(50, 40, write);
+      browser({ holds: 'denied' });
+      expect(await readClipboardImage(), write).toEqual({ of: fakeApp.clipboard!.canvas });
+    }
   });
 });

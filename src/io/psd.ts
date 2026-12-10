@@ -510,8 +510,10 @@ function reading(buffer: ArrayBuffer, options: ReadOptions): { psd: Psd; skips: 
 
 /**
  * The file with its layers left out, for its merged image to be read alone. Their section is made empty, but for
- * what says the merged image has transparency (its first extra channel): the colours of such an image are kept mixed
- * with white, which the reader takes out only where the file says so.
+ * what says how to read the merged image's first extra channel: that the image has transparency (its colours are then
+ * kept mixed with white, which the reader takes out only where the file says so), and the block the layers of a file
+ * of 16 or 32 bits are in (kept with no layers: with it, a first extra channel named "Transparency" is the image's
+ * transparency, its colours not mixed with white).
  */
 function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
   const dv = new DataView(buffer);
@@ -523,10 +525,16 @@ function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
   const length = (p: number) => (large ? dv.getUint32(p) * 2 ** 32 + dv.getUint32(p + 4) : dv.getUint32(p));
   const rest = at + head + length(at);
   if (rest > buffer.byteLength) throw new Error('The layer section is longer than the file');
-  // (no layers, no global mask, and the block that says the merged image has transparency, of no data)
-  const section = mergedAlpha(dv, at + head, rest, large)
-    ? [...new Array(head + 4).fill(0), ...[...'8BIMMtrn'].map(c => c.charCodeAt(0)), ...new Array(head).fill(0)]
-    : [];
+  const marks = sectionMarks(dv, at + head, rest, large);
+  // (a block of additional information, its length of `head` bytes, as both of these have it in a large document)
+  const block = (key: string, data: number[]) => [...[...`8BIM${key}`].map(c => c.charCodeAt(0)), ...new Array(head - 1).fill(0), data.length, ...data];
+  const blocks = [
+    // (a count of no layers, made four bytes long)
+    ...(marks.layers ? block(marks.layers, [0, 0, 0, 0]) : []),
+    ...(marks.alpha ? block('Mtrn', []) : []),
+  ];
+  // (no layers, no global mask, and those blocks)
+  const section = blocks.length ? [...new Array(head + 4).fill(0), ...blocks] : [];
   const out = new Uint8Array(at + head + section.length + buffer.byteLength - rest);
   out.set(new Uint8Array(buffer, 0, at));
   new DataView(out.buffer).setUint32(at + head - 4, section.length);
@@ -536,33 +544,38 @@ function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
 }
 
 /**
- * Whether the layer section of a file (from `start` to `end`) says its merged image has transparency: by a negative
- * count of layers (in the section, or in the block the layers of a file of 16 or 32 bits are in), or by a block of
- * its own. What cannot be read of it (it is damaged) says nothing.
+ * What the layer section of a file (from `start` to `end`) says of its merged image's first extra channel: whether
+ * the image has transparency (`alpha`: by a negative count of layers, in the section or in the block the layers of a
+ * file of 16 or 32 bits are in, or by a block of its own), and the block those layers are in (`layers`, its key; null
+ * when there is none). What cannot be read of it (it is damaged) says nothing.
  */
-function mergedAlpha(dv: DataView, start: number, end: number, large: boolean): boolean {
+function sectionMarks(dv: DataView, start: number, end: number, large: boolean): { alpha: boolean; layers: string | null } {
   const head = large ? 8 : 4;
   const length = (p: number) => (large ? dv.getUint32(p) * 2 ** 32 + dv.getUint32(p + 4) : dv.getUint32(p));
+  const marks = { alpha: false, layers: null as string | null };
   try {
-    if (end - start < head + 2) return false;
+    if (end - start < head + 2) return marks;
     const layers = length(start);
-    if (layers >= 2 && dv.getInt16(start + head) < 0) return true;
+    if (layers >= 2 && dv.getInt16(start + head) < 0) marks.alpha = true;
     // the blocks after the layers (their length made even) and the global mask
     let p = start + head + layers + (layers % 2);
     p += 4 + dv.getUint32(p);
     while (p + 12 <= end) {
       if (!dv.getUint8(p)) { p++; continue; }
       const sig = dv.getUint32(p), key = String.fromCharCode(dv.getUint8(p + 4), dv.getUint8(p + 5), dv.getUint8(p + 6), dv.getUint8(p + 7));
-      if (sig !== 0x3842494d && sig !== 0x38423634) return false;
+      if (sig !== 0x3842494d && sig !== 0x38423634) break;
       const wide = sig === 0x38423634 || (large && largeAdditionalInfoKeys.includes(key));
       const n = wide ? dv.getUint32(p + 8) * 2 ** 32 + dv.getUint32(p + 12) : dv.getUint32(p + 8);
       const data = p + (wide ? 16 : 12);
-      if (['Mtrn', 'Mt16', 'Mt32'].includes(key)) return true;
-      if (LAYER_BLOCKS.includes(key) && n >= 2 && dv.getInt16(data) < 0) return true;
+      if (['Mtrn', 'Mt16', 'Mt32'].includes(key)) marks.alpha = true;
+      if (LAYER_BLOCKS.includes(key)) {
+        marks.layers ??= key;
+        if (n >= 2 && dv.getInt16(data) < 0) marks.alpha = true;
+      }
       p = data + n + (n % 2);
     }
   } catch { /* (read past the end of the file) */ }
-  return false;
+  return marks;
 }
 
 /**
@@ -704,6 +717,11 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
     console.warn(`PhotoPane: "${name}": the pixels of no layer could be read, reading the merged image`);
     try { r = mergedOnly(buffer, null); flat = true; } catch { /* (the layers open, empty, and are named) */ }
   }
+  // the block the layers of a file of 16 or 32 bits are in could not be read: the merged image read with the file was
+  // read as if it had no such block, which says how to read its first extra channel. It is read alone (the blocks
+  // skipped still said below)
+  const layersSkipped = r.skips.find(s => LAYER_BLOCKS.includes(s.key));
+  if (!flat && !r.psd.children?.length && layersSkipped) r = { psd: mergedOnly(buffer, layersSkipped.error).psd, skips: r.skips };
   const { psd, skips } = r;
   for (const s of skips) {
     console.warn(`PhotoPane: "${name}": skipped the block ${s.key} of ${s.target === psd ? 'the file' : `the layer "${s.target.name ?? ''}"`} that could not be read`, s.error);

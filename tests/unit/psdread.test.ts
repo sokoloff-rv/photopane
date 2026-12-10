@@ -5,9 +5,9 @@
  * nothing can be opened. The files are synthetic: written by ag-psd or byte by byte (tests/helpers/psd.ts).
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writePsd } from 'ag-psd';
+import { writePsd, readPsd } from 'ag-psd';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
-import { psdFile, smartFilterPsdFile, textPsdFile, rawPsd, versionInfo, type RawLayer, type RawPsd } from '../helpers/psd';
+import { psdFile, smartFilterPsdFile, textPsdFile, rawPsd, versionInfo, alphaNames, type RawLayer, type RawPsd } from '../helpers/psd';
 import { readPsdDoc, psdToDoc, psdComposite, PsdError } from '../../src/io/psd';
 
 // a layer PhotoPane fails on while it reads it (as a text layer would, on something it does not expect)
@@ -165,6 +165,26 @@ describe('layers that cannot be read', () => {
     expect(reason(() => readPsdDoc(buf(bytes({ composite: [65535, 65535, 65535], resources: [versionInfo(false)] })), 'x'))).toEqual(['noMerged', '']);
   });
 
+  it('a file of 16 bits whose layers cannot be read, its merged image\'s transparency said by its name alone: the merged image keeps it', () => {
+    // (Photoshop names the merged image's transparency "Transparency" in a file of 16 bits that keeps its layers in the
+    // block Lr16 and says it no other way; the colours are not mixed with white then. A layer whose pixels cannot be
+    // decoded, and one whose record is broken)
+    const file = (l: Partial<RawLayer>, version: 1 | 2 = 1) => rawPsd({
+      width: 8, height: 6, mode: 3, bits: 16, version, composite: [10 * 257, 20 * 257, 30 * 257, 30000], resources: [alphaNames('Transparency')],
+      layersIn: 'Lr16', layers: [{ name: 'A', left: 1, top: 1, width: 4, height: 2, channels: [[-1, 30000], [0, 2570], [1, 5140], [2, 7710]], ...l }],
+    });
+    // (the file whole: the merged image as the reader takes it)
+    const whole = new Uint16Array(readPsd(file({}), { skipThumbnail: true, useImageData: true }).imageData!.data.buffer);
+    expect([...whole.subarray(0, 4)]).toEqual([2570, 5140, 7710, 30000]);
+    const cases = [['pixels that cannot be decoded', { damaged: true }, 1], ['a broken layer record', { signature: 'XXXX' }, 1], ['a large document (PSB)', { damaged: true }, 2]] as const;
+    for (const [what, l, version] of cases) {
+      const { doc, notice } = readPsdDoc(buf(file(l, version)), 'x');
+      expect(notice, what).toEqual({ kind: 'flat' });
+      expect(doc.psdLosses, what).toEqual(['flat', 'bits16']);
+      expect(pixelOf(doc.layers[0].content.canvas, 2, 2), what).toEqual([10, 20, 30, 117]);
+    }
+  });
+
   it.each<[string, Error, string]>([
     ['an allocation the browser refuses', new RangeError('Array buffer allocation failed'), 'memory'],
     ['an allocation WebKit refuses', new RangeError('Out of memory'), 'memory'],
@@ -273,5 +293,27 @@ describe('files that opened before open as before', () => {
     expect(doc.psdLosses).toEqual(['adjustment']);
     expect(notice).toBeNull();
     expect(console.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('a merged image compressed with ZIP', () => {
+  it.each<[string, 2 | 3, 8 | 16]>([
+    ['ZIP', 2, 8], ['ZIP with prediction', 3, 8], ['ZIP, 16 bits', 2, 16], ['ZIP with prediction, 16 bits', 3, 16],
+  ])('a file without layers whose merged image is compressed with %s', (_, compression, bits) => {
+    // (as psd-tools writes it; a valid file, not a damaged one)
+    const v = (c: number) => (bits === 16 ? c * 257 : c);
+    const bytes = (o: Partial<RawPsd> = {}) => rgb({ bits, composite: [v(10), v(20), v(30)], compression, ...o });
+    const { doc, notice } = readPsdDoc(buf(bytes()), 'x');
+    expect(names(doc)).toEqual(['Background']);
+    expect([doc.width, doc.height]).toEqual([8, 6]);
+    for (const [x, y] of [[0, 0], [5, 3], [7, 5]]) expect(pixelOf(doc.layers[0].content.canvas, x, y)).toEqual([10, 20, 30, 255]);
+    expect(doc.psdLosses).toEqual(bits === 16 ? ['bits16'] : []);
+    expect(notice).toBeNull();
+    // its layers that cannot be read: the merged image opened in their place
+    const flat = readPsdDoc(buf(bytes({ layers: [layer('A', [200, 30, 30], { signature: 'XXXX' })] })), 'x');
+    expect(flat.notice).toEqual({ kind: 'flat' });
+    expect(pixelOf(flat.doc.layers[0].content.canvas, 5, 3)).toEqual([10, 20, 30, 255]);
+    // placed into another picture
+    expect(pixelOf(psdComposite(buf(bytes({ resources: [versionInfo(true)] }))), 5, 3)).toEqual([10, 20, 30, 255]);
   });
 });

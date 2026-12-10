@@ -44,6 +44,16 @@ function clipboard(page: Page, o: { holds: [number, number] | 'text' | 'refused'
   }, o);
 }
 const reads = (page: Page) => page.evaluate(() => (window as any).__clipboardReads as number);
+/** Whether the system clipboard takes what PhotoPane copies: `ok` false refuses the write, as WebKit may refuse it. */
+const systemWrites = (page: Page, ok: boolean) => page.evaluate(ok => {
+  navigator.clipboard.write = async () => { if (!ok) throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError'); };
+}, ok);
+/** Copies (30, 20) 50 × 40 of the picture open in PhotoPane (PhotoPane's own copy kept). */
+const copyPart = (page: Page) => page.evaluate(async () => {
+  const pp = window.__photopane;
+  await pp.select({ rect: [30, 20, 50, 40] });
+  await pp.run('copy');
+});
 
 /** Ctrl+N, and the window standing still (its opening animation over, its first field focused). */
 async function newDocument(page: Page) {
@@ -159,14 +169,12 @@ test.describe('New Document and the clipboard', () => {
     await expect(clipPreset(app)).toHaveText('Clipboard');
   });
 
-  test('the Clipboard preset takes no picture copied in PhotoPane once the clipboard holds something newer; it does where reading is refused', async ({ app }) => {
-    // a 50 × 40 part of a picture copied in PhotoPane (its own copy kept), then text copied in another program
+  test('the Clipboard preset takes no picture copied in PhotoPane once the clipboard holds something newer; it does where reading is refused, or where the copy never reached the clipboard', async ({ app }) => {
+    // a 50 × 40 part of a picture copied in PhotoPane (its own copy kept, and written into the system clipboard), then
+    // text copied in another program
     await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
-    await app.evaluate(async () => {
-      const pp = window.__photopane;
-      await pp.select({ rect: [30, 20, 50, 40] });
-      await pp.run('copy');
-    });
+    await systemWrites(app, true);
+    await copyPart(app);
     expect(await app.evaluate(() => [window.__photopane.app.clipboard!.canvas.width, window.__photopane.app.clipboard!.canvas.height])).toEqual([50, 40]);
     await clipboard(app, { holds: 'text' });
     await newDocument(app);
@@ -180,6 +188,19 @@ test.describe('New Document and the clipboard', () => {
 
     // the system clipboard not read (Safari's Paste button dismissed): PhotoPane's own copy, as Edit → Paste takes it
     await clipboard(app, { holds: 'refused' });
+    await newDocument(app);
+    await clipPreset(app).click();
+    await expect(field(app, 'Width')).toHaveValue('50');
+    await expect(field(app, 'Height')).toHaveValue('40');
+    await expect(clipPreset(app)).toHaveText('Clipboard 50×40');
+    await app.keyboard.press('Escape');
+    await expect(dialog(app, 'New Document')).toHaveCount(0);
+
+    // copied again, its write into the system clipboard refused (as WebKit may refuse it): the text there is older
+    // than PhotoPane's copy, which is taken, as Edit → Paste takes it
+    await systemWrites(app, false);
+    await copyPart(app);
+    await clipboard(app, { holds: 'text' });
     await newDocument(app);
     await clipPreset(app).click();
     await expect(field(app, 'Width')).toHaveValue('50');
@@ -258,6 +279,24 @@ test.describe('New Document and the clipboard', () => {
     await app.evaluate(() => window.__photopane.run('newFromClipboard'));
     await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
     expect(await docCount(app)).toBe(0);
+  });
+
+  test('New from Clipboard opens no picture copied in PhotoPane once the clipboard holds something newer; it opens one that never reached the clipboard', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 150));
+    await systemWrites(app, true);
+    await copyPart(app);
+    // text copied in another program since
+    await clipboard(app, { holds: 'text' });
+    await app.evaluate(() => window.__photopane.run('newFromClipboard'));
+    await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
+    expect(await docCount(app)).toBe(1);
+
+    // copied again, its write into the system clipboard refused (as WebKit may refuse it): PhotoPane's copy is newer
+    await systemWrites(app, false);
+    await copyPart(app);
+    await app.evaluate(() => window.__photopane.run('newFromClipboard'));
+    await expect.poll(() => docCount(app)).toBe(2);
+    expect(await size(app)).toEqual([50, 40]);
   });
 
   test('Chromium\'s own clipboard, once reading it is allowed: the copied picture\'s size', async ({ app, browserName }) => {

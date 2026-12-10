@@ -75,7 +75,10 @@ function moving(l: Layer): boolean {
 }
 function release(g: CanvasRenderingContext2D) {
   if (clipped.delete(g)) g.restore();
-  pool.push(g.canvas);
+  toPool(g.canvas);
+}
+function toPool(c: HTMLCanvasElement) {
+  pool.push(c);
   // (the oldest one let go gives back its memory at once)
   if (pool.length > 8) { const o = pool.shift()!; o.width = o.height = 0; }
 }
@@ -196,15 +199,25 @@ function blitArea(g: CanvasRenderingContext2D, src: HTMLCanvasElement, a: Box, a
  * clipping mask being drawn (one may hold another, in a group clipped to its base): each kept while areas fit in it,
  * else made anew of the area's size (in the pool, their many sizes would push out the canvases of the sizes composited
  * into; grown side by side to fit them all, a wide and a tall picture left a canvas as wide as one and as tall as the
- * other).
+ * other). A large one goes to the pool once the clipping masks are drawn (see dropScratch), and the next large area
+ * takes one of the pool's that it fits in.
  */
 const scratch: (HTMLCanvasElement | null)[] = [];
 let scratchLevel = 0;
+/** Above this many pixels a scratch canvas is not kept between drawings (one of a large picture held its memory). */
+const SCRATCH_KEEP = 4_000_000;
 function scratchFor(i: number, a: Box): CanvasRenderingContext2D {
   let c = scratch[i];
   if (!c || c.width < a.w || c.height < a.h) {
     if (c) c.width = c.height = 0;
-    c = scratch[i] = createCanvas(a.w, a.h);
+    let j = -1;
+    if (a.w * a.h > SCRATCH_KEEP) {
+      for (let k = 0; k < pool.length; k++) {
+        const p = pool[k];
+        if (p.width >= a.w && p.height >= a.h && (j < 0 || p.width * p.height < pool[j].width * pool[j].height)) j = k;
+      }
+    }
+    c = scratch[i] = j >= 0 ? pool.splice(j, 1)[0] : createCanvas(a.w, a.h);
   }
   const g = ctx2d(c);
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -213,6 +226,19 @@ function scratchFor(i: number, a: Box): CanvasRenderingContext2D {
   g.filter = 'none';
   g.imageSmoothingQuality = 'low';
   return g;
+}
+
+/** How many pixels the scratch canvases kept between drawings hold (read by the tests). */
+export function scratchPixels(): number {
+  return scratch.reduce((n, c) => n + (c ? c.width * c.height : 0), 0);
+}
+
+/** The clipping masks are drawn: the large scratch canvases go to the pool (where they are let go in turn). */
+function dropScratch() {
+  for (let i = 0; i < scratch.length; i++) {
+    const c = scratch[i];
+    if (c && c.width * c.height > SCRATCH_KEEP) { toPool(c); scratch[i] = null; }
+  }
 }
 
 /**
@@ -412,7 +438,10 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);
-  } finally { space = outer; scratchLevel--; }
+  } finally {
+    space = outer;
+    if (--scratchLevel === 0) dropScratch();
+  }
 }
 
 /**

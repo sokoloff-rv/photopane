@@ -1,5 +1,7 @@
-import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd';
-import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor } from 'ag-psd';
+// (from the library's dist folder by path, both: the table of block readers patched below is the one its readPsd uses)
+import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd/dist/index.js';
+import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor, ReadOptions } from 'ag-psd/dist/index.js';
+import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
 import { Doc } from '../core/document';
 import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
@@ -38,8 +40,9 @@ const blendFrom = (b?: string): BlendMode => {
  * What a PSD being opened has that PhotoPane reads as something else or drops, so that it would be lost by saving
  * over the file: the keys of their names (psd.loss.*), in the order they are listed.
  */
-const LOSSES = ['adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'blend', 'blendIf', 'fx', 'glowGradient', 'textWarp',
-  'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray', 'indexed', 'bitmap'] as const;
+const LOSSES = ['flat', 'pixels', 'adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'smartData', 'textData', 'blend', 'blendIf',
+  'fx', 'glowGradient', 'textWarp', 'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray',
+  'indexed', 'bitmap', 'unread'] as const;
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
@@ -440,7 +443,106 @@ function maskTo(m: Surface & { enabled: boolean }): PsdLayer['mask'] {
   return { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h, defaultColor: m.fill, disabled: !m.enabled, canvas: c };
 }
 
+/* ---------------- reading what the reader cannot take ---------------- */
+/**
+ * A PSD that cannot be opened, and why (said to the user, see psd.err.*): not a PSD, damaged, its layers unreadable
+ * with no merged image kept, too large for the memory, a colour mode PhotoPane does not read (`detail`: which), or
+ * too large a picture (set by the caller; `detail`: what is said of its size). `cause`: what the reader threw.
+ */
+export class PsdError extends Error {
+  constructor(readonly reason: 'notPsd' | 'damaged' | 'noMerged' | 'memory' | 'mode' | 'size', readonly detail = '', cause?: unknown) {
+    super(`PSD: ${reason}${detail ? ` (${detail})` : ''}`, { cause });
+    this.name = 'PsdError';
+  }
+}
+
+/** The header of a PSD (its size, colour mode and bits), or null when the bytes are not one. */
+export function psdHeader(buffer: ArrayBuffer): { version: number; width: number; height: number; bits: number; mode: number } | null {
+  if (buffer.byteLength < 26) return null;
+  const dv = new DataView(buffer);
+  if (dv.getUint32(0) !== 0x38425053) return null;
+  return { version: dv.getUint16(4), height: dv.getUint32(14), width: dv.getUint32(18), bits: dv.getUint16(22), mode: dv.getUint16(24) };
+}
+/** The colour modes the reader does not take (their names, psd.mode.*). */
+const MODES_NOT_READ: Record<number, string> = { 7: 'multichannel', 8: 'duotone', 9: 'lab' };
+
+/** A block of a file the reader could not take, skipped: its key and what it belongs to (a layer, or the file). */
+interface Skipped { key: string; target: { name?: string }; error: unknown }
+/** The blocks skipped by the reading under way (null: none under way, and a block that fails fails the reading). */
+let skipped: Skipped[] | null = null;
+/*
+ * Every block of additional information (a layer's text, style, smart object with its filters; the file's patterns…)
+ * is read on its own: one the reader cannot take, damaged or written in a way it does not know (the settings of a
+ * smart filter without some of their parts), is skipped to its end and noted, and the rest of the file read, instead
+ * of the whole file failing. (The readers of the blocks are kept in one table, aliases sharing them.)
+ */
+for (const h of infoHandlers) {
+  const read = h.read;
+  h.read = (reader, target, left, psd, res) => {
+    if (!skipped) return read(reader, target, left, psd, res);
+    try { read(reader, target, left, psd, res); } catch (error) {
+      skipped.push({ key: h.key, target: target as { name?: string }, error });
+      reader.offset += left();
+    }
+  };
+}
+/** What a skipped block is noted as lost as (another one: 'unread'). */
+const SKIPPED_LOSS: Record<string, PsdLoss> = {
+  SoLd: 'smartData', SoLE: 'smartData', PlLd: 'smartData', lnk2: 'smartData', FEid: 'smartData',
+  TySh: 'textData', tySh: 'textData', lfx2: 'fx', lfxs: 'fx', lmfx: 'fx', lrFX: 'fx',
+};
+/** The blocks the layers of a file of 16 or 32 bits are in. */
+const LAYER_BLOCKS = ['Lr16', 'Lr32', 'Layr'];
+
+/** The file read, with blocks that cannot be read skipped. */
+function reading(buffer: ArrayBuffer, options: ReadOptions): { psd: Psd; skips: Skipped[] } {
+  const skips: Skipped[] = [];
+  skipped = skips;
+  try { return { psd: readPsd(buffer, options), skips }; } finally { skipped = null; }
+}
+
+/** The file with its layers left out (their section made empty), for its merged image to be read alone. */
+function withoutLayers(buffer: ArrayBuffer): ArrayBuffer {
+  const dv = new DataView(buffer);
+  const large = dv.getUint16(4) === 2;
+  let at = 26;
+  at += 4 + dv.getUint32(at);
+  at += 4 + dv.getUint32(at);
+  const head = large ? 8 : 4;
+  const rest = at + head + (large ? dv.getUint32(at) * 2 ** 32 + dv.getUint32(at + 4) : dv.getUint32(at));
+  if (rest > buffer.byteLength) throw new Error('The layer section is longer than the file');
+  const out = new Uint8Array(at + head + buffer.byteLength - rest);
+  out.set(new Uint8Array(buffer, 0, at));
+  out.set(new Uint8Array(buffer, rest), at + head);
+  return out.buffer;
+}
+
+/**
+ * Whether reading failed for want of memory: the reader's own limit, or an allocation the browser refused ("Array
+ * buffer allocation failed", "Out of memory"). (Not any RangeError: damaged data read past its end throws one too.)
+ */
+const outOfMemory = (e: unknown) => /memory|allocation/i.test(String((e as Error)?.message));
+
+/** The merged image a file keeps, read alone (its layers could not be). `cause`: why they could not. */
+function mergedOnly(buffer: ArrayBuffer, cause: unknown): { psd: Psd; skips: Skipped[] } {
+  let r: { psd: Psd; skips: Skipped[] };
+  try { r = reading(withoutLayers(buffer), { skipThumbnail: true }); } catch (e) {
+    console.warn(`PhotoPane: "${importing}": the merged image could not be read either`, e);
+    throw new PsdError(outOfMemory(e) ? 'memory' : 'damaged', '', cause);
+  }
+  // (a file saved without it keeps a blank one)
+  if (r.psd.imageResources?.versionInfo?.hasRealMergedData === false) throw new PsdError('noMerged', '', cause);
+  if (!r.psd.canvas) throw new PsdError('damaged', '', cause);
+  return r;
+}
+
+/** What PhotoPane says once a PSD is open: its layers not read (the merged image opened), or some layers' pixels or masks. */
+export type PsdNotice = { kind: 'flat' } | { kind: 'pixels'; layers: string[] };
+
 /* ---------------- import ---------------- */
+/** The name of the file being imported, and the layers of it whose pixels could not be read. */
+let importing = '';
+let unreadable: string[] = [];
 /**
  * The link groups of the document being imported: the file's ids (`linkGroup`) and the ids they are given here (new
  * ones, never those of other documents' links). A link turned off in the file (`linkGroupEnabled` false) is not
@@ -449,7 +551,31 @@ function maskTo(m: Surface & { enabled: boolean }): PsdLayer['mask'] {
 let linkIds = new Map<number, number>();
 let linksOff = new Set<number>();
 
+/** Notes a layer whose pixels or mask the reader could not decode (named in what is said once the file is open). */
+function unread(p: PsdLayer, what: 'pixels' | 'mask') {
+  console.warn(`PhotoPane: "${importing}": the ${what} of the layer "${p.name ?? ''}" could not be read`);
+  if (!unreadable.includes(p.name ?? '')) unreadable.push(p.name ?? '');
+  lose('pixels');
+}
+
+/**
+ * A layer of the file. One that cannot be read in full (something of it PhotoPane does not expect) is kept as it
+ * shows, its pixels, and noted; its layers, for a group.
+ */
 function layerFrom(p: PsdLayer): Layer {
+  try { return layerFromFile(p); } catch (e) {
+    console.warn(`PhotoPane: "${importing}": the layer "${p.name ?? ''}" could not be read in full, kept as its pixels`, e);
+    lose('unread');
+    const l = new Layer(p.children ? 'group' : 'raster', p.name || '');
+    l.visible = !p.hidden;
+    l.opacity = p.opacity ?? 1;
+    if (p.children) l.children = p.children.map(c => { const n = layerFrom(c); n.parent = l; return n; });
+    else l.content.replace(p.canvas?.width && p.canvas.height ? p.canvas : createCanvas(1, 1), p.left ?? 0, p.top ?? 0);
+    return l;
+  }
+}
+
+function layerFromFile(p: PsdLayer): Layer {
   noteLayerLosses(p);
   const isGroup = !!p.children;
   const l = new Layer(isGroup ? 'group' : 'raster', p.name || '');
@@ -474,19 +600,55 @@ function layerFrom(p: PsdLayer): Layer {
     l.children = (p.children || []).map(c => { const n = layerFrom(c); n.parent = l; return n; });
   } else {
     if (p.canvas && p.canvas.width && p.canvas.height) l.content.replace(p.canvas, p.left ?? 0, p.top ?? 0);
-    else l.content.replace(createCanvas(1, 1), p.left ?? 0, p.top ?? 0);
+    else {
+      // (a layer with an area and no pixels: the reader could not decode them, and left it empty)
+      if ((p.right ?? 0) > (p.left ?? 0) && (p.bottom ?? 0) > (p.top ?? 0)) unread(p, 'pixels');
+      l.content.replace(createCanvas(1, 1), p.left ?? 0, p.top ?? 0);
+    }
     const td = textFrom(p);
     if (td) { l.kind = 'text'; l.text = td; }
   }
-  if (p.mask && (p.mask.canvas || p.mask.defaultColor !== undefined) && !p.mask.fromVectorData) l.mask = maskFrom(p.mask);
+  const m = p.mask;
+  // (a mask with an area and no pixels: the reader could not decode them, it is left of its usual colour)
+  if (m && !m.canvas && !m.fromVectorData && (m.right ?? 0) > (m.left ?? 0) && (m.bottom ?? 0) > (m.top ?? 0)) unread(p, 'mask');
+  if (m && (m.canvas || m.defaultColor !== undefined) && !m.fromVectorData) l.mask = maskFrom(m);
   return l;
 }
 
 export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
+  return readPsdDoc(buffer, name).doc;
+}
+
+/**
+ * A PSD opened as a document, and what to say of it (see PsdNotice). Blocks of the file the reader cannot take are
+ * skipped and noted as lost; when its layers cannot be read at all, its merged image is opened as one layer; when
+ * nothing can be, a PsdError says why. (What went wrong is written to the console, for a report.)
+ */
+export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notice: PsdNotice | null } {
+  const head = psdHeader(buffer);
+  if (!head) throw new PsdError('notPsd');
+  if (MODES_NOT_READ[head.mode]) throw new PsdError('mode', MODES_NOT_READ[head.mode]);
+  importing = name; unreadable = [];
   importNeeds = [];
   losses = new Set();
   linkIds = new Map(); linksOff = new Set();
-  const psd = readPsd(buffer, { skipThumbnail: true });
+  // (the merged image is read only for a file without layers)
+  let r: { psd: Psd; skips: Skipped[] }, flat = false;
+  try { r = reading(buffer, { skipThumbnail: true, skipCompositeImageData: true }); } catch (e) {
+    console.warn(`PhotoPane: "${name}": the layers could not be read, reading the merged image`, e);
+    r = mergedOnly(buffer, e);
+    flat = true;
+  }
+  const { psd, skips } = r;
+  for (const s of skips) {
+    console.warn(`PhotoPane: "${name}": skipped the block ${s.key} of ${s.target === psd ? 'the file' : `the layer "${s.target.name ?? ''}"`} that could not be read`, s.error);
+    // (the layers of a file of 16 or 32 bits are kept in one: it is the merged image that is left)
+    if (LAYER_BLOCKS.includes(s.key) && !psd.children?.length) flat = true;
+    else lose(SKIPPED_LOSS[s.key] ?? 'unread');
+  }
+  // (the layers lost, and the merged image a blank one: a file saved without it)
+  if (flat && psd.imageResources?.versionInfo?.hasRealMergedData === false) throw new PsdError('noMerged');
+  if (flat) lose('flat');
   globalLight = { angle: psd.imageResources?.globalAngle ?? 120, altitude: psd.imageResources?.globalAltitude ?? 30 };
   const d = new Doc(name, psd.width, psd.height);
   if (psd.children && psd.children.length) {
@@ -496,7 +658,7 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
     l.content.replace(psd.canvas, 0, 0);
     l.parent = d.root;
     d.root.children = [l];
-  }
+  } else throw new PsdError('damaged');
   const top = d.root.children[d.root.children.length - 1];
   d.setActive(top || null);
   // (a CMYK or Grey picture is opened as RGB: its own profile is not kept, nor a damaged one)
@@ -521,9 +683,13 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
     if ([...linksOff].some(id => n.get(id)! >= 2)) lose('linkOff');
   }
   linkIds = new Map(); linksOff = new Set();
+  // (the smart objects listed already: the settings of theirs that could not be read go with them)
+  if (losses.has('smart')) losses.delete('smartData');
   d.psdLosses = LOSSES.filter(k => losses.has(k));
   losses = new Set();
-  return d;
+  const notice: PsdNotice | null = flat ? { kind: 'flat' } : unreadable.length ? { kind: 'pixels', layers: unreadable } : null;
+  importing = ''; unreadable = [];
+  return { doc: d, notice };
 }
 
 /**
@@ -533,8 +699,11 @@ export function psdToDoc(buffer: ArrayBuffer, name: string): Doc {
  */
 export function psdComposite(buffer: ArrayBuffer): HTMLCanvasElement {
   // (the layers' pixels are not read, the merged image only decoded once it is known to be the real one)
-  const psd = readPsd(buffer, { useRawData: true, skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: ['versionInfo'] });
-  const merged = psd.imageResources?.versionInfo?.hasRealMergedData ? getCompositeCanvas(psd) : undefined;
+  let merged: HTMLCanvasElement | undefined;
+  try {
+    const { psd } = reading(buffer, { useRawData: true, skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: ['versionInfo'] });
+    merged = psd.imageResources?.versionInfo?.hasRealMergedData ? getCompositeCanvas(psd) : undefined;
+  } catch (e) { console.warn('PhotoPane: the merged image of a PSD could not be read, putting it together from the file', e); }
   if (merged) return merged;
   const d = psdToDoc(buffer, 'tmp');
   return d.composite();

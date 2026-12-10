@@ -137,3 +137,176 @@ export function bmpFile(): Uint8Array {
   b.set([255, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0], 54);
   return b;
 }
+
+/* ---------------- files written byte by byte ---------------- */
+
+/** Big-endian values written one after another. */
+class Out {
+  private a: number[] = [];
+  get length() { return this.a.length; }
+  u8(v: number) { this.a.push(v & 255); return this; }
+  u16(v: number) { return this.u8(v >>> 8).u8(v); }
+  u32(v: number) { return this.u16(v >>> 16).u16(v & 0xffff); }
+  f32(v: number) { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, v); return this.bytes(b); }
+  str(s: string) { for (const c of s) this.u8(c.charCodeAt(0)); return this; }
+  bytes(b: ArrayLike<number>) { for (let i = 0; i < b.length; i++) this.a.push(b[i] & 255); return this; }
+  /** a length (32 bits, 64 in a large document when `large`) and the data, padded to `pad` bytes */
+  section(data: Out | ArrayLike<number>, large = false, pad = 1) {
+    const b = data instanceof Out ? data.out() : data;
+    const n = Math.ceil(b.length / pad) * pad;
+    if (large) this.u32(0);
+    return this.u32(n).bytes(b).bytes(new Array(n - b.length).fill(0));
+  }
+  out() { return new Uint8Array(this.a); }
+}
+
+/** A layer of rawPsd: one value for each of its channels (a value of 0…255, 0…65535 or 0…1 for the file's bits). */
+export interface RawLayer {
+  name: string; left: number; top: number; width: number; height: number;
+  /** the channels, [id, value]: 0, 1, 2 (3 in CMYK) the colours, -1 the transparency */
+  channels: [number, number][];
+  /** additional layer information: [key, data] */
+  info?: [string, ArrayLike<number>][];
+  /** the signature its blend mode starts with ('8BIM'; another breaks the layer records) */
+  signature?: string;
+  /** its first channel's data damaged (marked compressed with ZIP, and not) */
+  damaged?: boolean;
+  /** a layer mask of one value (0…255), its data damaged as above when `damaged` */
+  mask?: { left: number; top: number; width: number; height: number; value: number; damaged?: boolean };
+}
+
+export interface RawPsd {
+  width: number; height: number;
+  /** 0 bitmap, 1 grayscale, 2 indexed, 3 RGB, 4 CMYK, 7 multichannel, 8 duotone, 9 Lab */
+  mode: number;
+  bits?: 1 | 8 | 16 | 32;
+  /** the merged image: a value for each of its channels (as many as the file has) */
+  composite: number[];
+  /** bottom to top */
+  layers?: RawLayer[];
+  /** 2: a large document (PSB) */
+  version?: 1 | 2;
+  /** image resources: [id, data] */
+  resources?: [number, ArrayLike<number>][];
+  /** the colour mode data (an indexed picture's palette, a duotone's inks) */
+  colorData?: ArrayLike<number>;
+  /** additional information of the file, after its layers: [key, data] (the layers of a file of 16 bits in 'Lr16') */
+  info?: [string, ArrayLike<number>][];
+}
+
+/** One channel of w × h pixels of one value, uncompressed. */
+function plane(w: number, h: number, bits: number, v: number): Out {
+  const o = new Out();
+  if (bits === 1) { const row = Math.ceil(w / 8); for (let i = 0; i < row * h; i++) o.u8(v ? 0xff : 0); return o; }
+  for (let i = 0; i < w * h; i++) {
+    if (bits === 8) o.u8(v); else if (bits === 16) o.u16(v); else o.f32(v);
+  }
+  return o;
+}
+
+/**
+ * A PSD written byte by byte as the format describes it (not by ag-psd, which writes RGB only): any colour mode
+ * and bit depth, pixels uncompressed, layers with channels of one value each, and what a file made elsewhere may
+ * have that the reader cannot take (a broken layer record, damaged channel data, an unknown or broken block).
+ */
+export function rawPsd(o: RawPsd): Uint8Array {
+  const bits = o.bits ?? 8, large = o.version === 2;
+  const f = new Out().str('8BPS').u16(o.version ?? 1).bytes([0, 0, 0, 0, 0, 0])
+    .u16(o.composite.length).u32(o.height).u32(o.width).u16(bits).u16(o.mode);
+  f.section(o.colorData ?? []);
+  const res = new Out();
+  for (const [id, data] of o.resources ?? []) res.str('8BIM').u16(id).u16(0).section(data, false, 2);
+  f.section(res);
+  const layers = o.layers ?? [];
+  // each layer's channels: id, data (with its compression first)
+  const channels = layers.map(l => {
+    const zipped = (p: Out) => { const d = new Out().u16(2); for (let k = 0; k < p.length; k++) d.u8(k % 2 ? 0xff : 0x7f); return d; };
+    const out = l.channels.map(([id, v], i): [number, Out] => {
+      const p = plane(l.width, l.height, bits, v);
+      // (ZIP compressed: bytes that are not)
+      return [id, l.damaged && i === 0 ? zipped(p) : new Out().u16(0).bytes(p.out())];
+    });
+    const m = l.mask;
+    if (m) { const p = plane(m.width, m.height, bits, m.value); out.push([-2, m.damaged ? zipped(p) : new Out().u16(0).bytes(p.out())]); }
+    return out;
+  });
+  if (layers.length || o.info?.length) {
+    const info = new Out();
+    if (layers.length) info.u16(layers.length);
+    layers.forEach((l, n) => {
+      info.u32(l.top).u32(l.left).u32(l.top + l.height).u32(l.left + l.width).u16(channels[n].length);
+      for (const [id, d] of channels[n]) { info.u16(id & 0xffff); if (large) info.u32(0); info.u32(d.length); }
+      info.str(l.signature ?? '8BIM').str('norm').u8(255).u8(0).u8(8).u8(0);
+      const m = l.mask;
+      const extra = new Out();
+      if (m) extra.u32(20).u32(m.top).u32(m.left).u32(m.top + m.height).u32(m.left + m.width).u8(0).u8(0).u16(0);
+      else extra.u32(0);
+      extra.u32(0);
+      const name = l.name.slice(0, 255);
+      const nameLen = Math.ceil((name.length + 1) / 4) * 4;
+      extra.u8(name.length).str(name).bytes(new Array(nameLen - name.length - 1).fill(0));
+      for (const [key, data] of l.info ?? []) extra.str('8BIM').str(key).section(data, false, 4);
+      info.section(extra);
+    });
+    for (const ch of channels) for (const [, d] of ch) info.bytes(d.out());
+    const section = new Out().section(info, large, 2).u32(0);
+    for (const [key, data] of o.info ?? []) section.str('8BIM').str(key).section(data, false, 4);
+    f.section(section, large);
+  } else f.section([], large);
+  f.u16(0);
+  for (const v of o.composite) f.bytes(plane(o.width, o.height, bits, v).out());
+  return f.out();
+}
+
+/** The version info resource (1057): whether the file's merged image is the real picture. */
+export function versionInfo(hasRealMergedData: boolean): [number, number[]] {
+  const name = [...'PhotoPane tests'];
+  const s = (t: string[]) => [0, 0, 0, t.length, ...t.flatMap(c => [0, c.charCodeAt(0)])];
+  return [1057, [0, 0, 0, 1, hasRealMergedData ? 1 : 0, ...s(name), ...s(name), 0, 0, 0, 1]];
+}
+
+/**
+ * A 40 × 30 PSD with a smart object: a grey background, and on top a red 20 × 15 layer at (5, 5), a smart object
+ * with a Smart Sharpen smart filter. `bare`: the filter's settings without their shadow and highlight parts (the
+ * keys renamed in the bytes), as some files have them, which the reader fails on.
+ */
+export function smartFilterPsdFile(o: { bare?: boolean } = {}): Uint8Array {
+  const id = '20953ddb-9391-11ec-b4f1-c15674f50bc4';
+  const children: Layer[] = [
+    { name: 'Background', left: 0, top: 0, right: 40, bottom: 30, imageData: flat(40, 30, [200, 200, 200, 255]) },
+    {
+      name: 'Smart', left: 5, top: 5, right: 25, bottom: 20, imageData: flat(20, 15, [220, 30, 30, 255]),
+      placedLayer: {
+        id, placed: id, type: 'raster', width: 20, height: 15, transform: [5, 5, 25, 5, 25, 20, 5, 20],
+        filter: {
+          enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: false, maskExtendWithWhite: true,
+          list: [{
+            type: 'smart sharpen', name: 'Smart Sharpen', opacity: 1, blendMode: 'normal', enabled: true, hasOptions: true,
+            foregroundColor: { r: 0, g: 0, b: 0 }, backgroundColor: { r: 255, g: 255, b: 255 },
+            filter: {
+              amount: 1, radius: { units: 'Pixels', value: 1 }, threshold: 0, angle: 0, moreAccurate: true, blur: 'gaussian blur', preset: '',
+              shadow: { fadeAmount: 0, tonalWidth: 0.5, radius: 1 }, highlight: { fadeAmount: 0, tonalWidth: 0.5, radius: 1 },
+            },
+          }],
+        },
+      },
+    },
+  ];
+  const psd: Psd = {
+    width: 40, height: 30, imageData: flat(40, 30, [200, 200, 200, 255]), children,
+    linkedFiles: [{ id, name: 'red.png', data: new Uint8Array(8) }],
+  };
+  const bytes = new Uint8Array(writePsd(psd, { generateThumbnail: false }));
+  if (o.bare) {
+    // (a key of four letters is written after a length of 0)
+    const rename = (from: string, to: string) => {
+      const key = [0, 0, 0, 0, ...[...from].map(c => c.charCodeAt(0))];
+      for (let i = 0; i + key.length <= bytes.length; i++) {
+        if (key.every((v, k) => bytes[i + k] === v)) bytes.set([...to].map(c => c.charCodeAt(0)), i + 4);
+      }
+    };
+    rename('sdwM', 'sdwX');
+    rename('hglM', 'hglX');
+  }
+  return bytes;
+}

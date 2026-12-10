@@ -5,7 +5,8 @@ import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
 import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
-import { psdToDoc, psdComposite, docToPsd } from './psd';
+import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
+import { docSizeProblem } from '../ui/docdialogs';
 import { extractExif, insertExif } from './exif';
 import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
@@ -78,13 +79,22 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
+        // (a picture larger than a canvas holds is not read at all)
+        const head = psdHeader(buf);
+        const tooBig = head && docSizeProblem(head.width, head.height);
+        if (tooBig) throw new PsdError('size', tooBig);
         if (target) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
-        const d = psdToDoc(buf, baseName(f.name));
+        const { doc: d, notice } = readPsdDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
         app.addDoc(d);
         rememberRecent(recent);
         ensureDocFonts(d);
+        if (notice?.kind === 'flat') toast(t('psd.note.flat', f.name), 'info', 8000);
+        else if (notice?.kind === 'pixels') {
+          const names = notice.layers.slice(0, 3).map(n => t('psd.note.layer', n)).join(', ') + (notice.layers.length > 3 ? ', …' : '');
+          toast(t('psd.note.pixels', f.name, names), 'info', 8000);
+        }
         continue;
       }
       const bmp = await decodeImage(f);
@@ -101,8 +111,10 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         rememberRecent(recent);
       }
     } catch (e) {
-      console.error(e);
-      toast(`${t('app.openFailed')}: ${f.name}`, 'error');
+      // (what went wrong in full for the console, a report can carry it; in plain words for the user)
+      console.error(`PhotoPane: cannot open "${f.name}"`, e);
+      if (e instanceof PsdError) toast(openFailure(f.name, e), 'error', 8000);
+      else toast(`${t('app.openFailed')}: ${f.name}`, 'error');
     }
   }
   // (closed meanwhile: nothing is placed)
@@ -111,6 +123,13 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     placeImages(placed, 'h.place');
   }
   for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
+}
+
+/** Why a PSD could not be opened, said in plain words. */
+function openFailure(name: string, e: PsdError): string {
+  if (e.reason === 'mode') return t('psd.err.mode', name, t('psd.mode.' + e.detail));
+  if (e.reason === 'size') return t('psd.err.size', name, e.detail);
+  return t('psd.err.' + e.reason, name);
 }
 
 /** Add an image as a new layer centered in the document (or at x,y). */

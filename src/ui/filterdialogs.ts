@@ -145,7 +145,7 @@ export function sepiaDialog() {
 }
 
 /**
- * Desaturate, Invert and Find Edges from the Filter menu: like the other filters, a strength slider (100 %
+ * Desaturate, Invert and Find Edges from the Filters menu: like the other filters, a strength slider (100 %
  * by default, not remembered) and before/after. Their shortcuts still apply them at once, at 100 %.
  */
 function strengthFilter(cmd: 'desaturate' | 'invert' | 'findEdges') {

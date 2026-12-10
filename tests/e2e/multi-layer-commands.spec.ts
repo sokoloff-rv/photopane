@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 
 // The commands of a layer's right-click menu with several layers selected in the Layers panel: Duplicate Layer, Merge
 // Layers (Merge Down with one), Create / Release Clipping Mask, Clear Layer Style and Rasterize act on all of them, each
-// as one History step; Layer Style still opens for the layer clicked. Their keys do the same.
+// as one History step; Layer Style, one layer's, is unavailable then. Their keys do the same.
 // (A click or a key reaches the page a moment after it is sent: what it changes is waited for with expect.poll.)
 
 /** A layer's name in the Layers panel (a click there selects the layer, with Ctrl adds it to the selected ones). */
@@ -28,6 +28,13 @@ async function expectState(app: Page, before: Awaited<ReturnType<typeof state>>)
   await expect.poll(async () => (await state(app)).layers).toEqual(before.layers);
   expect(difference((await state(app)).picture, before.picture).max).toBe(0);
 }
+/**
+ * The state `before`, with this layer the active one: what Undo gives back of a step made from that layer's
+ * right-click menu (the layers chosen for a step are selected again when it is undone, the one whose menu it came from
+ * the active one).
+ */
+const withActive = (before: Awaited<ReturnType<typeof state>>, name: string) =>
+  ({ ...before, layers: before.layers.map(l => ({ ...l, active: l.name === name })) });
 
 /**
  * These layers selected with clicks on their names, as the user selects them: the first one, the others with Ctrl.
@@ -131,7 +138,7 @@ test.describe('Duplicate Layer with several layers selected', () => {
     expect(link('Group 1 copy').linked).toBe(false);
 
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'A'));
     expect(await history(app)).toMatchObject({ index: steps });
   });
 
@@ -170,7 +177,7 @@ test.describe('Duplicate Layer with several layers selected', () => {
 });
 
 test.describe('Merge Layers', () => {
-  test('the menu reads Merge Layers with several layers selected and Merge Down with one; Layer Style opens for the layer clicked', async ({ app }) => {
+  test('the menu reads Merge Layers with several layers selected and Merge Down with one; Layer Style is unavailable then', async ({ app }) => {
     await squares(app);
     expect((await chosen(app)).names).toEqual(['C']);
     await openMenu(app, 'C');
@@ -183,8 +190,11 @@ test.describe('Merge Layers', () => {
     await expect(menuItem(app, 'Merge Layers')).toHaveCount(1);
     await expect(menuItem(app, 'Merge Down')).toHaveCount(0);
     await expect(menuItem(app, 'Merge Layers').locator('.mi-key')).not.toBeEmpty();
+    // (a style is one layer's: grey, and a click on it opens nothing)
+    await expect(menuItem(app, 'Layer Style')).toHaveClass(/disabled/);
     await menuItem(app, 'Layer Style').click();
-    await expect.poll(() => app.evaluate(() => window.__photopane.dialogs())).toEqual(['Layer Style — A']);
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
     expect(await chosen(app)).toEqual({ names: ['A', 'C'], active: 'A' });
   });
 
@@ -334,7 +344,7 @@ test.describe('Merge Layers', () => {
     expectColor(await pixel(app, 30, 20, a.id), [228, 100, 100, 255], 2, 'red at 50 % over the grey');
     expectColor(await pixel(app, 90, 20, a.id), [0, 255, 0, 255]);
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'T'));
 
     // at the bottom: a pixel layer named after the group, with its label and its opacity (as the lower layer's opacity
     // is kept by Merge Down), holding the group as it is drawn and T over it
@@ -347,7 +357,7 @@ test.describe('Merge Layers', () => {
     expectColor(await pixel(app, 90, 20, g.id), [0, 255, 0, 255]);
     expectColor(await pixel(app, 30, 20), [228, 100, 100, 255], 2);
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'T'));
   });
 
   test('a layer clipped to one merged with it stays within it; a type layer at the bottom is rasterized', async ({ app }) => {
@@ -470,7 +480,7 @@ test.describe('Create / Release Clipping Mask with several layers selected', () 
     await app.keyboard.press('Control+z');
     await expectState(app, afterClip);
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'B'));
   });
 
   test('the lowest of them stays the base: the others are clipped to it, then released, and it is left as it is', async ({ app }) => {
@@ -539,7 +549,7 @@ test.describe('Clear Layer Style and Rasterize with several layers selected', ()
     expect(await pixel(app, 20, 20)).toEqual([220, 40, 40, 255]);
 
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'B'));
   });
 
   test('Rasterize rasterizes each of them that is a type layer, as one step; it is available when one of them is one', async ({ app }) => {
@@ -565,6 +575,6 @@ test.describe('Clear Layer Style and Rasterize with several layers selected', ()
     expect(difference((await state(app)).picture, before.picture).max).toBe(0);
 
     await app.keyboard.press('Control+z');
-    await expectState(app, before);
+    await expectState(app, withActive(before, 'P'));
   });
 });

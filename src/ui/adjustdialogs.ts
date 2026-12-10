@@ -1,6 +1,6 @@
 import { app } from '../app';
-import { el, clamp } from '../core/util';
-import { t } from '../i18n';
+import { el, clamp, nextNumberedName } from '../core/util';
+import { t, tAll } from '../i18n';
 import { openDialog, promptText, confirmDialog, toast } from './dialog';
 import { showPopup, closeContextMenu } from './contextmenu';
 import { icon } from './icons';
@@ -228,7 +228,9 @@ export function enhanceDialog(vignetteOnly = false) {
     const save = el('div', { class: 'menu-item' }, el('span', { class: 'mi-label' }, t('adj.presetSave')));
     save.addEventListener('click', async () => {
       closeContextMenu();
-      const name = await promptText(t('adj.presetNew'), t('adj.presetName'), t('adj.presetDefault', String(adjustPresets().length + 1)), t('adj.save'));
+      // (numbered after the presets saved, in either language: a name offered is never one taken already)
+      const offered = nextNumberedName(adjustPresets().map(x => x.name), t('adj.preset'), tAll('adj.preset'));
+      const name = await promptText(t('adj.presetNew'), t('adj.presetName'), offered, t('adj.save'));
       if (!name) return;
       saveAdjustPreset(name, p);
       current = name;

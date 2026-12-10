@@ -17,12 +17,15 @@ import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffe
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
+import { maskValues } from './core/maskpixels';
 import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
 import * as psd from './io/psd';
+import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import type { PEvent } from './tools/tool';
+import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
 export type Rgba = [number, number, number, number];
@@ -31,6 +34,8 @@ export interface DocInfo {
   id: number; name: string; width: number; height: number; active: boolean;
   fileName: string | null; hasFile: boolean; dirty: boolean; ppi: number; hasExif: boolean; psdLosses: string[];
   layerCount: number; activeLayer: number; zoom: number;
+  /** the active layer's mask is what is edited (its thumbnail chosen in the Layers panel), not its pixels */
+  editMask: boolean;
   selection: { x: number; y: number; w: number; h: number } | null;
   guides: { h: number[]; v: number[] };
 }
@@ -112,7 +117,7 @@ export function installTestHooks(app: App) {
   const docInfo = (d: Doc): DocInfo => ({
     id: d.id, name: d.name, width: d.width, height: d.height, active: d === app.doc,
     fileName: d.fileName, hasFile: !!d.fileHandle, dirty: d.dirty, ppi: d.ppi, hasExif: !!d.exif, psdLosses: [...d.psdLosses],
-    layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom,
+    layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom, editMask: !!d.maskEdited,
     selection: d.selection ? { ...d.selection.bounds } : null,
     guides: { h: [...d.guides.h], v: [...d.guides.v] },
   });
@@ -179,7 +184,7 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop },
 
     /** Resolves once pending changes are on the screen. */
     settle,
@@ -212,6 +217,18 @@ export function installTestHooks(app: App) {
     /** Closes without asking (unsaved changes are dropped). */
     async closeDocument(id?: number) { const d = docOf(id); d.dirty = false; await app.closeDoc(d); await settle(); },
     async closeAll() { for (const d of [...app.docs]) { d.dirty = false; await app.closeDoc(d); } await settle(); },
+    /**
+     * What closing the desktop app's window does when there is unsaved work: open side windows cancelled, then each
+     * picture with unsaved changes asked about (Save, Don't Save, Cancel); the page itself stays. Resolves true when
+     * the app would close, once the questions are answered.
+     */
+    quit: (): Promise<boolean> => app.beforeQuit(),
+    /**
+     * The desktop app's window asked to close (its ×, Quit on macOS), through the same check its close request goes
+     * through: with nothing to take care of it closes at once (true, nothing asked), else as `quit()`; the busy screen
+     * up, it is held (false). The page itself stays.
+     */
+    closeWindow: (): Promise<boolean> => app.windowCloseRequested(() => {}),
 
     /* ---------------- files ---------------- */
     /** A file kept in memory (made by openFile, or by a save through the stubbed save window), or null. */
@@ -284,7 +301,8 @@ export function installTestHooks(app: App) {
       await settle();
       return layerInfo(d, l);
     },
-    async setActiveLayer(id: number) { const d = docOf(); d.setActive(layerOf(d, id)); app.layersPanel.clearMulti(); app.update('all'); await settle(); },
+    /** Makes a layer the active one, the only one selected, as a click on its row does (no History step). */
+    async setActiveLayer(id: number) { const d = docOf(); d.setActive(layerOf(d, id)); app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('all'); await settle(); },
     /** Fills a rectangle of a layer (document coordinates) with a CSS colour, as one History step. */
     async fillRect(id: number | undefined, r: { x: number; y: number; w: number; h: number }, color: string) {
       const d = docOf(), l = layerOf(d, id);
@@ -308,6 +326,21 @@ export function installTestHooks(app: App) {
       const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
       const img = read(d, o.layer, x, y, w, h);
       return { width: w, height: h, data: img.data };
+    },
+
+    /**
+     * A layer's mask over a rectangle (the whole picture by default): one value per pixel, rows from the top, 0 where
+     * it hides the layer … 255 where it shows it (its value beyond its own area included); null without a mask.
+     */
+    maskValues(o: { x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: number[] } | null {
+      const d = docOf(o.doc), m = layerOf(d, o.layer).mask;
+      if (!m) return null;
+      const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
+      return { width: w, height: h, data: Array.from(maskValues(m, { x, y, w, h })) };
+    },
+    /** A layer's mask at one point (see maskValues), or null without a mask. */
+    maskValue(x: number, y: number, o: { layer?: number; doc?: number } = {}): number | null {
+      return api.maskValues({ ...o, x: Math.floor(x), y: Math.floor(y), w: 1, h: 1 })?.data[0] ?? null;
     },
 
     /* ---------------- selection ---------------- */
@@ -334,6 +367,8 @@ export function installTestHooks(app: App) {
     async run(id: string) {
       if (!app.commands.has(id)) throw new Error(`no command ${id}`);
       app.run(id);
+      // (File → New waits a moment for the clipboard's answer before its window opens)
+      await docdialogs.newDocWindowComing();
       await settle();
     },
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),
@@ -370,6 +405,23 @@ export function installTestHooks(app: App) {
       const r = app.viewport.el.getBoundingClientRect(), p = app.viewport.toScreen(x, y);
       return { x: r.left + p.x, y: r.top + p.y };
     },
+
+    /**
+     * The frames View → Show Layer Edges draws now: the box each goes around (document coordinates), and whether it is
+     * the one of the layer whose row in the Layers panel the pointer is over.
+     */
+    layerEdges: (): { x: number; y: number; w: number; h: number; hover: boolean }[] =>
+      shownEdges().map(f => ({ ...f.r, hover: f.hover })),
+    /**
+     * A pixel of what is drawn over the picture (the selection's outline, frames, guides): where document point (x, y)
+     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it.
+     */
+    overlayPixel(x: number, y: number, dx = 0, dy = 0): Rgba {
+      const v = app.viewport, p = toDevice(v, docOf(), x, y);
+      return [...v.overlay.getContext('2d')!.getImageData(p.x + dx, p.y + dy, 1, 1).data] as Rgba;
+    },
+    /** How many of the screen's own pixels (the device's) make one CSS pixel. */
+    dpr: () => app.viewport.dpr,
 
     /* ---------------- history ---------------- */
     history(doc?: number) {

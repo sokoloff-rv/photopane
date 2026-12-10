@@ -17,13 +17,14 @@ import { NavigatorPanel } from './ui/panels/navigator';
 import { HistoryPanel } from './ui/panels/history';
 import { LayersPanel } from './ui/panels/layers';
 import { installPanelResizers } from './ui/panels/panel';
+import { installLayerEdges } from './ui/layeredges';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
 import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -147,6 +148,8 @@ export class App {
     this.layersPanel = new LayersPanel();
     panelsEl.append(this.navigator.el, this.historyPanel.el, this.layersPanel.el);
     installPanelResizers(panelsEl, [this.navigator, this.historyPanel, this.layersPanel]);
+    // View → Show Layer Edges: the frame of the layer whose row the pointer is over
+    installLayerEdges(this.layersPanel.body);
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
@@ -171,6 +174,8 @@ export class App {
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
     // (a transform still under way is unsaved work too)
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
+    // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
+    onSideDialogsChange(() => reportUnsaved(this.quitNeedsCare()));
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // the installed web version: images opened with it from the system
     else initLaunchQueue();
@@ -194,32 +199,60 @@ export class App {
     try {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       const win = getCurrentWindow();
-      let asking = false;
       await win.onCloseRequested(async e => {
-        // the busy screen up: the first close asked shakes its card and waits (what it shows, a batch writing files,
-        // a paid cloud request, an update, is not dropped by a slip from Minimize beside ×); asked again, it closes
-        // as usual, the questions coming above the screen (an operation that hangs cannot keep the app open)
-        if (busyHoldsClose()) { e.preventDefault(); return; }
-        if (!this.docs.some(d => d.dirty) && !this.tool.busy()) return;   // nothing to lose: it just closes
-        e.preventDefault();
-        if (asking) return;
-        asking = true;
-        try {
-          // quitting: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
-          this.tool.finish();
-          if (this.tool.busy()) return;
-          // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
-          // over it, Image Size say, works on the picture shown)
-          const was = this.doc;
-          const go = await aboveBusy(async () => {
-            for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
-            return true;
-          });
-          if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return; }
-          await win.destroy();
-        } finally { asking = false; }
+        let held = false;
+        if (await this.windowCloseRequested(() => { held = true; e.preventDefault(); }) && held) await win.destroy();
       });
     } catch (err) { console.error(err); }
+  }
+
+  /**
+   * Quitting has something to take care of first: a picture with unsaved changes, a tool's work under way, or a side
+   * window open (a correction or Apply Image shows its result in the layer's or the mask's own pixels until OK, and a
+   * filter whose OK was pressed may wait in the adjustment chain behind another window, not yet a change of the
+   * picture: written when that window is cancelled, see beforeQuit).
+   */
+  quitNeedsCare(): boolean { return this.docs.some(d => d.dirty) || !!this.tool?.busy() || sideDialogOpen(); }
+
+  private closeAsking = false;
+  /**
+   * The desktop app's window asked to close (its ×, Alt+F4, Quit on macOS). True once it may close: at once with
+   * nothing to take care of (`hold` not called: the window just closes), else after the questions (beforeQuit), the
+   * window held meanwhile with `hold`. The busy screen up: the first close asked shakes its card and waits (what it
+   * shows, a batch writing files, a paid cloud request, an update, is not dropped by a slip from Minimize beside ×);
+   * asked again, it closes as usual, the questions coming above the screen (an operation that hangs cannot keep the app
+   * open).
+   */
+  async windowCloseRequested(hold: () => void): Promise<boolean> {
+    if (busyHoldsClose()) { hold(); return false; }
+    if (!this.quitNeedsCare()) return true;
+    hold();
+    if (this.closeAsking) return false;
+    this.closeAsking = true;
+    try { return await this.beforeQuit(); }
+    finally { this.closeAsking = false; }
+  }
+
+  /**
+   * Quitting with unsaved work (the desktop app's window closed): each picture with unsaved changes in turn, Save,
+   * Don't Save or Cancel (which stops). True when the app may close.
+   */
+  async beforeQuit(): Promise<boolean> {
+    // the side windows are cancelled first, as by their Cancel: a correction or Apply Image shows its result in the
+    // layer's or the mask's own pixels until OK, and a picture saved now would keep what was never confirmed
+    if (!(await cancelSideDialogs())) return false;
+    // (a transform under way is applied, as before any command)
+    this.tool.finish();
+    if (this.tool.busy()) return false;
+    // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
+    // over it, Image Size say, works on the picture shown)
+    const was = this.doc;
+    const go = await aboveBusy(async () => {
+      for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+      return true;
+    });
+    if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
+    return true;
   }
 
   /* ---------------- settings ---------------- */
@@ -237,7 +270,7 @@ export class App {
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
     // (each change of a picture's saved state comes with an update; told at once, not in the next frame, which a
     // window out of sight may not get)
-    reportUnsaved(this.docs.some(d => d.dirty) || !!this.tool?.busy());
+    reportUnsaved(this.quitNeedsCare());
   }
 
   /**
@@ -283,7 +316,8 @@ export class App {
       this.navigator.render();
     }
     this.paintRect = null;
-    if (canvas || p.has('view') || p.has('overlay')) this.viewport.renderOverlay();
+    // (another layer chosen in the Layers panel: View → Show Layer Edges frames it)
+    if (canvas || p.has('view') || p.has('overlay') || (p.has('layers') && this.settings.layerEdges === true)) this.viewport.renderOverlay();
     if (this.split && (canvas || p.has('view'))) this.syncPartner();
     if (all || p.has('layers')) this.layersPanel.render();
     if (all || p.has('history')) this.historyPanel.render();
@@ -625,7 +659,7 @@ export class App {
   /** Commands that only change the view: available while correction/filter windows are open. */
   // (the settings too: the language changes with correction windows open, and a transform under way waits; and
   // clearing the recent files list, which touches no picture)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',
@@ -706,15 +740,11 @@ export class App {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) { if (e.altKey) e.preventDefault(); return; }
     const key = combo.replace('Shift+', '');
-    // tool shortcuts
-    const group = this.tools.filter(x => x.key === key);
-    if (group.length) {
+    // tool shortcuts: a key chooses its one tool (each tool has its own button, none are grouped under another)
+    const keyed = this.tools.find(x => x.key === key);
+    if (keyed) {
       e.preventDefault();
-      let next: Tool;
-      if (group.includes(this.tool)) next = e.shiftKey ? group[(group.indexOf(this.tool) + 1) % group.length] : this.tool;
-      else next = group.find(x => x.id === this.settings.lastInGroup?.[key]) || group[0];
-      this.settings.lastInGroup = { ...(this.settings.lastInGroup || {}), [key]: next.id };
-      this.setTool(next.id);
+      this.setTool(keyed.id);
       return;
     }
     if (key === 'X') { const f = this.fg; this.fg = this.bg; this.bg = f; this.saveSettings(); this.update('colors'); }

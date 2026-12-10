@@ -15,6 +15,8 @@ interface LayerSnap {
 
 interface DocSnap {
   w: number; h: number; layers: LayerSnap[]; activeId: number; editMask: boolean;
+  /** Doc.picked: the other layers selected in the Layers panel */
+  picked?: number[];
   sel: Uint32Array | null; selObj: Selection | null;
   /** the selection's part beyond the document's edges (moved there with its pixels), which `sel` does not hold */
   selOut?: ReturnType<Selection['outsideRle']>;
@@ -45,6 +47,8 @@ export class History {
   entries: HistoryEntry[] = [];
   index = -1;
   private cache = new WeakMap<Surface, SurfSnap>();
+  /** The version of its layer each surface had when its tiles in `cache` were taken or put back (see kept). */
+  private vers = new WeakMap<Surface, number>();
   private newBytes = 0;
 
   constructor(private doc: Doc) {}
@@ -103,10 +107,13 @@ export class History {
     const layer = (l: LayerSnap): LayerSnap => ({ ...l, id: id(l.id), children: l.children.map(layer) });
     this.entries = src.entries.map(e => ({
       label: e.label, bytes: e.bytes,
-      snap: { ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, selObj: null, float: undefined },
+      snap: {
+        ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
+        selObj: null, float: undefined,
+      },
     }));
     this.index = src.index;
-    if (this.index >= 0) this.restore(this.entries[this.index].snap);
+    if (this.index >= 0) this.restore(this.entries[this.index].snap, true);
   }
 
   /**
@@ -120,6 +127,20 @@ export class History {
     const was = JSON.stringify(e[i].snap.guides), now = copyGuides(this.doc.guides);
     for (let k = i; k >= 0 && JSON.stringify(e[k].snap.guides) === was; k--) e[k].snap.guides = now;
     for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
+  }
+
+  /**
+   * Other layers were selected in the Layers panel, or another layer made the active one (its pixels or its mask), by
+   * hand: no step of its own, as what is selected is not undone. The current step takes them as they are now, so that
+   * undoing the next step gives back the layers it was made on (Undo of grouping two layers selects the two again, not
+   * the layer that was active when the step before it was made).
+   */
+  selectionChanged() {
+    const e = this.entries[this.index], d = this.doc;
+    if (!e) return;
+    e.snap.activeId = d.activeId;
+    e.snap.editMask = d.editMask;
+    e.snap.picked = [...d.picked];
   }
 
   undo() { if (this.canUndo) this.goto(this.index - 1); }
@@ -179,9 +200,20 @@ export class History {
     return snap;
   }
 
+  /**
+   * A surface's pixels as the last step made or gone back to keeps them (TILE × TILE tiles, null where empty) and its
+   * layer's version then: while the layer still has that version they are its pixels as they are now, read from memory
+   * (View → Show Layer Edges finds its box in them instead of reading the layer back from the video card).
+   */
+  kept(s: Surface): { tiles: readonly (ImageData | null)[]; x: number; y: number; w: number; h: number; ver: number } | null {
+    const snap = this.cache.get(s), ver = this.vers.get(s);
+    return snap && ver !== undefined ? { tiles: snap.tiles, x: snap.x, y: snap.y, w: snap.w, h: snap.h, ver } : null;
+  }
+
   private snapLayer(l: Layer): LayerSnap {
     let mask: SurfSnap | null = null;
-    if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; }
+    if (l.mask) { mask = { ...this.snapSurface(l.mask), enabled: l.mask.enabled }; this.vers.set(l.mask, l.version); }
+    this.vers.set(l.content, l.version);
     return {
       id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend,
       clipped: l.clipped, lockAlpha: l.lockAlpha, expanded: l.expanded, color: l.color, link: l.link,
@@ -204,7 +236,7 @@ export class History {
     }
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
-      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
+      activeId: d.activeId, editMask: d.editMask, picked: [...d.picked], sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
       guides: copyGuides(d.guides),
     };
   }
@@ -258,13 +290,19 @@ export class History {
     l.parent = parent;
     l.children = snap.children.map(c => this.restoreLayer(c, existing, l!));
     l.touch();
+    this.vers.set(l.content, l.version);
+    if (l.mask) this.vers.set(l.mask, l.version);
     return l;
   }
 
-  private restore(snap: DocSnap) {
+  /** `own`: the layers selected in the Layers panel are the step's own (a copy of the document starts with them). */
+  private restore(snap: DocSnap, own = false) {
     const d = this.doc;
     const existing = new Map<number, Layer>();
     for (const l of d.root.descendants()) existing.set(l.id, l);
+    // (the group each layer selected in the Layers panel is in now, see the end)
+    const pickedIn = new Map<number, Layer | null>();
+    for (const id of d.picked) { const l = existing.get(id); if (l) pickedIn.set(id, l.parent); }
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
@@ -281,5 +319,14 @@ export class History {
     snap.selObj = d.selection;
     if (snap.icc !== undefined && snap.icc !== d.iccProfile) d.setIccProfile(snap.icc);
     if (!d.find(d.activeId)) d.activeId = d.root.children[d.root.children.length - 1]?.id ?? -1;
+    // several layers selected in the Layers panel stay selected while they are the same layers, each in the same group,
+    // with the active layer the step gives back among them (a flip undone leaves the layers it turned selected);
+    // otherwise the step's own are taken back, those the next step was made on (see selectionChanged): Undo of Ungroup
+    // selects the groups again, not the layers it took out of them, Undo of Group or Merge the layers grouped or merged.
+    // So too when the step's own include a layer it brings back (an empty group taken apart with a layer selected
+    // beside it: the layer is still selected, but the group is selected again too)
+    const keep = !own && pickedIn.size > 0 && d.picked.has(d.activeId) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p)
+      && !snap.picked?.some(id => !existing.has(id) && d.find(id));
+    if (!keep) d.picked = new Set(snap.picked);
   }
 }

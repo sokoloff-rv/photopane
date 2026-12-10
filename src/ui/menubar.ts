@@ -32,7 +32,7 @@ const MENUS: { key: string; items: Item[] }[] = [
     'glow', 'chromatic', 'emboss', 'findEdges', 'pixelate', 'halftone', '-',
     'desaturate', 'sepia', 'invert', 'posterize', 'threshold', 'gradientMap', 'lut',
   ] },
-  { key: 'menu.view', items: ['zoomIn', 'zoomOut', 'fit', 'actual', '-', 'compare', '-', 'rulers', 'showGuides', 'snap', 'clearGuides', '-', 'resetLayout'] },
+  { key: 'menu.view', items: ['zoomIn', 'zoomOut', 'fit', 'actual', '-', 'compare', '-', 'rulers', 'showGuides', 'layerEdges', 'snap', 'clearGuides', '-', 'resetLayout'] },
   { key: 'menu.help', items: ['guide', 'shortcuts', '-', 'reportProblem', '-', 'checkUpdates', '-', 'about'] },
 ];
 
@@ -107,7 +107,7 @@ export class MenuBar {
   }
   private controls: Promise<HTMLElement | null> | null = null;
 
-  /** `noKeys`: the Filter menu lists every filter equally, so no shortcut stands out (they still work). */
+  /** `noKeys`: the Filters menu lists every filter equally, so no shortcut stands out (they still work). */
   private show(wrap: HTMLElement, items: Item[], noKeys = false) {
     this.close();
     wrap.append(this.buildList(items, noKeys));

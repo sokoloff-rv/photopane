@@ -99,6 +99,8 @@ npm run test:e2e                            # browser tests (Playwright) in Chro
 
 The browser tests build the app with test access switched on (`VITE_TEST_HOOKS=1`, see `src/testhooks.ts`) and serve it on port 5394 (`PP_TEST_PORT` sets another). One browser or one file: `npx playwright test --project=chromium tests/e2e/render.spec.ts`. The tests use only pictures they make themselves and no network.
 
+On Windows, close any running PhotoPane window and run `npm run test:desktop` after building the desktop executable. Set `PP_DESKTOP_EXE` to use a different build. The test runs a temporary portable copy in WebView2 and checks Ctrl+S against a PNG it creates on disk.
+
 </details>
 
 ## License

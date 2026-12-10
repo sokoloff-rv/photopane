@@ -1,7 +1,7 @@
 import { app } from '../app';
-import { t } from '../i18n';
+import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer, TextData, defaultText, CharStyle } from '../core/layer';
+import { Layer, TextData, defaultText, CharStyle, numberedName } from '../core/layer';
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
   caretPos, hitIndex, selectionRects, baseStyle, toLocalPoint, toDocPoint, textQuad, textMatrix, fontWeight,
@@ -33,7 +33,6 @@ onGoogleFontLoaded(family => {
 });
 
 let systemFonts: string[] | null = null;
-let textCounter = 1;
 
 /**
  * Type tool. Text input goes through a hidden textarea (keyboard, IME, clipboard, selection offsets);
@@ -159,7 +158,8 @@ export class TextTool extends Tool<TextOpts> {
     } else {
       td.ax = s.x; td.ay = s.y - baselineOffset(td);
     }
-    const l = new Layer('text', `${t('tool.text')} ${textCounter++}`);
+    // (named after its text once typed; till then «Текст 2», numbered after the layers the document has now)
+    const l = new Layer('text', numberedName(d.root, t('tool.text'), tAll('tool.text')));
     l.text = td;
     renderTextLayer(l);
     d.add(l);

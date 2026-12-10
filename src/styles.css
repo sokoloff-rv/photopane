@@ -202,7 +202,7 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .menu-drop { position: absolute; top: calc(100% + 3px); left: 0; min-width: calc(250px * var(--text-k)); padding: 5px; background: var(--menu-bg); backdrop-filter: blur(24px) saturate(1.4); border-radius: 9px; box-shadow: var(--shadow); z-index: 700; }
 /* menus, context menus and popovers stay above the side windows (dialog layers start at 300) */
 .menu-drop.sub { top: -5px; left: calc(100% + 1px); display: none; }
-/* long menus (Filter) scroll on short windows; menus with submenus never get that tall */
+/* long menus (Filters) scroll on short windows; menus with submenus never get that tall */
 .menu-drop:not(.sub):not(:has(.has-sub)) { max-height: calc(100vh - 48px); overflow-y: auto; }
 .menu-item.has-sub:hover > .menu-drop.sub { display: block; }
 /* (a context menu's submenu where the window has no room on the right, contextmenu.ts) */
@@ -229,6 +229,12 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 
 .chip { display: inline-flex; align-items: center; gap: 5px; border: 0; background: var(--fill); color: var(--text2); border-radius: 6px; padding: 3px 8px; font-size: calc(11.5px + var(--text-d)); }
 .chip:hover { color: var(--text); background: var(--fill-hover); }
+/* the preset of the size set now (File → New) */
+.chip.on { color: var(--text-hi); background: var(--accent-soft); }
+/* a preset that comes later, in a place kept from the start as wide as its first, unseen child (its longest label) */
+.chip-slot { display: inline-grid; }
+.chip-slot > * { grid-area: 1 / 1; justify-self: start; }
+.chip-slot > :first-child { visibility: hidden; }
 
 /* ---------- options bar ---------- */
 .optionsbar { display: flex; align-items: center; gap: 12px; min-height: calc(40px + var(--line-d)); padding: 4px 12px; border-bottom: 1px solid var(--sep); flex-wrap: wrap; }

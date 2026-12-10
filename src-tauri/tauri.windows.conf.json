@@ -26,6 +26,7 @@
         "installerHooks": "windows/installer-hooks.nsh"
       },
       "wix": {
+        "template": "windows/main.wxs",
         "fragmentPaths": ["windows/psd-icon.wxs"],
         "componentRefs": ["PsdFileIcon"]
       }

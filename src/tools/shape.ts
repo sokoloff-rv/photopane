@@ -1,8 +1,8 @@
 import { app, PaintTarget } from '../app';
-import { t } from '../i18n';
+import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { RGB, css } from '../core/color';
-import { newRasterLayer } from '../core/layer';
+import { newRasterLayer, numberedName } from '../core/layer';
 import { snapPoint, clearSmart } from '../core/snap';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
 import { snap45 } from './select';
@@ -13,8 +13,6 @@ type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circle', triangle: 'shapeTriangle', line: 'line' };
 /** `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one */
 interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number; layer: 'current' | 'new' }
-
-const counters: Record<ShapeKind, number> = { rect: 1, ellipse: 1, triangle: 1, line: 1 };
 
 export class ShapeTool extends Tool<ShapeOpts> {
   readonly id = 'shape';
@@ -124,7 +122,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
       app.commit('tool.shape');
       return;
     }
-    const l = newRasterLayer(`${t('shape.' + kind)} ${counters[kind]++}`, w, h, x, y);
+    // («Прямоугольник 2»: numbered after the shapes of its kind the document has now)
+    const l = newRasterLayer(numberedName(d.root, t('shape.' + kind), tAll('shape.' + kind)), w, h, x, y);
     const g = l.content.ctx;
     g.translate(-x, -y);
     this.paint(g, k);

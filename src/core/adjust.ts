@@ -1,18 +1,24 @@
 import { app, PaintTarget } from '../app';
 import { createCanvas, ctx2d, readPixels } from './util';
 import { rgbToHsl, hslToRgb } from './color';
-import { t } from '../i18n';
-import { toast } from '../ui/dialog';
+import { alphaToGray, grayToAlpha } from './maskpixels';
 import { levelsLUT, histogram, clipPoints, identityLUT, gaussianBlur, smoothstep } from './filters';
+import type { Doc } from './document';
 
 /**
  * Live, destructive adjustment of the active pixel layer with preview.
  * The original pixels are kept so the preview can be recomputed and cancelled.
+ * On the mask edited it works on the mask's greys (`orig` is an opaque grey picture), and what it makes of them goes
+ * back into the mask as its values.
  */
 export class AdjustSession {
   target: PaintTarget;
+  /** The document it works on (its step goes there, even if another one is shown by then). */
+  readonly doc: Doc;
   w: number; h: number;
   orig: ImageData;
+  /** the surface's own pixels as they were (a mask's: not its greys), put back by restore() */
+  private raw: ImageData;
   sel: Uint8Array | null = null;
   /** document coordinates of the surface origin */
   ox: number; oy: number;
@@ -29,16 +35,18 @@ export class AdjustSession {
   static start(): AdjustSession | null {
     const target = app.paintTarget();
     if (!target) return null;
-    if (target.isMask) { toast(t('app.layerLocked')); return null; }
     return new AdjustSession(target);
   }
 
   private constructor(target: PaintTarget) {
-    const d = app.doc!;
+    const d = this.doc = app.doc!;
     this.target = target;
     const s = target.surface;
+    // (a mask is given the whole picture first: what it shows beyond its own area changes too)
+    if (target.isMask) s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.w = s.w; this.h = s.h; this.ox = s.x; this.oy = s.y;
-    this.orig = readPixels(s.canvas, 0, 0, s.w, s.h);
+    this.raw = readPixels(s.canvas, 0, 0, s.w, s.h);
+    this.orig = target.isMask ? new ImageData(alphaToGray(this.raw.data.slice()), s.w, s.h) : this.raw;
     if (d.selection) {
       const c = createCanvas(s.w, s.h);
       ctx2d(c).drawImage(d.selection.mask, -s.x, -s.y);
@@ -81,6 +89,7 @@ export class AdjustSession {
         dst[i + 2] = src[i + 2] + (dst[i + 2] - src[i + 2]) * k; dst[i + 3] = src[i + 3] + (dst[i + 3] - src[i + 3]) * k;
       }
     }
+    if (this.target.isMask) grayToAlpha(dst);
     this.target.surface.ctx.putImageData(out, 0, 0);
     this.target.layer.touch();
     app.update('canvas');
@@ -92,7 +101,7 @@ export class AdjustSession {
   }
 
   restore() {
-    this.target.surface.ctx.putImageData(this.orig, 0, 0);
+    this.target.surface.ctx.putImageData(this.raw, 0, 0);
     this.target.layer.touch();
     app.update('canvas');
   }
@@ -103,7 +112,7 @@ export class AdjustSession {
     if (fn) this.apply(fn, true); else if (this.pending) { this.pending(); this.pending = null; }
     this.end();
     this.target.surface.markDirty();
-    app.commit(label);
+    app.commit(label, this.doc);
   }
 
   cancel() {

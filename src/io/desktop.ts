@@ -4,6 +4,8 @@
  * program for .psd files.
  */
 import { openFiles } from './files';
+import { dialogOpen, nudgeSideDialog, busy } from '../ui/dialog';
+import { t } from '../i18n';
 
 export const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 /** The Windows desktop app: its window has no system frame, the menu bar is the title bar. */
@@ -17,18 +19,51 @@ let portable = false;
  */
 export const isPortable = () => portable;
 
-/** Open files given by path (read with the fs plugin; saving goes back to the same path). */
-async function openPaths(paths: string[]) {
-  const fs = await import('@tauri-apps/plugin-fs');
-  const items: { file: File; handle: { tauriPath: string; name: string } }[] = [];
-  for (const p of paths) {
+/** Paths handed over by the system and not opened yet (see openPaths), and the opening of them under way. */
+const queued: string[] = [];
+let opening: Promise<void> | null = null;
+
+/**
+ * Open files given by path (read with the fs plugin; saving goes back to the same path). While a window is open or the
+ * busy screen is up they wait in turn: shown at once, a new picture would take the place of the one the window works on
+ * (a correction or Apply Image shows its result there and writes it on OK, Image Size or the question about saving
+ * changes are for it). They are read only then, so a file saved over meanwhile (Save As onto it) opens as it is now. A
+ * correction window on top shakes meanwhile, as when a file is dropped on the editor. Resolves once they are open.
+ */
+export function openPaths(paths: string[]): Promise<void> {
+  queued.push(...paths);
+  opening ??= openQueued().finally(() => {
+    opening = null;
+    // (handed over just as the last ones were being opened)
+    if (queued.length) void openPaths([]);
+  });
+  return opening;
+}
+
+async function openQueued() {
+  while (queued.length) {
+    if (dialogOpen()) {
+      nudgeSideDialog();
+      await new Promise<void>(res => { const tick = () => (dialogOpen() ? setTimeout(tick, 250) : res()); tick(); });
+    }
+    const paths = queued.splice(0);
+    // from here until they are open the editor takes nothing (its keys and clicks wait, as under the busy screen,
+    // which shows if it takes a while): a correction opened while a large file is read would stay on the picture
+    // shown before, the new one shown over it
+    const hold = busy(t(paths.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 });
     try {
-      const bytes = await fs.readFile(p);
-      const name = p.split(/[\\/]/).pop() || p;
-      items.push({ file: new File([bytes], name), handle: { tauriPath: p, name } });
-    } catch (e) { console.warn('PhotoPane: cannot open', p, e); }
+      const fs = await import('@tauri-apps/plugin-fs');
+      const items: { file: File; handle: { tauriPath: string; name: string } }[] = [];
+      for (const p of paths) {
+        try {
+          const bytes = await fs.readFile(p);
+          const name = p.split(/[\\/]/).pop() || p;
+          items.push({ file: new File([bytes], name), handle: { tauriPath: p, name } });
+        } catch (e) { console.warn('PhotoPane: cannot open', p, e); }
+      }
+      if (items.length) await openFiles(items, 'open');
+    } finally { hold.close(); }
   }
-  if (items.length) await openFiles(items, 'open');
 }
 
 /** Settled once the title bar's maximize button shows the window's state (the window is shown after that). */
@@ -96,9 +131,10 @@ export async function initDesktop() {
 let unsavedSent = false;
 let unsavedSending: Promise<unknown> = Promise.resolve();
 /**
- * Desktop app: whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), told
- * when it changes. macOS asks the app whether to quit (Quit in the Dock, logging out) and wants the answer at once:
- * with nothing unsaved PhotoPane just quits, otherwise the window asks (main.rs).
+ * Desktop app: whether quitting has anything to take care of (a picture with unsaved changes, a tool's work under way, a
+ * side window open: see App.quitNeedsCare), told when it changes. macOS asks the app whether to quit (Quit in the Dock,
+ * logging out) and wants the answer at once: with nothing of the kind PhotoPane just quits, otherwise the window asks
+ * (main.rs).
  */
 export function reportUnsaved(unsaved: boolean) {
   if (unsaved === unsavedSent || !inTauri()) return;

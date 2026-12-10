@@ -29,6 +29,41 @@ async function copyPart(page: import('@playwright/test').Page) {
   });
 }
 const top = (page: import('@playwright/test').Page) => page.evaluate(() => { const ls = window.__photopane.layers(); return { count: ls.length, ...ls[ls.length - 1] }; });
+/**
+ * How the system clipboard takes what PhotoPane copies: true the write goes through, false it is refused (as WebKit may
+ * refuse it), 'held' it is under way until `window.__finishWrite()`.
+ */
+const systemWrites = (page: import('@playwright/test').Page, ok: boolean | 'held') => page.evaluate(ok => {
+  navigator.clipboard.write = async () => {
+    if (ok === 'held') await new Promise(res => { (window as any).__finishWrite = res; });
+    else if (!ok) throw new DOMException('The request is not allowed by the user agent.', 'NotAllowedError');
+  };
+}, ok);
+/** A paste of text copied in another program (Ctrl+V): the event carries text and no picture. */
+const pasteText = (page: import('@playwright/test').Page) => page.evaluate(async () => {
+  let e: Event | null = null;
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', 'words');
+    const ce = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    if (ce.clipboardData?.types.includes('text/plain')) e = ce;
+  } catch { /* built by hand below */ }
+  if (!e) {
+    e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }], types: ['text/plain'] } });
+  }
+  document.body.dispatchEvent(e);
+  await window.__photopane.settle();
+});
+/** The system clipboard holding text only, as Edit → Paste reads it; the reads counted in `window.__clipboardReads`. */
+const holdsText = (page: import('@playwright/test').Page) => page.evaluate(() => {
+  const w = window as any;
+  w.__clipboardReads = 0;
+  navigator.clipboard.read = async () => {
+    w.__clipboardReads++;
+    return [{ types: ['text/plain'], getType: async () => new Blob(['words'], { type: 'text/plain' }), presentationStyle: 'unspecified' } as unknown as ClipboardItem];
+  };
+});
 
 test.describe('paste', () => {
   test('what was copied in PhotoPane is pasted where it was copied from', async ({ app }) => {
@@ -140,6 +175,58 @@ test.describe('paste', () => {
     await paste(app, null);
     await expect.poll(async () => (await top(app)).count).toBe(2);
     expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+  });
+
+  test('PhotoPane\'s copy that reached the system clipboard is pasted when the paste carries nothing at all', async ({ app }) => {
+    // (as a paste may carry nothing of a picture PhotoPane wrote into the clipboard)
+    await systemWrites(app, true);
+    await copyPart(app);
+    await paste(app, null);
+    await expect.poll(async () => (await top(app)).count).toBe(2);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+  });
+
+  test('PhotoPane\'s copy that reached the system clipboard is not pasted once something else is copied there; a copy that never reached it is', async ({ app }) => {
+    await systemWrites(app, true);
+    await copyPart(app);
+    // text copied in another program since: Ctrl+V gives no picture, and Edit → Paste reads none
+    await pasteText(app);
+    expect((await top(app)).count).toBe(1);
+    await holdsText(app);
+    await app.evaluate(() => window.__photopane.run('paste'));
+    await expect.poll(() => app.evaluate(() => (window as any).__clipboardReads)).toBe(1);
+    await app.evaluate(() => window.__photopane.settle());
+    expect((await top(app)).count).toBe(1);
+
+    // copied again, its write refused (as WebKit may refuse it): the system clipboard still holds the text, older
+    await systemWrites(app, false);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [30, 20, 50, 40] });
+      await pp.run('copy');
+      await pp.select(null);
+    });
+    await pasteText(app);
+    await expect.poll(async () => (await top(app)).count).toBe(2);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+    await app.evaluate(() => window.__photopane.run('paste'));
+    await expect.poll(async () => (await top(app)).count).toBe(3);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+  });
+
+  test('PhotoPane\'s copy is pasted, not the picture copied before it, while the copy is still being written into the system clipboard', async ({ app }) => {
+    // (a picture copied elsewhere before, still in the clipboard: of another size, so it would go to the middle)
+    const before = await quartersFile(app, 80, 30);
+    await systemWrites(app, 'held');
+    await copyPart(app);
+    await paste(app, before);
+    await expect.poll(async () => (await top(app)).count).toBe(2);
+    expect(await top(app)).toMatchObject({ x: 30, y: 20, width: 50, height: 40 });
+    await app.evaluate(() => (window as any).__finishWrite());
+    // the write done: the clipboard's picture is what a paste carries again
+    await paste(app, before);
+    await expect.poll(async () => (await top(app)).count).toBe(3);
+    expect(await top(app)).toMatchObject({ x: 60, y: 60, width: 80, height: 30 });
   });
 
   test('with no picture open, a pasted picture becomes a new one', async ({ app }) => {

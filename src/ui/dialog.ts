@@ -91,10 +91,24 @@ export function holdDialog(): () => void {
  * painting. Different correction and filter windows can be open together (the adjustment chain); viewing
  * (zoom, pan, the before/after line) stays available.
  */
-export interface SideDialog { card: HTMLElement; key?: string; chain: boolean }
+export interface SideDialog { card: HTMLElement; key?: string; chain: boolean; cancel: () => Promise<void> }
 const sides: SideDialog[] = [];
 export const sideDialogOpen = () => sides.length > 0;
 export const sideDialogs = (): readonly SideDialog[] => sides;
+/** Told each time a side window opens or closes (the desktop app says whether quitting has anything to take care of). */
+let sidesChanged: (() => void) | null = null;
+export function onSideDialogsChange(fn: () => void) { sidesChanged = fn; }
+
+/**
+ * Every side window cancelled, as by its Cancel, the top one first: what they show is not confirmed, and some show it
+ * in the layer's or the mask's own pixels (a correction, Apply Image on a mask), which a file saved now would keep.
+ * Their layers and masks are as before they opened. True when none is left open (one still writing what its OK
+ * confirmed stays until that is done).
+ */
+export async function cancelSideDialogs(): Promise<boolean> {
+  for (const d of [...sides].sort((a, b) => stack.indexOf(b.card) - stack.indexOf(a.card))) await d.cancel();
+  return !sides.length;
+}
 
 /** Dialogs from bottom to top; only the top one takes the keyboard (Esc, Enter). */
 const stack: HTMLElement[] = [];
@@ -175,9 +189,12 @@ export function onDialogClose(card: Element, fn: () => void): () => void {
 
 /**
  * Briefly shake a side window to show it is already open or has to be finished first: the one opened by
- * `key`, else the topmost. Returns false if there is none.
+ * `key`, else the topmost. Returns false if there is none, or if another window or the busy screen is above the side
+ * windows (raised over a modal window, the side window took its keys, Esc closing it instead of the window on top).
  */
 export function nudgeSideDialog(key?: string): boolean {
+  const top = stack[stack.length - 1];
+  if (blockers.length || (top && !sides.some(s => s.card === top))) return false;
   const d = (key && sides.find(x => x.key === key)) || [...sides].sort((a, b) => stack.indexOf(b.card) - stack.indexOf(a.card))[0];
   if (!d) return false;
   const c = d.card;
@@ -219,8 +236,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     const offset = sides.reduce((x, d) => x + d.card.offsetWidth + 12, 0);
     if (offset) overlay.style.paddingRight = `calc(var(--panels-w, var(--panels-w-def)) + ${16 + offset}px)`;
     if (!sides.length) for (const type of GUARDED) window.addEventListener(type, sideGuard, { capture: true });
-    sides.push({ card, key: o.sideKey, chain: !!o.chain });
+    sides.push({ card, key: o.sideKey, chain: !!o.chain, cancel: () => doCancel() });
     card.addEventListener('pointerdown', () => raise(card), true);
+    sidesChanged?.();
   }
   // the button that opened it (OK of the window below) keeps no focus behind it: Enter pressed it again there
   // instead of answering this window (Chrome and the Windows app focus a clicked button)
@@ -244,6 +262,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (si >= 0) {
       sides.splice(si, 1);
       if (!sides.length) for (const type of GUARDED) window.removeEventListener(type, sideGuard, { capture: true });
+      sidesChanged?.();
     }
     const ki = stack.indexOf(card);
     if (ki >= 0) stack.splice(ki, 1);
@@ -382,7 +401,8 @@ export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) 
 }
 
 /* ---------------- busy overlay with progress and cancel ---------------- */
-export function busy(text: string, onCancel?: () => void) {
+/** `after`: the card shows only after so many ms (the editor takes nothing from the start); a quick operation shows none. */
+export function busy(text: string, onCancel?: () => void, o: { after?: number } = {}) {
   const label = el('div', { class: 'busy-text' }, text);
   // a second line under the status (what a cloud operation costs), empty and hidden until set
   const sub = el('div', { class: 'busy-note muted sm' });
@@ -390,7 +410,10 @@ export function busy(text: string, onCancel?: () => void) {
   const bar = el('div', { class: 'busy-bar' }, el('div', { class: 'busy-fill' }));
   const cancel = onCancel ? el('button', { class: 'btn sm' }, t('dlg.cancel')) : null;
   cancel?.addEventListener('click', () => onCancel?.());
-  const root = el('div', { class: 'busy' }, el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel));
+  const card = el('div', { class: 'busy-card' }, el('div', { class: 'busy-spin' }), label, sub, bar, cancel);
+  const root = el('div', { class: 'busy' }, card);
+  let shown = 0;
+  if (o.after) { card.style.visibility = 'hidden'; shown = window.setTimeout(() => { card.style.visibility = ''; }, o.after); }
   document.body.append(root);
   // shortcuts (Ctrl+N, Ctrl+Z…) wait too: the result is written when it arrives; Tab reaches nothing under it
   const release = holdDialog();
@@ -402,7 +425,7 @@ export function busy(text: string, onCancel?: () => void) {
       if (p !== undefined) (bar.firstChild as HTMLElement).style.width = Math.round(p * 100) + '%';
     },
     note(text: string) { sub.textContent = text; sub.style.display = text ? '' : 'none'; },
-    close() { root.remove(); release(); unblock(); },
+    close() { clearTimeout(shown); root.remove(); release(); unblock(); },
   };
 }
 

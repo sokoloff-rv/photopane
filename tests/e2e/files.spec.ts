@@ -1,4 +1,4 @@
-import { test, expect, expectColor, quartersFile, QUARTERS, pixel, pixels, difference, memoryFile, waitForWrites, decode, dialog, b64, unb64 } from './helpers';
+import { test, expect, expectColor, quartersFile, QUARTERS, pixel, pixels, difference, memoryFile, waitForWrites, decode, dialog, b64, unb64, clickAt } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
 
 test.describe('opening and saving', () => {
@@ -163,6 +163,57 @@ test.describe('opening and saving', () => {
     expect(String.fromCharCode(...saved.subarray(0, 4))).toBe('8BPS');
     const reopened = await app.evaluate(b => window.__photopane.openFile(b, 'reopened.psd'), b64(saved));
     expect(reopened.layerCount).toBe(after.length);
+  });
+
+  test('a text layer remains editable through Save As PSD and a subsequent resave', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      await pp.newDocument({ width: 240, height: 120, name: 'Caption' });
+      await pp.setTool('text', { font: 'Arial', size: 20 });
+    });
+    await clickAt(app, 40, 46);
+    const editor = app.locator('.text-input-proxy');
+    await expect(editor).toBeFocused();
+    await app.keyboard.insertText('Original caption');
+    await app.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    const before = await app.evaluate(() => window.__photopane.layer());
+    expect(before).toMatchObject({ kind: 'text', text: 'Original caption' });
+
+    await app.keyboard.press('Control+Shift+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.seg-btn.on')).toHaveText('PSD');
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    await waitForWrites(app, 'Caption.psd');
+    const first = (await memoryFile(app, 'Caption.psd'))!;
+    const layerAfterOpen = await app.evaluate(async bytes => {
+      const pp = window.__photopane;
+      await pp.closeAll();
+      await pp.openFile(bytes, 'Caption.psd');
+      await pp.setTool('text');
+      return pp.layers().find(l => l.kind === 'text');
+    }, b64(first.bytes));
+    expect(layerAfterOpen).toMatchObject({ name: before.name, text: 'Original caption' });
+
+    await clickAt(app, 45, 43);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('Original caption');
+    await editor.selectText();
+    await app.keyboard.insertText('Edited caption');
+    await app.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'Caption.psd');
+    const edited = (await memoryFile(app, 'Caption.psd'))!;
+    expect(edited.bytes).not.toEqual(first.bytes);
+    const after = await app.evaluate(async bytes => {
+      const pp = window.__photopane;
+      await pp.closeAll();
+      await pp.openFile(bytes, 'Caption.psd');
+      return pp.layers().filter(l => l.kind === 'text');
+    }, b64(edited.bytes));
+    expect(after.map(l => [l.name, l.text])).toEqual([[before.name, 'Edited caption']]);
   });
 
   test('a WebP and a PDF are written in their formats', async ({ app }) => {

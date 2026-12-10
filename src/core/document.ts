@@ -1,9 +1,11 @@
-import { Layer, newRasterLayer } from './layer';
+import { Layer, LayerMask, newRasterLayer } from './layer';
 import { Selection } from './selection';
 import { History } from './history';
 import { createCanvas, ctx2d, uid } from './util';
 import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
+import { maskValues } from './maskpixels';
+import type { GrayImage } from './fill';
 
 export class Doc {
   id = uid();
@@ -14,6 +16,12 @@ export class Doc {
   activeId = -1;
   /** Paint into the active layer's mask instead of its pixels. */
   editMask = false;
+  /**
+   * The other layers selected in the Layers panel with the active one (their ids). History keeps them with each step:
+   * a step undone or redone leaves them selected while they are still the same layers with the active one among them,
+   * else selects again what was selected with that step (see History.restore).
+   */
+  picked = new Set<number>();
   selection: Selection | null = null;
   history: History;
   zoom = 1;
@@ -93,6 +101,15 @@ export class Doc {
   }
 
   get active(): Layer | null { return this.find(this.activeId); }
+
+  /**
+   * The active layer's mask when it is what is edited (its thumbnail chosen in the Layers panel), else null: the tools
+   * and commands work on it then, not on the layer's pixels.
+   */
+  get maskEdited(): LayerMask | null {
+    const l = this.editMask ? this.active : null;
+    return l?.mask ?? null;
+  }
 
   setActive(l: Layer | null) {
     this.activeId = l ? l.id : -1;
@@ -347,6 +364,18 @@ export class Doc {
     layerRead = { layer: l, canvas: l.canvas, ver: l.version, x: l.x, y: l.y, img };
     return img;
   }
+
+  /**
+   * The layer's mask over the document, one value per pixel (Magic Wand, Paint Bucket), kept while the mask is unchanged
+   * (one byte a pixel, a quarter of a picture's copy; it goes with the document).
+   */
+  maskGray(l: Layer): GrayImage {
+    const m = l.mask!, k = maskRead;
+    if (k && k.layer === l && k.canvas === m.canvas && k.ver === l.version && k.x === m.x && k.y === m.y && k.img.width === this.width && k.img.height === this.height) return k.img;
+    const img = { width: this.width, height: this.height, gray: maskValues(m, { x: 0, y: 0, w: this.width, h: this.height }) };
+    maskRead = { layer: l, canvas: m.canvas, ver: l.version, x: m.x, y: m.y, img };
+    return img;
+  }
 }
 
 /** Independent copy of a document including its whole history (used by Compare). */
@@ -366,9 +395,11 @@ export function cloneDoc(src: Doc, name: string): Doc {
   return d;
 }
 
-let layerRead: { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: ImageData } | null = null;
+type ReadCopy<T> = { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: T };
+let layerRead: ReadCopy<ImageData> | null = null;
+let maskRead: ReadCopy<GrayImage> | null = null;
 /** A document closed: its layer copy for the magic wand (if any) must not keep the layers alive. */
-export function forgetLayerRead() { layerRead = null; }
+export function forgetLayerRead() { layerRead = maskRead = null; }
 
 /** A layer's pixels placed in a document-sized image (read through a CPU copy, see readPixels). */
 function layerPixels(l: Layer, W: number, H: number): ImageData {

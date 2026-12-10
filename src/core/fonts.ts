@@ -15,16 +15,41 @@ const registered = new Set<string>();
 
 export const localFontsSupported = () => typeof (window as any).queryLocalFonts === 'function';
 
+/** The desktop app (Tauri): its web view is part of PhotoPane, not a browser of the user's. */
+export const inDesktopApp = () => !!(window as any).__TAURI_INTERNALS__;
+
+/**
+ * The Windows desktop app: PhotoPane gives its page access to the computer's fonts itself (allow_local_fonts in
+ * main.rs) once the user has agreed in PhotoPane's own window. Left to WebView2, the access was asked a second time,
+ * in a window of the web view's own on behalf of "http://tauri.localhost".
+ */
+const appGrantsFonts = () => inDesktopApp() && /Windows/i.test(navigator.userAgent);
+
 export async function localFontsPermission(): Promise<PermissionState | 'unsupported'> {
   if (!localFontsSupported()) return 'unsupported';
-  try { return (await navigator.permissions.query({ name: 'local-fonts' as PermissionName })).state; }
+  let state: PermissionState;
+  try { state = (await navigator.permissions.query({ name: 'local-fonts' as PermissionName })).state; }
   catch { return 'prompt'; }
+  // (the Windows app: a refusal can only come from the web view's own window, which PhotoPane 0.9.0 left to ask; the
+  // user is asked in PhotoPane's window again, and agreeing there gives the access over that refusal)
+  return state === 'denied' && appGrantsFonts() ? 'prompt' : state;
 }
 
-/** Query installed fonts (asks for permission the first time; must run from a user gesture then). */
+/**
+ * Query installed fonts (asks for permission the first time; must run from a user gesture then). In the Windows app
+ * the access is given by the app first, so the web view does not ask again.
+ */
 export async function loadLocalFontList(): Promise<LocalFontData[] | null> {
   if (localFonts) return localFonts;
   if (!localFontsSupported()) return null;
+  if (appGrantsFonts()) {
+    // (should it fail, the web view asks in its own window, as before; the user's click still counts for that, a
+    // few seconds long)
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('allow_local_fonts');
+    } catch (e) { console.warn('PhotoPane: access to local fonts', e); }
+  }
   try { localFonts = await (window as any).queryLocalFonts(); return localFonts; }
   catch { return null; }
 }

@@ -96,3 +96,20 @@ test.describe('right-click menus', () => {
     await expect(app.locator('.ctx-menu')).toHaveCount(0);
   });
 });
+
+test.describe('menu bar', () => {
+  test('the menus are named Filters / «Фильтры», and the Filters menu opens with the filters', async ({ app }) => {
+    const names = () => app.locator('.menu-btn').allTextContents();
+    expect(await names()).toContain('Filters');
+    expect(await names()).not.toContain('Filter');
+    await app.getByRole('button', { name: 'Filters', exact: true }).click();
+    await expect(app.locator('.menu.open .mi-label', { hasText: /^Invert/ })).toBeVisible();
+    await app.keyboard.press('Escape');
+
+    await app.addInitScript(() => { try { localStorage.setItem('pp.lang', 'ru'); } catch { /* no storage */ } });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    expect(await names()).toContain('Фильтры');
+    expect(await names()).not.toContain('Фильтр');
+  });
+});

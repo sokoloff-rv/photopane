@@ -5,7 +5,8 @@ import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
 import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
-import { psdToDoc, psdComposite, docToPsd } from './psd';
+import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
+import { docSizeProblem } from '../ui/docdialogs';
 import { extractExif, insertExif } from './exif';
 import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
@@ -78,13 +79,22 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     try {
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
+        // (a picture larger than a canvas holds is not read at all)
+        const head = psdHeader(buf);
+        const tooBig = head && docSizeProblem(head.width, head.height);
+        if (tooBig) throw new PsdError('size', tooBig);
         if (target) { placed.push({ img: psdComposite(buf), name: baseName(f.name) }); continue; }
-        const d = psdToDoc(buf, baseName(f.name));
+        const { doc: d, notice } = readPsdDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
         app.addDoc(d);
         rememberRecent(recent);
         ensureDocFonts(d);
+        if (notice?.kind === 'flat') toast(t('psd.note.flat', f.name), 'info', 8000);
+        else if (notice?.kind === 'pixels') {
+          const names = notice.layers.slice(0, 3).map(n => t('psd.note.layer', n)).join(', ') + (notice.layers.length > 3 ? ', …' : '');
+          toast(t('psd.note.pixels', f.name, names), 'info', 8000);
+        }
         continue;
       }
       const bmp = await decodeImage(f);
@@ -101,8 +111,10 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         rememberRecent(recent);
       }
     } catch (e) {
-      console.error(e);
-      toast(`${t('app.openFailed')}: ${f.name}`, 'error');
+      // (what went wrong in full for the console, a report can carry it; in plain words for the user)
+      console.error(`PhotoPane: cannot open "${f.name}"`, e);
+      if (e instanceof PsdError) toast(openFailure(f.name, e), 'error', 8000);
+      else toast(`${t('app.openFailed')}: ${f.name}`, 'error');
     }
   }
   // (closed meanwhile: nothing is placed)
@@ -111,6 +123,13 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     placeImages(placed, 'h.place');
   }
   for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
+}
+
+/** Why a PSD could not be opened, said in plain words. */
+function openFailure(name: string, e: PsdError): string {
+  if (e.reason === 'mode') return t('psd.err.mode', name, t('psd.mode.' + e.detail));
+  if (e.reason === 'size') return t('psd.err.size', name, e.detail);
+  return t('psd.err.' + e.reason, name);
 }
 
 /** Add an image as a new layer centered in the document (or at x,y). */
@@ -139,10 +158,12 @@ export async function handlePaste(e: ClipboardEvent) {
   // a transform under way is applied first, as by Edit → Paste (the pasted layer went under it, and its step
   // was saved with the transformed layer's mask switched off)
   if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) { e.preventDefault(); return; } }
-  const items = [...(e.clipboardData?.items || [])];
+  const cd = e.clipboardData;
+  const items = [...(cd?.items || [])];
   const imgItem = items.find(i => i.type.startsWith('image/'));
   e.preventDefault();
-  if (imgItem) {
+  // (a picture copied in PhotoPane still being written into the system clipboard is pasted, not the one before it)
+  if (imgItem && (!app.doc || !ownCopyFirst('image'))) {
     const file = imgItem.getAsFile();
     if (!file) return;
     const bmp = await decodeImage(file);
@@ -153,7 +174,8 @@ export async function handlePaste(e: ClipboardEvent) {
     else placeImage(bmp, t('layers.layer'), 'h.paste');
     return;
   }
-  if (app.clipboard && app.doc) {
+  const held: Held = imgItem ? 'image' : items.length || cd?.types?.length || cd?.files?.length ? 'other' : 'nothing';
+  if (app.clipboard && app.doc && ownCopyFirst(held)) {
     const ic = app.clipboard;
     const same = ic.docW === app.doc.width && ic.docH === app.doc.height;
     placeImage(ic.canvas, t('layers.layer'), 'h.paste', same ? ic.x : undefined, same ? ic.y : undefined);
@@ -218,26 +240,199 @@ export function internalCopyOf(img: CanvasImageSource & { width: number; height:
   return samePixels(img, ic.canvas) ? ic : null;
 }
 
+/**
+ * The system clipboard: its picture, encoded as the browser hands it over, or what it holds instead: 'other' (text, or
+ * data of another kind) or 'nothing' at all. Throws where it cannot be read (not allowed, or no such API). In Safari
+ * and the WebKit apps it has to be called straight from the user's action, with nothing awaited before.
+ */
+async function systemClipboard(): Promise<Blob | 'other' | 'nothing'> {
+  const items = await navigator.clipboard.read();
+  for (const it of items) {
+    const type = it.types.find(x => x.startsWith('image/'));
+    if (type) return await it.getType(type);
+  }
+  return items.some(it => it.types.length) ? 'other' : 'nothing';
+}
+
+/** What the system clipboard was found to hold (see systemClipboard); 'unread': it could not be read. */
+type Held = 'image' | 'other' | 'nothing' | 'unread';
+
+/**
+ * PhotoPane's own copy (its canvas) while it is being written into the system clipboard, and once it has reached it
+ * (see writeClipboard). A write there can fail (WebKit may refuse it), and until it is done the system clipboard holds
+ * what it held before.
+ */
+let ownCopyWriting: HTMLCanvasElement | null = null;
+let ownCopyInSystem: HTMLCanvasElement | null = null;
+
+/** Whether PhotoPane's own copy is still being written into the system clipboard. */
+const ownCopyPending = () => !!app.clipboard && ownCopyWriting === app.clipboard.canvas;
+
+/**
+ * Whether a paste takes PhotoPane's own copy rather than what the system clipboard holds (`held`). It does while the
+ * copy is being written there (what the clipboard holds was copied before it, a picture too); where the clipboard holds
+ * nothing at all (some browsers hand a paste nothing of a picture PhotoPane wrote there) or cannot be read; and where
+ * it holds something else than a picture (text) but the copy never reached it, so is newer. Once it did, that was
+ * copied after it: no picture is pasted.
+ */
+function ownCopyFirst(held: Held): boolean {
+  const own = app.clipboard?.canvas;
+  if (!own) return false;
+  if (ownCopyWriting === own) return true;
+  if (held === 'image') return false;
+  return held !== 'other' || ownCopyInSystem !== own;
+}
+
+/**
+ * The picture Edit → Paste and File → New from Clipboard take: the system clipboard's, or PhotoPane's own copy (see
+ * ownCopyFirst). null: none.
+ */
 export async function readClipboardImage(): Promise<ImageBitmap | null> {
-  try {
-    const items = await navigator.clipboard.read();
-    for (const it of items) {
-      const type = it.types.find(x => x.startsWith('image/'));
-      if (type) return await decodeImage(await it.getType(type));
-    }
-  } catch (e) { console.warn(e); }
-  if (app.clipboard) return await createImageBitmap(app.clipboard.canvas);
+  let held: Held = 'unread';
+  // (PhotoPane's copy still being written: the system clipboard is not read)
+  if (!ownCopyPending()) {
+    try {
+      const got = await systemClipboard();
+      if (typeof got !== 'string') return await decodeImage(got);
+      held = got;
+    } catch (e) { console.warn(e); }
+  }
+  if (app.clipboard && ownCopyFirst(held)) return await createImageBitmap(app.clipboard.canvas);
   return null;
+}
+
+export interface Size { w: number; h: number }
+
+/** The size a PNG file states in its header (IHDR, the first chunk), or null when the bytes do not start one. */
+export function pngSize(b: Uint8Array): Size | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (b.length < 24 || sig.some((v, i) => b[i] !== v) || String.fromCharCode(...b.subarray(12, 16)) !== 'IHDR') return null;
+  const dv = new DataView(b.buffer, b.byteOffset, 24), w = dv.getUint32(16), h = dv.getUint32(20);
+  return w && h ? { w, h } : null;
+}
+
+/**
+ * The size of an encoded picture: from its first bytes when it is a PNG (as the browsers hand clipboard pictures
+ * over: a large screenshot is not decoded for it), else decoded as a paste decodes it.
+ */
+async function encodedImageSize(blob: Blob): Promise<Size> {
+  const head = pngSize(new Uint8Array(await blob.slice(0, 24).arrayBuffer()));
+  if (head) return head;
+  const bmp = await decodeImage(blob);
+  const size = { w: bmp.width, h: bmp.height };
+  bmp.close();
+  return size;
+}
+
+/** The size of what was copied in PhotoPane, or null when nothing was. */
+const ownCopySize = (): Size | null => (app.clipboard ? { w: app.clipboard.canvas.width, h: app.clipboard.canvas.height } : null);
+
+/**
+ * The size of the picture Edit → Paste takes when the system clipboard was found to hold `held` (`image`: the size of
+ * its picture, when it holds one): that picture's, or PhotoPane's own copy's where the copy comes first (see
+ * ownCopyFirst). null: no picture.
+ */
+function pastedSize(held: Held, image?: Size): Size | null {
+  if (ownCopyFirst(held)) return ownCopySize();
+  return held === 'image' ? image ?? null : null;
+}
+
+/**
+ * The size of the picture Edit → Paste takes (see readClipboardImage): the system clipboard's, or PhotoPane's own
+ * copy's (see ownCopyFirst; where the clipboard cannot be read: its Paste button dismissed, reading blocked). null: no
+ * picture; 'refused': the system clipboard could not be read and PhotoPane has no copy of its own. Called straight from
+ * the user's click: the browser may ask first (Chrome its permission, Safari and the WebKit apps their Paste button).
+ */
+export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
+  if (ownCopyPending()) return ownCopySize();
+  try {
+    const got = await systemClipboard();
+    if (typeof got !== 'string') return await encodedImageSize(got);
+    return pastedSize(got);
+  } catch (e) {
+    console.warn(e);
+    return ownCopySize() ?? 'refused';
+  }
+}
+
+/**
+ * The size of the picture in the clipboard, only where it can be read without asking the user anything: in the
+ * desktop app, which reads the system clipboard itself (desktopClipboardSize); in Chromium (Chrome, Edge) once reading
+ * the clipboard has been allowed. Elsewhere reading would ask (Chromium's permission prompt, the Paste button Safari
+ * shows), so it is not read: 'ask'. Where the system clipboard cannot be read at all (reading blocked, no such API),
+ * or PhotoPane's own copy is still being written there, that copy is what Edit → Paste takes: its size; so it is where
+ * the clipboard is read and the copy comes first (see ownCopyFirst). null: no picture.
+ */
+export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> {
+  if (inTauri()) return await desktopClipboardSize();
+  if (!navigator.clipboard?.read || ownCopyPending()) return ownCopySize();
+  try {
+    // (Safari and Firefox know no such permission: the query throws)
+    const p = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+    if (p.state === 'denied') return ownCopySize();
+    if (p.state !== 'granted') return 'ask';
+  } catch { return 'ask'; }
+  try {
+    const got = await systemClipboard();
+    if (typeof got !== 'string') return await encodedImageSize(got);
+    return pastedSize(got);
+  } catch (e) {
+    // (Chromium reads only for a page that has the focus)
+    console.warn(e);
+    return 'ask';
+  }
+}
+
+/**
+ * What the desktop app found in the system clipboard (clipboard_image_size in main.rs): a picture and its size (none:
+ * one it could not decode, of a size not known), text ('other'), neither ('nothing'). An answer not of these (none at
+ * all) counts as one that could not be read: 'unread'.
+ */
+export function desktopClipboardHeld(answer: unknown): { held: Held; size?: Size } {
+  const a = (answer ?? {}) as { kind?: unknown; width?: unknown; height?: unknown };
+  if (a.kind === 'other' || a.kind === 'nothing') return { held: a.kind };
+  if (a.kind !== 'image') return { held: 'unread' };
+  const side = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+  return side(a.width) && side(a.height) ? { held: 'image', size: { w: a.width, h: a.height } } : { held: 'image' };
+}
+
+/**
+ * The desktop app: the size of the picture Edit → Paste takes (see pastedSize), the system clipboard read by the app
+ * itself, which asks the user nothing (the web views of macOS and Linux would show their Paste button, WebView2 asked
+ * for permission). It decodes the picture in full to tell its size: a small one is answered at once, one as large as a
+ * screenshot of a 4K screen takes a few tenths of a second. Not read while PhotoPane's own copy is still being written
+ * there (it holds what was copied before). null: no picture; 'ask': a picture the app could not decode (some programs
+ * put one there in a form it does not take), whose size the page reads when asked to (clipboardImageSize: the Windows
+ * app asks the user nothing for it either).
+ */
+async function desktopClipboardSize(): Promise<Size | null | 'ask'> {
+  if (ownCopyPending()) return ownCopySize();
+  let got: { held: Held; size?: Size } = { held: 'unread' };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    got = desktopClipboardHeld(await invoke('clipboard_image_size'));
+  } catch (e) { console.warn('PhotoPane: clipboard', e); }
+  const size = pastedSize(got.held, got.size);
+  return !size && got.held === 'image' ? 'ask' : size;
 }
 
 /**
  * Called straight from the user's action, with nothing awaited before: the write is asked for at once and the
  * picture handed over as a promise (Safari and the macOS app refuse a write asked for after the PNG is encoded).
+ * `canvas`: PhotoPane's own copy (app.clipboard), noted while it is written and once it has reached the system
+ * clipboard.
  */
 export async function writeClipboard(canvas: HTMLCanvasElement) {
+  // (not there until its write is done; the copy before it not held on to)
+  ownCopyInSystem = null;
+  ownCopyWriting = canvas;
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': canvasToBlob(canvas, 'image/png') })]);
-  } catch (e) { console.warn('clipboard write failed', e); }
+    // (unless copied over meanwhile)
+    if (app.clipboard?.canvas === canvas) ownCopyInSystem = canvas;
+  } catch (e) { console.warn('clipboard write failed', e); } finally {
+    if (ownCopyWriting === canvas) ownCopyWriting = null;
+  }
 }
 
 /* ---------------- saving ---------------- */

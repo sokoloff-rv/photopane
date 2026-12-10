@@ -45,8 +45,10 @@ export function numberField(opts: {
   const box = el('div', { class: 'num-box' }, input, opts.unitOutside ? null : unit, arrow);
   const root = el('div', { class: 'num-field' }, label, box, opts.unitOutside ? unit : null, pop) as any;
 
+  /** A value as the field takes it: on its steps, within its limits. */
+  const fit = (v: number) => clamp(Math.round(v / step) * step, opts.min, opts.max);
   const apply = (v: number, final: boolean) => {
-    v = clamp(Math.round(v / step) * step, opts.min, opts.max);
+    v = fit(v);
     value = v;
     input.value = v.toFixed(dec);
     range.value = String(toPos(v));
@@ -168,15 +170,20 @@ export function numberField(opts: {
       e.preventDefault();
       const sx = e.clientX, sv = value;
       const range = opts.max - opts.min;
+      // (nothing is set until the drag changes the value: a click on the label, or a move only up or down, changes
+      // nothing and makes no step, where a value set may go to several layers, the opacity of those selected)
+      let changed = false;
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - sx;
+        const per = range > 200 ? 1 : range / 200;
         // on a log scale the drag moves along the same curve as the slider (2 positions per pixel)
         // (back where it started: the exact value, not the nearest slider position, which a large one is not on)
-        if (lg) { apply(dx ? fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)) : sv, false); return; }
-        const per = range > 200 ? 1 : range / 200;
-        apply(sv + dx * Math.max(step, per) * (ev.shiftKey ? 10 : 1), false);
+        const v = lg ? (dx ? fromPos(toPos(sv) + dx * 2 * (ev.shiftKey ? 5 : 1)) : sv) : sv + dx * Math.max(step, per) * (ev.shiftKey ? 10 : 1);
+        if (!changed && fit(v) === fit(sv)) return;
+        changed = true;
+        apply(v, false);
       };
-      const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); opts.onChange(value, true); };
+      const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); if (changed) opts.onChange(value, true); };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     });

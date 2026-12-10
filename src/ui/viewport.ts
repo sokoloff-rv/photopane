@@ -13,6 +13,7 @@ import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
 import { panLimits } from './panlimits';
+import { drawLayerEdges } from './layeredges';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
 
@@ -559,6 +560,8 @@ export class Viewport {
     const d = this.doc;
     if (!d) return;
     if (this.active && app.tool.cursorAt) this.updateCursorStyle();
+    // View → Show Layer Edges (under the selection's outline and the tool's own frames)
+    if (this.active) drawLayerEdges(g, this);
     // marching ants: thin black/white dashes flowing along continuous contours,
     // drawn in device pixels and snapped to the pixel grid so they stay crisp on HiDPI screens
     if (!d.selection) this.ants = null;

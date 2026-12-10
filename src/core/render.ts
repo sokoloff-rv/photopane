@@ -41,6 +41,21 @@ let space: Space | null = null;
 /* ---------- temp canvas pool ---------- */
 const pool: HTMLCanvasElement[] = [];
 /**
+ * The most pixels the pool keeps: enough for one composite of the picture being drawn (as many canvases of its size as
+ * that takes, at most, see POOL_PICTURES), and at least about 128 MB. Beyond, the canvases given back longest ago are
+ * let go, and one larger than that alone is not kept at all: once a smaller picture is drawn, a large one's go.
+ */
+const POOL_PIXELS = 32_000_000;
+const POOL_PICTURES = 3;
+let poolLeast = POOL_PIXELS;
+let poolBudget = POOL_PIXELS;
+const pixelsOf = (c: HTMLCanvasElement) => c.width * c.height;
+/** A picture of W × H is drawn: the pool keeps what it needs, and lets go of what is beyond. */
+function poolFor(W: number, H: number) {
+  poolBudget = Math.max(poolLeast, POOL_PICTURES * W * H);
+  trimPool();
+}
+/**
  * A cleared temporary canvas of the size being composited, drawn on in document coordinates (W × H at full size, or
  * the current space). (One of that size from the pool: the screen's preview and the full picture use different sizes.)
  */
@@ -75,15 +90,37 @@ function moving(l: Layer): boolean {
 }
 function release(g: CanvasRenderingContext2D) {
   if (clipped.delete(g)) g.restore();
-  pool.push(g.canvas);
-  // (the oldest one let go gives back its memory at once)
-  if (pool.length > 8) { const o = pool.shift()!; o.width = o.height = 0; }
+  toPool(g.canvas);
+}
+function toPool(c: HTMLCanvasElement) {
+  // (a canvas let go gives back its memory at once)
+  if (pixelsOf(c) > poolBudget) { c.width = c.height = 0; return; }
+  pool.push(c);
+  trimPool();
+}
+function trimPool() {
+  let total = poolPixels();
+  while (pool.length > 8 || total > poolBudget) { const o = pool.shift()!; total -= pixelsOf(o); o.width = o.height = 0; }
+}
+
+/** How many pixels the pool of temporary canvases holds (read by the tests). */
+export function poolPixels(): number {
+  return pool.reduce((n, p) => n + pixelsOf(p), 0);
+}
+/**
+ * For the tests: the least pixels the pool keeps (see POOL_PIXELS), and a scratch canvas kept between drawings (see
+ * SCRATCH_KEEP), so that small pictures show what a large one does; left out, the usual ones.
+ */
+export function setPoolLimits(o: { pool?: number; scratch?: number } = {}) {
+  poolLeast = poolBudget = o.pool ?? POOL_PIXELS;
+  scratchKeep = o.scratch ?? SCRATCH_KEEP;
 }
 
 /** A picture was closed: the temporary canvases kept (a large picture's, maybe) go, and their memory with them. */
 export function emptyPool() {
   for (const c of pool) c.width = c.height = 0;
   pool.length = 0;
+  for (let i = 0; i < scratch.length; i++) { const c = scratch[i]; if (c) c.width = c.height = 0; scratch[i] = null; }
 }
 
 /**
@@ -178,6 +215,126 @@ function blitPx(g: CanvasRenderingContext2D, src: HTMLCanvasElement, alpha: numb
   g.restore();
 }
 
+type Box = { x: number; y: number; w: number; h: number };
+
+/** Draw the area `a` of a temporary canvas onto g pixel for pixel, at its place there (sx, sy: its corner in src). */
+function blitArea(g: CanvasRenderingContext2D, src: HTMLCanvasElement, a: Box, alpha: number, op: GlobalCompositeOperation, sx = a.x, sy = a.y) {
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = alpha;
+  g.globalCompositeOperation = op;
+  g.drawImage(src, sx, sy, a.w, a.h, a.x, a.y, a.w, a.h);
+  g.restore();
+}
+
+/**
+ * Canvases the clipped layers are drawn on from the first one in a blend mode on (see drawClipped), one for each
+ * clipping mask being drawn (one may hold another, in a group clipped to its base): each kept while areas fit in it,
+ * else made anew of the area's size (in the pool, their many sizes would push out the canvases of the sizes composited
+ * into; grown side by side to fit them all, a wide and a tall picture left a canvas as wide as one and as tall as the
+ * other). A large one goes to the pool once the clipping masks are drawn (see dropScratch), and the next large area
+ * takes one of the pool's that it fits in.
+ */
+const scratch: (HTMLCanvasElement | null)[] = [];
+let scratchLevel = 0;
+/** Above this many pixels a scratch canvas is not kept between drawings (one of a large picture held its memory). */
+const SCRATCH_KEEP = 4_000_000;
+let scratchKeep = SCRATCH_KEEP;
+function scratchFor(i: number, a: Box): CanvasRenderingContext2D {
+  let c = scratch[i];
+  if (!c || c.width < a.w || c.height < a.h) {
+    if (c) c.width = c.height = 0;
+    let j = -1;
+    if (a.w * a.h > scratchKeep) {
+      for (let k = 0; k < pool.length; k++) {
+        const p = pool[k];
+        if (p.width >= a.w && p.height >= a.h && (j < 0 || p.width * p.height < pool[j].width * pool[j].height)) j = k;
+      }
+    }
+    c = scratch[i] = j >= 0 ? pool.splice(j, 1)[0] : createCanvas(a.w, a.h);
+  }
+  const g = ctx2d(c);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  g.filter = 'none';
+  g.imageSmoothingQuality = 'low';
+  return g;
+}
+
+/** How many pixels the scratch canvases kept between drawings hold (read by the tests). */
+export function scratchPixels(): number {
+  return scratch.reduce((n, c) => n + (c ? c.width * c.height : 0), 0);
+}
+
+/**
+ * The clipping masks are drawn: the large scratch canvases go to the pool (let go there in turn, or at once when larger
+ * than it keeps).
+ */
+function dropScratch() {
+  for (let i = 0; i < scratch.length; i++) {
+    const c = scratch[i];
+    if (c && c.width * c.height > scratchKeep) { toPool(c); scratch[i] = null; }
+  }
+}
+
+/**
+ * The colour of the area `a` of src as it is where src covers it at all, opaque, at the top left of the scratch canvas
+ * of this level: src holds its colour times its coverage (k), as a canvas does; drawn over black that is the colour
+ * times k, which Colour Dodge by an opaque grey of 1 − k divides by k. (Nothing covered stays black.) The grey is made
+ * on a canvas of src's size from the pool, in the same area, and given back.
+ */
+function straightColour(src: HTMLCanvasElement, a: Box, level: number): CanvasRenderingContext2D {
+  const i = pool.findIndex(c => c.width === src.width && c.height === src.height);
+  const k = ctx2d(i >= 0 ? pool.splice(i, 1)[0] : createCanvas(src.width, src.height));
+  k.setTransform(1, 0, 0, 1, 0, 0);
+  k.globalAlpha = 1;
+  k.globalCompositeOperation = 'source-over';
+  k.filter = 'none';
+  k.fillStyle = '#fff';
+  k.fillRect(a.x, a.y, a.w, a.h);
+  k.globalCompositeOperation = 'destination-out';
+  k.drawImage(src, a.x, a.y, a.w, a.h, a.x, a.y, a.w, a.h);
+  k.globalCompositeOperation = 'destination-over';
+  k.fillStyle = '#000';
+  k.fillRect(a.x, a.y, a.w, a.h);
+  const u = scratchFor(level, a);
+  u.fillStyle = '#000';
+  u.fillRect(0, 0, a.w, a.h);
+  u.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
+  u.globalCompositeOperation = 'color-dodge';
+  u.drawImage(k.canvas, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
+  u.globalCompositeOperation = 'source-over';
+  release(k);
+  return u;
+}
+
+/**
+ * Where drawNode can leave pixels of a layer (`own`: its own pixels alone, without its effects), in document
+ * coordinates; null where that is not known at once (a group, a preview drawing): anywhere.
+ */
+function reachOf(l: Layer, own: boolean): Box | null {
+  if (l.isGroup || previews.has(l.id)) return null;
+  const e = !own && hasEffects(l.effects) && hooks.reach ? Math.ceil(hooks.reach(l.effects)) : 0;
+  return { x: l.x - e, y: l.y - e, w: l.canvas.width + 2 * e, h: l.canvas.height + 2 * e };
+}
+
+/**
+ * The part of a canvas of the space being composited into (W × H at full size) that the document rectangles given
+ * (null: anywhere) share, with two pixels more around it (a layer scaled into the preview blurs its edge); null if
+ * they share none.
+ */
+function pixelArea(W: number, H: number, rs: (Box | null)[]): Box | null {
+  const sp = space, sx = sp?.sx ?? 1, sy = sp?.sy ?? 1, ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
+  let x0 = 0, y0 = 0, x1 = sp ? sp.w : W, y1 = sp ? sp.h : H;
+  for (const r of rs) {
+    if (!r) continue;
+    x0 = Math.max(x0, Math.floor(r.x * sx + ox) - 2); y0 = Math.max(y0, Math.floor(r.y * sy + oy) - 2);
+    x1 = Math.min(x1, Math.ceil((r.x + r.w) * sx + ox) + 2); y1 = Math.min(y1, Math.ceil((r.y + r.h) * sy + oy) + 2);
+  }
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
 export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: number) {
   const m = l.mask;
   if (!m || !m.enabled) return;
@@ -204,6 +361,7 @@ export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: n
 export function compositeDocument(doc: Doc, g: CanvasRenderingContext2D, part: { x: number; y: number; w: number; h: number } | null = null, sp: Space | null = null) {
   partial = sp ? null : part;
   space = sp;
+  poolFor(doc.width, doc.height);
   copyFrame = { start: performance.now(), made: 0 };
   if (sp) { g.save(); g.setTransform(sp.sx, 0, 0, sp.sy, sp.ox, sp.oy); }
   try { renderChildren(doc.root.children, g, doc.width, doc.height); }
@@ -230,12 +388,19 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
  * A clipping mask: the layers clipped to the base show only where the base's own pixels are (its effects do not
  * change that) and are drawn over them; the base's fill opacity applies to them together, so that a transparent fill
  * hides the clipped layers too. The base's effects follow its pixels.
+ *
+ * The base's coverage counts once: on its soft (antialiased) edge an opaque clipped layer shows its own colour, as
+ * transparent as the base is there, and the base does not show through it. (Cut to the base and then drawn atop it as
+ * well, the clipped layer let a dark base show as a thin outline around it.) A layer in a blend mode blends there with
+ * the colour of the base (and of the layers clipped below it), not with the base's transparency: blended with that, its
+ * own colour showed through it, and black in Screen drew a grey outline.
  */
 function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
   const fx = hasEffects(base.effects) && !!hooks.compose;
   const fill = base.isGroup ? 1 : base.fillOpacity;
   const outer = space, grow = fx ? grownFor(base.effects, W, H) : null;
   if (grow) space = grow.sp;
+  const level = scratchLevel++;
   try {
     const shape = acquire(W, H);
     // (whole, not only within the part being composited again: the base's effects are made from it)
@@ -244,12 +409,60 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     try { drawNode(base, shape, W, H, true, true); } finally { partial = part; }
     const t = acquire(W, H);
     blitPx(t, shape.canvas, 1, 'source-over');
-    for (const c of clips) {
-      const ct = acquire(W, H);
-      drawNode(c, ct, W, H, true);
-      blitPx(ct, shape.canvas, 1, 'destination-in');
-      blitPx(t, ct.canvas, c.opacity, c.blend === 'normal' ? 'source-atop' : compositeOp(c.blend));
-      release(ct);
+    // (a clipped layer changes t only where it meets the base, and only the part being composited again is used)
+    const baseBox = reachOf(base, true), only = fx ? null : partial;
+    const areas = clips.map(c => pixelArea(W, H, [baseBox, reachOf(c, false), only]));
+    // Normal: drawn atop t as it is. From the first one in a blend mode on, all are drawn on the colour of what is
+    // there made opaque (the base itself while nothing has been drawn over it), within the part they reach, which then
+    // takes the base's coverage once: in a blend mode a layer blends with that colour, and on a soft edge its own
+    // colour does not show through what is not covered (a colour that changes nothing in its mode, black in Screen or
+    // white in Multiply, changes nothing there either)
+    const first = clips.findIndex((c, i) => areas[i] && compositeOp(c.blend) !== 'source-over');
+    let reach: Box | null = null;
+    for (const a of first < 0 ? [] : areas.slice(first)) {
+      if (!a) continue;
+      const x = Math.min(reach?.x ?? a.x, a.x), y = Math.min(reach?.y ?? a.y, a.y);
+      reach = { x, y, w: Math.max(reach ? reach.x + reach.w : 0, a.x + a.w) - x, h: Math.max(reach ? reach.y + reach.h : 0, a.y + a.h) - y };
+    }
+    let changed = false, u: CanvasRenderingContext2D | null = null;
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i], area = areas[i];
+      if (!area) continue;
+      if (i === first) u = straightColour((changed ? t : shape).canvas, reach!, level);
+      // a layer of pixels alone (no mask, style or preview drawing) is drawn straight from its canvas, the others
+      // through a temporary one
+      const direct = !c.isGroup && !previews.has(c.id) && !c.mask?.enabled && !(hasEffects(c.effects) && hooks.compose);
+      const ct = direct ? null : acquire(W, H);
+      if (ct) drawNode(c, ct, W, H, true);
+      const alpha = direct ? c.opacity * c.fillOpacity : c.opacity;
+      const op = compositeOp(c.blend);
+      if (!u) {
+        if (ct) blitArea(t, ct.canvas, area, alpha, 'source-atop');
+        else blitLayer(t, c, alpha, 'source-atop');
+      } else if (ct) {
+        u.globalAlpha = alpha; u.globalCompositeOperation = op;
+        u.drawImage(ct.canvas, reach!.x, reach!.y, reach!.w, reach!.h, 0, 0, reach!.w, reach!.h);
+        u.globalAlpha = 1; u.globalCompositeOperation = 'source-over';
+      } else {
+        // (in the space of u: the part of t's it holds)
+        const sp = space, r = reach!;
+        space = sp && { w: r.w, h: r.h, sx: sp.sx, sy: sp.sy, ox: sp.ox - r.x, oy: sp.oy - r.y };
+        u.setTransform(sp?.sx ?? 1, 0, 0, sp?.sy ?? 1, (sp?.ox ?? 0) - r.x, (sp?.oy ?? 0) - r.y);
+        try { blitLayer(u, c, alpha, op); } finally { space = sp; u.setTransform(1, 0, 0, 1, 0, 0); }
+      }
+      if (ct) release(ct);
+      changed = true;
+    }
+    if (u) {
+      const r = reach!;
+      u.globalCompositeOperation = 'destination-in';
+      u.drawImage(shape.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+      t.save();
+      t.setTransform(1, 0, 0, 1, 0, 0);
+      t.beginPath(); t.rect(r.x, r.y, r.w, r.h); t.clip();
+      t.globalCompositeOperation = 'copy';
+      t.drawImage(u.canvas, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
+      t.restore();
     }
     if (fill < 1) {
       t.save(); t.setTransform(1, 0, 0, 1, 0, 0);
@@ -263,7 +476,10 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);
-  } finally { space = outer; }
+  } finally {
+    space = outer;
+    if (--scratchLevel === 0) dropScratch();
+  }
 }
 
 /**

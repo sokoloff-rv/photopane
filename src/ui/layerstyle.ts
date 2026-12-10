@@ -176,9 +176,11 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
   reset.addEventListener('click', () => { Object.assign(fx, defaultEffects()); l.fillOpacity = 1; changed(); show(current, 0); });
   openDialog({
     title: t('cmd.layerStyle') + ' — ' + l.name, body: el('div', { class: 'ls' }, list, pane), width: 640, side: true,
+    // (one place for the window, whichever layer it is for: by its title, each layer's had its own)
+    posKey: 'layerStyle',
     extraButtons: [reset],
     onOk: () => {
-      if (JSON.stringify(l.effects) !== before.fx || l.blend !== before.blend || l.opacity !== before.opacity || l.fillOpacity !== before.fill) app.commit('cmd.layerStyle');
+      if (JSON.stringify(l.effects) !== before.fx || l.blend !== before.blend || l.opacity !== before.opacity || l.fillOpacity !== before.fill) app.commit('cmd.layerStyle', d);
       app.update('layers');
     },
     onCancel: () => { l.effects = JSON.parse(before.fx); l.blend = before.blend; l.opacity = before.opacity; l.fillOpacity = before.fill; changed(); app.update('layers'); },

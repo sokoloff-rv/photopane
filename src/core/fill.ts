@@ -1,5 +1,7 @@
 /** The area a fill covered (x1, y1 exclusive); empty when x1 <= x0. */
 export interface FillBox { x0: number; y0: number; x1: number; y1: number }
+/** One value per pixel, rows from the top (a layer mask's greys: see Doc.maskGray). */
+export interface GrayImage { width: number; height: number; gray: Uint8Array }
 
 /**
  * Flood fill / color range. Returns per-pixel coverage (0..255).
@@ -7,8 +9,8 @@ export interface FillBox { x0: number; y0: number; x1: number; y1: number }
  * `box` receives the covered area, so the callers (Magic Wand, Bucket) work on it instead of the whole
  * picture: on a 12 MP photo each whole-picture pass cost tens of milliseconds even for a small fill.
  */
-export function floodMask(img: ImageData, sx: number, sy: number, tolerance: number, contiguous: boolean, antialias = true, box?: FillBox): Uint8Array {
-  const { width: w, height: h, data: d } = img;
+export function floodMask(img: ImageData | GrayImage, sx: number, sy: number, tolerance: number, contiguous: boolean, antialias = true, box?: FillBox): Uint8Array {
+  const { width: w, height: h } = img;
   const out = new Uint8Array(w * h);
   let minX = w, minY = h, maxX = -1, maxY = -1;
   const report = () => {
@@ -21,17 +23,24 @@ export function floodMask(img: ImageData, sx: number, sy: number, tolerance: num
   };
   sx = Math.floor(sx); sy = Math.floor(sy);
   if (sx < 0 || sy < 0 || sx >= w || sy >= h) { report(); return out; }
-  const si = (sy * w + sx) * 4;
-  const r0 = d[si], g0 = d[si + 1], b0 = d[si + 2], a0 = d[si + 3];
   const tol = tolerance;
-  const match = (p: number) => {
-    const i = p * 4;
-    // transparent pixels are compared by alpha only
-    if (a0 === 0) return d[i + 3] <= tol;
-    if (d[i + 3] === 0) return a0 <= tol;
-    return Math.abs(d[i] - r0) <= tol && Math.abs(d[i + 1] - g0) <= tol &&
-      Math.abs(d[i + 2] - b0) <= tol && Math.abs(d[i + 3] - a0) <= tol;
-  };
+  let match: (p: number) => boolean;
+  if ('gray' in img) {
+    // greys (opaque): compared by their value
+    const v = img.gray, v0 = v[sy * w + sx];
+    match = p => Math.abs(v[p] - v0) <= tol;
+  } else {
+    const d = img.data, si = (sy * w + sx) * 4;
+    const r0 = d[si], g0 = d[si + 1], b0 = d[si + 2], a0 = d[si + 3];
+    match = (p: number) => {
+      const i = p * 4;
+      // transparent pixels are compared by alpha only
+      if (a0 === 0) return d[i + 3] <= tol;
+      if (d[i + 3] === 0) return a0 <= tol;
+      return Math.abs(d[i] - r0) <= tol && Math.abs(d[i + 1] - g0) <= tol &&
+        Math.abs(d[i + 2] - b0) <= tol && Math.abs(d[i + 3] - a0) <= tol;
+    };
+  }
   if (!contiguous) {
     for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) {
       if (!match(p)) continue;

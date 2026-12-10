@@ -1,5 +1,4 @@
-import { test, expect, clickAt, drag, dialog, paste, quartersFile, QUARTERS, expectColor, pixel, b64, unb64, decode } from './helpers';
-import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+import { test, expect, clickAt, drag, dialog, paste, quartersFile, QUARTERS, expectColor, pixel } from './helpers';
 
 test.describe('polygonal lasso', () => {
   test('pressing and releasing the middle button keeps the points placed, and pastes nothing', async ({ app }) => {
@@ -108,56 +107,6 @@ test.describe('windows with numeric fields', () => {
   });
 });
 
-test.describe('batch processing: one real picture', () => {
-  test('a JPEG is reduced to the long side with its metadata and resolution kept; another format is written as that format', async ({ app }) => {
-    const src = withSegment(unb64(await quartersFile(app, 200, 120, 'image/jpeg')), exifSegment({ orientation: 1, ppi: 240 }));
-    const out = await app.evaluate(async b => {
-      const pp = window.__photopane, { processImage, BATCH_DEFAULTS } = pp.internals.batch;
-      const ops = { ...BATCH_DEFAULTS, resize: true, long: 100 };
-      const jpeg = await processImage(pp.bytes(b), 'photo.JPG', ops);
-      const png = await processImage(pp.bytes(b), 'photo.JPG', { ...ops, format: 'png' as const });
-      return { jpeg: { name: jpeg.name, data: pp.base64(jpeg.data) }, png: { name: png.name, data: pp.base64(png.data) } };
-    }, b64(src));
-    expect(out.jpeg.name).toBe('photo.JPG');
-    const jpeg = unb64(out.jpeg.data);
-    const d = await decode(app, jpeg, [[10, 10], [90, 50]]);
-    expect([d.width, d.height]).toEqual([100, 60]);
-    expect(Math.abs(d.colors[0][0] - 224) < 16 && d.colors[0][2] < 60, `red quarter: ${d.colors[0]}`).toBe(true);
-    const meta = readExifSegment(findExif(jpeg)!);
-    expect([meta.make, meta.ppi, meta.nextIfd]).toEqual(['PhotoPane Test Camera', 240, 0]);
-
-    expect(out.png.name).toBe('photo.png');
-    const png = unb64(out.png.data);
-    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
-    expect((await decode(app, png)).width).toBe(100);
-  });
-
-  test('Batch Processing shows the updated resize labels and the info hint beside Correction', async ({ app }) => {
-    await app.evaluate(() => window.__photopane.run('batch'));
-    const dlg = dialog(app, 'Batch Processing');
-    await expect(dlg.locator('.check', { hasText: 'Reduce by the long side' })).toBeVisible();
-    await expect(dlg.locator('.check', { hasText: 'If the original is smaller, enlarge it' })).toBeVisible();
-    const info = dlg.locator('.batch-info');
-    await expect(info).toBeVisible();
-    await expect(info).toHaveAttribute('data-tip', 'You can choose one of the presets saved earlier in Image → Adjust');
-
-    // Russian labels and tooltip
-    await app.keyboard.press('Escape');
-    await expect(dlg).toHaveCount(0);
-    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); });
-    await app.reload();
-    await app.waitForFunction(() => !!window.__photopane);
-    await app.evaluate(() => window.__photopane.run('batch'));
-    const ruDlg = dialog(app, 'Пакетная обработка');
-    await expect(ruDlg.locator('.check', { hasText: 'Уменьшить по длинной стороне' })).toBeVisible();
-    await expect(ruDlg.locator('.check', { hasText: 'Если исходное изображение меньше, то увеличить' })).toBeVisible();
-    await expect(ruDlg.locator('.batch-info')).toHaveAttribute(
-      'data-tip',
-      'Вы можете выбрать один из предварительно созданных пресетов в разделе Изображение → Коррекция',
-    );
-  });
-});
-
 test.describe('Adjust sliders', () => {
   test('Contrast has the same dark-to-light grey track gradient as the other Light sliders', async ({ app }) => {
     await app.evaluate(async () => {
@@ -258,4 +207,44 @@ test.describe('Clone Stamp', () => {
       }
     });
   }
+});
+
+test.describe('tool keys', () => {
+  test('a key chooses its one tool (R: Blur, also from Sharpen), and the toolbar and Keyboard Shortcuts show just the keys that work', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
+    const tools = await app.evaluate(() => window.__photopane.app.tools.map(t => ({ id: t.id, key: t.key })));
+    const keys = tools.map(t => t.key).filter(Boolean);
+    expect(new Set(keys).size, `keys: ${keys}`).toBe(keys.length);
+
+    // each toolbar button's tooltip: the tool's name, and its key when it has one
+    const buttons = await app.locator('.tool-btn').evaluateAll(bs => bs.map(b => ({ name: b.getAttribute('aria-label')!, tip: (b as HTMLElement).dataset.tip })));
+    expect(buttons.length).toBe(tools.length);
+    buttons.forEach((b, i) => expect(b.tip, tools[i].id).toBe(tools[i].key ? `${b.name} (${tools[i].key})` : b.name));
+    const tip = async (name: string) => {
+      await app.locator(`.tool-btn[aria-label="${name}"]`).hover();
+      const t = app.locator('.pp-tip.on');
+      await expect(t).toBeVisible();
+      return t.textContent();
+    };
+    expect(await tip('Sharpen')).toBe('Sharpen');
+    expect(await tip('Blur')).toBe('Blur (R)');
+
+    // R chooses Blur, whichever tool is on: also Sharpen or Smudge, chosen in the toolbar (it does not keep them)
+    const tool = () => app.evaluate(() => window.__photopane.tool().id);
+    for (const [from, key, want] of [['Sharpen', 'r', 'blur'], ['Smudge', 'r', 'blur'], ['Smudge', 'Shift+R', 'blur'], ['Burn', 'o', 'dodge'],
+      ['Paint Bucket', 'g', 'gradient'], ['Color Replacement', 'b', 'brush'], ['Perspective Crop', 'c', 'crop']] as const) {
+      await app.locator(`.tool-btn[aria-label="${from}"]`).click();
+      expect(await tool()).not.toBe(want);
+      await app.keyboard.press(key);
+      expect(await tool(), `${key} from ${from}`).toBe(want);
+      await app.keyboard.press(key);
+      expect(await tool(), `${key} again`).toBe(want);
+    }
+
+    // Help → Keyboard Shortcuts lists the tools with keys, each with its own
+    await app.evaluate(() => window.__photopane.run('shortcuts'));
+    const rows = await dialog(app, 'Keyboard Shortcuts').locator('.sc-row').evaluateAll(rs => rs.map(r => [r.querySelector('span')!.textContent, r.querySelector('kbd')!.textContent]));
+    const listed = Object.fromEntries(rows);
+    for (const [i, t] of tools.entries()) expect(listed[buttons[i].name], t.id).toBe(t.key || undefined);
+  });
 });

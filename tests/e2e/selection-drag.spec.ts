@@ -1,4 +1,4 @@
-import { test, expect, clickAt, drag, difference, pixels, quartersFile } from './helpers';
+import { test, expect, clickAt, drag, difference, pixel, pixels, quartersFile } from './helpers';
 
 test('dragging inside a marquee moves the outline live and records one step without moving pixels', async ({ app }) => {
   await app.evaluate(async b => {
@@ -120,3 +120,30 @@ for (const tool of ['lasso', 'wand'] as const) {
     await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 54, y: 52, w: 48, h: 40 });
   });
 }
+
+test('the Magic Wand can select the clicked island or all pixels of its colour', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 80, height: 56, background: '#204080' });
+    await pp.fillRect(undefined, { x: 8, y: 14, w: 14, h: 20 }, '#e04030');
+    await pp.fillRect(undefined, { x: 50, y: 14, w: 14, h: 20 }, '#e04030');
+    await pp.setTool('wand', { tolerance: 0, contiguous: true, antialias: false });
+  });
+  const coverage = () => app.evaluate(() => {
+    const d = window.__photopane.app.doc!;
+    const alpha = d.selection?.alpha();
+    return [15, 35, 56].map(x => alpha?.[24 * d.width + x] ?? 0);
+  });
+  await clickAt(app, 15, 24);
+  await expect.poll(coverage).toEqual([255, 0, 0]);
+  expect(await app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 8, y: 14, w: 14, h: 20 });
+
+  await app.locator('.optionsbar').getByText('Contiguous', { exact: true }).click();
+  // The other island is outside the first selection, so this click makes a new selection.
+  await clickAt(app, 56, 24);
+  await expect.poll(coverage).toEqual([255, 0, 255]);
+  await app.keyboard.press('Delete');
+  await expect.poll(async () => (await pixel(app, 15, 24))[3]).toBe(0);
+  expect((await pixel(app, 56, 24))[3]).toBe(0);
+  expect(await pixel(app, 35, 24)).toEqual([32, 64, 128, 255]);
+});

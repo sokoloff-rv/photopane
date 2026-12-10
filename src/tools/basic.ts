@@ -1,12 +1,13 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer, hasEffects, newRasterLayer } from '../core/layer';
+import { Layer, LayerMask, Surface, hasEffects, newRasterLayer } from '../core/layer';
+import { putMaskPiece } from '../core/maskpixels';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
 import { css, RGB } from '../core/color';
-import { floodMask, coverageToImageData } from '../core/fill';
+import { floodMask, coverageToImageData, GrayImage } from '../core/fill';
 import { previews } from '../core/render';
 import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
 import { applyBuffer, compositeStroke, sampleColor } from './paint';
@@ -18,6 +19,7 @@ import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
 import { withLinked, relinkCopies } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect } from '../core/util';
+import { canvasBounds, pixelsChanged } from '../core/edges';
 
 /* ---------------- Move ---------------- */
 interface MoveOpts { autoSelect: boolean }
@@ -44,30 +46,48 @@ function movable(l: Layer): { s: { x: number; y: number }; x: number; y: number 
 function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
 
 /** A layer's lifted piece. `back`: the layer's pixels there before it was lifted (null for an Alt copy, which cuts nothing). */
-type Float = { canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null };
-/** A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas). */
-type Put = { layerId: number; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; mask: HTMLCanvasElement };
+type Float = {
+  canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null;
+  /** the box around the piece's pixels (in it), once asked for (see previewBounds) */
+  opaque?: Rect | null;
+};
+/**
+ * A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas).
+ * `onMask`: a piece of the layer's mask (put down by putMaskPiece, within the selection's piece `mask`).
+ */
+type Put = { layerId: number; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; mask: HTMLCanvasElement; onMask?: boolean };
 /** What a move keeps with its History step: the pieces it put down, still floating, and the selection it left. */
 type FloatSnap = { puts: Put[]; sel: Selection };
+/**
+ * The selected part of the mask edited, lifted (a selection moved while a layer's mask is edited): its values cut to
+ * the selection (`piece`), the selection's piece (`cut`), where it was taken from, the mask there before (`back`) and
+ * the whole mask without the piece (`base`, what it is shown over while dragged); `shown`: where it was last shown.
+ */
+type MaskFloat = {
+  layer: Layer; m: LayerMask; piece: HTMLCanvasElement; cut: HTMLCanvasElement; x: number; y: number;
+  back: HTMLCanvasElement; base: HTMLCanvasElement; shown: Rect | null;
+};
 
 /**
- * The layer still is as the move left it there: the piece over what it covered (an edit since would be lost).
- * Compared at a reduced size: reading a large piece back whole took a good part of a second on a laptop, and a
- * step's pieces only go with that step, so what is checked is that nothing has been drawn over them since.
+ * The surface (a layer's pixels or its mask) still is as the move left it there: the piece over what it covered (an
+ * edit since would be lost). Compared at a reduced size: reading a large piece back whole took a good part of a second
+ * on a laptop, and a step's pieces only go with that step, so what is checked is that nothing has been drawn over them
+ * since.
  */
-function liesThere(l: Layer, u: Put): boolean {
-  const w = u.canvas.width, h = u.canvas.height, lx = u.x - l.x, ly = u.y - l.y;
-  if (lx < 0 || ly < 0 || lx + w > l.canvas.width || ly + h > l.canvas.height) return false;
+function liesThere(s: Surface, u: Put): boolean {
+  const w = u.canvas.width, h = u.canvas.height, lx = u.x - s.x, ly = u.y - s.y;
+  if (lx < 0 || ly < 0 || lx + w > s.canvas.width || ly + h > s.canvas.height) return false;
   const k = Math.min(1, 256 / Math.max(w, h)), sw = Math.max(1, Math.round(w * k)), sh = Math.max(1, Math.round(h * k));
   const exp = createCanvas(w, h), eg = ctx2d(exp);
-  eg.drawImage(u.under, 0, 0); eg.drawImage(u.canvas, 0, 0);
+  eg.drawImage(u.under, 0, 0);
+  if (u.onMask) putMaskPiece(eg, u.canvas, u.mask, 0, 0); else eg.drawImage(u.canvas, 0, 0);
   const small = (src: HTMLCanvasElement, x: number, y: number) => {
     const c = createCanvas(sw, sh), g = ctx2d(c);
     g.imageSmoothingQuality = 'low';
     g.drawImage(src, x, y, w, h, 0, 0, sw, sh);
     return readPixels(c, 0, 0, sw, sh).data;
   };
-  const a = small(exp, 0, 0), b = small(l.canvas, lx, ly);
+  const a = small(exp, 0, 0), b = small(s.canvas, lx, ly);
   for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 3) return false;
   return true;
 }
@@ -79,6 +99,24 @@ function sameMask(a: HTMLCanvasElement, b: HTMLCanvasElement): boolean {
   const x = readPixels(a, 0, 0, a.width, a.height).data, y = readPixels(b, 0, 0, b.width, b.height).data;
   for (let i = 3; i < x.length; i += 4) if (Math.abs(x[i] - y[i]) > 1) return false;
   return true;
+}
+
+/**
+ * The piece the move of the current History step put down on this surface (a layer's pixels, or its mask: `onMask`)
+ * where the selection's piece p is now, while the surface is as that move left it there: moved again, it is lifted
+ * off what it covered.
+ */
+function lastPut(d: Doc, sel: Selection, p: { mask: HTMLCanvasElement; x: number; y: number }, layerId: number, s: Surface, onMask: boolean): Put | null {
+  const fl = d.history.entries[d.history.index]?.snap.float as FloatSnap | undefined;
+  return fl?.puts.find(u => u.layerId === layerId && !!u.onMask === onMask && u.x === p.x && u.y === p.y
+    && u.canvas.width === p.mask.width && u.canvas.height === p.mask.height
+    && (fl.sel === sel || sameMask(u.mask, p.mask)) && liesThere(s, u)) ?? null;
+}
+
+/** The layer, or a group it is in, has effects: what it shows is composited again whole (they reach past a change). */
+function inEffects(l: Layer): boolean {
+  for (let x: Layer | null = l; x; x = x.parent) if (hasEffects(x.effects)) return true;
+  return false;
 }
 
 function unionRect(a: Rect | null, b: Rect): Rect {
@@ -113,6 +151,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private fsel: Selection | null = null;
   /** where the pieces were last shown (the area composited again on the next step of the drag) */
   private shown: Rect | null = null;
+  /** the selected part of the mask edited, lifted (the layer's pixels stay) */
+  private mfloat: MaskFloat | null = null;
 
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
@@ -131,7 +171,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const hit = pickLayerAt(e.x, e.y);
       // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
-      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); app.layersPanel.clearMulti(); app.update('layers'); }
+      // (another layer taken: its pixels move, as after a click on its row, not its mask, though another layer's mask
+      // was the one edited)
+      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); d.editMask = false; app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
     }
     const l = d.active;
     if (!l) return;
@@ -145,7 +187,16 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const panelSel = app.layersPanel.selected();
     (panelSel.length ? panelSel : [l]).forEach(addLayer);
     const rasters = chosen.filter(x => x.kind !== 'text');
-    if (d.selection && rasters.length && !(d.editMask && l.mask)) {
+    const mask = d.maskEdited;
+    if (d.selection && mask) {
+      // the mask edited (a group's too): its selected part moves, the layer's pixels stay
+      const sel = d.selection, p = sel.piece();
+      this.liftMask(l, mask, p, e.alt, lastPut(d, sel, p, l.id, mask, true));
+      this.fsel = sel;
+      this.items = [];
+      this.layers = [l];
+      this.startBounds = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
+    } else if (d.selection && rasters.length) {
       // move selected pixels: lift them into floating pieces (with what an earlier move took past the document's
       // edge: the selection keeps that part, so it comes back whole)
       const sel = d.selection;
@@ -155,11 +206,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       // selection it left (after an undo or redo too), each is lifted off what it covered, which shows again, so a
       // piece moved several times leaves one hole, where it was first taken from, not one at every place it lay.
       // (Only while its layer is as that move left it there.)
-      const fl = d.history.entries[d.history.index]?.snap.float as FloatSnap | undefined;
-      const fits = (u: Put, x: Layer) => u.layerId === x.id && u.x === b.x && u.y === b.y
-        && u.canvas.width === b.w && u.canvas.height === b.h
-        && (fl!.sel === sel || sameMask(u.mask, p.mask)) && liesThere(x, u);
-      this.floats = rasters.map(x => this.lift(x, p.mask, b, e.alt, fl?.puts.find(u => fits(u, x)) ?? null));
+      this.floats = rasters.map(x => this.lift(x, p.mask, b, e.alt, lastPut(d, sel, p, x.id, x.content, false)));
       this.fsel = sel;
       this.shown = null;
       const texts = chosen.filter(x => x.kind === 'text');
@@ -192,8 +239,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       this.startBounds = b;
     }
     this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
-    // dragged onto another document's tab, the layers are copied there (layerdrag.ts)
-    if (e.button === 0) dragLayersToTabs(d, this);
+    // dragged onto another document's tab, the layers are copied there (layerdrag.ts); a piece of a mask is not a
+    // layer: it stays in this document, and no tab takes it
+    if (e.button === 0 && !this.mfloat) dragLayersToTabs(d, this);
   }
 
   /**
@@ -201,7 +249,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
    * drag, or the lifted pixels of each layer as a new layer, in their order; the move here is undone.
    */
   takeCopies(): { layers: Layer[]; label: string } | null {
-    if (!this.start) return null;
+    if (!this.start || this.mfloat) return null;
     const d = app.doc!;
     const out: { src: Layer; copy: Layer }[] = this.floats.map(f => {
       const n = newRasterLayer(f.layer.name, f.canvas.width, f.canvas.height, f.x, f.y);
@@ -263,6 +311,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   }
 
   private apply(dx: number, dy: number) {
+    if (this.mfloat) { this.showMask(dx, dy); return; }
     for (const f of this.floats) {
       const l = f.layer;
       previews.set(l.id, g => {
@@ -289,8 +338,128 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     app.update('canvas');
   }
 
+  /**
+   * Where layer l shows while its lifted pixels are dragged (View → Show Layer Edges): `own`, the box around its pixels
+   * as they are, with the piece where it is now; undefined for a layer whose pixels are not lifted.
+   */
+  previewBounds(l: Layer, own: Rect | null): Rect | null | undefined {
+    const f = this.start ? this.floats.find(x => x.layer === l) : undefined;
+    if (!f) return undefined;
+    // (a large piece, whose pixels take long to read back, by its own bounds, as for snapping in down())
+    const c = f.canvas;
+    if (f.opaque === undefined) f.opaque = c.width * c.height <= 4e6 ? canvasBounds(c) : { x: 0, y: 0, w: c.width, h: c.height };
+    const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
+    const p = f.opaque;
+    return p ? unionRect(own, { x: f.x + dx + p.x, y: f.y + dy + p.y, w: p.w, h: p.h }) : own;
+  }
+
   /** The layers moved whole (not by a lifted piece). */
-  private wholeLayers() { return this.layers.filter(l => !this.floats.some(f => f.layer === l)); }
+  private wholeLayers() { return this.mfloat ? [] : this.layers.filter(l => !this.floats.some(f => f.layer === l)); }
+
+  /**
+   * The selected part of a mask lifted (as lift() does a layer's): what it leaves hides the layer, as after Delete;
+   * `copy` (Alt) leaves the mask as it is; `put`: the piece the last move put down there, lifted off what it covered.
+   */
+  private liftMask(l: Layer, m: LayerMask, p: { mask: HTMLCanvasElement; x: number; y: number }, copy: boolean, put: Put | null) {
+    const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
+    // (a mask that shows the layer beyond its own area is given that area where the piece is taken from)
+    if (m.fill === 255) m.ensureCovers(b);
+    const g = m.ctx, x = b.x - m.x, y = b.y - m.y;
+    const back = createCanvas(b.w, b.h);
+    ctx2d(back).drawImage(m.canvas, -x, -y);
+    let piece: HTMLCanvasElement;
+    if (put && !copy) piece = put.canvas;
+    else {
+      piece = createCanvas(b.w, b.h);
+      const pg = ctx2d(piece);
+      pg.drawImage(back, 0, 0);
+      pg.globalCompositeOperation = 'destination-in';
+      pg.drawImage(p.mask, 0, 0);
+    }
+    if (!copy) {
+      if (put) {
+        g.save();
+        g.beginPath(); g.rect(x, y, b.w, b.h); g.clip();
+        g.globalCompositeOperation = 'copy';
+        g.drawImage(put.under, x, y);
+        g.restore();
+      } else {
+        g.globalCompositeOperation = 'destination-out';
+        g.drawImage(p.mask, x, y);
+        g.globalCompositeOperation = 'source-over';
+      }
+      m.markDirtyDoc(b);
+    }
+    this.mfloat = { layer: l, m, piece, cut: p.mask, x: b.x, y: b.y, back, base: cloneCanvas(m.canvas), shown: null };
+  }
+
+  /** The mask without the lifted piece in r (document coordinates), as it was when the piece was lifted. */
+  private maskBase(f: MaskFloat, r: Rect) {
+    const g = f.m.ctx;
+    g.save();
+    g.beginPath(); g.rect(r.x - f.m.x, r.y - f.m.y, r.w, r.h); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(f.base, 0, 0);
+    g.restore();
+  }
+
+  /** While dragged, the mask's piece shown in the mask itself, moved by (dx, dy): the area it left and the one it is in redrawn. */
+  private showMask(dx: number, dy: number) {
+    const f = this.mfloat!, w = f.piece.width, h = f.piece.height;
+    const now = { x: f.x + dx, y: f.y + dy, w, h };
+    const was = f.shown ?? { x: f.x, y: f.y, w, h };
+    this.maskBase(f, was);
+    putMaskPiece(f.m.ctx, f.piece, f.cut, now.x - f.m.x, now.y - f.m.y);
+    f.shown = now;
+    app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy };
+    f.layer.touch();
+    if (inEffects(f.layer)) app.update('canvas'); else app.paintDirty(unionRect(was, now));
+  }
+
+  /** The mask's piece put down where it was dragged, as one History step (a click without a move puts it back). */
+  private dropMask(d: Doc) {
+    const f = this.mfloat!, m = f.m, w = f.piece.width, h = f.piece.height;
+    const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
+    this.mfloat = null; (this as any)._d = null;
+    app.selOffset = { x: 0, y: 0 };
+    if (f.shown) this.maskBase(f, f.shown);
+    if (!dx && !dy) {
+      // a click without a move: the mask as it was, exactly, and no step in History
+      this.putMaskBack(f);
+      this.fsel = null;
+      return;
+    }
+    const nx = f.x + dx, ny = f.y + dy;
+    m.ensureCovers({ x: nx, y: ny, w, h });
+    // (what the piece covers, kept: moved on, the piece is lifted off it again)
+    const under = createCanvas(w, h);
+    ctx2d(under).drawImage(m.canvas, m.x - nx, m.y - ny);
+    putMaskPiece(m.ctx, f.piece, f.cut, nx - m.x, ny - m.y);
+    m.markDirtyDoc({ x: nx, y: ny, w, h });
+    m.markDirtyDoc({ x: f.x, y: f.y, w, h });
+    f.layer.touch();
+    d.selection = this.fsel!.translate(dx, dy);
+    this.fsel = null;
+    app.commit('h.move');
+    // the piece put down floats on with this step (see lastPut)
+    const entry = d.history.entries[d.history.index];
+    if (entry && d.selection) {
+      const put: Put = { layerId: f.layer.id, canvas: f.piece, x: nx, y: ny, under, mask: d.selection.piece().mask, onMask: true };
+      entry.snap.float = { puts: [put], sel: d.selection } satisfies FloatSnap;
+    }
+  }
+
+  /** The mask's lifted piece back in its place, the mask exactly as before the move began. */
+  private putMaskBack(f: MaskFloat) {
+    const g = f.m.ctx, x = f.x - f.m.x, y = f.y - f.m.y;
+    g.save();
+    g.beginPath(); g.rect(x, y, f.back.width, f.back.height); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(f.back, x, y);
+    g.restore();
+    f.m.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
+    f.layer.touch();
+  }
 
   /**
    * One layer's selected pixels lifted into a floating piece. `put`: the piece the last move put down there, lifted
@@ -307,6 +476,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       lg.drawImage(put.under, b.x - l.x, b.y - l.y);
       lg.restore();
       l.content.markDirtyDoc(b);
+      // (its pixels changed, within b: what is kept by its version, as the box around them, is made again)
+      pixelsChanged(l.content, b);
+      l.touch();
       return { canvas: put.canvas, x: b.x, y: b.y, layer: l, back, put };
     }
     const fc = createCanvas(b.w, b.h);
@@ -324,6 +496,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       lg.drawImage(mask, b.x - l.x, b.y - l.y);
       lg.globalCompositeOperation = 'source-over';
       l.content.markDirtyDoc(b);
+      pixelsChanged(l.content, b);
+      l.touch();
     }
     return { canvas: fc, x: b.x, y: b.y, layer: l, back, put: null };
   }
@@ -333,7 +507,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     this.start = null;
     clearSmart();
     const d = app.doc!;
-    if (this.floats.length) {
+    if (this.mfloat) this.dropMask(d);
+    else if (this.floats.length) {
       const { dx, dy } = (this as any)._d || { dx: 0, dy: 0 };
       for (const f of this.floats) previews.delete(f.layer.id);
       app.selOffset = { x: 0, y: 0 };
@@ -379,6 +554,13 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   cancel() {
     if (!this.start) return;
     clearSmart();
+    const mf = this.mfloat;
+    if (mf) {
+      this.mfloat = null;
+      if (mf.shown) this.maskBase(mf, mf.shown);
+      this.putMaskBack(mf);
+      app.selOffset = { x: 0, y: 0 };
+    }
     if (this.floats.length) {
       for (const f of this.floats) { previews.delete(f.layer.id); this.putBack(f); }
       app.selOffset = { x: 0, y: 0 };
@@ -576,7 +758,6 @@ interface BucketOpts { tolerance: number; contiguous: boolean; allLayers: boolea
 export class BucketTool extends Tool<BucketOpts> {
   readonly id = 'bucket';
   readonly iconName = 'bucket';
-  readonly key = 'G';
   cursor = arrowBadgeCursor('bucket');
   constructor() { super({ tolerance: 32, contiguous: true, allLayers: false, antialias: true, opacity: 100 }); }
 
@@ -585,8 +766,10 @@ export class BucketTool extends Tool<BucketOpts> {
     const target = app.paintTarget();
     if (!target) return;
     if (e.x < 0 || e.y < 0 || e.x >= d.width || e.y >= d.height) return;
-    let img: ImageData;
-    if (this.o.allLayers || target.isMask) img = d.compositeRead().getImageData(0, 0, d.width, d.height);
+    // (without All Layers, what it fills is read: the layer's pixels, or the mask's greys)
+    let img: ImageData | GrayImage;
+    if (this.o.allLayers) img = d.compositeRead().getImageData(0, 0, d.width, d.height);
+    else if (target.isMask) img = d.maskGray(target.layer);
     else img = d.layerImageData(target.layer);
     // only the filled area: the paint, and what history keeps
     const b = { x0: 0, y0: 0, x1: 0, y1: 0 };

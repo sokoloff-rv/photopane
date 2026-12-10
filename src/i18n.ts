@@ -14,6 +14,9 @@ const D: Record<string, [string, string]> = {
   'file.images': ['Изображения', 'Images'],
   'app.error': ['Ошибка', 'Error'],
   'app.openFailed': ['Не удалось открыть файл', 'Could not open file'],
+  // a file the system hands over (opened from Explorer or Finder) is being read and opened
+  'app.opening': ['Открытие файла…', 'Opening the file…'],
+  'app.openingMany': ['Открытие файлов…', 'Opening the files…'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
   // files dragged into the window: the hint in the zone they go to
   'drop.open': ['Открыть в новой вкладке', 'Open in a new tab'],
@@ -26,9 +29,14 @@ const D: Record<string, [string, string]> = {
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
   'app.groupSelected': ['Действие недоступно для группы', 'Not available for a group'],
+  'app.maskNoColor': ['«{0}» меняет цвет, а в маске есть только оттенки серого', '{0} changes colors, but a mask has only shades of gray'],
+  'app.maskEmpty': ['На маске нечего трансформировать', 'There is nothing on the mask to transform'],
+  'app.maskNotFor': ['«{0}» не работает с маской: выберите миниатюру слоя', '{0} does not work on a mask: choose the layer thumbnail'],
   'app.mergeHidden': ['Объединить можно только видимые слои', 'Only visible layers can be merged'],
   'app.emptyArea': ['Выделенная область пуста', 'Selected area is empty'],
+  'app.nothingToSelect': ['Выделять нечего', 'Nothing to select'],
   'app.rasterizeAsk': ['Чтобы продолжить, текстовый слой нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слой?', 'This text layer needs to be rasterized first, and it won\'t be editable as text afterward. Rasterize it?'],
+  'app.rasterizeAskMany': ['Чтобы продолжить, текстовые слои нужно растрировать — после этого текст нельзя будет редактировать. Растрировать слои?', 'These text layers need to be rasterized first, and they won\'t be editable as text afterward. Rasterize them?'],
 
   // stage 2
   'tool.transform': ['Свободное трансформирование', 'Free Transform'],
@@ -279,7 +287,7 @@ const D: Record<string, [string, string]> = {
   'adj.presetSave': ['Сохранить текущие настройки…', 'Save current settings…'],
   'adj.presetNew': ['Новый пресет', 'New preset'],
   'adj.presetName': ['Название', 'Name'],
-  'adj.presetDefault': ['Пресет {0}', 'Preset {0}'],
+  'adj.preset': ['Пресет', 'Preset'],
   'adj.presetSaved': ['Пресет «{0}» сохранён', 'Preset "{0}" saved'],
   'adj.presetDelete': ['Удалить пресет «{0}»?', 'Delete preset "{0}"?'],
   'adj.presetDeleteTip': ['Удалить пресет', 'Delete preset'],
@@ -395,11 +403,13 @@ const D: Record<string, [string, string]> = {
 
   'fonts.title': ['Шрифты документа', 'Document fonts'],
   'fonts.text': ['В этом документе используются шрифты, которые браузер не видит напрямую — так бывает со шрифтами, установленными только для текущего пользователя Windows. Разрешите доступ к локальным шрифтам, чтобы PhotoPane смог загрузить их для редактирования. Выбор запоминается.', 'This document uses fonts the browser can\'t see by name — which often happens with fonts installed only for the current Windows user. Allow access to local fonts so PhotoPane can load them for editing. Your choice is remembered.'],
+  'fonts.textApp': ['В этом документе используются шрифты, которые PhotoPane не видит напрямую — так бывает со шрифтами, установленными только для текущего пользователя Windows. Разрешите доступ к шрифтам компьютера, чтобы PhotoPane смог загрузить их для редактирования. Выбор запоминается.', 'This document uses fonts PhotoPane can\'t see by name — which often happens with fonts installed only for the current Windows user. Allow access to this computer\'s fonts so PhotoPane can load them for editing. Your choice is remembered.'],
   'fonts.allow': ['Разрешить доступ к шрифтам', 'Allow font access'],
   'fonts.later': ['Позже', 'Later'],
   'fonts.loaded': ['Шрифты документа загружены', 'Document fonts loaded'],
   'fonts.notInstalled': ['Шрифты не найдены в системе: {0}', 'Fonts not found on this computer: {0}'],
   'fonts.unavailable': ['Браузер не разрешил доступ к локальным шрифтам: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'The browser didn\'t grant access to local fonts: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
+  'fonts.unavailableApp': ['Шрифты документа не найдены на этом компьютере: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'This document\'s fonts weren\'t found on this computer: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
 
   'layers.effects': ['Эффекты', 'Effects'],
   'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],
@@ -413,7 +423,7 @@ const D: Record<string, [string, string]> = {
   'ctx.selectPixels': ['Выделить пиксели слоя', 'Select layer pixels'],
   'ctx.maskFromSel': ['Маска из выделения', 'Mask from selection'],
   'menu.select': ['Выделение', 'Select'],
-  'menu.filter': ['Фильтр', 'Filter'],
+  'menu.filter': ['Фильтры', 'Filters'],
   'menu.view': ['Просмотр', 'View'],
   'menu.help': ['Справка', 'Help'],
 
@@ -797,6 +807,7 @@ const D: Record<string, [string, string]> = {
   'cmd.rulers': ['Линейки', 'Rulers'],
   'cmd.snap': ['Привязка', 'Snap'],
   'cmd.showGuides': ['Направляющие', 'Guides'],
+  'cmd.layerEdges': ['Показать границу слоя', 'Show Layer Edges'],
   'cmd.clearGuides': ['Удалить направляющие', 'Clear Guides'],
   'cmd.guide': ['Обучение', 'Learn PhotoPane'],
   'guide.title': ['Обучение', 'Learn PhotoPane'],
@@ -902,9 +913,11 @@ const D: Record<string, [string, string]> = {
   'layers.lockAlpha': ['Закрепить прозрачные пиксели', 'Lock transparent pixels'],
   'layers.new': ['Новый слой', 'New layer'],
   'layers.group': ['Новая группа', 'New group'],
+  'layers.groupSel': ['Сгруппировать слои', 'Group layers'],
   'layers.mask': ['Добавить маску', 'Add mask'],
   'layers.fx': ['Стиль слоя', 'Layer style'],
   'layers.delete': ['Удалить слой', 'Delete layer'],
+  'layers.deleteMask': ['Удалить маску', 'Delete mask'],
   'layers.duplicate': ['Дубликат слоя', 'Duplicate layer'],
   'layers.link': ['Связать слои', 'Link layers'],
   'layers.unlink': ['Отвязать слои', 'Unlink layers'],
@@ -917,7 +930,7 @@ const D: Record<string, [string, string]> = {
   'layers.background': ['Фон', 'Background'],
   'layers.copy': ['копия', 'copy'],
   'layers.visibility': ['Видимость', 'Visibility'],
-  'layers.maskThumb': ['Клик — рисовать на маске, Shift+клик — временно отключить', 'Click to edit mask, Shift+click to toggle it off'],
+  'layers.maskThumb': ['Клик — рисовать на маске, Ctrl+клик — загрузить её как выделение, Shift+клик — временно отключить', 'Click to edit mask, Ctrl+click to load it as a selection, Shift+click to toggle it off'],
   'layers.thumb': ['Ctrl+клик выделяет непрозрачные пиксели слоя', 'Ctrl+click to select the layer\'s pixels'],
   'layers.clipped': ['Обтравочная маска', 'Clipping mask'],
   // a layer's colour label (the context menu's Color submenu)
@@ -983,6 +996,10 @@ const D: Record<string, [string, string]> = {
   'dlg.bg.transparent': ['Прозрачный', 'Transparent'],
   'dlg.bg.bgColor': ['Фоновый цвет', 'Background Color'],
   'dlg.presets': ['Наборы', 'Presets'],
+  // File → New: the preset of the clipboard picture's size («Буфер обмена 250×40» once known)
+  'dlg.clipboard': ['Буфер обмена', 'Clipboard'],
+  'dlg.clipboardTip': ['Размер изображения из буфера обмена', 'The size of the image in the clipboard'],
+  'dlg.noClipboardImage': ['В буфере обмена нет изображения', 'There is no image in the clipboard'],
   'dlg.px': ['пикс.', 'px'],
   'dlg.color.title': ['Выбор цвета', 'Color Picker'],
   'dlg.color.fg': ['Основной цвет', 'Foreground Color'],
@@ -1024,6 +1041,24 @@ const D: Record<string, [string, string]> = {
   'psd.loss.gray': ['режим оттенков серого', 'Grayscale mode'],
   'psd.loss.indexed': ['индексированные цвета', 'indexed colors'],
   'psd.loss.bitmap': ['битовый режим', 'Bitmap mode'],
+  'psd.loss.flat': ['слои (открыто только сведённое изображение)', 'layers (only the merged image was opened)'],
+  'psd.loss.pixels': ['изображение или маски некоторых слоёв', 'the pixels or masks of some layers'],
+  'psd.loss.smartData': ['настройки смарт-объектов и смарт-фильтров', 'smart object and smart filter settings'],
+  'psd.loss.textData': ['редактируемый текст некоторых слоёв', 'editable text of some layers'],
+  'psd.loss.unread': ['данные, которые не удалось прочитать', 'data that couldn\'t be read'],
+  // a PSD that could not be opened, and why; one opened only in part
+  'psd.err.notPsd': ['Не удалось открыть «{0}»: это не файл PSD, или он повреждён', 'Could not open "{0}": it isn\'t a PSD file, or the file is damaged'],
+  'psd.err.damaged': ['Не удалось открыть «{0}»: файл повреждён', 'Could not open "{0}": the file is damaged'],
+  'psd.err.noMerged': ['Не удалось открыть «{0}»: слои файла прочитать не получилось, а сведённого изображения в нём нет (файл сохранён без максимальной совместимости)', 'Could not open "{0}": its layers couldn\'t be read, and the file has no merged image (it was saved without maximum compatibility)'],
+  'psd.err.memory': ['Не удалось открыть «{0}»: файл слишком большой, не хватает памяти', 'Could not open "{0}": the file is too large, there isn\'t enough memory'],
+  'psd.err.mode': ['Не удалось открыть «{0}»: PhotoPane пока не открывает файлы в режиме «{1}». Переведите изображение в RGB и сохраните файл заново', 'Could not open "{0}": PhotoPane can\'t open files in {1} mode yet. Convert the image to RGB and save the file again'],
+  'psd.err.size': ['Не удалось открыть «{0}». {1}', 'Could not open "{0}". {1}'],
+  'psd.mode.lab': ['Lab', 'Lab'],
+  'psd.mode.multichannel': ['Многоканальный', 'Multichannel'],
+  'psd.mode.duotone': ['Дуплекс', 'Duotone'],
+  'psd.note.flat': ['Слои файла «{0}» прочитать не получилось — открыто сведённое изображение, одним слоем', 'The layers of "{0}" couldn\'t be read, so its merged image was opened as one layer'],
+  'psd.note.pixels': ['В файле «{0}» не удалось прочитать изображение или маски некоторых слоёв: {1}', 'The pixels or masks of some layers in "{0}" couldn\'t be read: {1}'],
+  'psd.note.layer': ['«{0}»', '"{0}"'],
   'app.exported': ['Экспортировано', 'Exported'],
   'fmt.hint.psd': ['Сохраняет все слои, маски, стили и редактируемый текст — лучший вариант, чтобы продолжить работу позже.', 'Keeps all layers, masks, styles, and editable text — best when you plan to keep editing later.'],
   'fmt.hint.jpeg': ['Подходит для фотографий: небольшой размер файла, без прозрачности.', 'Best for photos: compact file size, no transparency.'],
@@ -1175,6 +1210,11 @@ export function keyLabels(s: string): string {
     // a word (a click, a corner) is joined by a hyphen: «⌥-клик», «⌘-corner»; a key follows the symbols
     return pre + sym + (/^\p{L}{2,}$/u.test(key) ? '-' : '') + key;
   });
+}
+
+/** The text of `key` in every language, [Russian, English]: to recognise a name the editor gave in either language. */
+export function tAll(key: string): string[] {
+  return D[key] ? [...D[key]] : [key];
 }
 
 export function t(key: string, ...args: (string | number)[]): string {

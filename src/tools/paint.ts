@@ -1,8 +1,9 @@
 import { app, PaintTarget } from '../app';
 import { RGB, css, gray } from '../core/color';
-import { createCanvas, ctx2d, Rect, rectUnion, rectIntersect, rectInt } from '../core/util';
+import { createCanvas, ctx2d, readPixels, Rect, rectUnion, rectIntersect, rectInt } from '../core/util';
 import { Selection } from '../core/selection';
 import { Layer, TILE, hasEffects } from '../core/layer';
+import { maskGrayPixels, grayToAlpha } from '../core/maskpixels';
 
 /* ---------- brush tip ---------- */
 const tipCache = new Map<string, HTMLCanvasElement>();
@@ -106,9 +107,15 @@ export class StrokeSession {
   private tint: RGB | null;
   /** The region being flushed as it goes onto the target (see output()), reused from flush to flush. */
   private out: HTMLCanvasElement | null = null;
+  /**
+   * `grey`: the stroke brings its own greys onto a mask (the Clone Stamp's pixels), instead of the colour's grey: the
+   * mask takes each pixel's grey as far as the stroke covers it.
+   */
+  private grey: boolean;
 
-  constructor(target: PaintTarget, public mode: StrokeMode, public opacity: number, public color: RGB, tint = false) {
+  constructor(target: PaintTarget, public mode: StrokeMode, public opacity: number, public color: RGB, tint = false, grey = false) {
     this.tint = tint && mode === 'paint' && !target.isMask ? color : null;
+    this.grey = grey && target.isMask;
     const d = app.doc!;
     this.target = target;
     target.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
@@ -176,7 +183,7 @@ export class StrokeSession {
     g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
     this.putBack(g, R);
     const o = this.output(R);
-    compositeStroke(g, o.c, this.target, this.mode, this.opacity, this.color, o.x, o.y);
+    compositeStroke(g, o.c, this.target, this.mode, this.opacity, this.color, o.x, o.y, this.grey);
     g.restore();
     this.target.layer.touch();
     // only this part of the picture is composited and drawn again; effects (a shadow, a glow) reach outside
@@ -231,7 +238,8 @@ export class StrokeSession {
    */
   private output(R: Rect): { c: HTMLCanvasElement; x: number; y: number } {
     const a = this.area!;
-    if (!this.sel && !this.tint) return { c: this.stroke, x: a.x, y: a.y };
+    // (greys for a mask are read back: only this region of the stroke)
+    if (!this.sel && !this.tint && !this.grey) return { c: this.stroke, x: a.x, y: a.y };
     let c = this.out;
     if (!c || c.width < R.w || c.height < R.h) {
       // (grown in 256 px steps, so that the flushes of a stroke reuse it, but never past the stroke's canvas; only its
@@ -297,15 +305,20 @@ export class StrokeSession {
 
 /**
  * Composite a coverage/color buffer onto the target context (whose content is the backup).
- * For pixel layers the buffer holds colored pixels; for masks the buffer's alpha is coverage.
+ * For pixel layers the buffer holds colored pixels; for masks the buffer's alpha is coverage, and the value it paints
+ * is the colour's grey, or with `grey` each pixel's own (the Clone Stamp's).
  */
-export function compositeStroke(g: CanvasRenderingContext2D, buf: HTMLCanvasElement, target: PaintTarget, mode: StrokeMode, opacity: number, color: RGB, dx = 0, dy = 0) {
+export function compositeStroke(g: CanvasRenderingContext2D, buf: HTMLCanvasElement, target: PaintTarget, mode: StrokeMode, opacity: number, color: RGB, dx = 0, dy = 0, grey = false) {
   g.globalAlpha = opacity;
   if (target.isMask) {
     const v = mode === 'erase' ? 0 : gray(color) / 255;
     g.globalCompositeOperation = 'destination-out';
     g.drawImage(buf, dx, dy);
-    if (v > 0) {
+    if (grey && mode === 'paint') {
+      // m(1 − c) + grey·c: the buffer's greys times its coverage, as the alpha of white, added
+      g.globalCompositeOperation = 'lighter';
+      g.drawImage(greyValues(buf), dx, dy);
+    } else if (v > 0) {
       // buffer may be colored: use it as alpha only by drawing white through a temp. Added ('lighter'), not laid
       // over: the mask becomes m(1 − c) + v·c. Laid over, a soft edge darkened a mask already of that grey
       // (white over white left a grey rim along every stroke).
@@ -328,6 +341,15 @@ export function compositeStroke(g: CanvasRenderingContext2D, buf: HTMLCanvasElem
   }
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
+}
+
+/** A buffer's pixels as a mask's values: each pixel's grey times its coverage, as the alpha of white. */
+function greyValues(buf: HTMLCanvasElement): HTMLCanvasElement {
+  const img = readPixels(buf, 0, 0, buf.width, buf.height);
+  grayToAlpha(img.data);
+  const c = createCanvas(buf.width, buf.height);
+  ctx2d(c).putImageData(img, 0, 0);
+  return c;
 }
 
 let whiteTmp: HTMLCanvasElement | null = null;
@@ -371,12 +393,23 @@ export function applyBuffer(target: PaintTarget, buf: HTMLCanvasElement, bx: num
   target.layer.touch();
 }
 
-/** Sample color at document point from composite or a layer. size: 1, 3, 5 */
+/**
+ * Sample color at document point from composite or a layer (the grey of the mask edited, a group's too). size: 1, 3, 5
+ */
 export function sampleColor(x: number, y: number, size: number, allLayers: boolean): RGB | null {
   const d = app.doc!;
   const ix = Math.floor(x), iy = Math.floor(y);
   if (ix < 0 || iy < 0 || ix >= d.width || iy >= d.height) return null;
   const r = Math.floor(size / 2);
+  const m = allLayers ? null : d.maskEdited;
+  if (m) {
+    const x0 = Math.max(0, ix - r), y0 = Math.max(0, iy - r);
+    const px = maskGrayPixels(m, { x: x0, y: y0, w: Math.min(d.width, ix + r + 1) - x0, h: Math.min(d.height, iy + r + 1) - y0 }).data;
+    let v = 0;
+    for (let i = 0; i < px.length; i += 4) v += px[i];
+    v /= px.length / 4;
+    return { r: v, g: v, b: v };
+  }
   let g: CanvasRenderingContext2D, ox = 0, oy = 0;
   if (allLayers) g = d.compositeRead();
   else { const l = d.active; if (!l || l.isGroup) return null; g = ctx2d(l.canvas); ox = l.x; oy = l.y; }

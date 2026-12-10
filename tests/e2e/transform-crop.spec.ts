@@ -312,3 +312,40 @@ test.describe('Crop', () => {
     await expect(preset.locator('option:checked')).toContainText('Wide cover');
   });
 });
+
+test('Perspective Crop straightens a trapezoid using its four moved corners', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 120;
+    const g = canvas.getContext('2d')!;
+    g.beginPath();
+    g.moveTo(40, 24); g.lineTo(120, 24); g.lineTo(144, 104); g.lineTo(16, 104);
+    g.closePath();
+    g.clip();
+    g.fillStyle = '#5080a0';
+    g.fillRect(0, 0, 160, 120);
+    // For this trapezoid, source y = 55 is halfway down the straightened rectangle.
+    g.fillStyle = '#e0c040';
+    g.fillRect(0, 52, 160, 6);
+    await pp.newDocument({ width: canvas.width, height: canvas.height, background: null });
+    await pp.addLayer({ pixels: Array.from(g.getImageData(0, 0, canvas.width, canvas.height).data) });
+    await pp.setTool('perspCrop');
+  });
+  const before = await pixels(app);
+  await drag(app, [16, 12], [40, 24]);
+  await drag(app, [144, 12], [120, 24]);
+  await drag(app, [144, 108], [144, 104]);
+  await drag(app, [16, 108], [16, 104]);
+  await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('tool.perspCrop');
+  expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ width: 104, height: 84 });
+  for (const [x, y] of [[8, 8], [95, 8], [8, 75], [95, 75]]) {
+    expectColor(await pixel(app, x, y), [80, 128, 160, 255]);
+  }
+  for (const x of [18, 86]) expectColor(await pixel(app, x, 42), [224, 192, 64, 255]);
+  await app.keyboard.press('Control+z');
+  await expect.poll(async () => (await pixels(app)).width).toBe(160);
+  await expect.poll(async () => difference(await pixels(app), before).max).toBe(0);
+});

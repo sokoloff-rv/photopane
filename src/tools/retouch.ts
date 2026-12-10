@@ -10,6 +10,7 @@ import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { toast } from '../ui/dialog';
 import { Layer, hasEffects } from '../core/layer';
 import { GpuRetouch, RetouchKind, PresentParams } from '../core/gpuretouch';
+import { maskGrayPixels, maskPicture, grayToAlpha, toGray } from '../core/maskpixels';
 
 const falloff = (d: number, h: number) => {
   if (d >= 1) return 0;
@@ -51,6 +52,13 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
    */
   protected gpu: GpuRetouch | null = null;
   /**
+   * The mask edited is retouched: the dabs work on its greys (`backup` and `work` hold an opaque grey picture of it, on
+   * the CPU), which go into the mask as its values; `maskWas` is the mask as it was, for Escape.
+   */
+  private maskWas: HTMLCanvasElement | null = null;
+  /** False: the brush has no meaning on a mask (Color Replacement), and says so. */
+  protected onMask = true;
+  /**
    * The video card lost the stroke's context and the CPU took it over, from the layer as it was then: the
    * pixels from before the stroke are gone, so Escape keeps what was painted (as a step of its own).
    */
@@ -65,11 +73,12 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
   down(e: PEvent) {
     const tg = app.paintTarget();
     if (!tg) return;
-    if (tg.isMask) { toast(t('app.layerLocked')); return; }
+    if (tg.isMask && !this.onMask) { toast(t('app.maskNoColor', t(this.label))); return; }
     const d = app.doc!;
     tg.surface.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     this.target = tg;
-    const kind = this.gpuKind();
+    // (a mask's greys on the CPU)
+    const kind = tg.isMask ? null : this.gpuKind();
     this.gpu = kind ? GpuRetouch.begin(tg.surface, d.width, d.height, d.selection, kind, tg.layer.lockAlpha) : null;
     this.fellBack = false;
     if (this.gpu) { this.backup = null; this.work = null; this.sel = null; }
@@ -85,10 +94,14 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
 
   /** The CPU's copies of the layer the dabs read and write, and the selection's strength per pixel. */
   private cpuCopies() {
-    const tg = this.target!, d = app.doc!;
+    const tg = this.target!, d = app.doc!, s = tg.surface;
     // the dabs read the stroke's starting pixels: a CPU canvas, so the first read does not wait for the GPU
-    this.backup = createCanvas(tg.surface.w, tg.surface.h);
-    this.backup.getContext('2d', { willReadFrequently: true })!.drawImage(tg.surface.canvas, 0, 0);
+    this.backup = createCanvas(s.w, s.h);
+    const bg = this.backup.getContext('2d', { willReadFrequently: true })!;
+    if (tg.isMask) {
+      this.maskWas = cloneCanvas(s.canvas);
+      bg.putImageData(maskGrayPixels(tg.layer.mask!, { x: s.x, y: s.y, w: s.w, h: s.h }), 0, 0);
+    } else bg.drawImage(s.canvas, 0, 0);
     this.work = createCanvas(tg.surface.w, tg.surface.h).getContext('2d', { willReadFrequently: true })!;
     this.work.drawImage(this.backup, 0, 0);
     this.sel = d.selection ? d.selection.alpha() : null;
@@ -147,7 +160,7 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     const changed = this.total;
     if (changed) this.target.surface.markDirty(changed);
     this.target = null;
-    this.work = null; this.backup = null;
+    this.work = null; this.backup = null; this.maskWas = null;
     this.gpu?.end(); this.gpu = null;
     // a stroke that changed nothing (off the picture, outside the selection) is no step in History
     if (changed) app.commit(this.label);
@@ -163,12 +176,12 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
       app.update('canvas');
     } else if (this.target && this.backup) {
       const g = this.target.surface.ctx;
-      g.globalCompositeOperation = 'copy'; g.drawImage(this.backup, 0, 0); g.globalCompositeOperation = 'source-over';
+      g.globalCompositeOperation = 'copy'; g.drawImage(this.maskWas ?? this.backup, 0, 0); g.globalCompositeOperation = 'source-over';
       this.target.layer.touch();
       app.update('canvas');
     }
     this.target = null;
-    this.work = null; this.backup = null;
+    this.work = null; this.backup = null; this.maskWas = null;
     this.gpu?.end(); this.gpu = null;
   }
 
@@ -182,7 +195,11 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
     this.moveRect = null;
     const s = tg.surface;
     if (this.gpu) { if (!this.gpu.present(r, this.gpuParams(), s.ctx)) { this.gpuLost(); return; } }
-    else s.ctx.putImageData(this.work!.getImageData(r.x, r.y, r.w, r.h), r.x, r.y);
+    else {
+      const img = this.work!.getImageData(r.x, r.y, r.w, r.h);
+      if (tg.isMask) grayToAlpha(img.data);
+      s.ctx.putImageData(img, r.x, r.y);
+    }
     tg.layer.touch();
     let fx = false;
     for (let l: Layer | null = tg.layer; l && !fx; l = l.parent) fx = hasEffects(l.effects);
@@ -220,8 +237,9 @@ abstract class PixelBrush<O extends PixOpts> extends Tool<O> {
       if (wt > 0) any = true;
     }
     if (!any) return;
-    // (transparent pixels locked: each keeps its alpha; the work copy keeps it too, so the next dabs read it)
-    const before = this.target!.layer.lockAlpha ? img.data.slice() : null;
+    // (transparent pixels locked: each keeps its alpha; the work copy keeps it too, so the next dabs read it. A mask's
+    // greys have none)
+    const before = this.target!.layer.lockAlpha && !this.target!.isMask ? img.data.slice() : null;
     this.op(img, weights, w, h, x0, y0, lx, ly);
     if (before) keepAlpha(img.data, before);
     this.work!.putImageData(img, x0, y0);
@@ -289,7 +307,6 @@ export class BlurTool extends PixelBrush<PixOpts> {
 export class SmudgeTool extends PixelBrush<PixOpts> {
   readonly id = 'smudge';
   readonly iconName = 'smudge';
-  readonly key = 'R';
   readonly label = 'tool.smudge';
   protected margin = 3;
   /** The previous dab's centre and the shift from it to this dab (surface pixels). */
@@ -532,6 +549,8 @@ export class DodgeTool extends CoverageBrush<DBOpts> {
 export class BurnTool extends DodgeTool {
   readonly id = 'burn';
   readonly iconName = 'burn';
+  // (O is Dodge's)
+  readonly key = '';
   readonly label = 'tool.burn';
   protected dir = -1;
 }
@@ -576,7 +595,6 @@ function blur5(src: Float32Array, w: number, h: number): Float32Array {
 export class SharpenTool extends CoverageBrush<PixOpts> {
   readonly id = 'sharpen';
   readonly iconName = 'sharpen';
-  readonly key = 'R';
   readonly label = 'tool.sharpen';
   constructor() { super({ size: 60, hardness: 50, strength: 50 }); }
   protected gpuKind(): RetouchKind | null { return 'sharpen'; }
@@ -647,13 +665,14 @@ interface CROpts extends PixOpts { tolerance: number; sampling: 'once' | 'contin
 export class ReplaceTool extends CoverageBrush<CROpts> {
   readonly id = 'replace';
   readonly iconName = 'colorReplace';
-  readonly key = 'B';
   readonly label = 'tool.replace';
   private sample: [number, number, number] | null = null;
   /** Where the sample was taken (surface pixel): the video card reads the colour there. */
   private samplePos: [number, number] | null = null;
   private toneArgs = { tol: 0, fh: 0, fs: 0 };
   protected buildUp = false;
+  // (a mask has no colours to replace)
+  protected onMask = false;
   constructor() { super({ size: 40, hardness: 60, strength: 100, tolerance: 30, sampling: 'continuous' }); }
   protected start(e?: PEvent) { super.start(); this.sample = null; this.samplePos = null; if (e) this.takeSample(e.x, e.y); }
   /** The colour to replace, from the picture before the stroke; off the layer the last sample stays. */
@@ -761,9 +780,11 @@ export class StampTool extends Tool<StampOpts> {
     if (!target) return;
     const d = app.doc!;
     this.offset = this.offsetAt(e, this.source);
-    if (this.o.allLayers || target.isMask) this.snap = { c: cloneCanvas(d.composite()), x: 0, y: 0 };
+    if (target.isMask) this.snap = { c: this.maskSource(target.layer), x: 0, y: 0 };
+    else if (this.o.allLayers) this.snap = { c: cloneCanvas(d.composite()), x: 0, y: 0 };
     else this.snap = { c: cloneCanvas(target.layer.canvas), x: target.layer.x, y: target.layer.y };
-    this.session = new StrokeSession(target, 'paint', this.o.opacity / 100, app.fg);
+    // (on a mask the stroke brings the source's greys)
+    this.session = new StrokeSession(target, 'paint', this.o.opacity / 100, app.fg, false, true);
     this.path = new DabPath(() => Math.max(1, this.o.size * 0.1));
     this.strokeStart = { x: e.x, y: e.y };
     for (const p of this.path.to(e.x, e.y, e.pressure, true)) this.dab(p.x, p.y);
@@ -785,6 +806,20 @@ export class StampTool extends Tool<StampOpts> {
 
   cancel() { this.session?.cancel(); this.session = null; }
   busy() { return !!this.session; }
+
+  /**
+   * What a stroke on the mask edited clones, as an opaque grey picture of the document's size: the mask's own greys, or
+   * with All Layers the greys of the picture as it shows (its brightness: a mask can be built from the picture so).
+   */
+  private maskSource(l: Layer): HTMLCanvasElement {
+    const d = app.doc!;
+    if (!this.o.allLayers) return maskPicture(l.mask!, null, d.width, d.height).canvas;
+    const img = d.compositeRead().getImageData(0, 0, d.width, d.height);
+    toGray(img.data);
+    const c = createCanvas(d.width, d.height);
+    ctx2d(c).putImageData(img, 0, 0);
+    return c;
+  }
 
   private dab(x: number, y: number) {
     const s = this.session!;
@@ -853,8 +888,8 @@ export class StampTool extends Tool<StampOpts> {
     if (this.session || !this.source || !d || !v.pointer.inside) return;
     const cur = v.toDoc(v.pointer.sx, v.pointer.sy), off = this.offsetAt(cur, this.source);
     const l = d.active;
-    // (a layer mask is painted with the main colour, not with the source's pixels: no result to show)
-    if (l && !l.isGroup && l.kind !== 'text' && !(d.editMask && l.mask)) {
+    // (on a mask a click puts down greys, which would show over the picture as a grey patch: no result shown there)
+    if (l && !l.isGroup && l.kind !== 'text' && !d.maskEdited) {
       const z = d.zoom, c = this.resultCanvas;
       // at the picture's resolution, so it is what a click paints pixel for pixel; at twice the screen's when
       // zoomed far out, and never over 512 px across (a very big brush is shown a little soft, not slowly)

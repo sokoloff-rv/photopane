@@ -1,6 +1,6 @@
 [package]
 name = "photopane"
-version = "0.9.0"
+version = "0.9.1"
 description = "PhotoPane — a lightweight image editor"
 license = "AGPL-3.0-or-later"
 edition = "2021"
@@ -20,9 +20,18 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 # (tauri::generate_context! uses it for the plugins' settings in tauri.conf.json)
 serde_json = "1"
+# the system clipboard read by the app itself (clipboard_image_size in main.rs): the size of the picture in it for
+# File → New, without the Paste button the macOS and Linux web views show first. On Linux under Wayland its own
+# clipboard first, where the compositor offers it to such programs (KDE's passes it to X11 programs only while one of
+# their windows has the focus); X11 (or XWayland) otherwise
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# the web view's own interfaces (allow_local_fonts in main.rs): the versions Tauri's web view (wry) is built with, so
+# its handles are the same types
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 codegen-units = 1

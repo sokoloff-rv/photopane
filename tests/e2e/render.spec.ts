@@ -1,4 +1,4 @@
-import { test, expect, expectColor, pixel } from './helpers';
+import { test, expect, expectColor, pixel, pixels, difference, decode, drag, unb64 } from './helpers';
 
 /* ---------------- blend modes ---------------- */
 
@@ -126,6 +126,179 @@ test.describe('rendering: layers', () => {
     await app.evaluate(id => window.__photopane.setActiveLayer(id), ids.masked);
     await app.evaluate(() => window.__photopane.run('maskToggle'));
     expectColor(await pixel(app, 70, 30), [255, 0, 0, 255], 0, 'mask switched off');
+  });
+});
+
+/* ---------------- clipping masks ---------------- */
+
+test.describe('rendering: clipping masks', () => {
+  const CLIP: C = [240, 200, 40], HALF = 128;
+  /** An opaque clipped colour where its base is covered by HALF of 255, over white. */
+  const atEdge = (c: C) => [...c.map(v => Math.round((v * HALF + 255 * (255 - HALF)) / 255)), 255];
+
+  test('a layer clipped to a base with a soft edge shows no outline of the base: on screen, in a saved file, flattened', async ({ app }) => {
+    // a black base whose left column is half covered (an antialiased edge), on white, and a layer clipped to it
+    const got = await app.evaluate(async ([clip, half]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 40, height: 20, background: '#ffffff' });
+      const W = 20, H = 10, px = new Uint8ClampedArray(W * H * 4);
+      for (let i = 0; i < W * H; i++) px[i * 4 + 3] = i % W === 0 ? half as number : 255;
+      await pp.addLayer({ name: 'Base', x: 10, y: 5, width: W, height: H, pixels: px });
+      await pp.addLayer({ name: 'Photo', fill: clip as string, clipped: true });
+      // (the screen's preview while the picture changes is composited apart from the full picture)
+      const preview = pp.app.doc!.previewComposite({ w: 40, h: 20, sx: 1, sy: 1, ox: 0, oy: 0 });
+      const read = (x: number, y: number) => [...preview.getContext('2d')!.getImageData(x, y, 1, 1).data];
+      return { edge: pp.pixel(10, 8), inside: pp.pixel(15, 8), previewEdge: read(10, 8), png: pp.base64(await pp.exportBytes('png')) };
+    }, [css(CLIP), HALF] as const);
+    const want = atEdge(CLIP);
+    expectColor(got.inside, [...CLIP, 255], 0, 'inside the base');
+    expectColor(got.edge, want, 3, 'on the soft edge');
+    expectColor(got.previewEdge, want, 3, 'on the soft edge, in the preview');
+    const file = await decode(app, unb64(got.png), [[10, 8], [15, 8]]);
+    expectColor(file.colors[0], want, 3, 'on the soft edge, in the saved PNG');
+    expectColor(file.colors[1], [...CLIP, 255], 1, 'inside the base, in the saved PNG');
+
+    // a blend mode too: Screen over black gives the clipped colour itself, on the edge as well
+    await app.evaluate(() => window.__photopane.setLayer(undefined, { blend: 'screen' }));
+    expectColor(await pixel(app, 10, 8), want, 3, 'Screen, on the soft edge');
+    expectColor(await pixel(app, 15, 8), [...CLIP, 255], 1, 'Screen, inside the base');
+
+    await app.evaluate(() => window.__photopane.setLayer(undefined, { blend: 'normal' }));
+    await app.evaluate(() => window.__photopane.run('flatten'));
+    expectColor(await pixel(app, 10, 8), want, 3, 'on the soft edge, flattened');
+  });
+
+  test('a layer clipped in a blend mode blends with its base, inside it and on its soft edge, with a mask or without', async ({ app }) => {
+    // a grey base (its left column half covered) on white, and a layer clipped to it in Multiply at 75 %
+    const GREY = 128, OPACITY = 0.75;
+    await app.evaluate(async ([clip, grey, half, opacity]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 40, height: 20, background: '#ffffff' });
+      const W = 20, H = 10, px = new Uint8ClampedArray(W * H * 4);
+      for (let i = 0; i < W * H; i++) { px.fill(grey as number, i * 4, i * 4 + 3); px[i * 4 + 3] = i % W === 0 ? half as number : 255; }
+      await pp.addLayer({ name: 'Base', x: 10, y: 5, width: W, height: H, pixels: px });
+      await pp.addLayer({ name: 'Photo', fill: clip as string, clipped: true, blend: 'multiply', opacity: opacity as number });
+    }, [css(CLIP), GREY, HALF, OPACITY] as const);
+    // the clipped layer blended with the base's colour (Multiply) at its opacity αc, the result within the base's
+    // coverage αb, over white
+    const shown = (ab: number) => [...CLIP.map(v => {
+      const cb = GREY / 255, cs = v / 255, ac = OPACITY;
+      return Math.round((ab * ((1 - ac) * cb + ac * cb * cs) + (1 - ab)) * 255);
+    }), 255];
+    const check = async (what: string) => {
+      expectColor(await pixel(app, 15, 8), shown(1), 3, `${what}, inside the base`);
+      expectColor(await pixel(app, 10, 8), shown(HALF / 255), 3, `${what}, on the soft edge`);
+    };
+    await check('Multiply');
+    // (a layer with a mask is drawn through a temporary canvas, one without straight from its own)
+    await app.evaluate(() => window.__photopane.run('maskReveal'));
+    expect((await app.evaluate(() => window.__photopane.layer())).mask).toBeTruthy();
+    await check('Multiply, with a mask');
+  });
+
+  test('a clipped layer of a colour that changes nothing in its blend mode changes nothing, on a feathered edge too', async ({ app }) => {
+    // a base fading from nothing to full over 17 columns, and a layer of one colour clipped to it, shown and hidden
+    const cases: [string, string, number, string, string][] = [
+      ['Screen, black, over a white base on white', '#ffffff', 255, '#000000', 'screen'],
+      ['Overlay, mid grey, over a white base on white', '#ffffff', 255, '#808080', 'overlay'],
+      ['Screen, black, over a grey base on black', '#000000', 128, '#000000', 'screen'],
+      ['Multiply, white, over a grey base on black', '#000000', 128, '#ffffff', 'multiply'],
+    ];
+    for (const [what, back, grey, colour, blend] of cases) {
+      const r = await app.evaluate(async ([back, grey, colour, blend]) => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 21, height: 4, background: back as string });
+        const W = 17, H = 4, px = new Uint8ClampedArray(W * H * 4);
+        for (let i = 0; i < W * H; i++) { px.fill(grey as number, i * 4, i * 4 + 3); px[i * 4 + 3] = Math.round((i % W) * 255 / 16); }
+        await pp.addLayer({ name: 'Base', x: 2, y: 0, width: W, height: H, pixels: px });
+        const row = () => Array.from(pp.pixels({ y: 1, h: 1 }).data);
+        const before = row();
+        const l = await pp.addLayer({ name: 'Colour', fill: colour as string, clipped: true, blend: blend as never });
+        const shown = row();
+        await pp.setLayer(l.id, { visible: false });
+        return { before, shown, hidden: row() };
+      }, [back, grey, colour, blend] as const);
+      expect(r.hidden, what).toEqual(r.before);
+      const off = r.shown.map((v, i) => Math.abs(v - r.before[i]));
+      expect(Math.max(...off), `${what}: the row with the layer shown against without it`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('the style of a clipped layer shows on its base beyond the layer\'s own pixels: a drop shadow', async ({ app }) => {
+    const got = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 40, height: 40, background: '#ffffff' });
+      await pp.addLayer({ name: 'Base', fill: '#808080' });
+      // a small square clipped to it, with a hard black shadow 10 px below it, on the base
+      await pp.addLayer({
+        name: 'Square', x: 5, y: 5, width: 10, height: 10, fill: '#ff0000', clipped: true,
+        effects: { dropShadow: [{ enabled: true, angle: 90, distance: 10, size: 0, spread: 0, opacity: 1, blend: 'normal', color: { r: 0, g: 0, b: 0 } }] },
+      });
+      return { square: pp.pixel(10, 10), shadow: pp.pixel(10, 22), beside: pp.pixel(30, 22) };
+    });
+    expectColor(got.square, [255, 0, 0, 255], 1, 'the square');
+    expectColor(got.shadow, [0, 0, 0, 255], 2, 'its shadow, on the base');
+    expectColor(got.beside, [128, 128, 128, 255], 1, 'the base beside it');
+  });
+
+  test('painting on a clipped layer and on its base redraws the part painted as the whole picture drawn again shows it', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120, background: '#ffffff' });
+      await pp.addLayer({ name: 'Base', x: 20, y: 20, width: 160, height: 80, fill: '#808080' });
+      // two layers clipped to it: one in Multiply over all of it, one in Normal at half opacity over its middle
+      await pp.addLayer({ name: 'Multiply', fill: 'rgb(240,200,40)', clipped: true, blend: 'multiply' });
+      await pp.addLayer({ name: 'Normal', x: 60, y: 0, width: 80, height: 120, fill: 'rgb(40,120,240)', clipped: true, opacity: 0.5 });
+      await pp.setTool('brush', { size: 12, hardness: 100, opacity: 100, flow: 100, pressure: false });
+      await pp.setColors({ fg: [200, 30, 30] });
+    });
+    // the layer to paint on, and the picture composited as it is now: what a stroke changes is then composited
+    // again in parts, over it (as on screen at 100 %)
+    const layer = (name: string) => app.evaluate(async name => {
+      const pp = window.__photopane;
+      await pp.setActiveLayer(pp.layers().find(l => l.name === name)!.id);
+      pp.pixel(0, 0);
+    }, name);
+    const before = await pixels(app);
+    // (strokes across the base's edges and the clipped layers' ones, with the mouse)
+    await layer('Normal');
+    await drag(app, [10, 30], [190, 90]);
+    await layer('Multiply');
+    await drag(app, [10, 60], [190, 60]);
+    await layer('Base');
+    await drag(app, [30, 110], [170, 10]);
+    const kept = await pixels(app);
+    expect(difference(kept, before).max, 'the strokes changed the picture').toBeGreaterThan(100);
+    await app.evaluate(() => window.__photopane.app.doc!.invalidate());
+    const whole = await pixels(app);
+    const diff = difference(kept, whole);
+    expect(diff.max, `the picture redrawn in parts against all of it (mean ${diff.mean})`).toBeLessThanOrEqual(2);
+  });
+
+  test('a rectangle drawn with the Shape tool between pixels, with a photo clipped to it, has no dark outline', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120, background: '#ffffff' });
+      pp.app.viewport.setZoom(1.5);
+      await pp.setTool('shape', { kind: 'rect', fill: true, fillColor: { r: 0, g: 0, b: 0 }, strokeWidth: 0, radius: 0, layer: 'new' });
+    });
+    // (at 150 % the corners fall between the picture's pixels: the rectangle's edges are soft)
+    await drag(app, [20.4, 20.3], [150.6, 90.7]);
+    const r = await app.evaluate(async () => {
+      const pp = window.__photopane, shape = pp.layer();
+      const own = pp.pixels({ layer: shape.id }).data;
+      let soft = 0;
+      for (let i = 3; i < own.length; i += 4) if (own[i] > 0 && own[i] < 255) soft++;
+      await pp.addLayer({ name: 'Photo', fill: 'rgb(250,250,250)', clipped: true });
+      const d = pp.pixels().data;
+      let darkest = 255;
+      for (let i = 0; i < d.length; i += 4) darkest = Math.min(darkest, d[i], d[i + 1], d[i + 2]);
+      return { kind: shape.kind, soft, darkest };
+    });
+    expect(r.kind).toBe('raster');
+    expect(r.soft, 'the rectangle has soft edges').toBeGreaterThan(0);
+    // (between the photo's 250 and the white around it, nothing darker)
+    expect(r.darkest, 'the darkest pixel of the picture').toBeGreaterThanOrEqual(248);
   });
 });
 

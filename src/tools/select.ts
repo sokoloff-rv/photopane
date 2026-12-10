@@ -683,8 +683,10 @@ export class WandTool extends SelectionTool<WandOpts> {
     const d = app.doc!;
     const mode = modeFromEvent(e, this.o.mode);
     const l = d.active;
+    // (without All Layers: the layer's pixels, the mask's greys when the mask is edited, a group's too)
     let img: ImageData;
-    if (this.o.allLayers || !l || l.isGroup) {
+    if (!this.o.allLayers && l && d.maskEdited) img = d.maskImageData(l);
+    else if (this.o.allLayers || !l || l.isGroup) {
       img = d.compositeRead().getImageData(0, 0, d.width, d.height);
     } else img = d.layerImageData(l);
     const box = { x0: 0, y0: 0, x1: 0, y1: 0 };

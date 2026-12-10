@@ -3,6 +3,7 @@ import { RGB, css, gray } from '../core/color';
 import { createCanvas, ctx2d, Rect, rectUnion, rectIntersect, rectInt } from '../core/util';
 import { Selection } from '../core/selection';
 import { Layer, TILE, hasEffects } from '../core/layer';
+import { maskGrayPixels } from '../core/maskpixels';
 
 /* ---------- brush tip ---------- */
 const tipCache = new Map<string, HTMLCanvasElement>();
@@ -371,12 +372,23 @@ export function applyBuffer(target: PaintTarget, buf: HTMLCanvasElement, bx: num
   target.layer.touch();
 }
 
-/** Sample color at document point from composite or a layer. size: 1, 3, 5 */
+/**
+ * Sample color at document point from composite or a layer (the grey of the mask edited, a group's too). size: 1, 3, 5
+ */
 export function sampleColor(x: number, y: number, size: number, allLayers: boolean): RGB | null {
   const d = app.doc!;
   const ix = Math.floor(x), iy = Math.floor(y);
   if (ix < 0 || iy < 0 || ix >= d.width || iy >= d.height) return null;
   const r = Math.floor(size / 2);
+  const m = allLayers ? null : d.maskEdited;
+  if (m) {
+    const x0 = Math.max(0, ix - r), y0 = Math.max(0, iy - r);
+    const px = maskGrayPixels(m, { x: x0, y: y0, w: Math.min(d.width, ix + r + 1) - x0, h: Math.min(d.height, iy + r + 1) - y0 }).data;
+    let v = 0;
+    for (let i = 0; i < px.length; i += 4) v += px[i];
+    v /= px.length / 4;
+    return { r: v, g: v, b: v };
+  }
   let g: CanvasRenderingContext2D, ox = 0, oy = 0;
   if (allLayers) g = d.compositeRead();
   else { const l = d.active; if (!l || l.isGroup) return null; g = ctx2d(l.canvas); ox = l.x; oy = l.y; }

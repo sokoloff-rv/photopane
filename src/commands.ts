@@ -7,6 +7,7 @@ import { t, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds } from './core/ops';
+import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
@@ -48,6 +49,10 @@ export function registerCommands(app: App) {
   const hasLayer = () => !!app.doc?.active;
   const hasPixelLayer = () => !!app.doc?.active && !app.doc.active.isGroup;
   const hasSel = () => !!app.doc?.selection;
+  // the active layer's mask is what is edited (its thumbnail chosen in the Layers panel), a group's too
+  const hasMask = () => !!app.doc?.maskEdited;
+  // what pixels change: a layer's, or the mask edited
+  const hasPixels = () => hasPixelLayer() || hasMask();
   const D = () => app.doc!;
   const A = () => app.doc!.active!;
   const done = (label: string) => app.commit(label);
@@ -94,20 +99,26 @@ export function registerCommands(app: App) {
       g.drawImage(c, -r.x, -r.y);
       if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, -r.x, -r.y); }
       res = { canvas: out, x: r.x, y: r.y };
-    } else res = copySelected(A(), d.selection, d.width, d.height);
+    } else if (d.maskEdited) res = maskPicture(d.maskEdited, d.selection, d.width, d.height);
+    else res = copySelected(A(), d.selection, d.width, d.height);
     if (!res) return false;
     app.clipboard = { ...res, docW: d.width, docH: d.height, ppi: d.ppi };
     writeClipboard(res.canvas);
     toast(t('app.copied'), 'info', 1200);
     return true;
   };
-  R('copy', () => { copy(false); }, ['Ctrl+C'], hasPixelLayer);
+  // (with the mask edited, the mask: as a grey picture)
+  R('copy', () => { copy(false); }, ['Ctrl+C'], hasPixels);
   R('copyMerged', () => { copy(true); }, ['Ctrl+Shift+C'], hasDoc);
-  // (a type layer's pixels change only once it is rasterized: asked first, as by the brush)
+  // (a type layer's pixels change only once it is rasterized: asked first, as by the brush; its mask needs nothing.
+  // The area cut from a mask hides the layer, as after Delete)
   R('cut', () => {
-    if (A().kind === 'text') { app.askRasterize(); return; }
-    if (copy(false) && D().selection) { clearSelected(A(), D().selection!); done('cmd.cut'); }
-  }, ['Ctrl+X'], () => hasPixelLayer() && hasSel());
+    const d = D(), m = d.maskEdited;
+    if (!m && A().kind === 'text') { app.askRasterize(); return; }
+    if (!copy(false) || !d.selection) return;
+    if (m) { clearMaskArea(m, d.selection); A().touch(); } else clearSelected(A(), d.selection);
+    done('cmd.cut');
+  }, ['Ctrl+X'], () => hasPixels() && hasSel());
   R('paste', async () => {
     const img = await readClipboardImage();
     if (!img) return;
@@ -115,20 +126,20 @@ export function registerCommands(app: App) {
     const ic = internalCopyOf(img, D());
     placeImage(img, t('layers.layer'), 'h.paste', ic?.x, ic?.y);
   }, ['Ctrl+V']);
-  // Delete / Backspace (Edit → Clear): with a selection, its area is erased on the active layer (or its mask); with
-  // none, the layers selected in the Layers panel go, as by the panel's bin (the menu item then reads Delete Layer)
+  // Delete / Backspace (Edit → Clear): with a selection, its area is erased on the active layer (or the mask edited,
+  // a group's too); with none, the layers selected in the Layers panel go, as by the panel's bin (the menu item then
+  // reads Delete Layer), or the mask edited alone (the layer stays, the only one too: Delete Mask)
   app.register({
     id: 'clear',
-    get label() { return app.doc && !app.doc.selection ? 'cmd.deleteLayer' : 'cmd.clear'; },
+    get label() { return app.doc && !app.doc.selection ? (app.layersPanel.deletesMask() ? 'cmd.maskDelete' : 'cmd.deleteLayer') : 'cmd.clear'; },
     keys: ['Delete', 'Backspace'],
-    enabled: () => (hasSel() ? hasPixelLayer() : canDeleteLayers()),
+    enabled: () => (hasSel() ? hasPixels() : app.layersPanel.deletesMask() || canDeleteLayers()),
     run: () => {
       const d = D(), l = A();
-      if (!d.selection) { app.run('deleteLayer'); return; }
-      if (d.editMask && l.mask) {
-        const g = l.mask.ctx;
-        g.globalCompositeOperation = 'destination-out'; g.drawImage(d.selection.mask, -l.mask.x, -l.mask.y); g.globalCompositeOperation = 'source-over';
-        l.mask.markDirtyDoc(d.selection.bounds); l.touch();
+      if (!d.selection) { app.run(app.layersPanel.deletesMask() ? 'maskDelete' : 'deleteLayer'); return; }
+      if (d.maskEdited) {
+        clearMaskArea(d.maskEdited, d.selection);
+        l.touch();
       } else {
         if (l.kind === 'text') { app.askRasterize(); return; }
         clearSelected(l, d.selection);
@@ -163,13 +174,14 @@ export function registerCommands(app: App) {
     target.layer.touch();
     done(bg ? 'cmd.fillBg' : 'cmd.fill');
   };
-  R('fill', () => fillWith(false), ['Alt+Backspace', 'Alt+Delete'], hasPixelLayer);
-  R('fillBg', () => fillWith(true), ['Ctrl+Backspace', 'Ctrl+Delete'], hasPixelLayer);
+  // (the mask edited, a group's too)
+  R('fill', () => fillWith(false), ['Alt+Backspace', 'Alt+Delete'], hasPixels);
+  R('fillBg', () => fillWith(true), ['Ctrl+Backspace', 'Ctrl+Delete'], hasPixels);
 
   R('freeTransform', () => { if (transformTool.begin()) app.pushTool(transformTool); }, ['Ctrl+T'], hasLayer);
   R('transformSel', () => { if (transformTool.begin(true)) app.pushTool(transformTool); }, [], hasSel);
-  R('fillDialog', () => fillDialog(), ['Shift+F5'], hasPixelLayer);
-  R('strokeSel', () => strokeDialog(), [], () => hasPixelLayer() && hasSel());
+  R('fillDialog', () => fillDialog(), ['Shift+F5'], hasPixels);
+  R('strokeSel', () => strokeDialog(), [], () => hasPixels() && hasSel());
   // (the editor's own settings, the AI ones among them, in one window)
   R('settings', () => settingsDialog(), ['Ctrl+K']);
 
@@ -487,6 +499,9 @@ export function registerCommands(app: App) {
     g.fillStyle = '#fff'; g.fillRect(0, 0, d.width, d.height);
     setSel(Selection.fromMask(c), 'h.select');
   }, [], hasLayer);
+  // the active layer's mask loaded as the selection (Ctrl+click on its thumbnail in the Layers panel), as strong as
+  // the mask shows the layer
+  R('maskToSel', () => setSel(maskSelection(A().mask!, D().width, D().height), 'h.select'), [], () => !!app.doc?.active?.mask);
 
   /* ---------- View ---------- */
   R('zoomIn', () => app.viewport.zoomStep(1), ['Ctrl+=', 'Ctrl+Shift+='], hasDoc);

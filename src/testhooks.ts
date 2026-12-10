@@ -17,6 +17,7 @@ import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffe
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
+import { maskGrayPixels } from './core/maskpixels';
 import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
@@ -31,6 +32,8 @@ export interface DocInfo {
   id: number; name: string; width: number; height: number; active: boolean;
   fileName: string | null; hasFile: boolean; dirty: boolean; ppi: number; hasExif: boolean; psdLosses: string[];
   layerCount: number; activeLayer: number; zoom: number;
+  /** the active layer's mask is what is edited (its thumbnail chosen in the Layers panel), not its pixels */
+  editMask: boolean;
   selection: { x: number; y: number; w: number; h: number } | null;
   guides: { h: number[]; v: number[] };
 }
@@ -112,7 +115,7 @@ export function installTestHooks(app: App) {
   const docInfo = (d: Doc): DocInfo => ({
     id: d.id, name: d.name, width: d.width, height: d.height, active: d === app.doc,
     fileName: d.fileName, hasFile: !!d.fileHandle, dirty: d.dirty, ppi: d.ppi, hasExif: !!d.exif, psdLosses: [...d.psdLosses],
-    layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom,
+    layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom, editMask: !!d.maskEdited,
     selection: d.selection ? { ...d.selection.bounds } : null,
     guides: { h: [...d.guides.h], v: [...d.guides.v] },
   });
@@ -308,6 +311,23 @@ export function installTestHooks(app: App) {
       const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
       const img = read(d, o.layer, x, y, w, h);
       return { width: w, height: h, data: img.data };
+    },
+
+    /**
+     * A layer's mask over a rectangle (the whole picture by default): one value per pixel, rows from the top, 0 where
+     * it hides the layer … 255 where it shows it (its value beyond its own area included); null without a mask.
+     */
+    maskValues(o: { x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: number[] } | null {
+      const d = docOf(o.doc), m = layerOf(d, o.layer).mask;
+      if (!m) return null;
+      const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
+      const px = maskGrayPixels(m, { x, y, w, h }).data, data: number[] = [];
+      for (let i = 0; i < px.length; i += 4) data.push(px[i]);
+      return { width: w, height: h, data };
+    },
+    /** A layer's mask at one point (see maskValues), or null without a mask. */
+    maskValue(x: number, y: number, o: { layer?: number; doc?: number } = {}): number | null {
+      return api.maskValues({ ...o, x: Math.floor(x), y: Math.floor(y), w: 1, h: 1 })?.data[0] ?? null;
     },
 
     /* ---------------- selection ---------------- */

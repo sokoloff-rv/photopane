@@ -1,9 +1,10 @@
-import { Layer, newRasterLayer } from './layer';
+import { Layer, LayerMask, newRasterLayer } from './layer';
 import { Selection } from './selection';
 import { History } from './history';
 import { createCanvas, ctx2d, uid } from './util';
 import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
+import { maskGrayPixels } from './maskpixels';
 
 export class Doc {
   id = uid();
@@ -93,6 +94,15 @@ export class Doc {
   }
 
   get active(): Layer | null { return this.find(this.activeId); }
+
+  /**
+   * The active layer's mask when it is what is edited (its thumbnail chosen in the Layers panel), else null: the tools
+   * and commands work on it then, not on the layer's pixels.
+   */
+  get maskEdited(): LayerMask | null {
+    const l = this.editMask ? this.active : null;
+    return l?.mask ?? null;
+  }
 
   setActive(l: Layer | null) {
     this.activeId = l ? l.id : -1;
@@ -347,6 +357,15 @@ export class Doc {
     layerRead = { layer: l, canvas: l.canvas, ver: l.version, x: l.x, y: l.y, img };
     return img;
   }
+
+  /** The layer's mask as an opaque grey picture of the document's size (see maskGrayPixels), kept as layerImageData's. */
+  maskImageData(l: Layer): ImageData {
+    const m = l.mask!, k = maskRead;
+    if (k && k.layer === l && k.canvas === m.canvas && k.ver === l.version && k.x === m.x && k.y === m.y && k.img.width === this.width && k.img.height === this.height) return k.img;
+    const img = maskGrayPixels(m, { x: 0, y: 0, w: this.width, h: this.height });
+    maskRead = { layer: l, canvas: m.canvas, ver: l.version, x: m.x, y: m.y, img };
+    return img;
+  }
 }
 
 /** Independent copy of a document including its whole history (used by Compare). */
@@ -366,9 +385,11 @@ export function cloneDoc(src: Doc, name: string): Doc {
   return d;
 }
 
-let layerRead: { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: ImageData } | null = null;
+type ReadCopy = { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: ImageData };
+let layerRead: ReadCopy | null = null;
+let maskRead: ReadCopy | null = null;
 /** A document closed: its layer copy for the magic wand (if any) must not keep the layers alive. */
-export function forgetLayerRead() { layerRead = null; }
+export function forgetLayerRead() { layerRead = maskRead = null; }
 
 /** A layer's pixels placed in a document-sized image (read through a CPU copy, see readPixels). */
 function layerPixels(l: Layer, W: number, H: number): ImageData {

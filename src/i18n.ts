@@ -903,6 +903,7 @@ const D: Record<string, [string, string]> = {
   'layers.mask': ['Добавить маску', 'Add mask'],
   'layers.fx': ['Стиль слоя', 'Layer style'],
   'layers.delete': ['Удалить слой', 'Delete layer'],
+  'layers.deleteMask': ['Удалить маску', 'Delete mask'],
   'layers.duplicate': ['Дубликат слоя', 'Duplicate layer'],
   'layers.link': ['Связать слои', 'Link layers'],
   'layers.unlink': ['Отвязать слои', 'Unlink layers'],
@@ -915,7 +916,7 @@ const D: Record<string, [string, string]> = {
   'layers.background': ['Фон', 'Background'],
   'layers.copy': ['копия', 'copy'],
   'layers.visibility': ['Видимость', 'Visibility'],
-  'layers.maskThumb': ['Клик — рисовать на маске, Shift+клик — временно отключить', 'Click to edit mask, Shift+click to toggle it off'],
+  'layers.maskThumb': ['Клик — рисовать на маске, Ctrl+клик — загрузить её как выделение, Shift+клик — временно отключить', 'Click to edit mask, Ctrl+click to load it as a selection, Shift+click to toggle it off'],
   'layers.thumb': ['Ctrl+клик выделяет непрозрачные пиксели слоя', 'Ctrl+click to select the layer\'s pixels'],
   'layers.clipped': ['Обтравочная маска', 'Clipping mask'],
   // a layer's colour label (the context menu's Color submenu)

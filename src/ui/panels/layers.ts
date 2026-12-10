@@ -56,6 +56,15 @@ export class LayersPanel extends Panel {
 
   clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
 
+  /**
+   * The active layer's mask is what is edited (its thumbnail chosen) and no other layer is selected: Delete (with no
+   * selection on the canvas) and the bin take the mask away, and the layer stays.
+   */
+  deletesMask(): boolean {
+    const l = app.doc?.maskEdited ? app.doc.active : null, sel = this.selected();
+    return !!l && sel.length === 1 && sel[0] === l;
+  }
+
   /** These layers selected together (layers copied in from another document); the active one stays active. */
   setSelected(d: Doc, layers: Layer[]) { this.multi.set(d, new Set(layers.map(l => l.id))); }
 
@@ -140,9 +149,11 @@ export class LayersPanel extends Panel {
       }
       return b;
     };
-    // (unavailable, as in the menu, when no layer would be left)
-    const bin = btn('trash', t('layers.delete'), () => app.run('deleteLayer'), 'deleteLayer', true);
-    bin.disabled = !!app.doc && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
+    // (unavailable, as in the menu, when no layer would be left; with the mask edited, the mask goes, the layer stays.
+    // A layer dropped on it goes)
+    const maskOnly = this.deletesMask();
+    const bin = btn('trash', t(maskOnly ? 'layers.deleteMask' : 'layers.delete'), () => app.run(this.deletesMask() ? 'maskDelete' : 'deleteLayer'), 'deleteLayer', true);
+    bin.disabled = !!app.doc && !maskOnly && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
     // links the selected layers, or unlinks them when they are all linked with each other (unavailable for one layer
     // that is not linked, and with no picture)
     const d = app.doc, linking = d ? linkAction(this.selected(), d.layers) : null;
@@ -209,6 +220,8 @@ export class LayersPanel extends Panel {
       (mt as any)._mask = l;
       mt.addEventListener('click', e => {
         e.stopPropagation();
+        // Ctrl+click: the mask loaded as the selection, as the layer's pixels are from its thumbnail
+        if (e.ctrlKey || e.metaKey) { d.setActive(l); app.run('maskToSel'); return; }
         if (e.shiftKey) { if (this.finishTool(l)) { l.mask!.enabled = !l.mask!.enabled; l.touch(); app.commit('h.layerProps'); } return; }
         this.activate(d, l, e, true);
       });
@@ -330,8 +343,10 @@ export class LayersPanel extends Panel {
     const same = chosen.every(x => x.color === chosen[0]?.color) ? chosen[0]?.color : undefined;
     const colors: CtxItem[] = LABEL_COLORS.map(c => ({ label: t('layers.color.' + c), dot: c, checked: c === same, run: () => this.setColor(d, c) }));
     // everything the old Layer menu had, in one place
+    // (Delete, Edit → Clear's key, deletes the mask when it is edited, else the layer: shown beside the one it deletes)
+    const delKey = d.selection ? undefined : 'Delete', maskOnly = this.deletesMask();
     const mask: CtxItem[] = l.mask
-      ? [{ cmd: 'maskToggle' }, { cmd: 'maskApply' }, { cmd: 'maskDelete' }]
+      ? [{ cmd: 'maskToggle' }, { cmd: 'maskApply' }, { cmd: 'maskDelete', key: maskOnly ? delKey : undefined }]
       : [{ cmd: 'maskReveal', label: 'layers.mask' }, ...(d.selection ? [{ cmd: 'maskFromSel', label: 'ctx.maskFromSel' } as CtxItem] : [])];
     // (Blending Options was a second way to the same Layer Style window: only Layer Style… stays)
     const items: CtxItem[] = [
@@ -339,7 +354,7 @@ export class LayersPanel extends Panel {
       { cmd: 'clearStyle' },
       '-',
       // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
-      { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: d.selection ? undefined : 'Delete' },
+      { cmd: 'duplicate' }, { cmd: 'deleteLayer', key: maskOnly ? undefined : delKey },
       l.isGroup ? { cmd: 'ungroup' } : { cmd: 'groupLayers' },
       { cmd: 'linkLayers' },
       ...(linkGroups(d.layers).has(l.link) ? [{ label: t('layers.selectLinked'), run: () => this.selectLinked(d, l) }] : []),

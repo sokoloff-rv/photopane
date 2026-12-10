@@ -100,7 +100,13 @@ describe('the MSI installer (Windows Installer)', () => {
     const custom = /<Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">([^<]*)<\/Custom>/.exec(FRAGMENT);
     // (not when an update removes the old version, nor as LocalSystem: a deployment service's uninstall would start
     // PhotoPane.exe, maybe in a folder its user can write to, with the system's rights)
-    expect(custom?.[1]).toBe('REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18"');
+    expect(custom?.[1]).toBe('REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18"'
+      // (and only from Program Files, which only administrators can write to: an uninstall run elevated would start a
+      // PhotoPane.exe replaced in a folder its user can write to with an administrator's rights)
+      + ' AND ((ProgramFiles64Folder AND INSTALLDIR ~&lt;&lt; ProgramFiles64Folder)'
+      + ' OR (ProgramFilesFolder AND INSTALLDIR ~&lt;&lt; ProgramFilesFolder))');
+    // (the folder the action's PhotoPane.exe is in: the template's File "Path" is in INSTALLDIR)
+    expect(TEMPLATE).toMatch(/<DirectoryRef Id="INSTALLDIR">[\s\S]*?<Component Id="Path"[^>]*>\s*<File Id="Path"/);
     // (it is linked in along with the component the configuration names: they are in one Fragment)
     expect(WINDOWS_CONF.bundle.windows.wix.componentRefs).toContain('PsdFileIcon');
     expect(FRAGMENT.match(/<Fragment>/g)).toHaveLength(1);

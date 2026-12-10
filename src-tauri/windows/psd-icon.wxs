@@ -12,9 +12,12 @@
   names the class), where it opens this PhotoPane. PhotoPane.exe does it, started with the flag below before its files
   go (forget_psd in main.rs), as the user, whose registry it is. Not when an update removes the version it replaces
   (UPGRADINGPRODUCTCODE): the registration stays for the new one. Nor when the uninstall runs as LocalSystem (UserSID
-  S-1-5-18, a deployment service): that account has no such registration of its own, and PhotoPane.exe, which may
-  sit in a folder its user can write to, is not started with the system's rights. A failure there stops nothing.
-  (The NSIS installer does the same, installer-hooks.nsh.)
+  S-1-5-18, a deployment service): that account has no such registration of its own. And only where PhotoPane is
+  installed under Program Files (INSTALLDIR starts with ProgramFiles64Folder or ProgramFilesFolder, ignoring letter
+  case), which only administrators can write to: in a folder its user can write to, PhotoPane.exe might have been
+  replaced, and an uninstall run elevated would start it with an administrator's rights. There the registration is
+  left behind (the default folder is Program Files). A failure there stops nothing. (The NSIS installer does the
+  same, installer-hooks.nsh.)
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?if $(sys.BUILDARCH) = "x86" ?>
@@ -31,7 +34,8 @@
     <!-- (FileKey "Path": PhotoPane.exe in the installer's template, windows/main.wxs) -->
     <CustomAction Id="PhotoPaneForgetPsd" FileKey="Path" ExeCommand="--forget-psd" Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18"</Custom>
+      <!-- (INSTALLDIR is the folder of the [#Path] the action starts; the folder properties end with "\") -->
+      <Custom Action="PhotoPaneForgetPsd" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; "S-1-5-18" AND ((ProgramFiles64Folder AND INSTALLDIR ~&lt;&lt; ProgramFiles64Folder) OR (ProgramFilesFolder AND INSTALLDIR ~&lt;&lt; ProgramFilesFolder))</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

@@ -179,6 +179,34 @@ test.describe('Free Transform with several layers selected', () => {
     await oneStep(app, steps, 'cmd.freeTransform');
   });
 
+  test('a type layer and an empty layer, with a selection around the type: the type layer is transformed, the selection stays', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 80 });
+    });
+    await app.evaluate(() => window.__photopane.setTool('text'));
+    await clickAt(app, 40, 40);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type('Hi');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.addLayer({ name: 'Empty' }); await pp.setTool('move'); });
+    const text = (await app.evaluate(() => window.__photopane.layers().find(l => l.kind === 'text')!.name));
+    await choose(app, 'Empty', text);
+    await app.evaluate(() => window.__photopane.select({ rect: [10, 5, 120, 70] }));
+    const steps = (await history(app)).index, x0 = (await layer(app, text)).x;
+    await transform(app);
+    expect(await app.evaluate(() => window.__photopane.toasts().map(t => t.text))).not.toContain('Selected area is empty');
+    for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowRight');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+    await oneStep(app, steps, 'cmd.freeTransform');
+    expect((await layer(app, text)).kind).toBe('text');
+    // (a type layer's position is that of its pixels, drawn anew for the text moved)
+    await expect.poll(async () => (await layer(app, text)).x - x0).toBe(30);
+    expect(await app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 10, y: 5, w: 120, h: 70 });
+  });
+
   test('with a mask chosen and several layers selected, takes the layers, not the mask', async ({ app }) => {
     await squares(app);
     // C's mask chosen while A and C are selected (a state the panel itself hardly makes)

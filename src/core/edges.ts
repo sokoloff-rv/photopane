@@ -43,7 +43,8 @@ function lastRow(a: Uint8ClampedArray, w: number, h: number): number {
 export function scanBounds(read: AlphaReader, r: Rect): Rect | null {
   const x = Math.floor(r.x), y = Math.floor(r.y), w = Math.ceil(r.x + r.w) - x, h = Math.ceil(r.y + r.h) - y;
   if (w <= 0 || h <= 0) return null;
-  let top = -1, bottom = -1, left = w, right = -1;
+  // (found apart from the rows: in document coordinates a layer above the picture has its rows at negative y)
+  let found = false, top = 0, bottom = 0, left = w, right = -1;
   /** rows j0…j1 of block a (w wide): their pixels' columns taken in */
   const cols = (a: Uint8ClampedArray, j0: number, j1: number) => {
     for (let j = j0; j <= j1 && (left > 0 || right < w - 1); j++) {
@@ -57,8 +58,9 @@ export function scanBounds(read: AlphaReader, r: Rect): Rect | null {
     const j0 = firstRow(a, w, sh);
     if (j0 < 0) return false;
     const j1 = lastRow(a, w, sh);
-    if (top < 0 || y0 + j0 < top) top = y0 + j0;
-    if (y0 + j1 > bottom) bottom = y0 + j1;
+    if (!found || y0 + j0 < top) top = y0 + j0;
+    if (!found || y0 + j1 > bottom) bottom = y0 + j1;
+    found = true;
     cols(a, j0, j1);
     return true;
   };
@@ -74,7 +76,7 @@ export function scanBounds(read: AlphaReader, r: Rect): Rect | null {
       y0 += sh;
       if (hit) break;
     }
-    if (top < 0) return null;
+    if (!found) return null;
     // from the bottom, up to the rows read: y1 is the last row read from there
     let y1 = y + h;
     for (let n = FIRST; y1 > y0; n *= GROW) {

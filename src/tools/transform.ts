@@ -120,9 +120,12 @@ export class TransformTool extends Tool {
         ctx2d(piece).drawImage(fc, -ab.x, -ab.y);
         pieces.push({ x, piece, r: { x: sel.bounds.x + ab.x, y: sel.bounds.y + ab.y, w: ab.w, h: ab.h } });
       }
-      if (!pieces.length) { toast(t('app.emptyArea')); return false; }
-      this.floatSel = sel;
+      // (type layers among them are transformed whole: nothing selected in the others still leaves them; the selection
+      // goes along only with pixels lifted with it)
       let b: Rect | null = null;
+      for (const x of whole) b = rectUnion(b, layerBounds(x));
+      if (!pieces.length && !b) { toast(t('app.emptyArea')); return false; }
+      if (pieces.length) this.floatSel = sel;
       for (const { x, piece, r } of pieces) {
         this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y });
         const lg = x.content.ctx;
@@ -134,7 +137,7 @@ export class TransformTool extends Tool {
         this.items.push({ layer: x, surface: null, src: piece, sx: r.x, sy: r.y, kind: 'float' });
         b = rectUnion(b, r);
       }
-      for (const x of whole) { this.addWhole(x); b = rectUnion(b, layerBounds(x)); }
+      for (const x of whole) this.addWhole(x);
       this.B = b!;
     } else {
       // the layers and the layers linked with them, in one box around them all (type among several is transformed as
@@ -346,6 +349,9 @@ export class TransformTool extends Tool {
    */
   apply(pop = true, leaving = false) {
     if (!this.active || this.asking) return;
+    // the box where it began (nothing moved, scaled, turned or distorted): nothing changes and no step is made, as by
+    // Escape (pixels lifted with a feathered selection and laid down again came out fainter along its soft edge)
+    if (this.unchanged()) { this.drop(); if (pop) app.popTool(); return; }
     const d = this.doc ?? app.doc!;
     // only moved, flipped or turned by quarter turns: the corners go to whole pixels, so the pixels are copied as
     // they are, not resampled soft (turned a quarter, a box whose width and height differ by an odd number of
@@ -511,8 +517,20 @@ export class TransformTool extends Tool {
     return null;
   }
 
+  /** The box is where it began: not moved, scaled, turned, flipped or distorted. */
+  private unchanged(): boolean {
+    const r = rectQuad(this.B);
+    return this.quad.every((p, i) => Math.abs(p.x - r[i].x) < 1e-6 && Math.abs(p.y - r[i].y) < 1e-6);
+  }
+
   cancel() {
     if (!this.active) return;
+    this.drop();
+    if (app.tool === this) app.popTool();
+  }
+
+  /** Everything put back as it was before the transform began. */
+  private drop() {
     this.active = false;
     this.asking = false;
     this.removePreview();
@@ -533,7 +551,6 @@ export class TransformTool extends Tool {
     this.items = [];
     app.hideSelection = false;
     app.update('canvas', 'overlay');
-    if (app.tool === this) app.popTool();
   }
 
   deactivate() { if (this.active) this.apply(false, true); }

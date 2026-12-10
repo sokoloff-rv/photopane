@@ -320,4 +320,29 @@ test.describe('View → Show Layer Edges', () => {
     await expect.poll(() => edges(app)).toEqual([{ x: c.x, y: c.y, w: c.w, h: c.h, hover: false }]);
     for (const [v, want] of [[c.x, 40], [c.y, 30], [c.x + c.w, 130], [c.y + c.h, 90]]) expect(Math.abs(v - want)).toBeLessThanOrEqual(4);
   });
+
+  test('a large layer with a mask, moved past each edge of the picture, keeps its frame', async ({ app }) => {
+    // (a large one is read in strips of rows: rows above the picture have negative numbers. The frames are turned on
+    // after the move, so the box is found from the pixels, not moved along with the layer)
+    for (const keys of [['Shift+ArrowUp'], ['Shift+ArrowLeft'], ['Shift+ArrowUp', 'Shift+ArrowLeft'], ['Shift+ArrowDown', 'Shift+ArrowRight']]) {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.closeAll();
+        await pp.newDocument({ width: 1600, height: 1000 });
+        await pp.addLayer({ name: 'Photo', fill: '#3366cc' });
+        await pp.run('maskReveal');
+        await pp.setTool('move');
+        if (pp.app.settings.layerEdges) await pp.run('layerEdges');
+      });
+      // the layer's pixels chosen, not its mask
+      await row(app, 'Photo').locator('.lthumb:not(.mask)').click();
+      await expect.poll(() => app.evaluate(() => window.__photopane.document().editMask)).toBe(false);
+      for (const key of keys) await app.keyboard.press(key);
+      const x = keys.includes('Shift+ArrowLeft') ? -10 : keys.includes('Shift+ArrowRight') ? 10 : 0;
+      const y = keys.includes('Shift+ArrowUp') ? -10 : keys.includes('Shift+ArrowDown') ? 10 : 0;
+      await expect.poll(() => app.evaluate(() => { const l = window.__photopane.layer(); return [l.x, l.y]; })).toEqual([x, y]);
+      await turnOn(app);
+      await expect.poll(() => edges(app), `after ${keys.join(', ')}`).toEqual([{ x, y, w: 1600, h: 1000, hover: false }]);
+    }
+  });
 });

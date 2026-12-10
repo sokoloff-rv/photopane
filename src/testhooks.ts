@@ -216,6 +216,12 @@ export function installTestHooks(app: App) {
     /** Closes without asking (unsaved changes are dropped). */
     async closeDocument(id?: number) { const d = docOf(id); d.dirty = false; await app.closeDoc(d); await settle(); },
     async closeAll() { for (const d of [...app.docs]) { d.dirty = false; await app.closeDoc(d); } await settle(); },
+    /**
+     * What closing the desktop app's window does when there is unsaved work: open side windows cancelled, then each
+     * picture with unsaved changes asked about (Save, Don't Save, Cancel); the page itself stays. Resolves true when
+     * the app would close, once the questions are answered.
+     */
+    quit: (): Promise<boolean> => app.beforeQuit(),
 
     /* ---------------- files ---------------- */
     /** A file kept in memory (made by openFile, or by a save through the stubbed save window), or null. */

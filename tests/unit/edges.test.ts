@@ -49,6 +49,31 @@ describe('the box around the pixels of a region', () => {
     }
   });
 
+  it('is found in a region above or left of the picture (negative coordinates), small and large', () => {
+    /** A reader over a w × h block whose top left corner is at document point ox, oy. */
+    const at = (ox: number, oy: number, w: number, h: number, on: (x: number, y: number) => boolean): AlphaReader => (x, y, rw, rh) => {
+      expect(x >= ox && y >= oy && x + rw <= ox + w && y + rh <= oy + h, 'reads only within the region').toBe(true);
+      const a = new Uint8ClampedArray(rw * rh * 4);
+      for (let j = 0; j < rh; j++) for (let i = 0; i < rw; i++) if (on(x + i, y + j)) a[(j * rw + i) * 4 + 3] = 255;
+      return a;
+    };
+    for (const [W, H] of [[40, 30], [1600, 1000]]) {
+      // the region crossing the picture's top, its left, both; wholly above it, wholly left of it
+      for (const [ox, oy] of [[0, -10], [-10, 0], [-10, -10], [0, -H - 5], [-W - 5, 0]]) {
+        const all = { x: ox, y: oy, w: W, h: H };
+        expect(scanBounds(at(ox, oy, W, H, () => true), all), `${W}×${H} at ${ox}, ${oy}, full`).toEqual(all);
+        expect(scanBounds(at(ox, oy, W, H, () => false), all), `${W}×${H} at ${ox}, ${oy}, empty`).toBeNull();
+        // a rectangle inside it: rows and columns on both sides of 0 where the region crosses it
+        const r = { x: ox + 3, y: oy + 2, w: W - 7, h: H - 5 };
+        const inR = (x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        expect(scanBounds(at(ox, oy, W, H, inR), all), `${W}×${H} at ${ox}, ${oy}, a rectangle`).toEqual(r);
+        // a single pixel in the last row
+        const px = { x: ox + Math.floor(W / 2), y: oy + H - 1, w: 1, h: 1 };
+        expect(scanBounds(at(ox, oy, W, H, (x, y) => x === px.x && y === px.y), all), `${W}×${H} at ${ox}, ${oy}, a pixel`).toEqual(px);
+      }
+    }
+  });
+
   it('goes around a shape, its widest part in the rows between the top and the bottom', () => {
     // a diamond: its left and right corners are on its middle row, which neither the top nor the bottom strip reads
     const cx = 700, cy = 500, r = 300;

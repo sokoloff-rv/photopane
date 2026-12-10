@@ -258,6 +258,87 @@ test.describe('Ungroup with several layers selected', () => {
     await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
     expect((await chosen(app)).active).toBe('B');
   });
+
+  test('Undo selects the groups again, not what they held, and Redo what they held; Ctrl+G then groups the groups', async ({ app }) => {
+    await squares(app);
+    await groupOf(app, 'B');
+    await groupOf(app, 'D');
+    await choose(app, 'Group 1', 'Group 2');
+    // a step with both groups selected (the opacity typed for both)
+    const field = app.locator('.layers-top .num-field input.num-input');
+    let steps = (await history(app)).index;
+    await field.fill('50');
+    await field.press('Enter');
+    await oneStep(app, steps, 'h.layerProps');
+    steps = (await history(app)).index;
+    await app.keyboard.press('Control+Shift+g');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
+    await oneStep(app, steps, 'cmd.ungroup');
+    expect(await chosen(app)).toEqual({ names: ['B', 'D'], active: 'D' });
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'Group 1', '  B', 'C', 'Group 2', '  D']);
+    await expect.poll(() => chosen(app)).toEqual({ names: ['Group 1', 'Group 2'], active: 'Group 2' });
+    // the rows marked so (drawn in the next frame): the two groups, not the layers in them
+    const marked = async () => (await app.evaluate(() => [...document.querySelectorAll('.layers-list .lrow.on, .layers-list .lrow.sel')].map(r => r.querySelector('.lrow-name')!.textContent))).sort();
+    await expect.poll(marked).toEqual(['Group 1', 'Group 2']);
+    await app.keyboard.press('Control+Shift+z');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'C', 'D']);
+    await expect.poll(() => chosen(app)).toEqual({ names: ['B', 'D'], active: 'D' });
+    // undone again, Ctrl+G puts the two groups into a new one (it took B out of Group 1 when B was left selected)
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => chosen(app)).toEqual({ names: ['Group 1', 'Group 2'], active: 'Group 2' });
+    await app.keyboard.press('Control+g');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'C', 'Group 3', '  Group 1', '    B', '  Group 2', '    D']);
+  });
+
+  test('a group clipped to the layer below: what it held stays clipped to that layer, one layer or several', async ({ app }) => {
+    // a small blue base and, above it, a group clipped to it holding a large red layer (and a green strip)
+    const setup = (several: boolean) => app.evaluate(async several => {
+      const pp = window.__photopane;
+      await pp.closeAll();
+      await pp.newDocument({ width: 200, height: 40 });
+      await pp.addLayer({ name: 'Base', x: 50, width: 40, fill: 'rgb(40,40,220)' });
+      await pp.addLayer({ name: 'Big', fill: 'rgb(220,40,40)' });
+      if (several) await pp.addLayer({ name: 'Strip', y: 30, height: 10, fill: 'rgb(40,180,40)' });
+      const ids = pp.layers().filter(l => l.name === 'Big' || l.name === 'Strip').map(l => l.id);
+      pp.app.layersPanel.setSelected(pp.app.doc!, ids.map(id => pp.app.doc!.find(id)!));
+      await pp.run('groupLayers');
+      await pp.setLayer(undefined, { clipped: true });
+    }, several);
+    const shown = () => app.evaluate(() => [[10, 10], [60, 10], [60, 35], [150, 35]].map(([x, y]) => window.__photopane.pixel(x, y)));
+    // (the tree with the group's name left out: each new group in the page gets the next number)
+    const shape = async () => (await tree(app)).map(s => s.replace(/Group \d+$/, 'Group'));
+    const WHITE = [255, 255, 255, 255], RED = [220, 40, 40, 255], GREEN = [40, 180, 40, 255];
+    for (const several of [false, true]) {
+      await setup(several);
+      // only over the base
+      const before = [WHITE, RED, several ? GREEN : RED, WHITE];
+      await expect.poll(shown).toEqual(before);
+      await app.keyboard.press('Control+Shift+g');
+      await expect.poll(() => tree(app)).toEqual(several ? ['Background', 'Base', 'Big', 'Strip'] : ['Background', 'Base', 'Big']);
+      expect(await shown(), several ? 'two layers' : 'one layer').toEqual(before);
+      expect((await app.evaluate(() => window.__photopane.layers().filter(l => l.name !== 'Background' && l.name !== 'Base').map(l => l.clipped)))).toEqual(several ? [true, true] : [true]);
+      await app.keyboard.press('Control+z');
+      await expect.poll(shape).toEqual(several ? ['Background', 'Base', 'Group', '  Big', '  Strip'] : ['Background', 'Base', 'Group', '  Big']);
+      expect(await shown()).toEqual(before);
+    }
+    // a group that is not clipped, its bottom layer marked clipped (inside it, with nothing below it there, it is not):
+    // taken apart, that layer is not clipped to the layer below the group either
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.closeAll();
+      await pp.newDocument({ width: 200, height: 40 });
+      await pp.addLayer({ name: 'Base', x: 50, width: 40, fill: 'rgb(40,40,220)' });
+      await pp.addLayer({ name: 'Big', fill: 'rgb(220,40,40)' });
+      await pp.run('groupLayers');
+      await pp.setLayer(pp.layers().find(l => l.name === 'Big')!.id, { clipped: true });
+    });
+    await expect.poll(shown).toEqual([RED, RED, RED, RED]);
+    await name(app, (await app.evaluate(() => window.__photopane.layers().find(l => l.kind === 'group')!.name))).click();
+    await app.keyboard.press('Control+Shift+g');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Base', 'Big']);
+    expect(await shown()).toEqual([RED, RED, RED, RED]);
+  });
 });
 
 test.describe('the top of the panel with several layers selected', () => {

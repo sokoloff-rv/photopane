@@ -91,10 +91,21 @@ export function holdDialog(): () => void {
  * painting. Different correction and filter windows can be open together (the adjustment chain); viewing
  * (zoom, pan, the before/after line) stays available.
  */
-export interface SideDialog { card: HTMLElement; key?: string; chain: boolean }
+export interface SideDialog { card: HTMLElement; key?: string; chain: boolean; cancel: () => Promise<void> }
 const sides: SideDialog[] = [];
 export const sideDialogOpen = () => sides.length > 0;
 export const sideDialogs = (): readonly SideDialog[] => sides;
+
+/**
+ * Every side window cancelled, as by its Cancel, the top one first: what they show is not confirmed, and some show it
+ * in the layer's or the mask's own pixels (a correction, Apply Image on a mask), which a file saved now would keep.
+ * Their layers and masks are as before they opened. True when none is left open (one still writing what its OK
+ * confirmed stays until that is done).
+ */
+export async function cancelSideDialogs(): Promise<boolean> {
+  for (const d of [...sides].sort((a, b) => stack.indexOf(b.card) - stack.indexOf(a.card))) await d.cancel();
+  return !sides.length;
+}
 
 /** Dialogs from bottom to top; only the top one takes the keyboard (Esc, Enter). */
 const stack: HTMLElement[] = [];
@@ -219,7 +230,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     const offset = sides.reduce((x, d) => x + d.card.offsetWidth + 12, 0);
     if (offset) overlay.style.paddingRight = `calc(var(--panels-w, var(--panels-w-def)) + ${16 + offset}px)`;
     if (!sides.length) for (const type of GUARDED) window.addEventListener(type, sideGuard, { capture: true });
-    sides.push({ card, key: o.sideKey, chain: !!o.chain });
+    sides.push({ card, key: o.sideKey, chain: !!o.chain, cancel: () => doCancel() });
     card.addEventListener('pointerdown', () => raise(card), true);
   }
   // the button that opened it (OK of the window below) keeps no focus behind it: Enter pressed it again there

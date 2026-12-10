@@ -15,6 +15,8 @@ interface LayerSnap {
 
 interface DocSnap {
   w: number; h: number; layers: LayerSnap[]; activeId: number; editMask: boolean;
+  /** Doc.picked: the other layers selected in the Layers panel */
+  picked?: number[];
   sel: Uint32Array | null; selObj: Selection | null;
   /** the selection's part beyond the document's edges (moved there with its pixels), which `sel` does not hold */
   selOut?: ReturnType<Selection['outsideRle']>;
@@ -105,10 +107,13 @@ export class History {
     const layer = (l: LayerSnap): LayerSnap => ({ ...l, id: id(l.id), children: l.children.map(layer) });
     this.entries = src.entries.map(e => ({
       label: e.label, bytes: e.bytes,
-      snap: { ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, selObj: null, float: undefined },
+      snap: {
+        ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
+        selObj: null, float: undefined,
+      },
     }));
     this.index = src.index;
-    if (this.index >= 0) this.restore(this.entries[this.index].snap);
+    if (this.index >= 0) this.restore(this.entries[this.index].snap, true);
   }
 
   /**
@@ -217,7 +222,7 @@ export class History {
     }
     return {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
-      activeId: d.activeId, editMask: d.editMask, sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
+      activeId: d.activeId, editMask: d.editMask, picked: [...d.picked], sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
       guides: copyGuides(d.guides),
     };
   }
@@ -276,10 +281,14 @@ export class History {
     return l;
   }
 
-  private restore(snap: DocSnap) {
+  /** `own`: the layers selected in the Layers panel are the step's own (a copy of the document starts with them). */
+  private restore(snap: DocSnap, own = false) {
     const d = this.doc;
     const existing = new Map<number, Layer>();
     for (const l of d.root.descendants()) existing.set(l.id, l);
+    // (the group each layer selected in the Layers panel is in now, see the end)
+    const pickedIn = new Map<number, Layer | null>();
+    for (const id of d.picked) { const l = existing.get(id); if (l) pickedIn.set(id, l.parent); }
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
@@ -296,5 +305,10 @@ export class History {
     snap.selObj = d.selection;
     if (snap.icc !== undefined && snap.icc !== d.iccProfile) d.setIccProfile(snap.icc);
     if (!d.find(d.activeId)) d.activeId = d.root.children[d.root.children.length - 1]?.id ?? -1;
+    // the layers selected in the Layers panel stay selected while they are the same layers, each in the same group, with
+    // the active layer the step gives back among them (a flip undone leaves the layers it turned selected); otherwise
+    // the step's own are taken back (Undo of Ungroup selects the groups again, not the layers it took out of them)
+    const keep = !own && (!pickedIn.size || d.picked.has(d.activeId)) && [...pickedIn].every(([id, p]) => d.find(id)?.parent === p);
+    if (!keep) d.picked = new Set(snap.picked);
   }
 }

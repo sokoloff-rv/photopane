@@ -326,6 +326,11 @@ export function registerCommands(app: App) {
       const kids = [...g.children];
       // (its layers stay linked with the layers it was linked with)
       ungroupLinks(g, d.layers);
+      // a group clipped to the layer below it: what it held stays clipped to that layer, each of its layers (one clipped
+      // to another inside it now clips to that layer too: clipping is one level deep). Otherwise its bottom layer, which
+      // had nothing to clip to, is not clipped to the layer below either
+      if (g.clipped && idx > 0) for (const k of kids) { if (!k.clipped) { k.clipped = true; k.touch(); } }
+      else if (kids[0]?.clipped) { kids[0].clipped = false; kids[0].touch(); }
       p.children.splice(idx, 1, ...kids);
       kids.forEach(k => (k.parent = p));
       out.push(...kids);
@@ -365,6 +370,8 @@ export function registerCommands(app: App) {
     app.layersPanel.clearMulti();
     done('cmd.layerViaCopy');
   }, ['Ctrl+J'], () => hasLayer() && (!hasSel() || oneLayer()));
+  // (the layer's own pixels: unavailable while its mask is what is edited, where pixel commands act on the mask and
+  // cutting the layer's pixels would come as a surprise; Edit → Cut takes a part of the mask)
   R('layerViaCut', () => {
     const d = D(), l = A();
     if (!d.selection || l.isGroup) return;
@@ -377,7 +384,7 @@ export function registerCommands(app: App) {
     d.selection = null;
     app.layersPanel.clearMulti();
     done('cmd.layerViaCut');
-  }, ['Ctrl+Shift+J'], () => hasPixelLayer() && hasSel() && oneLayer());
+  }, ['Ctrl+Shift+J'], () => hasPixelLayer() && !hasMask() && hasSel() && oneLayer());
   R('deleteLayer', () => {
     const d = D();
     const sel = app.layersPanel.selected();

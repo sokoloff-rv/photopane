@@ -180,6 +180,41 @@ describe('History', () => {
     expect(d.layers.map(x => x.color)).toEqual(['none', 'blue']);
   });
 
+  it('keeps the layers selected in the Layers panel through a step that leaves them as they are, else takes back the step\'s own', () => {
+    const { d, l } = setup();
+    const a = d.add(new Layer('group', 'A')), b = d.add(new Layer('group', 'B'));
+    // both groups selected, B the active one
+    d.picked = new Set([a.id, b.id]);
+    d.history.push('opacity');
+    // the layer moved into A and selected alone, the active one (as Ungroup does the other way round)
+    d.move(l, a, 0);
+    d.picked = new Set([l.id]);
+    d.setActive(l);
+    d.history.push('into A');
+
+    // undone: the layer selected is in another group now, and B is the active one: both groups selected again
+    d.history.undo();
+    expect([...d.picked]).toEqual([a.id, b.id]);
+    expect(d.active).toBe(b);
+    // redone: B, active again, is not the layer the step had active: that layer alone
+    d.history.redo();
+    expect([...d.picked]).toEqual([l.id]);
+    expect(d.active).toBe(l);
+
+    // the layer and B selected, a step on them, undone: the same layers in the same groups, the active one among them
+    d.picked = new Set([l.id, b.id]);
+    l.opacity = 0.5;
+    d.history.push('opacity again');
+    d.history.undo();
+    expect([...d.picked]).toEqual([l.id, b.id]);
+    // a copy of the document starts with the step's own, its layers' ids its own
+    const c = cloneDoc(d, 'Copy');
+    expect([...c.picked].map(id => c.find(id)!.name)).toEqual(['Layer 1']);
+    c.history.undo();
+    expect([...c.picked].map(id => c.find(id)!.name)).toEqual(['A', 'B']);
+    expect([...d.picked]).toEqual([l.id, b.id]);
+  });
+
   it('brings back the size, the resolution and the guides of a step that changed them', () => {
     const { d, l } = setup();
     d.guides = { h: [100], v: [50, 200] };

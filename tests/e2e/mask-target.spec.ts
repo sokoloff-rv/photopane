@@ -1,4 +1,4 @@
-import { test, expect, expectColor, pixels, difference, drag, clickAt, dialog } from './helpers';
+import { test, expect, expectColor, pixels, difference, drag, clickAt, dialog, memoryFile, b64 } from './helpers';
 import type { Page } from '@playwright/test';
 
 // What is edited (a layer's pixels or its mask) when another layer is taken in the Layers panel, and what the tools and
@@ -176,6 +176,33 @@ test.describe('Delete with the mask chosen', () => {
     });
     await app.keyboard.press('Delete');
     await expect.poll(() => app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background']);
+  });
+
+  test('the mask\'s thumbnail or its layer\'s row dropped on the bin while it deletes the mask takes the mask only; another layer goes', async ({ app }) => {
+    const ids = await masked(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'B', fill: '#00ff00' }));
+    const before = await pixels(app, ids.layer);
+    const state = () => app.evaluate(() => window.__photopane.layers().map(l => l.name + (l.mask ? ' (mask)' : '')));
+    for (const from of ['.lthumb.mask', '.lrow-name']) {
+      await row(app, 'L').locator('.lthumb.mask').click();
+      await expect.poll(() => target(app)).toEqual({ active: 'L', mask: true, marked: 'mask' });
+      const steps = (await history(app)).index;
+      const bin = app.locator('.layers-bottom [data-tip="Delete mask"]');
+      await expect(bin).toBeEnabled();
+      await row(app, 'L').locator(from).dragTo(bin);
+      await expect.poll(state, { message: from }).toEqual(['Background', 'L', 'B']);
+      expect(await history(app), from).toMatchObject({ index: steps + 1 });
+      expect(await lastStep(app)).toBe('cmd.maskDelete');
+      await layerKept(app, ids.layer, before, from);
+      await app.keyboard.press('Control+z');
+      await expect.poll(state).toEqual(['Background', 'L (mask)', 'B']);
+    }
+    // another layer's row dropped there: that layer goes, the mask stays
+    await row(app, 'L').locator('.lthumb.mask').click();
+    await expect.poll(() => target(app)).toEqual({ active: 'L', mask: true, marked: 'mask' });
+    await row(app, 'B').locator('.lrow-name').dragTo(app.locator('.layers-bottom [data-tip="Delete mask"]'));
+    await expect.poll(state).toEqual(['Background', 'L (mask)']);
+    expect(await lastStep(app)).toBe('cmd.deleteLayer');
   });
 
   test('with a selection, Delete clears its area in a group\'s mask, and the layers in the group stay', async ({ app }) => {
@@ -414,6 +441,27 @@ test.describe('tools and commands with the mask chosen', () => {
     await expectMask(app, [[70, 30, 100], [30, 30, 0]], 'moved in its own picture');
     expect(await app.evaluate(id => window.__photopane.layers(id).length, b)).toBe(1);
     await layerKept(app, ids.layer, before, 'moved');
+  });
+
+  test('Layer via Cut, which takes the layer\'s pixels, is unavailable with the mask chosen: Ctrl+Shift+J changes nothing', async ({ app }) => {
+    const ids = await masked(app);
+    await app.evaluate(() => window.__photopane.select({ rect: [10, 10, 40, 40] }));
+    const before = await pixels(app, ids.layer), was = await wholeMask(app), steps = (await history(app)).index;
+    expect(await enabled(app, ['cut', 'layerViaCut'])).toEqual([['cut', true], ['layerViaCut', false]]);
+    await app.keyboard.press('Control+Shift+j');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'L']);
+    expect((await history(app)).index).toBe(steps);
+    expect(await wholeMask(app)).toEqual(was);
+    await layerKept(app, ids.layer, before, 'Ctrl+Shift+J');
+    // the layer's pixels chosen: available, and it cuts them into a new layer
+    await row(app, 'L').locator('.lthumb:not(.mask)').click();
+    await expect.poll(() => target(app)).toEqual({ active: 'L', mask: false, marked: 'pixels' });
+    expect(await enabled(app, ['layerViaCut'])).toEqual([['layerViaCut', true]]);
+    await app.keyboard.press('Control+Shift+j');
+    await expect.poll(() => app.evaluate(() => window.__photopane.layers().length)).toBe(3);
+    expect(await lastStep(app)).toBe('cmd.layerViaCut');
+    expect(await app.evaluate(id => window.__photopane.pixel(20, 20, { layer: id })[3], ids.layer)).toBe(0);
   });
 
   test('Copy and Cut take the mask as a grey picture; Cut leaves the area hidden, as Delete does; on a group too', async ({ app }) => {
@@ -817,6 +865,77 @@ test.describe('Free Transform and Apply Image on the mask chosen', () => {
     expect(await selectionBounds(app)).toEqual({ x: 60, y: 20, w: 20, h: 20 });
     await layerKept(app, ids.layer, before, 'moved');
     await undoRedo(app, was, await wholeMask(app), ids.layer, before, 'Free Transform of a selection');
+  });
+
+  test('Enter at once with a feathered selection changes nothing and makes no step, on the mask and on the layer\'s pixels', async ({ app }) => {
+    // (lifted and laid down again, the selected part came out fainter along the selection's soft edge)
+    const ids = await masked(app, { sq: [0, 0, 1, 1], grey: 255 });
+    const before = await pixels(app, ids.layer), was = await wholeMask(app);
+    for (const on of ['mask', 'pixels']) {
+      if (on === 'pixels') {
+        await row(app, 'L').locator('.lthumb:not(.mask)').click();
+        await expect.poll(() => target(app)).toEqual({ active: 'L', mask: false, marked: 'pixels' });
+      }
+      await app.evaluate(() => window.__photopane.select({ rect: [30, 20, 60, 40] }));
+      // Select → Feather (Shift+F6), 10 px
+      await app.keyboard.press('Shift+F6');
+      const feather = dialog(app, 'Feather');
+      await expect(feather).toBeVisible();
+      await feather.locator('input').first().fill('10');
+      await feather.locator('.btn.primary').click();
+      await expect.poll(() => lastStep(app)).toBe('h.select');
+      const steps = (await history(app)).index, feathered = await selectionBounds(app);
+      await startTransform(app);
+      await app.keyboard.press('Enter');
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+      // moved and moved back with the arrows: the same
+      await startTransform(app);
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.keyboard.press('Shift+ArrowLeft');
+      await app.keyboard.press('Enter');
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+      expect((await history(app)).index, on).toBe(steps);
+      expect(await wholeMask(app), on).toEqual(was);
+      await layerKept(app, ids.layer, before, on);
+      expect(await selectionBounds(app), on).toEqual(feathered);
+    }
+  });
+
+  test('closing the desktop app while Apply Image shows on the mask: the window is cancelled first, the file saved has the mask as it was', async ({ app }) => {
+    const ids = await masked(app, { grey: 100 });
+    const was = await wholeMask(app);
+    await app.evaluate(() => window.__photopane.savePicker('memory'));
+    await app.evaluate(() => window.__photopane.run('applyImage'));
+    const win = dialog(app, 'Apply Image');
+    await expect(win).toBeVisible();
+    await expectMask(app, [[10, 10, 76], [110, 10, 29]], 'shown');
+    // Ctrl+S waits while the window is open
+    await app.keyboard.press('Control+s');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual(['Apply Image']);
+    // the app's window closed: Apply Image cancelled, then the picture asked about and saved as PSD
+    await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
+    const question = dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "Untitled" before closing?' });
+    await expect(question).toBeVisible();
+    await expect(app.locator('.dlg', { hasText: 'Apply Image' })).toHaveCount(0);
+    expect(await wholeMask(app)).toEqual(was);
+    await question.getByRole('button', { name: 'Save', exact: true }).click();
+    const save = dialog(app, 'Save As');
+    await expect(save).toBeVisible();
+    await save.getByRole('button', { name: 'PSD', exact: true }).click();
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+    const file = (await memoryFile(app, 'Untitled.psd'))!;
+    expect(file.writes).toBe(1);
+    // opened again: the mask as it was before Apply Image, not as it showed
+    const again = await app.evaluate(async b => {
+      const pp = window.__photopane;
+      await pp.openFile(b, 'again.psd', { file: false });
+      const l = pp.layers().find(x => x.name === 'L')!;
+      return [pp.maskValue(10, 10, { layer: l.id }), pp.maskValue(50, 30, { layer: l.id })];
+    }, b64(file.bytes));
+    expect(again).toEqual([255, 100]);
+    void ids;
   });
 
   test('Image → Apply Image blends into the mask\'s greys, shown on the mask while it is open; Cancel puts it back', async ({ app }) => {

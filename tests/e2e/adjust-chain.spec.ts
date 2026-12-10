@@ -1,4 +1,4 @@
-import { test, expect, dialog } from './helpers';
+import { test, expect, dialog, memoryFile, decode, expectColor } from './helpers';
 import type { Page } from '@playwright/test';
 
 const original = [96, 144, 208, 255];
@@ -79,4 +79,28 @@ test('when WebGL is unavailable, cancelling Levels commits the accepted Invert a
   expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'cmd.invert']);
   await app.keyboard.press('Control+z');
   await canvasShows(app, 20, original);
+});
+
+test('closing the desktop app with Levels still open after Invert\'s OK: Levels is cancelled first, the file saved has Invert alone', async ({ app }) => {
+  // (the correction shows its result in the layer's own pixels until OK: a picture saved meanwhile kept it)
+  await app.evaluate(() => window.__photopane.savePicker('memory'));
+  const { levels, invert } = await openChain(app);
+  await invert.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(invert).toHaveCount(0);
+  await canvasShows(app, 20, chained);
+  // the app's window closed: Levels cancelled (Invert, confirmed, then written), the picture asked about and saved
+  await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
+  const question = dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "Untitled" before closing?' });
+  await expect(question).toBeVisible();
+  await expect(levels).toHaveCount(0);
+  await canvasShows(app, 20, inverted);
+  expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'cmd.invert']);
+  await question.getByRole('button', { name: 'Save', exact: true }).click();
+  const save = dialog(app, 'Save As');
+  await expect(save).toBeVisible();
+  await save.getByRole('button', { name: 'PNG', exact: true }).click();
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+  const saved = await decode(app, (await memoryFile(app, 'Untitled.png'))!.bytes, [[20, 30]]);
+  expectColor(saved.colors[0], inverted, 3, 'saved');
 });

@@ -23,7 +23,7 @@ import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy } from './ui/dialog';
+import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc } from './io/files';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -202,22 +202,32 @@ export class App {
         e.preventDefault();
         if (asking) return;
         asking = true;
-        try {
-          // quitting: each picture with unsaved changes in turn, Save, Don't Save or Cancel (which stops)
-          this.tool.finish();
-          if (this.tool.busy()) return;
-          // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
-          // over it, Image Size say, works on the picture shown)
-          const was = this.doc;
-          const go = await aboveBusy(async () => {
-            for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
-            return true;
-          });
-          if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return; }
-          await win.destroy();
-        } finally { asking = false; }
+        try { if (await this.beforeQuit()) await win.destroy(); }
+        finally { asking = false; }
       });
     } catch (err) { console.error(err); }
+  }
+
+  /**
+   * Quitting with unsaved work (the desktop app's window closed): each picture with unsaved changes in turn, Save,
+   * Don't Save or Cancel (which stops). True when the app may close.
+   */
+  async beforeQuit(): Promise<boolean> {
+    // the side windows are cancelled first, as by their Cancel: a correction or Apply Image shows its result in the
+    // layer's or the mask's own pixels until OK, and a picture saved now would keep what was never confirmed
+    if (!(await cancelSideDialogs())) return false;
+    // (a transform under way is applied, as before any command)
+    this.tool.finish();
+    if (this.tool.busy()) return false;
+    // (each picture is shown as it is asked about; stopped, the one shown before comes back: a window still open
+    // over it, Image Size say, works on the picture shown)
+    const was = this.doc;
+    const go = await aboveBusy(async () => {
+      for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+      return true;
+    });
+    if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
+    return true;
   }
 
   /* ---------------- settings ---------------- */

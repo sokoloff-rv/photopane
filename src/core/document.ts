@@ -16,6 +16,12 @@ export class Doc {
   activeId = -1;
   /** Paint into the active layer's mask instead of its pixels. */
   editMask = false;
+  /**
+   * The other layers selected in the Layers panel with the active one (their ids). History keeps them with each step:
+   * a step undone or redone leaves them selected while they are still the same layers with the active one among them,
+   * else selects again what was selected with that step (see History.restore).
+   */
+  picked = new Set<number>();
   selection: Selection | null = null;
   history: History;
   zoom = 1;

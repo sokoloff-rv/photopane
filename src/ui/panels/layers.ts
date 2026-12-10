@@ -24,7 +24,6 @@ export class LayersPanel extends Panel {
   private list: HTMLElement;
   private top: HTMLElement;
   private bottom: HTMLElement;
-  private multi = new WeakMap<Doc, Set<number>>();
   private thumbTimer = 0;
   /** Layers whose effects list is expanded (shown under the layer). */
   private fxOpen = new Set<number>();
@@ -50,14 +49,14 @@ export class LayersPanel extends Panel {
   selected(): Layer[] {
     const d = app.doc;
     if (!d) return [];
-    const ids = this.multi.get(d) || new Set<number>();
+    const ids = d.picked;
     const all = d.layers;
     const res = all.filter(l => ids.has(l.id) || l.id === d.activeId);
     // drop layers whose ancestor is selected as well
     return res.filter(l => { for (let p = l.parent; p; p = p.parent) if (res.includes(p)) return false; return true; });
   }
 
-  clearMulti() { const d = app.doc; if (d) this.multi.set(d, new Set()); }
+  clearMulti() { const d = app.doc; if (d) d.picked = new Set(); }
 
   /** More than one row selected in the panel: what works on one layer only (filters, Layer Style, masks) is unavailable. */
   several(): boolean { const d = app.doc; return !!d && this.chosen(d).length > 1; }
@@ -80,7 +79,7 @@ export class LayersPanel extends Panel {
   }
 
   /** These layers selected together (layers copied in from another document); the active one stays active. */
-  setSelected(d: Doc, layers: Layer[]) { this.multi.set(d, new Set(layers.map(l => l.id))); }
+  setSelected(d: Doc, layers: Layer[]) { d.picked = new Set(layers.map(l => l.id)); }
 
   render() {
     this.renderTitle();
@@ -94,7 +93,7 @@ export class LayersPanel extends Panel {
       this.list.innerHTML = '';
       const d = app.doc;
       if (d) {
-        const ids = this.multi.get(d) || new Set<number>();
+        const ids = d.picked;
         // a chain on the rows of the linked layers that move with the selected ones
         const chains = chainRows(this.chosen(d), d.layers);
         const addRows = (children: Layer[], depth: number) => {
@@ -185,18 +184,21 @@ export class LayersPanel extends Panel {
           e.preventDefault(); b.classList.remove('drop-on');
           const d = app.doc, l = d?.find(this.dragId);
           if (!d || !l || b.disabled) return;
+          // (the bin taking the mask edited, the layer's own row or its mask's thumbnail dropped there takes the mask
+          // only, as a click on it does)
+          if (onDrop === 'deleteLayer' && l.id === d.activeId && this.deletesMask()) { app.run('maskDelete'); return; }
           const all = MANY_DROP.has(onDrop) && this.chosen(d).includes(l);
           if (all) {
             // (it becomes the active one, and all of them stay selected, as for the layer menu)
-            if (d.activeId !== l.id) { const ids = this.multi.get(d) ?? new Set<number>(); ids.add(d.activeId); this.multi.set(d, ids); d.setActive(l); d.editMask = false; }
+            if (d.activeId !== l.id) { d.picked.add(d.activeId); d.setActive(l); d.editMask = false; }
           } else if (d.activeId !== l.id || this.several()) { d.setActive(l); d.editMask = false; this.clearMulti(); }
           app.run(onDrop);
         });
       }
       return b;
     };
-    // (unavailable, as in the menu, when no layer would be left; with the mask edited, the mask goes, the layer stays.
-    // A layer dropped on it goes)
+    // (unavailable, as in the menu, when no layer would be left; with the mask edited, the mask goes, the layer stays,
+    // also when that layer is dropped on it. Another layer dropped on it goes)
     const maskOnly = this.deletesMask();
     const bin = btn('trash', t(maskOnly ? 'layers.deleteMask' : 'layers.delete'), () => app.run(this.deletesMask() ? 'maskDelete' : 'deleteLayer'), 'deleteLayer', true);
     bin.disabled = !!app.doc && !maskOnly && !(app.commands.get('deleteLayer')?.enabled?.() ?? true);
@@ -385,8 +387,7 @@ export class LayersPanel extends Panel {
     if (d.activeId !== l.id) {
       // (on one of the selected layers it becomes the active one and all of them stay selected: the menu is for them;
       // on another one, that layer alone)
-      const ids = this.multi.get(d);
-      if (ids?.has(l.id)) ids.add(d.activeId); else this.clearMulti();
+      if (d.picked.has(l.id)) d.picked.add(d.activeId); else this.clearMulti();
       d.setActive(l);
       // (its pixels are edited, not its mask, as after a click on its row: the mask of the layer before is left)
       d.editMask = false;
@@ -437,7 +438,7 @@ export class LayersPanel extends Panel {
     const group = app.doc === d && d.find(l.id) ? linkGroups(d.layers).get(l.link) : undefined;
     if (!group) return;
     for (const x of group) for (let p = x.parent; p?.parent; p = p.parent) p.expanded = true;
-    this.multi.set(d, new Set(group.map(x => x.id)));
+    d.picked = new Set(group.map(x => x.id));
     d.setActive(l);
     app.update('layers', 'options');
   }
@@ -445,7 +446,7 @@ export class LayersPanel extends Panel {
   /** Every layer and group selected in the panel (those inside a selected group too), in stack order. */
   chosen(d: Doc | null = app.doc): Layer[] {
     if (!d) return [];
-    const ids = this.multi.get(d) || new Set<number>();
+    const ids = d.picked;
     return d.layers.filter(l => ids.has(l.id) || l.id === d.activeId);
   }
 
@@ -460,7 +461,7 @@ export class LayersPanel extends Panel {
   }
 
   private activate(d: Doc, l: Layer, e: MouseEvent, mask: boolean) {
-    let ids = this.multi.get(d) || new Set<number>();
+    let ids = d.picked;
     if (e.ctrlKey || e.metaKey) {
       if (d.activeId !== l.id) ids.add(d.activeId);
       if (ids.has(l.id) && ids.size > 1) {
@@ -468,7 +469,6 @@ export class LayersPanel extends Panel {
         // the active one passes to another selected layer
         ids.delete(l.id);
         if (l.id === d.activeId) { const next = d.layers.find(x => ids.has(x.id)); if (next) d.setActive(next); }
-        this.multi.set(d, ids);
         app.update('layers', 'options');
         return;
       }
@@ -478,7 +478,7 @@ export class LayersPanel extends Panel {
       const a = order.indexOf(d.activeId), b = order.indexOf(l.id);
       ids = new Set(order.slice(Math.min(a, b), Math.max(a, b) + 1));
     } else ids = new Set();
-    this.multi.set(d, ids);
+    d.picked = ids;
     d.setActive(l);
     d.editMask = mask && !!l.mask;
     app.update('layers', 'options');

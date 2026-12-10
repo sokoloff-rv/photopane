@@ -1,9 +1,9 @@
 import { App } from './app';
-import { Layer, newRasterLayer } from './core/layer';
+import { Layer, newRasterLayer, numberedName } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas, ctx2d, el, rectUnion, Rect } from './core/util';
 import { css } from './core/color';
-import { t, keyLabels } from './i18n';
+import { t, tAll, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, Arrange } from './core/ops';
@@ -39,9 +39,6 @@ import { linkAction, toggleLinks, withLinked, ungroupLinks } from './core/links'
 import { drawNode } from './core/render';
 
 export const transformTool = new TransformTool();
-
-let layerCounter = 1;
-let groupCounter = 1;
 
 export function registerCommands(app: App) {
   const R = (id: string, run: () => any, keys?: string[], enabled?: () => boolean, extra: Partial<{ checked: () => boolean; label: string }> = {}) =>
@@ -279,7 +276,9 @@ export function registerCommands(app: App) {
   }, undefined, hasSel);
 
   /* ---------- Layer ---------- */
-  const nextLayerName = () => `${t('layers.layer')} ${++layerCounter}`;
+  // «Слой 3», «Группа 2»: numbered after the layers the document has now (core/layer.ts numberedName)
+  const named = (key: string) => numberedName(D().root, t(key), tAll(key));
+  const nextLayerName = () => named('layers.layer');
   R('newLayer', () => {
     const d = D();
     const l = newRasterLayer(nextLayerName(), d.width, d.height);
@@ -289,7 +288,7 @@ export function registerCommands(app: App) {
   }, ['Ctrl+Shift+N'], hasDoc);
   R('newGroup', () => {
     const d = D();
-    const g = new Layer('group', `${t('layers.groupName')} ${groupCounter++}`);
+    const g = new Layer('group', named('layers.groupName'));
     d.add(g, d.active, false);
     app.layersPanel.clearMulti();
     done('cmd.newGroup');
@@ -299,7 +298,7 @@ export function registerCommands(app: App) {
     const sel = app.layersPanel.selected();
     if (!sel.length) return;
     const top = sel[sel.length - 1];
-    const g = new Layer('group', `${t('layers.groupName')} ${groupCounter++}`);
+    const g = new Layer('group', named('layers.groupName'));
     const parent = top.parent!;
     const idx = parent.children.indexOf(top);
     parent.children.splice(idx + 1, 0, g);
@@ -514,7 +513,14 @@ export function registerCommands(app: App) {
       if (mergeDown(D(), l)) done('cmd.mergeDown');
     },
   });
-  R('mergeVisible', () => { mergeVisible(D(), nextLayerName()); app.layersPanel.clearMulti(); done('cmd.mergeVisible'); }, ['Ctrl+Shift+E'], hasDoc);
+  // (the result is named after the merge, so its number follows the layers left: "Layer 1" when only hidden layers
+  // without numbers are left)
+  R('mergeVisible', () => {
+    const merged = mergeVisible(D());
+    if (merged) merged.name = nextLayerName();
+    app.layersPanel.clearMulti();
+    done('cmd.mergeVisible');
+  }, ['Ctrl+Shift+E'], hasDoc);
   R('stampVisible', () => { const d = D(); const l = stampVisible(d, nextLayerName()); d.add(l); app.layersPanel.clearMulti(); done('cmd.stampVisible'); }, ['Ctrl+Alt+Shift+E'], hasDoc);
   R('flatten', () => { flatten(D(), t('layers.background')); done('cmd.flatten'); }, [], hasDoc);
 

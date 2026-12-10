@@ -1,6 +1,6 @@
 import { RGB, BLACK, WHITE } from './color';
 import { GradientStop, OpacityStop, GradientStyle, opaque } from './gradient';
-import { createCanvas, ctx2d, Rect, uid } from './util';
+import { createCanvas, ctx2d, Rect, uid, nextNumberedName } from './util';
 
 export type BlendMode =
   | 'pass-through' | 'normal'
@@ -342,4 +342,14 @@ export class Layer {
 
 export function newRasterLayer(name: string, w: number, h: number, x = 0, y = 0) {
   return new Layer('raster', name, w, h, x, y);
+}
+
+/**
+ * The name for a new layer or group, such as "Group 4", numbered after the layers in the tree under `root`, inside
+ * groups too (see nextNumberedName). `words` lists the word in every interface language, so "Layer 3" counts in a
+ * Russian interface as well. Only the layers that exist now count: undoing the creation of a layer frees its
+ * number, and each document numbers its own layers.
+ */
+export function numberedName(root: Layer, word: string, words: readonly string[]): string {
+  return nextNumberedName([...root.descendants()].map(l => l.name), word, words);
 }

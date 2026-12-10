@@ -285,7 +285,7 @@ const D: Record<string, [string, string]> = {
   'adj.presetSave': ['Сохранить текущие настройки…', 'Save current settings…'],
   'adj.presetNew': ['Новый пресет', 'New preset'],
   'adj.presetName': ['Название', 'Name'],
-  'adj.presetDefault': ['Пресет {0}', 'Preset {0}'],
+  'adj.preset': ['Пресет', 'Preset'],
   'adj.presetSaved': ['Пресет «{0}» сохранён', 'Preset "{0}" saved'],
   'adj.presetDelete': ['Удалить пресет «{0}»?', 'Delete preset "{0}"?'],
   'adj.presetDeleteTip': ['Удалить пресет', 'Delete preset'],
@@ -1202,6 +1202,11 @@ export function keyLabels(s: string): string {
     // a word (a click, a corner) is joined by a hyphen: «⌥-клик», «⌘-corner»; a key follows the symbols
     return pre + sym + (/^\p{L}{2,}$/u.test(key) ? '-' : '') + key;
   });
+}
+
+/** The text of `key` in every language, [Russian, English]: to recognise a name the editor gave in either language. */
+export function tAll(key: string): string[] {
+  return D[key] ? [...D[key]] : [key];
 }
 
 export function t(key: string, ...args: (string | number)[]): string {

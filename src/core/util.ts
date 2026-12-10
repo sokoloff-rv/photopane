@@ -95,6 +95,23 @@ export function alphaBounds(c: HTMLCanvasElement, threshold = 0): Rect | null {
 let uidCounter = 1;
 export const uid = () => uidCounter++;
 
+/**
+ * Picks a numbered name such as "Layer 3" that is not used yet. `word` is the word for the new name; `words` lists
+ * the same word in every interface language. Among `names`, only those that are one of `words`, a space and a
+ * number count; the result is `word` with the highest such number plus 1 (1 when there is none). Gaps are not
+ * filled. Numbers longer than 9 digits are ignored.
+ */
+export function nextNumberedName(names: Iterable<string>, word: string, words: readonly string[]): string {
+  let n = 0;
+  for (const name of names) {
+    for (const w of words) {
+      const m = name.startsWith(w + ' ') ? /^\d{1,9}$/.exec(name.slice(w.length + 1)) : null;
+      if (m) n = Math.max(n, +m[0]);
+    }
+  }
+  return `${word} ${n + 1}`;
+}
+
 export function debounce<T extends (...a: any[]) => void>(fn: T, ms: number): T {
   let t: any;
   return ((...a: any[]) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }) as T;

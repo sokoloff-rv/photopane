@@ -301,16 +301,21 @@ export function stampVisible(d: Doc, name: string): Layer {
   return l;
 }
 
-export function mergeVisible(d: Doc, name: string) {
+/**
+ * The visible layers merged into one, in the place of the lowest of them; null when none is visible. The new layer
+ * has no name yet: the caller names it after the merge, so that its number follows the layers that are left.
+ */
+export function mergeVisible(d: Doc): Layer | null {
   const visible = d.root.children.filter(l => l.visible);
-  if (!visible.length) return;
-  const merged = stampVisible(d, name);
+  if (!visible.length) return null;
+  const merged = stampVisible(d, '');
   const idx = d.root.children.indexOf(visible[0]);
   d.root.children = d.root.children.filter(l => !l.visible);
   d.root.children.splice(Math.min(idx, d.root.children.length), 0, merged);
   merged.parent = d.root;
   d.setActive(merged);
   d.invalidate();
+  return merged;
 }
 
 export function flatten(d: Doc, name: string) {

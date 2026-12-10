@@ -81,11 +81,12 @@ test.describe('the folder button with several layers selected', () => {
     await app.keyboard.press('Control+z');
     await expect.poll(() => tree(app)).toEqual(before);
 
-    // one layer selected: a new empty group above it
+    // one layer selected: a new empty group above it (numbered after the groups there are now: the one undone gave
+    // its number back)
     await only(app, 'B');
     await expect(button(app, 'Group layers')).toHaveCount(0);
     await button(app, 'New group').click();
-    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'Group 2', 'C', 'D']);
+    await expect.poll(() => tree(app)).toEqual(['Background', 'A', 'B', 'Group 1', 'C', 'D']);
   });
 
   test('in Russian its tooltip reads «Сгруппировать слои» with several layers selected, «Новая группа» with one', async ({ app }) => {
@@ -398,9 +399,10 @@ test.describe('Undo of a step made on several layers selected', () => {
       await expect.poll(() => tree(app), { message: what }).toEqual(['Background', 'A', 'B', 'C', 'D']);
       await expect.poll(() => chosen(app), { message: what }).toEqual({ names: ['A', 'C'], active: 'C' });
       if (what === 'Group') {
-        // grouped again with Ctrl+G: the same two layers
+        // grouped again with Ctrl+G: the same two layers (in a group numbered after those of this document, none
+        // now: the one undone gave its number back)
         await app.keyboard.press('Control+g');
-        await expect.poll(() => tree(app)).toEqual(['Background', 'B', 'Group 4', '  A', '  C', 'D']);
+        await expect.poll(() => tree(app)).toEqual(['Background', 'B', 'Group 1', '  A', '  C', 'D']);
       }
     }
   });

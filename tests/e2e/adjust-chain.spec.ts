@@ -34,7 +34,7 @@ async function openChain(page: Page) {
   await page.mouse.move(r.x + 5 + (r.width - 10) * 64 / 255, y);
   await page.mouse.up();
   await canvasShows(page, 20, leveled);
-  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await page.locator('.menu.open .mi-label', { hasText: /^Invert/ }).click();
   const invert = dialog(page, 'Invert');
   await expect(invert).toBeVisible();

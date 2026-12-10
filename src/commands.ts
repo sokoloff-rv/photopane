@@ -226,7 +226,7 @@ export function registerCommands(app: App) {
   R('curves', () => curvesDialog(), ['Ctrl+M'], hasPixelLayer);
   R('hslMixer', () => hslMixerDialog(), [], hasPixelLayer);
   R('toning', () => toningDialog(), [], hasPixelLayer);
-  // from the Filter menu: a window with a strength slider; the shortcuts apply them at once, at 100 %
+  // from the Filters menu: a window with a strength slider; the shortcuts apply them at once, at 100 %
   R('invert', () => invertDialog(), [], hasPixelLayer);
   R('desaturate', () => desaturateDialog(), [], hasPixelLayer);
   R('invertNow', () => instantAdjust('cmd.invert', invert), ['Ctrl+I'], hasPixelLayer, { label: 'cmd.invert' });

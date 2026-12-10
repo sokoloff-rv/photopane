@@ -136,7 +136,7 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
       await expect(tab).toHaveText('native-save');
       await shownColor(page, original);
 
-      await page.getByRole('button', { name: 'Filter', exact: true }).click();
+      await page.getByRole('button', { name: 'Filters', exact: true }).click();
       await page.locator('.menu.open .mi-label', { hasText: /^Invert/ }).click();
       await page.locator('.dlg', { has: page.locator('.dlg-title', { hasText: /^Invert$/ }) })
         .getByRole('button', { name: 'OK', exact: true }).click();

@@ -411,7 +411,7 @@ const D: Record<string, [string, string]> = {
   'ctx.selectPixels': ['Выделить пиксели слоя', 'Select layer pixels'],
   'ctx.maskFromSel': ['Маска из выделения', 'Mask from selection'],
   'menu.select': ['Выделение', 'Select'],
-  'menu.filter': ['Фильтр', 'Filter'],
+  'menu.filter': ['Фильтры', 'Filters'],
   'menu.view': ['Просмотр', 'View'],
   'menu.help': ['Справка', 'Help'],
 

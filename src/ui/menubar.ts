@@ -107,7 +107,7 @@ export class MenuBar {
   }
   private controls: Promise<HTMLElement | null> | null = null;
 
-  /** `noKeys`: the Filter menu lists every filter equally, so no shortcut stands out (they still work). */
+  /** `noKeys`: the Filters menu lists every filter equally, so no shortcut stands out (they still work). */
   private show(wrap: HTMLElement, items: Item[], noKeys = false) {
     this.close();
     wrap.append(this.buildList(items, noKeys));

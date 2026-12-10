@@ -202,7 +202,7 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .menu-drop { position: absolute; top: calc(100% + 3px); left: 0; min-width: calc(250px * var(--text-k)); padding: 5px; background: var(--menu-bg); backdrop-filter: blur(24px) saturate(1.4); border-radius: 9px; box-shadow: var(--shadow); z-index: 700; }
 /* menus, context menus and popovers stay above the side windows (dialog layers start at 300) */
 .menu-drop.sub { top: -5px; left: calc(100% + 1px); display: none; }
-/* long menus (Filter) scroll on short windows; menus with submenus never get that tall */
+/* long menus (Filters) scroll on short windows; menus with submenus never get that tall */
 .menu-drop:not(.sub):not(:has(.has-sub)) { max-height: calc(100vh - 48px); overflow-y: auto; }
 .menu-item.has-sub:hover > .menu-drop.sub { display: block; }
 /* (a context menu's submenu where the window has no room on the right, contextmenu.ts) */

@@ -411,8 +411,8 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'filters', t: ['Фильтры', 'Filters'],
     intro: [
-      'Все фильтры собраны в меню «Фильтр». Они сразу показывают предпросмотр на активном слое (или внутри выделения) и поддерживают сравнение «До / после». Флажок «Сохранять прозрачность» не позволяет размытию и другим эффектам выходить за границы непрозрачных областей.',
-      'All filters live in the Filter menu. Each previews live on the active layer (or inside your selection) and includes a Before / After toggle. Check Preserve Transparency to keep blur and effects from bleeding into transparent areas.',
+      'Все фильтры собраны в меню «Фильтры». Они сразу показывают предпросмотр на активном слое (или внутри выделения) и поддерживают сравнение «До / после». Флажок «Сохранять прозрачность» не позволяет размытию и другим эффектам выходить за границы непрозрачных областей.',
+      'All filters live in the Filters menu. Each previews live on the active layer (or inside your selection) and includes a Before / After toggle. Check Preserve Transparency to keep blur and effects from bleeding into transparent areas.',
     ],
     items: [
       {

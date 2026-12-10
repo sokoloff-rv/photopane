@@ -133,9 +133,12 @@ test('Batch Processing resizes a folder into a separate folder, keeping original
   await size.fill('32');
   await size.press('Tab');
   await batch.getByRole('button', { name: 'Process', exact: true }).click();
+  // (processing is work, not a reaction of the interface: each picture is decoded, resized on the video card, set up on
+  // first use, encoded and written through this test's files, which took up to ten seconds on a busy machine; so its
+  // result, the files, is waited for, and the message comes right after the last one is written)
+  await expect.poll(async () => (await readdir(output)).sort(), { timeout: 30_000 }).toEqual(['landscape (2).png', 'landscape.png', 'portrait.png']);
   await expect(app.locator('.toast', { hasText: 'Done — 2 images processed' })).toBeVisible();
 
-  expect((await readdir(output)).sort()).toEqual(['landscape (2).png', 'landscape.png', 'portrait.png']);
   for (const [name, bytes] of Object.entries(originals)) {
     expect(await readFile(join(source, name))).toEqual(bytes);
   }

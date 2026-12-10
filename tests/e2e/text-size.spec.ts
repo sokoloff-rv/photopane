@@ -285,6 +285,8 @@ test.describe('text size', () => {
 
   for (const [size, lang] of [['normal', 'ru'], ['large', 'ru'], ['xlarge', 'ru'], ['xlarge', 'en']] as const) {
     test(`at ${size} (${lang}), no bar, menu or panel cuts or overlaps its text, in a small window`, async ({ app }) => {
+      // (a sweep of every tool and menu, about 60 calls into the page, as long as the window sweeps below on a busy machine)
+      test.setTimeout(180_000);
       const { found, check } = await smallWindow(app, size, lang);
       await check('main window', '#app');
       for (const tool of await app.evaluate(() => window.__photopane.tools().map(t => t.id))) {
@@ -327,6 +329,8 @@ test.describe('text size', () => {
     }
 
     test(`at ${size} (${lang}), no part of Layer Style cuts or overlaps its text, in a small window`, async ({ app }) => {
+      // (a sweep of every part of the window, about 60 calls into the page, as long as the window sweeps above on a busy machine)
+      test.setTimeout(180_000);
       const { found, check } = await smallWindow(app, size, lang);
       await openWindow(app, () => app.evaluate(() => window.__photopane.run('layerStyle')));
       const parts = app.locator('.ls-item');

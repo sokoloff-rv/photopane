@@ -624,8 +624,14 @@ test.describe('corrections, filters and retouching on the mask chosen', () => {
     const was = await wholeMask(app), steps = (await history(app)).index;
     for (const [tool, text] of [['replace', 'Color Replacement changes colors, but a mask has only shades of gray'], ['heal', 'Spot Healing Brush does not work on a mask: choose the layer thumbnail']]) {
       await app.evaluate(tool => window.__photopane.setTool(tool), tool);
-      await drag(app, [55, 40], [65, 40]);
+      // (the message comes as the button goes down and leaves a moment later, however long the drag: it is looked for
+      // with the button held, before the drag goes on; on a busy machine the drag alone outlasts it)
+      const [a, b] = await app.evaluate(() => [window.__photopane.toScreen(55, 40), window.__photopane.toScreen(65, 40)]);
+      await app.mouse.move(a.x, a.y);
+      await app.mouse.down();
       await expect.poll(() => toasts(app)).toContain(text);
+      await app.mouse.move(b.x, b.y, { steps: 8 });
+      await app.mouse.up();
     }
     expect(await wholeMask(app)).toEqual(was);
     expect(await history(app)).toMatchObject({ index: steps });

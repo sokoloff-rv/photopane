@@ -30,6 +30,21 @@ export interface ApplyParams {
   preserveTransparency: boolean;
 }
 
+/**
+ * Normal blending at first: the window shows its result at once, and Multiply with the
+ * merged picture darkened the whole image the moment the window opened, which read as the window dimming it.
+ */
+export const APPLY_DEFAULTS: ApplyParams = { channel: 'rgb', invert: false, mode: 'normal', opacity: 1, scale: 1, offset: 0, preserveTransparency: true };
+/**
+ * What each parameter may be (io/settingsfile.ts checkedParams): a remembered value outside it (from a damaged or
+ * hand-made settings file) is not used, the default is.
+ */
+export const APPLY_RANGES = {
+  opacity: [0, 1], scale: [1, 2], offset: [-255, 255],
+  channel: ['rgb', 'r', 'g', 'b', 'a'] satisfies ApplyChannel[],
+  mode: APPLY_MODES.filter(m => m !== '-'),
+} as const;
+
 /* ---------------- the maths, per channel (0…1) ---------------- */
 function blendCh(m: number, b: number, s: number, scale: number, offset: number): number {
   switch (m) {

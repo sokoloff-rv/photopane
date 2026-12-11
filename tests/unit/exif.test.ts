@@ -166,6 +166,47 @@ describe('an uncompressed thumbnail', () => {
     expect(performance.now() - t0).toBeLessThan(200);
   });
 
+  it('a crafted thumbnail of many strips over thousands of values is wiped at once, the values kept', () => {
+    // (IFD0: E text values of 5 bytes, 6 bytes apart; IFD1: S strips, all the same [v, 2v), over every one of those
+    // values. Cutting each strip against each value one at a time took seconds to half an hour and froze opening the
+    // picture)
+    const E = 3500, S = 100;
+    const ifd0 = 8, ifd1 = ifd0 + 2 + 12 * E + 4, v = ifd1 + 30, base = v + 2, L = base + 6 * E;
+    expect(2 * v).toBeGreaterThan(L);
+    const tiff = new Uint8Array(L).fill(0x5a);
+    const dv = new DataView(tiff.buffer);
+    tiff.set([0x49, 0x49, 42, 0]); dv.setUint32(4, ifd0, true);
+    dv.setUint16(ifd0, E, true);
+    for (let i = 0; i < E; i++) {
+      const e = ifd0 + 2 + i * 12;
+      dv.setUint16(e, 0x010e, true); dv.setUint16(e + 2, 2, true); dv.setUint32(e + 4, 5, true); dv.setUint32(e + 8, base + 6 * i, true);
+    }
+    dv.setUint32(ifd0 + 2 + 12 * E, ifd1, true);
+    dv.setUint16(ifd1, 2, true);
+    // StripOffsets and StripByteCounts, SHORTs sharing one list (every one v), laid over the values
+    dv.setUint16(ifd1 + 2, 0x0111, true); dv.setUint16(ifd1 + 4, 3, true); dv.setUint32(ifd1 + 6, S, true); dv.setUint32(ifd1 + 10, base, true);
+    dv.setUint16(ifd1 + 14, 0x0117, true); dv.setUint16(ifd1 + 16, 3, true); dv.setUint32(ifd1 + 18, S, true); dv.setUint32(ifd1 + 22, base, true);
+    dv.setUint32(ifd1 + 26, 0, true);
+    for (let i = 0; i < S; i++) dv.setUint16(base + 2 * i, v, true);
+    expect(10 + tiff.length).toBeLessThan(0xffff);
+    for (const read of [() => exifFromTiff(tiff)!, () => extractExif(buf(jpegOf(segmentOf(tiff))))!]) {
+      const t0 = performance.now();
+      const seg = read();
+      expect(performance.now() - t0).toBeLessThan(200);
+      expect(readExifSegment(seg).nextIfd).toBe(0);
+      // (every value as it was; the strip's other bytes wiped; the last one, a gap after the last value, cut off)
+      expect(seg.length).toBe(10 + L - 1);
+      for (let i = 0; i < E; i++) {
+        const at = base + 6 * i;
+        expect([...seg.subarray(10 + at, 10 + at + 5)]).toEqual([...tiff.subarray(at, at + 5)]);
+        if (at + 5 < L - 1) expect(seg[10 + at + 5]).toBe(0);
+      }
+      expect([...seg.subarray(10 + v, 10 + base)]).toEqual([0, 0]);
+      // (IFD1, before the strip, is left as it was)
+      expect(seg[10 + ifd1 + 2]).toBe(0x11);
+    }
+  });
+
   it('keeps the bytes a strip shares with another value, and wipes the rest of it', () => {
     // (the first strip said to start at the camera's name, which comes right before it, and to take both)
     const tiff = stripThumbTiff({ type: 4, strips: [40, 30], counts: [60, 30], place: (at, make) => [make, at[1]] });

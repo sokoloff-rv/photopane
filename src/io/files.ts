@@ -444,12 +444,13 @@ const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp:
  * not used yet starts from the one quality kept before (or 92 %).
  */
 /**
- * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 10 to 100, from a
- * damaged or hand-made settings file, is not used: Ctrl+S writes over the file with it.)
+ * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 1 to 100, which the
+ * Save window's field cannot give, from a damaged or hand-made settings file, is not used: Ctrl+S writes over the file
+ * with it.)
  */
 export function qualityFor(fmt: Fmt): number {
   const q = app.settings.quality as Partial<Record<Fmt, unknown>> | undefined;
-  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 10 && v <= 100;
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 100;
   for (const v of [q?.[fmt], app.settings.jpegQuality]) if (ok(v)) return v;
   return 92;
 }

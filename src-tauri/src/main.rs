@@ -10,18 +10,79 @@ use tauri_plugin_window_state::StateFlags;
 /// (a file named in a terminal: `PhotoPane photo.png`) is made whole in `cwd`, the folder that launch was made in
 /// (none known, or empty: left as it is): the page reads the file by its path, copies it (Copy Path) and shows its
 /// folder (Show in Explorer) by it, long after, from another folder (a second launch hands its files to the first).
+/// A path with `..` in it (`../photo.png`) is given without them (without_steps_up): the page's file access refuses one.
 fn files_in(args: impl IntoIterator<Item = String>, cwd: Option<&std::path::Path>) -> Vec<String> {
     let cwd = cwd.filter(|d| !d.as_os_str().is_empty());
     args.into_iter()
         .skip(1)
         .filter(|a| !a.starts_with('-'))
-        .map(|a| match cwd {
-            Some(dir) if !a.is_empty() && std::path::Path::new(&a).is_relative() => {
-                dir.join(&a).to_string_lossy().into_owned()
+        .map(|a| {
+            let path = std::path::Path::new(&a);
+            let whole = match cwd {
+                Some(dir) if !a.is_empty() && path.is_relative() => dir.join(path),
+                _ => path.to_path_buf(),
+            };
+            if a.is_empty() || !has_steps_up(&whole) {
+                return if whole.as_path() == path { a.clone() } else { whole.to_string_lossy().into_owned() };
             }
-            _ => a,
+            without_steps_up(&whole).to_string_lossy().into_owned()
         })
         .collect()
+}
+
+/// Whether a path has a `..` in it.
+fn has_steps_up(path: &std::path::Path) -> bool {
+    path.components().any(|c| c == std::path::Component::ParentDir)
+}
+
+/// A whole path with `..` in it, without them: the file's own path as the system finds it where it is there (links
+/// followed, as the system reads the `..` after one), else each `..` taking off the folder before it (none above the
+/// root). Windows: without the `\\?\` the system's own path comes with (without_verbatim).
+fn without_steps_up(path: &std::path::Path) -> std::path::PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(found) => without_verbatim(found),
+        Err(_) => lexically_without_steps_up(path),
+    }
+}
+
+/// A path with each `..` taking off the folder before it, `.` dropped; a `..` at the root (or after a drive) is
+/// dropped too, and one at the start of a relative path kept.
+fn lexically_without_steps_up(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let last = out.components().next_back();
+                let folder = matches!(last, Some(Component::Normal(_)));
+                let root = matches!(last, Some(Component::RootDir | Component::Prefix(_)));
+                if folder {
+                    out.pop();
+                } else if !root {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Windows' own form of a whole path (`\\?\C:\…`, `\\?\UNC\server\share\…`, as canonicalize gives it) as paths
+/// are usually written (`C:\…`, `\\server\share\…`): the page shows and copies it. Any other path as it is.
+fn without_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    let Some(s) = path.to_str() else { return path };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 /// The folder PhotoPane was launched in, as it was then (see files_in).
@@ -1167,6 +1228,53 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(shown, Some(file));
         assert_eq!(revealed_file(&name), None);
+    }
+
+    #[test]
+    fn a_path_with_steps_up_is_given_without_them_so_the_page_can_read_the_file() {
+        use std::path::{Component, Path};
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let dir = std::env::temp_dir().join(format!("photopane-up-{}", std::process::id()));
+        let child = dir.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let file = dir.join("photo.png");
+        std::fs::write(&file, b"x").unwrap();
+        let own = without_verbatim(std::fs::canonicalize(&file).unwrap());
+        let whole_up = child.join("..").join("photo.png").to_string_lossy().into_owned();
+        let got = files_in(args(&["PhotoPane", "../photo.png", "./../missing.png", whole_up.as_str(), "photo.png"]), Some(child.as_path()));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&child);
+        let _ = std::fs::remove_dir(&dir);
+        // a file that is there: its own path as the system gives it (on Windows without \\?\), relative or whole
+        assert_eq!(got[0], own.to_string_lossy());
+        assert_eq!(got[2], own.to_string_lossy());
+        assert!(!got[0].starts_with(r"\\?\"), "{got:?}");
+        // one that is not: each `..` takes off the folder before it
+        assert_eq!(got[1], dir.join("missing.png").to_string_lossy());
+        for f in &got[..3] {
+            assert!(Path::new(f).is_absolute(), "{f}");
+            assert!(!Path::new(f).components().any(|c| c == Component::ParentDir), "{f}");
+        }
+        // (a path without them as before)
+        assert_eq!(got[3], child.join("photo.png").to_string_lossy());
+    }
+
+    #[test]
+    fn steps_up_are_taken_off_the_folder_before_them_never_past_the_root() {
+        use std::path::Path;
+        let plain = |p: &str| lexically_without_steps_up(Path::new(p));
+        assert_eq!(plain("/a/b/../c"), Path::new("/a/c"));
+        assert_eq!(plain("/a/./b/../../c/./d"), Path::new("/c/d"));
+        assert_eq!(plain("/a/../../../c"), Path::new("/c"));
+        assert_eq!(plain("../a/../../b"), Path::new("../../b"));
+        assert_eq!(plain("a/.."), Path::new(""));
+        // Windows' own form of a path as it is usually written; any other path as it is
+        let written = |p: &str| without_verbatim(p.into()).to_string_lossy().into_owned();
+        assert_eq!(written(r"\\?\C:\Photos\a.png"), r"C:\Photos\a.png");
+        assert_eq!(written(r"\\?\UNC\server\share\a.png"), r"\\server\share\a.png");
+        assert_eq!(written(r"\\?\Volume{0}\a.png"), r"\\?\Volume{0}\a.png");
+        assert_eq!(written(r"C:\Photos\a.png"), r"C:\Photos\a.png");
+        assert_eq!(written("/home/me/a.png"), "/home/me/a.png");
     }
 
     #[test]

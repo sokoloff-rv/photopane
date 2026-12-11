@@ -116,6 +116,42 @@ test.describe('a layer dragged with the Move tool onto another document\'s tab',
     expect(await sourceState(app, src)).toEqual(before);
   });
 
+  test('let go without moving after resting on a tab at the end of a full bar, it goes to that tab, not the one scrolled under the pointer', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    // enough documents for the tabs to overflow the bar; Source shown
+    const ids = await app.evaluate(async src => {
+      const pp = window.__photopane, out: number[] = [];
+      for (let i = 1; i <= 10; i++) out.push((await pp.newDocument({ width: 60, height: 40, name: `Picture number ${i}`, background: 'rgb(40,60,200)' })).id);
+      await pp.activate(src);
+      await pp.setTool('move');
+      return out;
+    }, src);
+    // a tab sticking out at the bar's right end by 20 px, a tab after it: the pointer rests 2 px inside the end, on it
+    const spot = await app.evaluate(() => {
+      const L = document.querySelector('.tabs-list') as HTMLElement, lr = L.getBoundingClientRect();
+      const tabs = [...L.querySelectorAll('.tab')] as HTMLElement[];
+      const i = tabs.findIndex((t, k) => k > 0 && t.getBoundingClientRect().right > lr.right);
+      L.scrollLeft += tabs[i].getBoundingClientRect().right - (lr.right + 20);
+      const r = tabs[i].getBoundingClientRect();
+      return { x: lr.right - 2, y: r.top + r.height / 2, name: tabs[i].querySelector('.tab-name')!.textContent!, next: tabs[i + 1].querySelector('.tab-name')!.textContent! };
+    });
+    const nameOf = (name: string) => ids[Number(name.replace(/\D+/g, '')) - 1];
+    const b = nameOf(spot.name), c = nameOf(spot.next);
+    await grab(app, 40, 35);
+    await app.mouse.move(spot.x, spot.y, { steps: 6 });
+    await expect(tab(app, spot.name)).toHaveClass(/drop-target/);
+    // resting there, its document is shown and its tab scrolled into view: the next one is under the pointer now
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().id), { timeout: 5000 }).toBe(b);
+    await settle(app);
+    expect(await app.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.tab')?.querySelector('.tab-name')?.textContent, [spot.x, spot.y])).toBe(spot.next);
+    await expect(tab(app, spot.name)).toHaveClass(/drop-target/);
+    await app.mouse.up();
+    await settle(app);
+    expect((await layers(app, b)).map(l => l[0])).toEqual(['Background', 'Box']);
+    expect((await layers(app, c)).map(l => l[0])).toEqual(['Background']);
+    expect((await docs(app)).find(d => d.active)!.id).toBe(b);
+  });
+
   test('takes the other selected layers along, in their order', async ({ app }) => {
     const { src, target } = await twoDocs(app);
     await app.evaluate(() => window.__photopane.addLayer({ name: 'Dot', x: 100, y: 20, width: 20, height: 30, fill: 'rgb(40,180,40)' }));
@@ -701,6 +737,63 @@ test.describe('layers copied into another document: what they look like there', 
     expectColor(await pixel(app, 60, 40), GREEN);
     expectColor(await pixel(app, 41, 21), GREEN);
     expectColor(await pixel(app, 82, 40), BLUE);
+  });
+
+  test('a masked layer whose style draws all it shows (its fill at 0 %) lands with what its mask shows in the middle', async ({ app }) => {
+    const { target } = await twoDocs(app);
+    // a 400 × 40 layer whose mask shows only its rightmost 30 pixels, its fill transparent, a 5 px black stroke outside
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      const l = await pp.addLayer({ name: 'Wide', x: 0, y: 100, width: 400, height: 40, fill: 'rgb(40,180,40)' });
+      await pp.run('maskHide');
+      const d = pp.app.doc!, m = d.find(l.id)!.mask!;
+      m.ctx.fillStyle = '#fff';
+      m.ctx.fillRect(370 - m.x, 100 - m.y, 30, 40);
+      d.find(l.id)!.touch();
+      d.invalidate();
+      pp.app.commit('h.layerProps');
+      await pp.setLayer(l.id, { fillOpacity: 0, effects: { stroke: [{ enabled: true, size: 5, position: 'outside', color: { r: 0, g: 0, b: 0 } }] } });
+    });
+    await row(app, 'Wide').dragTo(tab(app, 'Target'));
+    await settle(app);
+    // the strip seen, 30 × 40, in the middle of 120 × 80: at (45, 20), its stroke around it
+    expect((await layers(app, target))[1]).toEqual(['Wide', 'raster', -325, 20, 400, 40]);
+    expectColor(await pixel(app, 42, 40), [0, 0, 0, 255], 40);
+    expectColor(await pixel(app, 77, 40), [0, 0, 0, 255], 40);
+    expectColor(await pixel(app, 60, 40), BLUE);
+    expectColor(await pixel(app, 20, 40), BLUE);
+  });
+
+  test('layers taken with a layer of a clipped group, but not the group, look as they did: clipped to what the group was clipped to', async ({ app }) => {
+    const RED_ = [220, 40, 40, 255], NONE = [0, 0, 0, 0];
+    // a blue square at the left; a group clipped to it holding a green square at the right; a red layer over the
+    // whole picture clipped to the blue square above the group: red shows within the blue square only
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 150, name: 'Source', background: null });
+      await pp.addLayer({ name: 'Blue', x: 20, y: 90, width: 40, height: 40, fill: 'rgb(40,60,200)' });
+      const green = await pp.addLayer({ name: 'Green', x: 140, y: 90, width: 40, height: 40, fill: 'rgb(40,180,40)' });
+      await pp.addLayer({ name: 'Red', fill: 'rgb(220,40,40)', clipped: true });
+      await pp.setActiveLayer(green.id);
+      await pp.run('groupLayers');
+      await pp.setLayer(undefined, { clipped: true });
+    });
+    expect((await layers(app)).map(l => l[0])).toEqual(['Layer 1', 'Blue', 'Group 1', '  Green', 'Red']);
+    expectColor(await pixel(app, 40, 110), RED_);
+    expectColor(await pixel(app, 160, 110), NONE);
+    // Blue, Green and Red selected (not the group), Red's row dragged onto «+»
+    await row(app, 'Blue').click();
+    await row(app, 'Green').click({ modifiers: ['ControlOrMeta'] });
+    await row(app, 'Red').click({ modifiers: ['ControlOrMeta'] });
+    await row(app, 'Red').dragTo(plus(app));
+    await settle(app);
+    // the new document is what was seen: the red square where the blue one was, nothing of the green one
+    const made = (await docs(app))[1];
+    expect(made).toMatchObject({ name: 'Untitled', size: [40, 40], active: true });
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => [l.name, l.clipped]))).toEqual([['Blue', false], ['Green', true], ['Red', true]]);
+    expectColor(await pixel(app, 2, 2), RED_);
+    expectColor(await pixel(app, 20, 20), RED_);
+    expectColor(await pixel(app, 37, 37), RED_);
   });
 
   test('a layer from a document in another colour profile keeps its colour: its pixels are converted', async ({ app }) => {

@@ -105,6 +105,15 @@ test.describe('opening and saving', () => {
     expect((await app.evaluate(() => window.__photopane.fileNames())).sort()).toEqual(['copy.jpg', 'photo.jpg']);
   });
 
+  test('a stored save quality out of range or not a whole number is not used: the format\'s default is', async ({ app }) => {
+    const got = await app.evaluate(() => {
+      const pp = window.__photopane, files = pp.internals.files as unknown as { qualityFor(f: string): number };
+      const at = (q: unknown, jpegQuality?: unknown) => { pp.app.settings.quality = { jpeg: q }; pp.app.settings.jpegQuality = jpegQuality; return files.qualityFor('jpeg'); };
+      return [at(80), at(4294967297), at(5), at('90'), at(90.5), at(undefined, 70), at(-1, 300)];
+    });
+    expect(got).toEqual([80, 92, 92, 92, 92, 70, 92]);
+  });
+
   test('a PSD keeps layers, groups, masks, blend modes and layer styles through a save and reopen', async ({ app }) => {
     const before = await app.evaluate(async () => {
       const pp = window.__photopane;

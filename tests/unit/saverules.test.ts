@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName } from '../../src/io/saverules';
+import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName, sameFile } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -83,5 +83,31 @@ describe('a name in the save window that is the picture\'s own file', () => {
     expect(isOwnFile({ fileHandle: null, fileName: 'photo.jpg' }, 'jpeg', 'photo.jpg')).toBe(false);
     expect(isOwnFile({ fileHandle: {}, fileName: null }, 'jpeg', 'photo.jpg')).toBe(false);
     expect(isOwnFile({ fileHandle: {}, fileName: 'anim.gif' }, 'png', 'anim.png')).toBe(false);
+  });
+});
+
+describe('whether two files written to are one', () => {
+  it('is one handle, or one path in the desktop app (a Windows path in any case, with either slash)', async () => {
+    const h = { name: 'a.png' };
+    expect(await sameFile(h, h)).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/a.png', name: 'a.png' }, { tauriPath: '/home/me/a.png', name: 'a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/a.png' }, { tauriPath: '/home/me/A.png' })).toBe(false);
+    expect(await sameFile({ tauriPath: 'C:\\Photos\\a.png' }, { tauriPath: 'c:/photos/A.PNG' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\Photos\\a.png' }, { tauriPath: 'C:\\Photos\\b.png' })).toBe(false);
+  });
+
+  it('asks a browser\'s handles whether they are of one file (the same file opened twice)', async () => {
+    const handle = (path: string) => ({ path, isSameEntry: async (o: any) => o?.path === path });
+    expect(await sameFile(handle('x'), handle('x'))).toBe(true);
+    expect(await sameFile(handle('x'), handle('y'))).toBe(false);
+    // (a handle that cannot tell, or refuses to: not the same)
+    expect(await sameFile({ name: 'a.png' }, { name: 'a.png' })).toBe(false);
+    expect(await sameFile({ isSameEntry: async () => { throw new Error('gone'); } }, {})).toBe(false);
+  });
+
+  it('is never a download, nothing, or a path against a handle', async () => {
+    expect(await sameFile('download', 'download')).toBe(false);
+    expect(await sameFile(null, null)).toBe(false);
+    expect(await sameFile({ tauriPath: 'C:\\a.png' }, { name: 'a.png', isSameEntry: async () => true })).toBe(false);
   });
 });

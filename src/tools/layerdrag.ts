@@ -107,6 +107,9 @@ export function dragLayersToTabs(src: Doc, tool: TabDragSource) {
   let taken: { layers: Layer[]; label: string } | null = null;
   /** the document shown for the drop, after a rest on its tab */
   let target: Doc | null = null;
+  /** where the pointer last was; and where it rested when `target` was shown, while it stays there */
+  let px = NaN, py = NaN;
+  let rest: { x: number; y: number } | null = null;
   /** several layers, or a group, go (as the Move tool takes them: the selected ones, else the active one, and the linked ones) */
   const sel = app.layersPanel.selected(), act = src.active;
   const going = withLinked(sel.length ? sel : act ? [act] : [], src.layers);
@@ -124,14 +127,24 @@ export function dragLayersToTabs(src: Doc, tool: TabDragSource) {
   const show = (d: Doc) => {
     if (!take()) { stop(); return; }
     target = d;
+    rest = { x: px, y: py };
     app.setDoc(d);
+  };
+  /**
+   * What the pointer is over on the bar. Shown after a rest on its tab, the tab is scrolled into view, which can put
+   * the next tab under a pointer near the bar's end: until the pointer moves, it is still on the tab it rested on.
+   */
+  const atBar = (e: PointerEvent): TabDrop | null => {
+    if (rest && (e.clientX !== rest.x || e.clientY !== rest.y)) rest = null;
+    return rest && target && app.docs.includes(target) ? target : barAt(e);
   };
 
   const onMove = (e: PointerEvent) => {
     if (!e.isPrimary) return;
     // (the button was let go where no pointerup came, outside the window)
     if (e.pointerType === 'mouse' && !e.buttons) { stop(); return; }
-    const at = barAt(e);
+    px = e.clientX; py = e.clientY;
+    const at = atBar(e);
     if (at !== over) {
       over = at;
       clearTimeout(timer);
@@ -143,7 +156,7 @@ export function dragLayersToTabs(src: Doc, tool: TabDragSource) {
   // (before the canvas's own pointerup, which finishes an ordinary move in the source)
   const onUp = (e: PointerEvent) => {
     if (!e.isPrimary) return;
-    const at = barAt(e);
+    const at = atBar(e);
     if (at) {
       // on a marked tab, or the bar: taken at once, whether or not the tab's document is shown yet
       const got = take();

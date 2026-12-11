@@ -29,8 +29,12 @@ export function boundsOfLayers(layers: Layer[]): Rect | null {
  * Copies of these layers and groups of document `d` for another document, in their order in the stack (the bottom one
  * first), each as it is (pixels, mask, style, blend mode, opacity; a group with what it holds). `pieces`: layers made
  * already (the pixels a selection lifted off a layer, `src`), put among them in their layers' places. Layers linked
- * with each other stay linked, in a link group of their own. A clipped layer stays clipped only when the layer its
- * clipping rests on (the nearest unclipped one below it) comes along, below it.
+ * with each other stay linked, in a link group of their own.
+ *
+ * The copies lie side by side, so a clipped one is clipped to the nearest unclipped copy below it. It is clipped
+ * only when that copy is of the layer its clipping rested on (the nearest unclipped one below it), or of the layer a
+ * clipped group it was in rested on (a layer taken out of a group clipped to a layer that comes along, a stack of
+ * them seen only within that layer as it was): else it is drawn unclipped, never within another layer.
  */
 export function copiesForOtherDoc(d: Doc, layers: Layer[], pieces: { src: Layer; copy: Layer }[] = []): Layer[] {
   const whole = layers.map(l => ({ src: l, copy: cloneLayer(l) }));
@@ -39,7 +43,16 @@ export function copiesForOtherDoc(d: Doc, layers: Layer[], pieces: { src: Layer;
   const order = d.layers;
   out.sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
   const base = (l: Layer) => { const s = l.parent!.children; let k = s.indexOf(l) - 1; while (k > 0 && s[k].clipped) k--; return s[k]; };
-  out.forEach((o, i) => { if (o.copy.clipped && !out.slice(0, i).some(p => p.src === base(o.src))) o.copy.clipped = false; });
+  /** the source layer of the copy the next clipped copy would be clipped to */
+  let under: Layer | null = null;
+  for (const o of out) {
+    // what it may be clipped to: the base of its own clipping, then those of the clipped groups it was in
+    const bases: Layer[] = [];
+    if (o.copy.clipped) bases.push(base(o.src));
+    for (let g = o.src.parent; g?.parent; g = g.parent) if (g.clipped) bases.push(base(g));
+    o.copy.clipped = !!under && bases.includes(under);
+    if (!o.copy.clipped) under = o.src;
+  }
   return out.map(o => o.copy);
 }
 
@@ -62,7 +75,8 @@ function offsetLayer(l: Layer, dx: number, dy: number) {
  * eye takes them: see visibleBoxes), or around their pixels when they show nothing (hidden, masked out).
  */
 function shownBoundsOfCopies(d: Doc, copies: Layer[]): Rect | null {
-  const r = visibleBoxes<Layer>(copies, { own: l => pixelBounds(l, d), groupCut: (g, u) => groupReveal(g, u, d), moving: () => true });
+  // (a layer whose style draws what it shows, its fill transparent: what its mask leaves of it, as the snapping takes it)
+  const r = visibleBoxes<Layer>(copies, { own: l => pixelBounds(l, d), groupCut: (g, u) => groupReveal(g, u, d), moving: () => true, styled: l => hasEffects(l.effects) });
   return unionBoxes(r.moved) ?? boundsOfLayers(copies);
 }
 

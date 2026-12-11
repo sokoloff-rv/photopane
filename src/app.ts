@@ -26,7 +26,7 @@ import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
-import { handlePaste, saveDoc } from './io/files';
+import { handlePaste, saveDoc, savingInOneRun } from './io/files';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
@@ -52,6 +52,19 @@ export interface PaintTarget { layer: Layer; surface: Surface; isMask: boolean }
 
 export let app: App;
 export function createApp(root: HTMLElement) { app = new App(root); app.init(); return app; }
+
+/**
+ * A copy of a document (Duplicate, Compare) is built from its History's step, where a group is open or closed as it
+ * was when that step was made: opening or closing it in the Layers panel is no step. The copy's groups are open or
+ * closed as the original's are now.
+ */
+function keepExpanded(src: Doc, copy: Doc) {
+  const walk = (a: Layer, b: Layer) => {
+    b.expanded = a.expanded;
+    if (a.children.length === b.children.length) a.children.forEach((c, i) => walk(c, b.children[i]));
+  };
+  walk(src.root, copy.root);
+}
 
 export class App {
   docs: Doc[] = [];
@@ -273,8 +286,12 @@ export class App {
     // over it, Image Size say, works on the picture shown)
     const was = this.doc;
     const go = await aboveBusy(async () => {
-      for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
-      return true;
+      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
+      // savingInOneRun)
+      return savingInOneRun(async () => {
+        for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+        return true;
+      });
     });
     if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
     return true;
@@ -503,13 +520,17 @@ export class App {
     this.closingOthers = true;
     try {
       this.setDoc(keep);
-      for (const d of this.tabOrder()) {
-        if (d === keep) continue;
-        if (!d) { this.closeNewTab(); continue; }
-        if (!(await this.closeDoc(d))) return;
-        // (the question showed that document, and closing it its neighbour)
-        if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
-      }
+      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
+      // savingInOneRun)
+      await savingInOneRun(async () => {
+        for (const d of this.tabOrder()) {
+          if (d === keep) continue;
+          if (!d) { this.closeNewTab(); continue; }
+          if (!(await this.closeDoc(d))) return;
+          // (the question showed that document, and closing it its neighbour)
+          if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
+        }
+      });
     } finally { this.closingOthers = false; }
   }
 
@@ -522,7 +543,9 @@ export class App {
     if (!this.docs.includes(src)) return;
     // (a transform under way in it is applied first, as before a command: the copy is of the picture as it leaves it)
     if (src === this.doc && this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
-    this.addDoc(duplicateDoc(src, t('app.compareCopy', src.name)), 'h.duplicateDoc', src);
+    const copy = duplicateDoc(src, t('app.compareCopy', src.name));
+    keepExpanded(src, copy);
+    this.addDoc(copy, 'h.duplicateDoc', src);
   }
 
   /* ---------------- compare ---------------- */
@@ -536,6 +559,7 @@ export class App {
     this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
+    keepExpanded(a, b);
     this.insertDoc(b, this.docs.indexOf(a) + 1);
     this.split = { a, b };
     this.viewportA.bound = a;

@@ -12,7 +12,7 @@ import { fontPicker } from '../ui/fontpicker';
 import { onGoogleFontLoaded } from '../core/gfonts';
 import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
-import { el, normRect } from '../core/util';
+import { el, normRect, Rect } from '../core/util';
 import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
@@ -106,6 +106,19 @@ export class TextTool extends Tool<TextOpts> {
     this.boxStart = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
   }
 
+  /**
+   * The text box being drawn, as it is drawn, stuck to and made: from where the press stuck to, to where the pointer
+   * sticks, at least 10 pixels wide and a line of the type's size high (growing right and down from its top left
+   * corner). Null when no box is being drawn.
+   */
+  private boxRect(): Rect | null {
+    const s = this.dragStart, c = this.dragCur;
+    if (!s || !c) return null;
+    const b = this.boxStart ?? s, r = normRect(b.x, b.y, c.x, c.y);
+    const td = { ...defaultText(), ...this.o };
+    return { x: r.x, y: r.y, w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
+  }
+
   /** Click / double click / triple click inside the edited text. */
   private pointerSelect(e: PEvent) {
     const tx = this.editing?.text, ta = this.ta;
@@ -162,7 +175,7 @@ export class TextTool extends Tool<TextOpts> {
       const snap = far && this.scene && !e.ctrl ? this.scene : null;
       this.dragCur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
       clearSmart();
-      if (snap) { const b = this.boxStart ?? s, r = normRect(b.x, b.y, this.dragCur.x, this.dragCur.y); showHints(r, snap, { gaps: false, x: EDGES, y: EDGES }); }
+      if (snap) showHints(this.boxRect()!, snap, { gaps: false, x: EDGES, y: EDGES });
       app.update('overlay');
     }
   }
@@ -170,17 +183,14 @@ export class TextTool extends Tool<TextOpts> {
   up() {
     if (this.selecting !== null) { this.selecting = null; app.update('options'); return; }
     if (!this.dragStart) return;
-    const s = this.dragStart, c = this.dragCur!;
+    const s = this.dragStart, r = this.dragFar ? this.boxRect() : null;
     this.dragStart = null;
     clearSmart();
     const d = app.doc!;
     const td: TextData = { ...defaultText(), ...this.o, color: { ...app.fg }, text: '' };
     // (a box when the pointer went far enough, as drawn while dragging: the end stuck to a line may be nearer the press)
-    if (this.dragFar) {
-      // (a box: from where the press stuck to)
-      const b = this.boxStart ?? s;
-      const r = normRect(b.x, b.y, c.x, c.y);
-      td.box = { w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
+    if (r) {
+      td.box = { w: r.w, h: r.h };
       td.ax = r.x; td.ay = r.y; td.align = this.o.align;
     } else {
       td.ax = s.x; td.ay = s.y - baselineOffset(td);
@@ -317,8 +327,10 @@ export class TextTool extends Tool<TextOpts> {
   overlay(g: CanvasRenderingContext2D) {
     const v = app.viewport;
     if (this.dragStart && this.dragCur) {
+      // (once it is a box, as it will be made; till then, a click's short way)
       const from = this.boxStart ?? this.dragStart;
-      const a = v.toScreen(from.x, from.y), b = v.toScreen(this.dragCur.x, this.dragCur.y);
+      const r = this.dragFar ? this.boxRect()! : normRect(from.x, from.y, this.dragCur.x, this.dragCur.y);
+      const a = v.toScreen(r.x, r.y), b = v.toScreen(r.x + r.w, r.y + r.h);
       g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#fff'; g.strokeRect(a.x + 0.5, a.y + 0.5, b.x - a.x, b.y - a.y); g.restore();
     }
     const l = this.editing || app.doc?.active;

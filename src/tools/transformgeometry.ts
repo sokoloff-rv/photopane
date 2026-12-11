@@ -145,14 +145,27 @@ export function landsWhole(poly: P[], h: H, ref: P): boolean {
 }
 
 /**
+ * Is the box crossed: does a side of it cross the side opposite it (a corner dragged past the far side, the outline a
+ * bow)? A box pushed in at a corner is not: its sides meet only at its corners.
+ */
+export function crossedQuad(q: Quad): boolean {
+  /** which side of the line through a and b point p is on (0: on it) */
+  const side = (a: P, b: P, p: P) => Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+  const cross = (a: P, b: P, c: P, d: P) => side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+  return cross(q[0], q[1], q[2], q[3]) || cross(q[1], q[2], q[3], q[0]);
+}
+
+/**
  * Can a box of this shape be applied: is `h`, worked out to take the rectangle's corners `src` to the box's corners
  * `quad`, a transform that does so, and `inv` one that takes them back? Not when two of the box's corners are in one
  * place or it is squeezed into a line (no transform takes a side to a point), where the numbers come out endless or
- * wrong; nor when the box is twisted so that its diagonals run side by side: the middle of the picture then lands
- * nowhere (it is on the line where the perspective turns over), and there is no saying which part of it is shown.
+ * wrong; nor when the box is crossed (crossedQuad): its two halves are the picture seen from the front and from behind,
+ * across the line where the perspective turns over, and what is applied would be one of them cut off at that line (an
+ * empty layer, when the part that stays lands nowhere near the box). When the diagonals run side by side the middle of
+ * the picture lands nowhere at all.
  */
 export function shapeApplies(src: Quad, quad: Quad, h: H, inv: H): boolean {
-  if (![...h, ...inv].every(Number.isFinite)) return false;
+  if (![...h, ...inv].every(Number.isFinite) || crossedQuad(quad)) return false;
   const w = (p: P) => h[6] * p.x + h[7] * p.y + 1;
   const c = { x: (src[0].x + src[2].x) / 2, y: (src[0].y + src[2].y) / 2 };
   if (!(Math.abs(w(c)) > 1e-6 * Math.max(...src.map(p => Math.abs(w(p)))))) return false;

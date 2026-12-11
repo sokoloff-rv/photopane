@@ -1,4 +1,4 @@
-import { test, expect, pixel } from './helpers';
+import { test, expect, pixel, layerContent } from './helpers';
 import type { Page } from '@playwright/test';
 
 // View → Snap while a layout is put together: what is dragged sticks to what the other layers show (not to pixels
@@ -986,5 +986,134 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     expect(await guides()).toEqual([900]);
     await release(app);
     expect(await guides()).toEqual([]);
+  });
+
+  // (turned a quarter, the box was offered a gap of 15.5 on each side, and Enter, which puts it on whole pixels, made
+  // them 15 and 16)
+  test('Free Transform turned a quarter: the box moved keeps to whole pixels, and Enter makes what it shows', async ({ app }) => {
+    /** A 500 × 400 picture: A and B, 60 × 100 at y 100, A from 40, B from `b`; C, 100 × 60, at (300, 280), turned a quarter. */
+    const scene = async (b: number) => {
+      await app.evaluate(async b => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 500, height: 400, background: '#ffffff' });
+        await pp.addLayer({ name: 'A', x: 40, y: 100, width: 60, height: 100, fill: 'rgb(220,40,40)' });
+        await pp.addLayer({ name: 'B', x: b, y: 100, width: 60, height: 100, fill: 'rgb(40,160,40)' });
+        await pp.addLayer({ name: 'C', x: 300, y: 280, width: 100, height: 60, fill: 'rgb(40,40,220)' });
+        await pp.setTool('move');
+        pp.app.viewport.setZoom(1);
+        await pp.settle();
+      }, b);
+      await app.keyboard.press('Control+t');
+      await expect.poll(() => toolId(app)).toBe('transform');
+      const angle = app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: 'Angle' }) }).locator('input.num-input');
+      await angle.fill('90');
+      await angle.press('Enter');
+      await settle(app);
+    };
+    const bounds = async () => { const q = (await app.evaluate(() => window.__photopane.transform()))!.quad; const xs = q.map(p => p[0]), ys = q.map(p => p[1]); return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; };
+    const made = async () => { await app.keyboard.press('Enter'); await expect.poll(() => toolId(app)).not.toBe('transform'); await settle(app); return layerContent(app, (await layer(app, 'C')).id); };
+
+    // B at 191: the room between A and B is 31 wider than the box, no whole pixel has equal gaps. The box (60 × 100,
+    // from 320, 260) dragged so its left edge is at 116, its top at 100
+    await scene(191);
+    expect(await bounds()).toEqual({ x: 320, y: 260, w: 60, h: 100 });
+    await press(app, 350, 310);
+    await dragTo(app, 350 - 204, 310 - 160);
+    const b = await bounds();
+    expect(b.x).toBeCloseTo(116, 6);
+    expect(b.y).toBeCloseTo(100, 6);
+    expect((await gaps(app)).filter(g => g.axis === 'x')).toEqual([]);
+    await release(app);
+    let c = await made();
+    expect([c.x, c.y, c.w, c.h]).toEqual([116, 100, 60, 100]);
+
+    // B at 192: 16 on each side, at 116; dragged to 2 px short of it, it sticks there, and Enter keeps it
+    await scene(192);
+    await press(app, 350, 310);
+    await dragTo(app, 350 - 206, 310 - 160);
+    expect((await bounds()).x).toBeCloseTo(116, 6);
+    expect(await gaps(app)).toEqual([
+      { axis: 'x', from: 100, to: 116, at: 150, size: 16 },
+      { axis: 'x', from: 176, to: 192, at: 150, size: 16 },
+    ]);
+    await release(app);
+    c = await made();
+    expect([c.x, c.y, c.w, c.h]).toEqual([116, 100, 60, 100]);
+  });
+
+  // (one layer of the group reached past the mask's canvas, and the mask cut none of them)
+  test('a guide does not stick to a layer of a group that the group\'s mask hides, though another layer reaches past the mask', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 100, y: 80, width: 60, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.addLayer({ name: 'B', x: 370, y: 80, width: 40, height: 40, fill: 'rgb(40,160,40)' });
+      pp.app.settings.snap = true;
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+    await choose(app, 'A', 'B');
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.run('groupLayers');
+      // the group's mask hides the picture's left 350 pixels: all of A
+      await pp.select({ rect: [0, 0, 350, 300] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      pp.app.doc!.editMask = false;
+      await pp.setTool('move');
+      pp.app.update('all');
+      await pp.settle();
+    });
+    expect(await app.evaluate(() => window.__photopane.maskValue(130, 100))).toBe(0);
+    const guides = async () => (await app.evaluate(() => window.__photopane.document())).guides.v;
+    const v = await app.evaluate(() => { const r = window.__photopane.app.viewport.el.getBoundingClientRect(); return { left: r.left, top: r.top }; });
+    /** A guide pulled out of the left ruler to x. */
+    const pull = async (x: number) => {
+      const to = await at(app, x, 200);
+      await app.mouse.move(v.left + 8, to.y);
+      await app.mouse.down();
+      await app.mouse.move(to.x, to.y, { steps: 6 });
+      await release(app);
+    };
+    // 4 px right of A's hidden left edge (100): it stays where it is let go
+    await pull(104);
+    expect(await guides()).toEqual([104]);
+    // 2 px right of B's left edge (370), which is seen: it sticks there
+    await pull(372);
+    expect(await guides()).toEqual([104, 370]);
+  });
+
+  // (the box was shown and stuck 4 px wide, and made 10 px wide)
+  test('a narrow text box drawn between guides is shown, stuck and made at the size it will have', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.doc!.guides.v.push(100, 104);
+      pp.app.viewport.setZoom(2);
+      await pp.setTool('text');
+      await pp.settle();
+    });
+    // from the left guide to the right one, tall: the box is 10 px wide at the least
+    await press(app, 101, 100);
+    await dragTo(app, 103, 180);
+    const shown = (await lines(app)).filter(l => l.x !== undefined).map(l => l.x);
+    expect(shown).toContain(100);
+    expect(shown).not.toContain(104);
+    // the dashed outline drawn along the box's right side, at 110, not at the guide at 104
+    const dashed = (x: number) => app.evaluate(([x]) => {
+      const pp = window.__photopane, k = Math.round(pp.dpr());
+      let n = 0;
+      for (let y = 120; y < 170; y++) for (let d = -k; d <= k; d++) { const c = pp.overlayPixel(x, y, d); if (c[0] > 200 && c[1] > 200 && c[2] > 200 && c[3] > 100) { n++; break; } }
+      return n;
+    }, [x] as const);
+    expect(await dashed(110)).toBeGreaterThan(20);
+    expect(await dashed(104)).toBe(0);
+    await release(app);
+    const made = await app.evaluate(() => { const t = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!; return { x: t.ax, y: t.ay, box: t.box }; });
+    expect(made).toEqual({ x: 100, y: 100, box: { w: 10, h: 80 } });
+    await app.keyboard.press('Escape');
   });
 });

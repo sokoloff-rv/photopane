@@ -1035,6 +1035,35 @@ test.describe('Free Transform: a layer whose canvas is larger than what is drawn
     }
   });
 
+  // (the box's middle stayed on the near side of the line where the perspective turns over: the frame passed, and the
+  // layer came out empty, with a History step)
+  test('a frame crossed by a corner dragged past the opposite side in Distort is refused in plain words, and nothing changes', async ({ app }) => {
+    const REFUSED = 'A box of this shape cannot be applied: change it or cancel the transform';
+    await shapeDoc(app);
+    const id = await app.evaluate(() => window.__photopane.layer().id), before = await layerContent(app, id);
+    await startTransform(app);
+    await modeButton(app, 'distort').click();
+    await expect(modeButton(app, 'distort')).toHaveClass(/\bon\b/);
+    // the bottom right corner taken past the left side, lower than the top
+    await drag(app, BR, [110, 138]);
+    const q = (await box(app)).quad;
+    nearPt(q[2], [110, 138], 0.001, 'the corner dragged');
+    const steps = (await history(app)).index;
+    await app.keyboard.press('Enter');
+    await expect.poll(() => errors(app)).toContain(REFUSED);
+    expect(await toolId(app)).toBe('transform');
+    expect((await box(app)).quad).toEqual(q);
+    expect(await history(app)).toMatchObject({ index: steps });
+    // taken back short of the left side (pushed in, not crossed), it applies
+    await drag(app, [110, 138], [160, 138]);
+    await apply(app);
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect((await layerContent(app, id)).w).toBeGreaterThan(50);
+    await app.keyboard.press('Control+z');
+    await settle(app);
+    expect(await layerContent(app, id)).toEqual(before);
+  });
+
   for (const full of [false, true]) {
     test(`a box with a corner pushed inwards stays within its own bounds when applied${full ? ', on a canvas the size of the picture' : ''}`, async ({ app }) => {
       await shapeDoc(app, { full });
@@ -1174,6 +1203,40 @@ test.describe('Free Transform: a layer whose canvas is larger than what is drawn
     // around it, and over the picture, the mask shows the layer as before
     expect(await mask(hx - 30, hy)).toBe(255);
     expect(await mask(hx, hy - 60)).toBe(255);
+    expect(await mask(300, 150)).toBe(255);
+    expect(await pixel(app, 160, 176)).toEqual(RED);
+  });
+
+  // (the mask's value all around it crossed the line where the perspective turns over, so the mask was cut to the
+  // picture and the box, and the hole it held, landing past the picture's edge, was lost)
+  test('strong perspective keeps a hole that Hide Selection made in the mask, landing past the picture\'s edge', async ({ app }) => {
+    await shapeDoc(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.select({ rect: [380, 200, 16, 40] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      a.doc!.editMask = false;
+      a.update('all');
+      await pp.settle();
+    });
+    const mask = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.maskValue(x, y), [x, y] as const);
+    expect(await mask(388, 220)).toBe(0);
+    await startTransform(app);
+    // the bottom side widened about its middle to 160: the line where the perspective turns over is at y = 280
+    await drag(app, BR, [280, 180], ['Control', 'Alt', 'Shift']);
+    const q = (await box(app)).quad;
+    near(q[2][0] - q[3][0], 160, 1, 'the bottom side');
+    await apply(app);
+    expect(await app.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text))).toEqual([]);
+    // where the hole's middle (388, 220) lands: about (701, 287)
+    const k = (q[2][0] - q[3][0]) / 100, s = (220 - 120) / 60, w = 1 + (1 / k - 1) * s;
+    const hx = 200 + (388 - 200) / w, hy = 120 + 60 * (s / k) / w;
+    near(hx, 701, 8, 'the hole, x'); near(hy, 287, 4, 'the hole, y');
+    expect(await mask(hx, hy), `the hole at ${hx}, ${hy}`).toBe(0);
+    // around it, and over the picture, the mask shows the layer as before
+    expect(await mask(hx - 80, hy)).toBe(255);
+    expect(await mask(hx, hy - 50)).toBe(255);
     expect(await mask(300, 150)).toBe(255);
     expect(await pixel(app, 160, 176)).toEqual(RED);
   });

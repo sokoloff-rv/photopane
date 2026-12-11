@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, landsWhole, shapeApplies } from '../../src/tools/transformgeometry';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, landsWhole, shapeApplies, crossedQuad } from '../../src/tools/transformgeometry';
 import { Quad, isParallelogram, homography, applyH, rectQuad } from '../../src/core/geom';
 
 // a 100 × 50 box around (100, 100): its corners are (50, 75), (150, 75), (150, 125), (50, 125)
@@ -338,11 +338,31 @@ describe('Free Transform: a box that cannot be applied', () => {
   const B = { x: 100, y: 75, w: 100, h: 50 }, src = rectQuad(B);
   const applies = (quad: Quad) => shapeApplies(src, quad, homography(src, quad), homography(quad, src));
 
-  it('takes any box with four corners apart: upright, in perspective, pushed in, twisted', () => {
+  it('takes any box with four corners apart whose sides do not cross: upright, in perspective, pushed in, flipped, turned', () => {
     expect(applies(src)).toBe(true);
     expect(applies([{ x: 140, y: 75 }, { x: 160, y: 75 }, { x: 200, y: 125 }, { x: 100, y: 125 }])).toBe(true);
     expect(applies([{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 135, y: 92 }, { x: 100, y: 125 }])).toBe(true);
-    expect(applies([{ x: 200, y: 75 }, { x: 100, y: 75 }, { x: 180, y: 125 }, { x: 100, y: 125 }])).toBe(true);
+    // pushed in far, past the middle of the box
+    expect(applies([{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 110, y: 85 }, { x: 100, y: 125 }])).toBe(true);
+    expect(applies(flipQuad(src, 'h'))).toBe(true);
+    expect(applies(flipQuad(src, 'v'))).toBe(true);
+    expect(applies([src[2], src[3], src[0], src[1]])).toBe(true);
+  });
+
+  // (the box's middle stayed on the near side of the line where the perspective turns over, so the frame passed, and
+  // the half that was applied had nothing over the box: the layer came out empty)
+  it('refuses a box crossed by a corner dragged past the opposite side, its middle landing or not', () => {
+    // a 100 × 100 square whose bottom right corner is dragged to (60, 130), past its left side
+    const sq = rectQuad({ x: 100, y: 100, w: 100, h: 100 });
+    const crossed: Quad = [sq[0], sq[1], { x: 60, y: 130 }, sq[3]];
+    expect(crossedQuad(crossed)).toBe(true);
+    expect(shapeApplies(sq, crossed, homography(sq, crossed), homography(crossed, sq))).toBe(false);
+    // the top and bottom sides swapped over at one end: a bow
+    expect(applies([{ x: 200, y: 75 }, { x: 100, y: 75 }, { x: 180, y: 125 }, { x: 100, y: 125 }])).toBe(false);
+    // the same corner short of the left side: pushed in, not crossed
+    const pushed: Quad = [sq[0], sq[1], { x: 110, y: 130 }, sq[3]];
+    expect(crossedQuad(pushed)).toBe(false);
+    expect(shapeApplies(sq, pushed, homography(sq, pushed), homography(pushed, sq))).toBe(true);
   });
 
   it('refuses a triangle, a corner on the opposite one, a box squeezed into a line and one whose diagonals run side by side', () => {

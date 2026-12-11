@@ -19,8 +19,11 @@ import { withLinked } from '../core/links';
 import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, landsWhole, shapeApplies } from './transformgeometry';
 import type { CtxItem } from '../ui/contextmenu';
 
-/** `maskFloat`: the piece of the mask edited that is transformed (see beginMask). */
-interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat' }
+/**
+ * `maskFloat`: the piece of the mask edited that is transformed (see beginMask). `held`: for a layer's mask, where it
+ * differs from its value beyond its own area (null: nowhere), once found (see heldOf).
+ */
+interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect | null }
 /**
  * What a handle dragged does: it scales the box ('free': the ordinary transform), or, chosen with the options bar's
  * buttons or the right-click menu, it distorts it ('distort': a corner or a side moves on its own) or changes its
@@ -327,15 +330,11 @@ export class TransformTool extends Tool {
     return new DOMMatrix().translate(a.cx, a.cy).rotate(a.rot * 180 / Math.PI).scale(a.sx, a.sy).translate(-B.w / 2, -B.h / 2).translate(-B.x, -B.y);
   }
 
-  /** Neither scaled nor turned (a flip is fine): the box maps pixels one to one. */
-  private wholeShift(a: Affine) { return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && a.rot === 0; }
   /** Not scaled, turned by whole quarter turns or not at all (a flip is fine): pixels map one to one once the corners are on whole pixels. */
   private quarterTurn(a: Affine) {
     const k = a.rot / (Math.PI / 2);
     return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && Math.abs(k - Math.round(k)) < 1e-9;
   }
-  /** How far the box has moved from where it began (its centre then: the layer's bounds' centre). */
-  private shift(a: Affine): P { return { x: a.cx - this.B.x - this.B.w / 2, y: a.cy - this.B.y - this.B.h / 2 }; }
 
   private hom(): H { return homography(rectQuad(this.B), this.quad); }
 
@@ -355,7 +354,7 @@ export class TransformTool extends Tool {
       if (part && (landsWhole(rectQuad(part), h, { x: this.B.x + this.B.w / 2, y: this.B.y + this.B.h / 2 }) || this.shapeProblem())) {
         drawMesh(g, it.src, it.sx, it.sy, h, 14, { x: part.x - it.sx, y: part.y - it.sy, w: part.w, h: part.h });
       } else if (part) {
-        // a box pushed in or twisted: that line crosses the pixels, and the mesh drew pieces of them far off, which are
+        // a box pushed in: that line crosses the pixels, and the mesh drew pieces of them far off, which are
         // not applied. Drawn as it is applied instead (a large one at a reduced size, see warped)
         const w = this.warped(it);
         g.imageSmoothingEnabled = true;
@@ -457,8 +456,8 @@ export class TransformTool extends Tool {
       a.cx += Math.round(b.x) - b.x; a.cy += Math.round(b.y) - b.y;
       this.quad = this.quadFromAffine(a);
     }
-    // a box no transform makes (two corners in one place, squeezed into a line), or larger than a canvas holds (a
-    // layer would come out empty): not applied, the box stays to be changed
+    // a box no transform makes (two corners in one place, squeezed into a line, crossed), or larger than a canvas
+    // holds (a layer would come out empty): not applied, the box stays to be changed
     const why = this.shapeProblem() ?? this.sizeProblem(d);
     if (why) {
       toast(why, 'error', 6000);
@@ -497,9 +496,9 @@ export class TransformTool extends Tool {
     const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
     const centre = applyH(this.hom(), this.B.x + this.B.w / 2, this.B.y + this.B.h / 2);
     /** `inPicture`: only the part over the picture is needed (a selection's mask) */
-    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out), see landing */
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false): { c: HTMLCanvasElement; x: number; y: number } => {
-      const { poly: dq, r: r0 } = this.landing(d, src, sx, sy, boxed);
+    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out); `held`: what a mask holds; see landing */
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false, held?: Rect | null): { c: HTMLCanvasElement; x: number; y: number } => {
+      const { poly: dq, r: r0 } = this.landing(d, src, sx, sy, boxed, held);
       let r = r0;
       if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       if (inPicture) {
@@ -561,7 +560,7 @@ export class TransformTool extends Tool {
         fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
       else if (it.surface) {
-        const res = xform(it.src, it.sx, it.sy, it.surface.fill, false, it.kind === 'content');
+        const res = xform(it.src, it.sx, it.sy, it.surface.fill, false, it.kind === 'content', this.heldOf(it));
         it.surface.replace(res.c, res.x, res.y);
       }
       it.layer.touch();
@@ -610,7 +609,7 @@ export class TransformTool extends Tool {
   private sizeProblem(d: Doc): string | null {
     for (const it of this.items) {
       if (it.kind === 'sel') continue;
-      let r = this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask').r;
+      let r = this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask', this.heldOf(it)).r;
       if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       // (a piece cut from a selection goes back into its layer, which grows to hold it)
       if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
@@ -629,15 +628,23 @@ export class TransformTool extends Tool {
     return shapeApplies(src, this.quad, this.hom(), homography(this.quad, src)) ? null : t('app.transformShape');
   }
 
+  /** For a layer's mask: where it differs from its value beyond its own area (what it holds), found once; else undefined. */
+  private heldOf(it: Item): Rect | null | undefined {
+    if (it.kind !== 'mask' || !it.layer.mask) return undefined;
+    if (it.held === undefined) it.held = maskContentBounds(it.layer.mask);
+    return it.held;
+  }
+
   /**
    * Where a canvas at (sx, sy) lands when the transform is applied: its outline there (`poly`) and the box of whole
    * pixels around it (`r`). Distorted or in perspective, only the part of the canvas that can land is taken. `boxed`
    * (a layer's pixels, a piece cut out: all within the box B): the part within B, since a layer's canvas may reach far
    * beyond its pixels, past the line where the perspective turns over, where its corners went nowhere near (the layer
    * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): all of it when all of it lands
-   * and a canvas holds that, else the part on the near side of that line, as far as it lands over the picture or the box.
+   * and a canvas holds that, else the part on the near side of that line, as far as it lands over the picture or the
+   * box, or over what a mask holds (`held`, see heldOf) where that all lands and a canvas holds it.
    */
-  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean): { poly: P[]; r: Rect } {
+  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, held?: Rect | null): { poly: P[]; r: Rect } {
     const whole = { x: sx, y: sy, w: src.width, h: src.height };
     if (this.aff) {
       const M = this.matrix(), poly = rectQuad(whole).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
@@ -651,10 +658,16 @@ export class TransformTool extends Tool {
       if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) return { poly, r };
     }
     // How far it may land (see landingOutline): what is within B, within the box around the box's corners (all of it
-    // does in a box that bulges out everywhere; in one pushed in or twisted the line crosses B, and what lands is kept
+    // does in a box that bulges out everywhere; in one pushed in the line crosses B, and what lands is kept
     // to that box, not painted out to the picture's edges); a mask or the selection, over that box and the picture.
     // (A box only skewed takes everything along, as an upright one does: nothing of it goes far off.)
-    const reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    let reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    // (a mask whose value all around it crosses that line: what it holds is kept where it lands, past the picture and
+    // the box too, when all of it lands; only the value around it is cut at the line)
+    if (reach && held && landsWhole(rectQuad(held), h, ref)) {
+      const grown = unionRect(reach, quadBounds(rectQuad(held).map(p => applyH(h, p.x, p.y)) as Quad));
+      if (!docSizeProblem(grown.w, grown.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) reach = grown;
+    }
     const poly = part ? landingOutline(rectQuad(part), h, ref, reach) : [];
     const r = !poly.length ? null : reach ? rectIntersect(quadBounds(poly), reach) : quadBounds(poly);
     // (nothing lands: a pixel's worth of nothing, where the box is)
@@ -772,11 +785,12 @@ export class TransformTool extends Tool {
       // (what sticks is what the layers show; equal gaps are offered to a box that stands square to the picture: the
       // gaps beside the corners of a turned one say little)
       const gaps = isSquare(dr.quad);
-      // a box only moved keeps to whole pixels, as a layer moved with the Move tool (the preview is what applies)
-      const whole = !!this.aff && !!dr.aff && this.wholeShift(dr.aff);
+      // a box only moved, flipped or turned by quarter turns keeps to whole pixels, as a layer moved with the Move tool:
+      // its bounds' corner on a whole pixel, as apply puts it (the preview, its lines and gaps are what applies)
+      const whole = !!this.aff && !!dr.aff && this.quarterTurn(dr.aff);
       if (snap) { const s = snapBox(this.shownBox(dr.quad, dx, dy), snap, { gaps, whole }); dx += s.dx; dy += s.dy; }
       if (whole) {
-        const o = this.shift(dr.aff!);
+        const o = exactBounds(dr.quad, 0, 0);
         dx = Math.round(o.x + dx) - o.x; dy = Math.round(o.y + dy) - o.y;
       }
       if (snap) showHints(this.shownBox(dr.quad, dx, dy), snap, { whole, gaps });

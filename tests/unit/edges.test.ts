@@ -3,7 +3,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { scanBounds, pixelBounds, edgesOf, refineRough, hasRough, canvasBounds, pixelsChanged, AlphaReader } from '../../src/core/edges';
+import { scanBounds, pixelBounds, edgesOf, groupReveal, refineRough, hasRough, canvasBounds, pixelsChanged, AlphaReader } from '../../src/core/edges';
+import { visibleBoxes } from '../../src/core/snapgeometry';
 import type { Rect } from '../../src/core/util';
 
 beforeAll(() => installFakeCanvas());
@@ -173,6 +174,48 @@ describe('the box around a layer\'s pixels', () => {
     expect(edgesOf(e, d)).toBeNull();
     // a layer under a tool's preview: where the tool shows it
     expect(edgesOf(g, d, { leaf: (x, own) => (x === a ? { x: 0, y: 0, w: 1, h: 1 } : own) })).toEqual({ x: 0, y: 0, w: 120, h: 90 });
+  });
+});
+
+// (one of them reached past the mask's canvas, and the mask cut none of them: a guide stuck to the hidden one)
+describe('a group\'s mask, with one of its layers reaching past the mask\'s canvas', () => {
+  /**
+   * A 400 × 300 picture: a group of A (100…160) and B (370…410, past the picture's right edge), both 80…120 high, its
+   * mask hiding the picture's left 350 pixels and showing all beyond its canvas.
+   */
+  function masked() {
+    const d = new Doc('G', 400, 300);
+    const g = d.add(new Layer('group', 'G'));
+    const a = d.add(newRasterLayer('A', 400, 300), g, true), b = d.add(newRasterLayer('B', 60, 300, 370, 0), g, true);
+    paint(d, a, { x: 100, y: 80, w: 60, h: 40 });
+    paint(d, b, { x: 370, y: 80, w: 40, h: 40 });
+    const m = g.addMask(400, 300, 255);
+    expect(m.bounds()).toEqual({ x: 0, y: 0, w: 400, h: 300 });
+    m.ctx.clearRect(0, 0, 350, 300); g.touch(); d.invalidate();
+    return { d, g, a, b };
+  }
+
+  it('cuts each layer by itself: the one within the canvas is hidden, the one reaching past it keeps that part', () => {
+    const { d, g, a, b } = masked();
+    expect(groupReveal(g, pixelBounds(a, d)!, d)).toBeNull();
+    expect(groupReveal(g, pixelBounds(b, d)!, d)).toEqual({ x: 370, y: 80, w: 40, h: 40 });
+    // a box partly within what the mask hides, partly past its canvas: the part past it, and what it reveals
+    expect(groupReveal(g, { x: 300, y: 80, w: 110, h: 40 }, d)).toEqual({ x: 350, y: 80, w: 60, h: 40 });
+    expect(groupReveal(g, { x: 100, y: 80, w: 20, h: 300 }, d)).toEqual({ x: 100, y: 300, w: 20, h: 80 });
+    // what snapping takes for objects: B only
+    const r = visibleBoxes<Layer>(d.root.children, { own: l => pixelBounds(l, d), groupCut: (x, u) => groupReveal(x, u, d) });
+    expect(r.fixed).toEqual([{ x: 370, y: 80, w: 40, h: 40 }]);
+    // and the group's frame (cut by the mask's rectangle) begins where the mask reveals
+    expect(edgesOf(g, d)).toEqual({ x: 350, y: 80, w: 60, h: 40 });
+  });
+
+  it('a layer past the canvas\'s bottom edge leaves a hidden one higher up hidden (they are not cut as one box)', () => {
+    const { d, g, b } = masked();
+    paint(d, b, { x: 370, y: 80, w: 40, h: 40 }, 'erase');
+    const low = d.add(newRasterLayer('Low', 20, 60, 370, 260), g, true);
+    paint(d, low, { x: 370, y: 280, w: 20, h: 40 });
+    const r = visibleBoxes<Layer>(d.root.children, { own: l => pixelBounds(l, d), groupCut: (x, u) => groupReveal(x, u, d) });
+    expect(r.fixed).toEqual([{ x: 370, y: 280, w: 20, h: 40 }]);
   });
 });
 

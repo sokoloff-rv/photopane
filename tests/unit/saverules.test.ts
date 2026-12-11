@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, baseName } from '../../src/io/saverules';
+import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -19,6 +19,18 @@ describe('the format a file name is written in', () => {
   it('drops only the last extension from a name', () => {
     expect(baseName('a.b.png')).toBe('a.b');
     expect(baseName('noextension')).toBe('noextension');
+  });
+});
+
+describe('the name the save window offers', () => {
+  it('is the file\'s name without its extension', () => {
+    expect(saveBaseName({ fileName: 'Poster.v2.psd', name: 'Poster.v2' })).toBe('Poster.v2');
+    expect(saveBaseName({ fileName: 'photo.JPG', name: 'photo' })).toBe('photo');
+  });
+  it('with no file (a new picture, a copy), is the document\'s name as it is, a dot in it no extension', () => {
+    expect(saveBaseName({ fileName: null, name: 'Poster.v2 (copy)' })).toBe('Poster.v2 (copy)');
+    expect(saveBaseName({ fileName: null, name: 'logo.final' })).toBe('logo.final');
+    expect(saveBaseName({ fileName: null, name: 'Untitled' })).toBe('Untitled');
   });
 });
 

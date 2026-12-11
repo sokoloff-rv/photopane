@@ -137,6 +137,36 @@ test.describe('hiding tools from the toolbar', () => {
     expect(await remembered(app)).toBeUndefined();
   });
 
+  test('with the list open, Enter and the arrow keys belong to it: Free Transform behind it is neither applied nor nudged', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120, background: null });
+      await pp.addLayer({ name: 'Box', x: 50, y: 30, width: 60, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.setTool('move');
+    });
+    await hide(app, 'Brush');
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => tool(app)).toBe('transform');
+    const box = () => app.evaluate(() => window.__photopane.transform()!.aff);
+    const was = await box();
+    await more(app).click();
+    await expect(popup(app)).toBeVisible();
+    // the arrows do nothing, the list stays
+    for (const k of ['ArrowRight', 'ArrowDown']) await app.keyboard.press(k);
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(popup(app)).toBeVisible();
+    expect(await box()).toEqual(was);
+    // Enter closes the list: the transform is still under way
+    await app.keyboard.press('Enter');
+    await expect(popup(app)).toHaveCount(0);
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await tool(app)).toBe('transform');
+    expect(await box()).toEqual(was);
+    // (the list closed, Enter is the tool's again)
+    await app.keyboard.press('Enter');
+    await expect.poll(() => tool(app)).toBe('move');
+  });
+
   test('remembered after a restart (unknown tools ignored); Reset All Settings shows every tool again', async ({ app }) => {
     const all = await toolbar(app);
     await hide(app, 'Sharpen');

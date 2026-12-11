@@ -13,6 +13,12 @@ export const JPEG_NAME = /\.(jpe?g|jpe|jfif)$/i;
 
 export function baseName(name: string) { return name.replace(/\.[^.]+$/, ''); }
 
+/**
+ * The name the save window offers for a document: its file's name without the extension, or, with no file (a new
+ * picture, a copy), its own name as it is (a dot in it is no extension: «Poster.v2 (copy)»).
+ */
+export function saveBaseName(d: Pick<Doc, 'fileName' | 'name'>): string { return d.fileName ? baseName(d.fileName) : d.name; }
+
 /** The format a file of this name is written in; none for a format PhotoPane does not write (GIF, BMP, AVIF). */
 export const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd' : /\.png$/i.test(name) ? 'png' : /\.webp$/i.test(name) ? 'webp'
   : /\.pdf$/i.test(name) ? 'pdf' : JPEG_NAME.test(name) ? 'jpeg' : null);

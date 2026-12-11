@@ -639,6 +639,124 @@ test.describe('a row dragged out of the Layers panel onto the tab bar', () => {
   });
 });
 
+test.describe('layers copied into another document: what they look like there', () => {
+  const GREEN = [40, 180, 40, 255], YELLOW = [250, 200, 0, 255];
+  /**
+   * twoDocs, and in Target a green 30 × 30 Frame at (10, 10) with a yellow layer clipped to it above, Frame the active
+   * layer there; Source shown.
+   */
+  async function clippedTarget(page: Page) {
+    const ids = await twoDocs(page);
+    await page.evaluate(async ({ src, target }) => {
+      const pp = window.__photopane;
+      await pp.activate(target);
+      const frame = await pp.addLayer({ name: 'Frame', x: 10, y: 10, width: 30, height: 30, fill: 'rgb(40,180,40)' });
+      await pp.addLayer({ name: 'Paint', fill: 'rgb(250,200,0)', clipped: true });
+      await pp.setActiveLayer(frame.id);
+      await pp.activate(src);
+      await pp.setTool('move');
+    }, ids);
+    return ids;
+  }
+  const expectClippingKept = async (page: Page, target: number) => {
+    expect((await layers(page, target)).map(l => l[0])).toEqual(['Background', 'Frame', 'Paint', 'Box']);
+    expect(await page.evaluate(id => window.__photopane.layers(id).map(l => l.clipped), target)).toEqual([false, false, true, false]);
+    // the yellow still within the frame, the copy over the middle, blue around
+    expectColor(await pixel(page, 20, 20), YELLOW);
+    expectColor(await pixel(page, 60, 40), RED);
+    expectColor(await pixel(page, 100, 10), BLUE);
+  };
+
+  test('a row let go on the tab goes above the layers clipped to the active layer there, which stay clipped to it', async ({ app }) => {
+    const { target } = await clippedTarget(app);
+    await row(app, 'Box').dragTo(tab(app, 'Target'));
+    await settle(app);
+    await expectClippingKept(app, target);
+  });
+
+  test('a layer dragged with the Move tool does the same', async ({ app }) => {
+    const { target } = await clippedTarget(app);
+    await dragTo(app, [40, 35], center((await tab(app, 'Target').boundingBox())!));
+    await expectClippingKept(app, target);
+  });
+
+  test('a masked layer lands with what its mask shows in the middle, not off the canvas', async ({ app }) => {
+    const { target } = await twoDocs(app);
+    // an 800 × 40 green layer whose mask shows only its leftmost 40 pixels
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      const l = await pp.addLayer({ name: 'Wide', x: 0, y: 100, width: 800, height: 40, fill: 'rgb(40,180,40)' });
+      await pp.run('maskHide');
+      const d = pp.app.doc!, m = d.find(l.id)!.mask!;
+      m.ctx.fillStyle = '#fff';
+      m.ctx.fillRect(-m.x, 100 - m.y, 40, 40);
+      d.find(l.id)!.touch();
+      d.invalidate();
+      pp.app.commit('h.layerProps');
+    });
+    await row(app, 'Wide').dragTo(tab(app, 'Target'));
+    await settle(app);
+    // the strip seen, 40 × 40, in the middle of 120 × 80: at (40, 20)
+    expect((await layers(app, target))[1]).toEqual(['Wide', 'raster', 40, 20, 800, 40]);
+    expectColor(await pixel(app, 60, 40), GREEN);
+    expectColor(await pixel(app, 41, 21), GREEN);
+    expectColor(await pixel(app, 82, 40), BLUE);
+  });
+
+  test('a layer from a document in another colour profile keeps its colour: its pixels are converted', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    await app.evaluate(id => {
+      const pp = window.__photopane, d = pp.app.docs.find(x => x.id === id)!;
+      d.setIccProfile(pp.internals.colorspace.makeIcc('adobe'));
+      pp.app.commit('cmd.colorProfile');
+    }, src);
+    // the red's numbers in sRGB, the profile of Target
+    const want = await app.evaluate(id => {
+      const pp = window.__photopane, d = pp.app.docs.find(x => x.id === id)!;
+      const px = new Uint8ClampedArray([220, 40, 40, 255]);
+      pp.internals.colorspace.convertPixels(px, d.colorProfile, null);
+      return [...px];
+    }, src);
+    // (another colour than the numbers read in sRGB)
+    expect(Math.max(...want.slice(0, 3).map((v, i) => Math.abs(v - RED[i])))).toBeGreaterThan(10);
+    await row(app, 'Box').dragTo(tab(app, 'Target'));
+    await settle(app);
+    expect((await layers(app, target))[1]).toEqual(['Box', 'raster', 40, 25, 40, 30]);
+    expectColor(await pixel(app, 60, 40), want, 2);
+    // (the source's layer keeps its own numbers)
+    expectColor(await app.evaluate(id => window.__photopane.pixel(40, 35, { doc: id }), src), RED);
+  });
+
+  test('a group dropped on «+» keeps all of its style and its layers\' style around it', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 256, height: 256, name: 'Source', background: null });
+      const sq = await pp.addLayer({ name: 'Square', x: 108, y: 108, width: 40, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.setLayer(sq.id, { effects: { stroke: [{ enabled: true, size: 40, position: 'outside', color: { r: 40, g: 180, b: 40 } }] } });
+      await pp.setTool('move');
+    });
+    await app.keyboard.press('Control+g');
+    await expect.poll(async () => (await layers(app)).map(l => l[0])).toEqual(['Layer 1', 'Group 1', '  Square']);
+    await app.evaluate(() => {
+      const pp = window.__photopane, g = pp.layers().find(l => l.name === 'Group 1')!;
+      return pp.setLayer(g.id, { effects: { stroke: [{ enabled: true, size: 40, position: 'outside', color: { r: 40, g: 60, b: 200 } }] } });
+    });
+    await row(app, 'Group 1').dragTo(plus(app));
+    await settle(app);
+    const made = (await docs(app))[1];
+    expect(made.name).toBe('Group 1');
+    // the square, its 40 px green stroke, the group's 40 px blue stroke around that: 200 × 200 (rounded corners aside)
+    expect(Math.abs(made.size[0] - 200)).toBeLessThanOrEqual(4);
+    expect(Math.abs(made.size[1] - 200)).toBeLessThanOrEqual(4);
+    const mid = Math.round(made.size[0] / 2);
+    expectColor(await pixel(app, mid, 3), BLUE, 40);
+    expectColor(await pixel(app, mid, made.size[1] - 4), BLUE, 40);
+    expectColor(await pixel(app, 3, mid), BLUE, 40);
+    expectColor(await pixel(app, mid, 60), GREEN, 40);
+    expectColor(await pixel(app, mid, mid), RED);
+  });
+});
+
 test('a tab dragged along the bar is not taken for a layer: the tabs only change places', async ({ app }) => {
   await twoDocs(app);
   const first = (await tab(app, 'Source').locator('.tab-name').boundingBox())!, last = (await tab(app, 'Target').boundingBox())!;

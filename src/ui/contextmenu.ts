@@ -75,12 +75,14 @@ function place(node: HTMLElement, x: number, y: number) {
 
 /**
  * Show a ready-made popup (a menu-drop element) at x, y; it closes on an outside click, Esc, or a second
- * click on `from`, the button that opened it.
+ * click on `from`, the button that opened it. `items`: it is a list of items, which keeps Enter and the arrow keys
+ * to itself (see onKey), not a popup with controls of its own (a field that needs them).
  */
-export function showPopup(node: HTMLElement, x: number, y: number, from?: HTMLElement) {
+export function showPopup(node: HTMLElement, x: number, y: number, from?: HTMLElement, items = false) {
   closeContextMenu();
   place(node, x, y);
   anchor = from ?? null;
+  itemList = items;
 }
 
 export function showContextMenu(x: number, y: number, items: CtxItem[]) {

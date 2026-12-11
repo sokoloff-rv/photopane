@@ -4,7 +4,7 @@ import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc, duplicateDoc } from '../../src/core/document';
 import { Layer, Surface, newRasterLayer, defaultText, defaultEffect } from '../../src/core/layer';
 import { effectsReach } from '../../src/core/effects';
-import { makeIcc } from '../../src/core/colorspace';
+import { convertPixels, makeIcc } from '../../src/core/colorspace';
 import { boundsOfLayers, copiesForOtherDoc, docNameOfLayer, docOfLayers, placeCopies, reachOfLayers } from '../../src/core/layerdoc';
 
 // Layers taken out of their document (dragged onto the tab bar): the copies that go, where they land in another
@@ -119,6 +119,22 @@ describe('how far the layer styles of layers reach', () => {
     expect(reachOfLayers([g])).toBe(Math.max(effectsReach(a.effects), effectsReach(b.effects)));
     expect(reachOfLayers([g])).toBeGreaterThanOrEqual(55);
   });
+
+  it('adds up along the way from a layer to the groups it is in: a group\'s style is drawn around its layers\' styles', () => {
+    const a = layer('A', [0, 0, 10, 10], [0, 0, 10, 10]);
+    a.effects.stroke = [{ ...defaultEffect('stroke'), enabled: true, size: 40, position: 'outside' }];
+    const inner = new Layer('group', 'Inner'), outer = new Layer('group', 'Outer');
+    inner.children.push(a); a.parent = inner;
+    outer.children.push(inner); inner.parent = outer;
+    inner.effects.stroke = [{ ...defaultEffect('stroke'), enabled: true, size: 40, position: 'outside', color: { r: 0, g: 0, b: 255 } }];
+    expect(reachOfLayers([inner])).toBe(effectsReach(a.effects) + effectsReach(inner.effects));
+    expect(reachOfLayers([inner])).toBeGreaterThanOrEqual(80);
+    // (a group with no style of its own passes its layers' reach on; the longest way counts, not all of them added)
+    const b = layer('B', [0, 0, 10, 10], [0, 0, 10, 10]);
+    b.effects.dropShadow = [{ ...defaultEffect('dropShadow'), enabled: true, distance: 5, size: 5 }];
+    outer.children.push(b); b.parent = outer;
+    expect(reachOfLayers([outer])).toBe(effectsReach(a.effects) + effectsReach(inner.effects));
+  });
 });
 
 describe('copies of layers for another document', () => {
@@ -212,6 +228,109 @@ describe('copies put into another document', () => {
     expect([a.x, a.y, a.mask.x, a.mask.y]).toEqual([40, 30, 45, 35]);
     expect([text.x, text.y, text.text.ax, text.text.ay]).toEqual([40, 30, 42, 48]);
     expect(text.text.psdFrame).toEqual({ x: 40, y: 30, w: 20, h: 20 });
+  });
+});
+
+describe('copies put into another document, the places and pictures there', () => {
+  it('go above the layers clipped to the active layer, whose clipping stays as it was', () => {
+    const target = doc(layer('Base', [0, 0, 100, 80], [20, 20, 20, 20], '#00f'), layer('Clip', [0, 0, 100, 80], [0, 0, 100, 80]), layer('Clip 2', [0, 0, 100, 80], [0, 0, 100, 80]), layer('Top', [0, 0, 100, 80], null));
+    const [base, clip, clip2, top] = target.root.children;
+    clip.clipped = clip2.clipped = true;
+    target.setActive(base);
+    placeCopies(target, [layer('A', [0, 0, 10, 10], [0, 0, 10, 10], '#0f0')], false);
+    expect(names(target)).toEqual(['Base', 'Clip', 'Clip 2', 'A', 'Top']);
+    expect([clip.clipped, clip2.clipped, target.active!.name]).toEqual([true, true, 'A']);
+    // the active layer one of those clipped: the same
+    target.setActive(clip);
+    placeCopies(target, [layer('B', [0, 0, 10, 10], [0, 0, 10, 10])], false);
+    expect(names(target)).toEqual(['Base', 'Clip', 'Clip 2', 'B', 'A', 'Top']);
+    // several copies stay together, in their order
+    target.setActive(base);
+    placeCopies(target, [layer('C', [0, 0, 10, 10], [0, 0, 10, 10]), layer('D', [0, 0, 10, 10], [0, 0, 10, 10])], false);
+    expect(names(target)).toEqual(['Base', 'Clip', 'Clip 2', 'C', 'D', 'B', 'A', 'Top']);
+    void top;
+  });
+
+  it('go above the layers clipped to the active layer inside a group too, and into an open group at its top', () => {
+    const target = doc(layer('Base', [0, 0, 100, 80], [20, 20, 20, 20]), layer('Clip', [0, 0, 100, 80], [0, 0, 100, 80]));
+    const [base, clip] = target.root.children;
+    clip.clipped = true;
+    const g = group(target, 'G', base, clip);
+    g.expanded = false;
+    target.setActive(base);
+    placeCopies(target, [layer('A', [0, 0, 10, 10], [0, 0, 10, 10])], false);
+    expect(names(target)).toEqual(['G', '  Base', '  Clip', '  A']);
+    g.expanded = true;
+    target.setActive(g);
+    placeCopies(target, [layer('B', [0, 0, 10, 10], [0, 0, 10, 10])], false);
+    expect(names(target)).toEqual(['G', '  Base', '  Clip', '  A', '  B']);
+  });
+
+  it('are centred on what they show, their masks applied; on their pixels when they show nothing', () => {
+    const target = new Doc('Small', 200, 200);
+    // an 800 × 200 layer whose mask shows only its leftmost 80 pixels
+    const masked = () => {
+      const l = layer('Wide', [0, 0, 800, 200], [0, 0, 800, 200]);
+      l.mask = Object.assign(new Surface(800, 200, 0, 0, 0), { enabled: true });
+      return l;
+    };
+    const a = masked();
+    a.mask!.ctx.fillStyle = '#fff'; a.mask!.ctx.fillRect(0, 0, 80, 200);
+    placeCopies(target, [a], false);
+    // the strip seen, 80 wide, in the middle of the 200: at x = 60
+    expect([a.x, a.y, a.mask!.x]).toEqual([60, 0, 60]);
+    // the mask turned off: all of it counts
+    const b = masked();
+    b.mask!.ctx.fillStyle = '#fff'; b.mask!.ctx.fillRect(0, 0, 80, 200);
+    b.mask!.enabled = false;
+    placeCopies(target, [b], false);
+    expect(b.x).toBe(-300);
+    // the mask hides it all: centred on its pixels
+    const c = masked();
+    placeCopies(target, [c], false);
+    expect(c.x).toBe(-300);
+    // a hidden layer among others counts for nothing; all hidden: their pixels
+    const shown = layer('Shown', [0, 0, 20, 20], [0, 0, 20, 20]), hidden = layer('Hidden', [100, 0, 20, 20], [0, 0, 20, 20]);
+    hidden.visible = false;
+    placeCopies(target, [shown, hidden], false);
+    expect([shown.x, hidden.x]).toEqual([90, 190]);
+    const h = layer('H', [0, 0, 20, 20], [0, 0, 20, 20]);
+    h.visible = false;
+    placeCopies(target, [h], false);
+    expect([h.x, h.y]).toEqual([90, 90]);
+  });
+
+  it('have their pixels converted to the colour profile of the document they go into; type stays as it is', () => {
+    const src = doc(layer('Swatch', [0, 0, 10, 10], [0, 0, 10, 10], '#7896aa'));
+    src.setIccProfile(makeIcc('adobe'));
+    const text = layer('T', [0, 0, 10, 10], [0, 0, 10, 10], '#7896aa');
+    text.kind = 'text';
+    text.text = { ...defaultText(), text: 'Hi' };
+    const g = new Layer('group', 'G');
+    const inGroup = layer('In', [0, 0, 10, 10], [0, 0, 10, 10], '#7896aa');
+    g.children.push(inGroup); inGroup.parent = g;
+    const copies = [...copiesForOtherDoc(src, [src.root.children[0]]), text, g];
+    const target = doc(layer('Background', [0, 0, 100, 80], [0, 0, 100, 80]));
+    placeCopies(target, copies, true, src);
+    const want = new Uint8ClampedArray([0x78, 0x96, 0xaa, 255]);
+    convertPixels(want, src.colorProfile, null);
+    expect(want[0]).not.toBe(0x78);
+    expect(pixelOf(copies[0].canvas, 5, 5)).toEqual([...want]);
+    expect(pixelOf(inGroup.canvas, 5, 5)).toEqual([...want]);
+    expect(pixelOf(text.canvas, 5, 5)).toEqual([0x78, 0x96, 0xaa, 255]);
+    // (the source's own layer is as it was)
+    expect(pixelOf(src.root.children[0].canvas, 5, 5)).toEqual([0x78, 0x96, 0xaa, 255]);
+    // the same profile on both sides: the pixels stay as they are
+    const same = doc(layer('Background', [0, 0, 100, 80], [0, 0, 100, 80]));
+    same.setIccProfile(makeIcc('adobe'));
+    const c2 = copiesForOtherDoc(src, [src.root.children[0]]);
+    placeCopies(same, c2, true, src);
+    expect(pixelOf(c2[0].canvas, 5, 5)).toEqual([0x78, 0x96, 0xaa, 255]);
+    // sRGB on both sides: the same
+    const plain = doc(layer('Swatch', [0, 0, 10, 10], [0, 0, 10, 10], '#7896aa'));
+    const c3 = copiesForOtherDoc(plain, [plain.root.children[0]]);
+    placeCopies(target, c3, true, plain);
+    expect(pixelOf(c3[0].canvas, 5, 5)).toEqual([0x78, 0x96, 0xaa, 255]);
   });
 });
 

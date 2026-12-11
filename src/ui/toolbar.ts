@@ -129,7 +129,8 @@ export class Toolbar {
     all.addEventListener('click', () => { closeContextMenu(); this.showAll(); });
     pop.append(el('div', { class: 'menu-sep' }), all);
     const r = this.more.getBoundingClientRect();
-    showPopup(pop, r.right + 6, r.top, this.more);
+    // (a list of items: Enter and the arrow keys stay with it, rather than reach the tool behind it)
+    showPopup(pop, r.right + 6, r.top, this.more, true);
     // beside the button, its top level with the button's, or higher where the window has no room below
     pop.style.top = Math.max(4, Math.min(r.top, window.innerHeight - pop.offsetHeight - 4)) + 'px';
   }

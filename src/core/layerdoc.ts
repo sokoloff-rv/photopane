@@ -7,7 +7,10 @@ import { hasEffects, type Layer } from './layer';
 import { cloneLayer, cropDocument, layerBounds } from './ops';
 import { relinkCopies } from './links';
 import { effectsReach } from './effects';
-import { alphaBounds, createCanvas, ctx2d, type Rect } from './util';
+import { convertPixels } from './colorspace';
+import { groupReveal, pixelBounds } from './edges';
+import { unionBoxes, visibleBoxes } from './snapgeometry';
+import { alphaBounds, createCanvas, ctx2d, readPixels, type Rect } from './util';
 
 /** The box around what these layers show (their pixels that are not transparent; a group's layers); null: nothing. */
 export function boundsOfLayers(layers: Layer[]): Rect | null {
@@ -55,23 +58,69 @@ function offsetLayer(l: Layer, dx: number, dy: number) {
 }
 
 /**
- * Layers copied from another document put into `d`, above its active layer, each next one right above the one
- * before: together in the middle of the picture, or where they were in theirs (`samePlace`). No History step.
+ * The box around what copies show in `d` (their pixels where their masks and their groups' masks leave them, as the
+ * eye takes them: see visibleBoxes), or around their pixels when they show nothing (hidden, masked out).
  */
-export function placeCopies(d: Doc, copies: Layer[], samePlace: boolean) {
+function shownBoundsOfCopies(d: Doc, copies: Layer[]): Rect | null {
+  const r = visibleBoxes<Layer>(copies, { own: l => pixelBounds(l, d), groupCut: (g, u) => groupReveal(g, u, d), moving: () => true });
+  return unionBoxes(r.moved) ?? boundsOfLayers(copies);
+}
+
+/** The same colour profile: none in either (sRGB), or the same bytes. */
+function sameProfile(a: Doc, b: Doc): boolean {
+  const x = a.iccProfile, y = b.iccProfile;
+  if (!a.colorProfile && !b.colorProfile) return true;
+  return !!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
+/**
+ * The pixels of copies taken from a document in another colour profile, converted from its profile to that of `to`:
+ * they look the same there. Type layers are drawn from their text, and layer styles and type keep their colours as
+ * numbers (the numbers are read in the new profile).
+ */
+function convertCopies(from: Doc, to: Doc, copies: Layer[]) {
+  if (sameProfile(from, to)) return;
+  const walk = (l: Layer) => {
+    if (l.isGroup) { l.children.forEach(walk); return; }
+    if (l.kind === 'text') return;
+    const s = l.content;
+    if (s.w <= 0 || s.h <= 0) return;
+    const img = readPixels(s.canvas, 0, 0, s.w, s.h);
+    convertPixels(img.data, from.colorProfile, to.colorProfile);
+    s.ctx.putImageData(img, 0, 0);
+    s.markDirty();
+    l.touch();
+  };
+  copies.forEach(walk);
+}
+
+/**
+ * Layers copied from another document (`from`) put into `d`, above its active layer (and above the layers clipped
+ * with it, whose clipping stays as it was), each next one right above the one before: together in the middle of the
+ * picture (of what they show), or where they were in theirs (`samePlace`). Their pixels are converted to `d`'s colour
+ * profile. No History step.
+ */
+export function placeCopies(d: Doc, copies: Layer[], samePlace: boolean, from: Doc | null = null) {
+  if (!copies.length) return;
+  if (from) convertCopies(from, d, copies);
   if (!samePlace) {
-    const b = boundsOfLayers(copies);
+    const b = shownBoundsOfCopies(d, copies);
     const dx = b ? Math.round((d.width - b.w) / 2 - b.x) : 0, dy = b ? Math.round((d.height - b.h) / 2 - b.y) : 0;
     if (dx || dy) for (const c of copies) offsetLayer(c, dx, dy);
   }
+  // where the active layer would take a new one (into an open group, at its top), past the layers clipped right above
+  // that place: put under them, a copy would become the layer they are clipped to
+  const ref = d.active;
+  let parent = d.root, i = d.root.children.length;
+  if (ref && ref !== d.root) {
+    if (ref.isGroup && ref.expanded) { parent = ref; i = ref.children.length; }
+    else if (ref.parent) { parent = ref.parent; i = parent.children.indexOf(ref) + 1; }
+  }
+  while (i < parent.children.length && parent.children[i].clipped) i++;
   // (each next one right above the one before: an open group among them takes nothing in)
-  copies.forEach((c, i) => {
-    if (!i) { d.add(c); return; }
-    const prev = copies[i - 1], p = prev.parent!;
-    p.children.splice(p.children.indexOf(prev) + 1, 0, c);
-    c.parent = p;
-    d.setActive(c);
-  });
+  parent.children.splice(i, 0, ...copies);
+  for (const c of copies) c.parent = parent;
+  d.setActive(copies[copies.length - 1]);
   d.invalidate();
 }
 
@@ -98,15 +147,14 @@ export function docNameOfLayer(name: string): string {
   return n;
 }
 
-/** How far the layer styles of these layers (a group's own and its layers') reach past their pixels; 0 with none on. */
+/**
+ * How far the layer styles of these layers reach past their pixels; 0 with none on. A group's style is drawn around
+ * what its layers show with their own styles, so the reaches along the way from a layer up to the group add up.
+ */
 export function reachOfLayers(layers: Layer[]): number {
-  let r = 0;
-  const walk = (l: Layer) => {
-    if (hasEffects(l.effects)) r = Math.max(r, effectsReach(l.effects));
-    l.children.forEach(walk);
-  };
-  layers.forEach(walk);
-  return r;
+  const reach = (l: Layer): number =>
+    (hasEffects(l.effects) ? effectsReach(l.effects) : 0) + l.children.reduce((m, c) => Math.max(m, reach(c)), 0);
+  return layers.reduce((m, l) => Math.max(m, reach(l)), 0);
 }
 
 /**

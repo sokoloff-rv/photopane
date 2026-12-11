@@ -34,8 +34,8 @@ export const isDocDrop = (to: TabDrop | null): to is Doc => !!to && typeof to !=
 export interface TabDragSource {
   /** The dragged layers (or lifted pixels) copied, at their places before the drag, the move itself undone; null: nothing to copy. */
   takeCopies(): { layers: Layer[]; label: string } | null;
-  /** The copies added to the current document (centred, or at the same place), as one History step. */
-  placeCopies(copies: Layer[], samePlace: boolean, label: string): void;
+  /** The copies (of layers of `from`) added to the current document (centred, or at the same place), as one History step. */
+  placeCopies(copies: Layer[], samePlace: boolean, label: string, from: Doc): void;
 }
 
 /**
@@ -85,7 +85,7 @@ export function dropPanelLayers(to: TabDrop) {
   if (!layers.length) return;
   dropCopies(src, to, copiesForOtherDoc(src, layers), copies => {
     const d = app.doc!;
-    placeCopies(d, copies, false);
+    placeCopies(d, copies, false, src);
     // (several: all of them selected, to be moved on together)
     if (copies.length > 1) app.layersPanel.setSelected(d, copies); else app.layersPanel.clearMulti();
     app.commit('cmd.duplicate');
@@ -147,8 +147,8 @@ export function dragLayersToTabs(src: Doc, tool: TabDragSource) {
     if (at) {
       // on a marked tab, or the bar: taken at once, whether or not the tab's document is shown yet
       const got = take();
-      if (got) dropCopies(src, at, got.layers, copies => tool.placeCopies(copies, e.shiftKey, got.label));
-    } else if (taken && onCanvas(e)) tool.placeCopies(taken.layers, e.shiftKey, taken.label);
+      if (got) dropCopies(src, at, got.layers, copies => tool.placeCopies(copies, e.shiftKey, got.label, src));
+    } else if (taken && onCanvas(e)) tool.placeCopies(taken.layers, e.shiftKey, taken.label, src);
     stop();
   };
   // Esc: nothing is copied (before the copies were taken, the Move tool puts the layers back itself)

@@ -308,6 +308,28 @@ test.describe('Duplicate', () => {
     expect(await app.evaluate(() => window.__photopane.history().index)).toBe(0);
   });
 
+  test('Save As offers a copy its whole name, a dot in it no extension; the original its file\'s name', async ({ app }) => {
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      await pp.openFile(b, 'Poster.v2.png');
+    }, await quartersFile(app, 64, 48));
+    const offered = async () => {
+      await app.keyboard.press('Control+Shift+s');
+      const save = dialog(app, 'Save As');
+      await expect(save).toBeVisible();
+      const name = await save.locator('input.text-input').inputValue();
+      await app.keyboard.press('Escape');
+      await expect(save).toHaveCount(0);
+      return name;
+    };
+    expect(await offered()).toBe('Poster.v2');
+    await openMenu(app, 'Poster.v2');
+    await item(app, 'Duplicate').click();
+    await expect(active(app)).toHaveText('Poster.v2 (copy) •');
+    expect(await offered()).toBe('Poster.v2 (copy)');
+  });
+
   test('a copy of the document shown comes after it, and a copy of a copy is named so', async ({ app }) => {
     await three(app);
     await openMenu(app, 'Third');

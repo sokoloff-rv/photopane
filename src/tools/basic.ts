@@ -14,9 +14,10 @@ import { applyBuffer, compositeStroke, sampleColor } from './paint';
 import { snap45 } from './select';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { snapScene, shownBounds, snapBox, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
-import { layerBounds, cloneLayer } from '../core/ops';
+import { layerBounds } from '../core/ops';
+import { copiesForOtherDoc, placeCopies } from '../core/layerdoc';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
-import { withLinked, relinkCopies } from '../core/links';
+import { withLinked } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect } from '../core/util';
 import { canvasBounds, pixelsChanged } from '../core/edges';
@@ -267,36 +268,20 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const pieces = out.length;
     const whole = this.wholeLayers();
     this.cancel();
-    for (const l of whole) out.push({ src: l, copy: cloneLayer(l) });
-    // (layers linked with each other stay linked there, in a link group of their own)
-    relinkCopies(out.slice(pieces).map(o => [o.src, o.copy]));
-    const order = d.layers;
-    out.sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
-    // a clipped layer stays clipped only when the layer its clipping rests on (the nearest unclipped one below it)
-    // comes along, below it
-    const base = (l: Layer) => { const s = l.parent!.children; let k = s.indexOf(l) - 1; while (k > 0 && s[k].clipped) k--; return s[k]; };
-    out.forEach((o, i) => { if (o.copy.clipped && !out.slice(0, i).some(p => p.src === base(o.src))) o.copy.clipped = false; });
-    return out.length ? { layers: out.map(o => o.copy), label: pieces ? 'h.paste' : 'cmd.duplicate' } : null;
+    // (in their order; layers linked with each other stay linked there, in a link group of their own; a clipped layer
+    // stays clipped only when the layer its clipping rests on comes along: copiesForOtherDoc)
+    const layers = copiesForOtherDoc(d, whole, out);
+    return layers.length ? { layers, label: pieces ? 'h.paste' : 'cmd.duplicate' } : null;
   }
 
-  /** The copies into the current document, above its active layer: centred, or at the same place (Shift); one step. */
-  placeCopies(copies: Layer[], samePlace: boolean, label: string) {
+  /**
+   * The copies (of layers of `from`) into the current document, above its active layer: centred, or at the same place
+   * (Shift); one step. See placeCopies in layerdoc.ts.
+   */
+  placeCopies(copies: Layer[], samePlace: boolean, label: string, from: Doc) {
     const d = app.doc;
     if (!d) return;
-    if (!samePlace) {
-      let b: Rect | null = null;
-      for (const c of copies) { const r = layerBounds(c); if (r) b = unionRect(b, r); }
-      const dx = b ? Math.round((d.width - b.w) / 2 - b.x) : 0, dy = b ? Math.round((d.height - b.h) / 2 - b.y) : 0;
-      if (dx || dy) for (const c of copies) { for (const it of movable(c)) { it.s.x = it.x + dx; it.s.y = it.y + dy; } touchAll(c); }
-    }
-    // (each next one right above the one before: an open group among them takes nothing in)
-    copies.forEach((c, i) => {
-      if (!i) { d.add(c); return; }
-      const prev = copies[i - 1], p = prev.parent!;
-      p.children.splice(p.children.indexOf(prev) + 1, 0, c);
-      c.parent = p;
-      d.setActive(c);
-    });
+    placeCopies(d, copies, samePlace, from);
     // (several: all of them selected, to be moved on together)
     if (copies.length > 1) app.layersPanel.setSelected(d, copies); else app.layersPanel.clearMulti();
     app.commit(label);

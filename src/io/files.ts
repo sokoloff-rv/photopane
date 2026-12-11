@@ -12,7 +12,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, saveBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -675,7 +675,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   // a PSD with what PhotoPane does not keep (adjustment layers, 16 bits…): what would be lost, and a copy offered
   // (the original's own name and format still write over it)
   const losses = saveAs ? d.psdLosses : [];
-  const baseValue = baseName(d.fileName || d.name);
+  const baseValue = saveBaseName(d);
   const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('app.compareCopy', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
   nameInput.addEventListener('keydown', e => e.stopPropagation());
   const extEl = el('span', { class: 'muted mono' }, EXT[fmt]);
@@ -684,7 +684,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const dimsEl = el('span', { class: 'muted' });
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
-  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
+  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseValue) + EXT[fmt];
   // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
   // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
   const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);

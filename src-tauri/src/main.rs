@@ -6,9 +6,29 @@ use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
-/// File paths in a command line (a double-clicked .psd, "Open with"), without the program and flags.
-fn files_in(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    args.into_iter().skip(1).filter(|a| !a.starts_with('-')).collect()
+/// File paths in a command line (a double-clicked .psd, "Open with"), without the program and flags. A relative path
+/// (a file named in a terminal: `PhotoPane photo.png`) is made whole in `cwd`, the folder that launch was made in
+/// (none known, or empty: left as it is): the page reads the file by its path, copies it (Copy Path) and shows its
+/// folder (Show in Explorer) by it, long after, from another folder (a second launch hands its files to the first).
+fn files_in(args: impl IntoIterator<Item = String>, cwd: Option<&std::path::Path>) -> Vec<String> {
+    let cwd = cwd.filter(|d| !d.as_os_str().is_empty());
+    args.into_iter()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| match cwd {
+            Some(dir) if !a.is_empty() && std::path::Path::new(&a).is_relative() => {
+                dir.join(&a).to_string_lossy().into_owned()
+            }
+            _ => a,
+        })
+        .collect()
+}
+
+/// The folder PhotoPane was launched in, as it was then (see files_in).
+static LAUNCH_DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+fn launch_dir() -> Option<&'static std::path::Path> {
+    LAUNCH_DIR.get_or_init(|| std::env::current_dir().ok()).as_deref()
 }
 
 /// Files the system hands over while PhotoPane runs (a later launch, Windows: three files opened at once start it
@@ -48,7 +68,7 @@ fn startup_files(state: tauri::State<'_, OpenedFiles>) -> Vec<String> {
     let mut opened = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     opened.ready = true;
     let mut files: Vec<String> = Vec::new();
-    for f in files_in(std::env::args()).into_iter().chain(opened.waiting.drain(..)) {
+    for f in files_in(std::env::args(), launch_dir()).into_iter().chain(opened.waiting.drain(..)) {
         if !files.contains(&f) {
             files.push(f);
         }
@@ -618,9 +638,29 @@ fn reveal_file(path: String) -> Result<(), String> {
     #[cfg(not(windows))]
     let r = {
         let (program, args) = reveal_command(&file, cfg!(target_os = "macos")).ok_or("the file has no folder")?;
-        std::process::Command::new(program).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        launched(command, std::time::Duration::from_secs(2))
     };
     r
+}
+
+/// A program started (the file manager's launcher, `open` or `xdg-open`), and how it went as far as is known within
+/// `wait`: an error when it could not start or ended with a failure then (xdg-open with nothing to open folders with);
+/// still running then, it counts as done. It is waited for to the end on a thread of its own, whenever that is, so
+/// that no finished process is left behind unreaped.
+#[cfg(any(not(windows), test))]
+fn launched(mut command: std::process::Command, wait: std::time::Duration) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(wait) {
+        Ok(Ok(status)) if !status.success() => Err(format!("the file manager could not be opened ({status})")),
+        Ok(Err(e)) => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// reveal_file's error for a path that names no file on this computer (moved, renamed or deleted since it was opened):
@@ -813,6 +853,8 @@ fn main() {
             return;
         }
     }
+    // (the folder the launch was made in, before anything may change it: files named relative to it, see files_in)
+    let _ = launch_dir();
     let mut context = tauri::generate_context!();
     // The portable version: the app's folders (config, data and local data, its cache and logs below) are "PhotoPane
     // Data", and what resolves through them follows: the web view's storage (settings, downloaded AI models, fonts;
@@ -829,13 +871,13 @@ fn main() {
     tauri::Builder::default()
         .manage(OpenedFiles::default())
         // a second launch (a file opened from Explorer while PhotoPane runs) brings this window forward and
-        // opens the file here
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        // opens the file here (a relative path is the second launch's: made whole in the folder it was made in)
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-            open_files(app, files_in(args));
+            open_files(app, files_in(args, Some(std::path::Path::new(&cwd))));
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -1096,6 +1138,53 @@ mod tests {
         assert_eq!(reveal_file(gone), Err(REVEAL_GONE.to_string()));
         assert_eq!(reveal_file("photo.png".into()), Err(REVEAL_GONE.to_string()));
         assert_eq!(reveal_file(exe.parent().unwrap().to_str().unwrap().into()), Err(REVEAL_GONE.to_string()));
+    }
+
+    #[test]
+    fn a_file_named_by_a_relative_path_is_found_in_the_folder_the_launch_was_made_in() {
+        use std::path::Path;
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let dir = std::env::temp_dir();
+        assert!(dir.is_absolute());
+        let whole = dir.join("whole.png").to_string_lossy().into_owned();
+        let got = files_in(args(&["PhotoPane", "photo.png", "--flag", whole.as_str(), "sub/b c.psd"]), Some(dir.as_path()));
+        let expected = [dir.join("photo.png"), dir.join(&whole), dir.join("sub/b c.psd")].map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(got, expected);
+        assert!(got.iter().all(|f| Path::new(f).is_absolute()), "{got:?}");
+        // a whole path stays as it was given
+        assert_eq!(got[1], whole);
+        // no folder known, or an empty one: as given
+        assert_eq!(files_in(args(&["PhotoPane", "photo.png"]), None), ["photo.png"]);
+        assert_eq!(files_in(args(&["PhotoPane", "photo.png"]), Some(Path::new(""))), ["photo.png"]);
+        assert!(files_in(args(&["PhotoPane"]), Some(dir.as_path())).is_empty());
+
+        // the file so found is one the file manager can show (revealed_file wants a whole path)
+        let name = format!("photopane-relative-{}.png", std::process::id());
+        let file = dir.join(&name);
+        std::fs::write(&file, b"x").unwrap();
+        let found = files_in(args(&["PhotoPane", name.as_str()]), Some(dir.as_path()));
+        let shown = revealed_file(&found[0]);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(shown, Some(file));
+        assert_eq!(revealed_file(&name), None);
+    }
+
+    #[test]
+    fn a_launcher_that_fails_at_once_is_an_error_one_still_running_is_not_waited_for() {
+        let shell = |script: &str| {
+            let mut c = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+            c.args(if cfg!(windows) { ["/C", script] } else { ["-c", script] });
+            c
+        };
+        let wait = std::time::Duration::from_secs(10);
+        assert_eq!(launched(shell("exit 0"), wait), Ok(()));
+        assert!(launched(shell("exit 3"), wait).is_err());
+        assert!(launched(std::process::Command::new("photopane-no-such-program"), wait).is_err());
+        // (one that goes on: done when the time is up, not when it ends)
+        let started = std::time::Instant::now();
+        let slow = if cfg!(windows) { "ping -n 6 127.0.0.1 >NUL" } else { "sleep 5" };
+        assert_eq!(launched(shell(slow), std::time::Duration::from_millis(200)), Ok(()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     #[test]

@@ -151,3 +151,36 @@ test('the Magic Wand can select the clicked island or all pixels of its colour',
   expect((await pixel(app, 56, 24))[3]).toBe(0);
   expect(await pixel(app, 35, 24)).toEqual([32, 64, 128, 255]);
 });
+
+// (with Snap on, a click inside a selection near the picture's edge moved it onto the edge, a step in History)
+test('a click inside a selection with Snap on leaves it where it is; dragged, it sticks', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 400, height: 300 });
+    pp.app.viewport.setZoom(1);
+    await pp.select({ rect: [4, 60, 80, 60] });
+    pp.app.commit('h.select');
+    pp.app.settings.snap = true;
+    await pp.setTool('marquee');
+    await pp.settle();
+  });
+  const bounds = () => app.evaluate(() => window.__photopane.document().selection);
+  const history = () => app.evaluate(() => window.__photopane.history());
+  const before = await history();
+  await clickAt(app, 40, 90);
+  await app.evaluate(() => window.__photopane.settle());
+  expect(await bounds()).toEqual({ x: 4, y: 60, w: 80, h: 60 });
+  expect(await history()).toEqual(before);
+  // pressed and held without moving: nothing either
+  const p = await app.evaluate(() => window.__photopane.toScreen(40, 90));
+  await app.mouse.move(p.x, p.y);
+  await app.mouse.down();
+  expect(await app.evaluate(() => window.__photopane.app.selOffset)).toEqual({ x: 0, y: 0 });
+  await app.mouse.up();
+  expect(await bounds()).toEqual({ x: 4, y: 60, w: 80, h: 60 });
+  expect(await history()).toEqual(before);
+  // moved by a pixel, it sticks to the picture's left edge
+  await drag(app, [40, 90], [41, 90]);
+  await expect.poll(bounds).toEqual({ x: 0, y: 60, w: 80, h: 60 });
+  expect((await history()).steps).toEqual([...before.steps, 'h.moveSel']);
+});

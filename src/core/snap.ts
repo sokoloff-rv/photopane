@@ -1,6 +1,6 @@
 import { app } from '../app';
 import type { Doc } from './document';
-import { Layer } from './layer';
+import { Layer, hasEffects } from './layer';
 import { Rect } from './util';
 import { pixelBounds, groupReveal } from './edges';
 import {
@@ -42,6 +42,7 @@ export function snapScene(moving: ReadonlySet<Layer> | null, d: Doc = app.doc!):
     own: l => pixelBounds(l, d),
     groupCut: (g, u) => groupReveal(g, u, d),
     moving: moving ? l => moving.has(l) : undefined,
+    styled: l => hasEffects(l.effects),
   });
   const moved = unionBoxes(r.moved);
   return {

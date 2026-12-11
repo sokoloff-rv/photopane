@@ -57,6 +57,8 @@ export class TextTool extends Tool<TextOpts> {
   private lastText = '';
   private dragStart: { x: number; y: number } | null = null;
   private dragCur: { x: number; y: number } | null = null;
+  /** the drag has gone far enough from the press to draw a box (by where the pointer is, not where it sticks) */
+  private dragFar = false;
   /** what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show */
   private scene: Scene | null = null;
   /** where a text box drawn begins: the press, stuck to that (a click puts a line of text exactly where it is made) */
@@ -99,6 +101,7 @@ export class TextTool extends Tool<TextOpts> {
     if (hit) { this.edit(hit); this.pointerSelect(e); return; }
     this.dragStart = { x: e.x, y: e.y };
     this.dragCur = { x: e.x, y: e.y };
+    this.dragFar = false;
     this.scene = snapEnabled() ? snapScene(null).scene : null;
     this.boxStart = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
   }
@@ -155,6 +158,7 @@ export class TextTool extends Tool<TextOpts> {
     if (this.dragStart) {
       // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
       const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
+      this.dragFar = far;
       const snap = far && this.scene && !e.ctrl ? this.scene : null;
       this.dragCur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
       clearSmart();
@@ -171,8 +175,8 @@ export class TextTool extends Tool<TextOpts> {
     clearSmart();
     const d = app.doc!;
     const td: TextData = { ...defaultText(), ...this.o, color: { ...app.fg }, text: '' };
-    const screenDist = Math.hypot(c.x - s.x, c.y - s.y) * d.zoom;
-    if (screenDist > 8) {
+    // (a box when the pointer went far enough, as drawn while dragging: the end stuck to a line may be nearer the press)
+    if (this.dragFar) {
       // (a box: from where the press stuck to)
       const b = this.boxStart ?? s;
       const r = normRect(b.x, b.y, c.x, c.y);

@@ -465,8 +465,8 @@ export function nearestBoxes(objects: readonly Rect[], m: Rect, max: number): Re
 
 /* ---------------- what counts as an object ---------------- */
 
-/** A layer, as far as its place in the layer tree matters here. */
-export interface SnapNode<N> { visible: boolean; opacity: number; clipped: boolean; isGroup: boolean; children: N[] }
+/** A layer, as far as its place in the layer tree matters here. `fillOpacity`: of its own pixels (1 when not given). */
+export interface SnapNode<N> { visible: boolean; opacity: number; fillOpacity?: number; clipped: boolean; isGroup: boolean; children: N[] }
 
 export interface BoxSources<N> {
   /** the box around what a layer shows of its own: its pixels, where its own mask leaves them (not for groups) */
@@ -478,6 +478,8 @@ export interface BoxSources<N> {
   groupCut?(g: N, u: Rect): Rect | null | undefined;
   /** the layer (or group) is being moved; everything in a moved group moves with it */
   moving?(l: N): boolean;
+  /** the layer has effects on (a stroke, a shadow…): they show even when its fill is transparent */
+  styled?(l: N): boolean;
 }
 
 const cut = (r: Rect, by: Rect): Rect | null => {
@@ -500,7 +502,8 @@ export function unionBoxes(boxes: readonly Rect[]): Rect | null {
  * the masks of the groups it is in leave them. Layer styles (a stroke, a shadow, a glow) are not part of it: things
  * are lined up by their bodies. A layer with others clipped to it is one object with them, as large as the layer
  * itself: clipped layers show only within it, however large they are. Hidden layers, layers at zero opacity and
- * empty ones are no objects; a group is its layers.
+ * empty ones are no objects, nor are layers whose fill is transparent and that have no effects (with what is clipped
+ * to them, which that fill hides too); a group is its layers.
  *
  * A clipped layer moved without the layer it is clipped to counts by its own whole box, hidden parts too (they are
  * what is slid about within the frame, and its edges are what is set against the frame's). A layer moved inside a
@@ -509,7 +512,7 @@ export function unionBoxes(boxes: readonly Rect[]): Rect | null {
  * set against: its hidden edges put on other objects would line up nothing that is seen).
  */
 export function visibleBoxes<N extends SnapNode<N>>(top: readonly N[], src: BoxSources<N>): { fixed: Rect[]; moved: Rect[]; frames: Rect[]; clipsOnly: boolean } {
-  const shown = (l: N) => l.visible && l.opacity > 0;
+  const shown = (l: N) => l.visible && l.opacity > 0 && (l.isGroup || (l.fillOpacity ?? 1) > 0 || !!src.styled?.(l));
   const isMoving = (l: N) => !!src.moving?.(l);
   /** `other`: something moved that is not a clipped layer moved alone */
   type Boxes = { fixed: Rect[]; moved: Rect[]; frames: Rect[]; other: boolean };

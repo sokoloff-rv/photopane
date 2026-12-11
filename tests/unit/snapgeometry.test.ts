@@ -542,6 +542,23 @@ describe('visibleBoxes', () => {
     expect(boxes(top, ['on hidden', 'hidden clip'])).toEqual({ fixed: [box(40, 0, 10, 10)], moved: [] });
   });
 
+  it('a layer whose fill is transparent is no object unless it has effects; its fill hides what is clipped to it', () => {
+    const fx = ['styled'];
+    const src = (moving: string[] = []) => ({ ...sources(moving), styled: (l: N) => fx.includes(l.name) });
+    const top = [
+      layer('clear fill', box(180, 80, 50, 100), { fillOpacity: 0 }), layer('on clear', box(170, 70, 80, 120), { clipped: true }),
+      layer('styled', box(300, 0, 20, 20), { fillOpacity: 0 }),
+      layer('faint', box(400, 0, 20, 20), { fillOpacity: 0.1 }),
+      group('g', [layer('in g', box(500, 0, 20, 20))], { fillOpacity: 0 }),
+    ];
+    const seen = [box(300, 0, 20, 20), box(400, 0, 20, 20), box(500, 0, 20, 20)];
+    expect(visibleBoxes<N>(top, src())).toMatchObject({ fixed: seen, moved: [] });
+    // moved, it shows nothing either
+    expect(visibleBoxes<N>(top, src(['clear fill']))).toMatchObject({ fixed: seen, moved: [] });
+    // (no word on effects: a transparent fill alone counts)
+    expect(boxes(top).fixed).toEqual([box(400, 0, 20, 20), box(500, 0, 20, 20)]);
+  });
+
   it('a group is its layers, each cut by the group\'s mask', () => {
     const a = layer('a', box(0, 0, 100, 100)), b = layer('b', box(200, 0, 100, 100));
     expect(boxes([group('g', [a, b])]).fixed).toEqual([a.box, b.box]);

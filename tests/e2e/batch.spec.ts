@@ -1,5 +1,6 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Page } from '@playwright/test';
 import { test, expect, dialog, quartersFile, b64, unb64, decode, expectColor, QUARTERS } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
 
@@ -53,19 +54,11 @@ test.describe('batch processing: one real picture', () => {
   });
 });
 
-test('Batch Processing resizes a folder into a separate folder, keeping originals and existing results', async ({ app }, testInfo) => {
-  const source = testInfo.outputPath('Photos');
-  const output = join(source, 'processed');
-  await mkdir(output, { recursive: true });
-  const originals = {
-    'landscape.png': unb64(await quartersFile(app, 64, 48)),
-    'portrait.png': unb64(await quartersFile(app, 48, 64)),
-  };
-  for (const [name, data] of Object.entries(originals)) await writeFile(join(source, name), data);
-  await writeFile(join(output, 'landscape.png'), originals['landscape.png']);
-  await writeFile(join(source, 'ignored.txt'), 'not an image');
-
-  // The browser cannot drive the system picker. Return handles backed by the test's own filesystem directory.
+/**
+ * The browser cannot drive the system picker: the folder picker returns handles backed by the test's own folder
+ * `source` (its files as they are now), the results going into `output` inside it.
+ */
+async function serveFolder(app: Page, source: string, output: string) {
   const filePath = (destination: boolean, name: string) => {
     if (!/^[a-z]+(?: \(\d+\))?\.png$/.test(name)) throw new Error(`Unexpected batch file name: ${name}`);
     return join(destination ? output : source, name);
@@ -122,6 +115,20 @@ test('Batch Processing resizes a folder into a separate folder, keeping original
     };
     Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => folder });
   }, entries);
+}
+
+test('Batch Processing resizes a folder into a separate folder, keeping originals and existing results', async ({ app }, testInfo) => {
+  const source = testInfo.outputPath('Photos');
+  const output = join(source, 'processed');
+  await mkdir(output, { recursive: true });
+  const originals = {
+    'landscape.png': unb64(await quartersFile(app, 64, 48)),
+    'portrait.png': unb64(await quartersFile(app, 48, 64)),
+  };
+  for (const [name, data] of Object.entries(originals)) await writeFile(join(source, name), data);
+  await writeFile(join(output, 'landscape.png'), originals['landscape.png']);
+  await writeFile(join(source, 'ignored.txt'), 'not an image');
+  await serveFolder(app, source, output);
 
   await app.getByRole('button', { name: 'File', exact: true }).click();
   await app.locator('.menu.open .mi-label', { hasText: /^Batch Processing/ }).click();
@@ -151,4 +158,57 @@ test('Batch Processing resizes a folder into a separate folder, keeping original
     expectColor(image.colors[0], QUARTERS.red);
     expectColor(image.colors[1], QUARTERS.yellow);
   }
+});
+
+test.describe('batch processing: a remembered long side it cannot make', () => {
+  // (4294967297 px, from a settings file of an earlier 0.9.2 build: a canvas given that size wraps around to 1 px, and
+  // the batch wrote 1 × 1 pictures, over the originals too)
+  test('is refused before anything is written over the original', async ({ app }) => {
+    const square = await quartersFile(app, 64, 64);
+    const r = await app.evaluate(async b => {
+      const pp = window.__photopane, { runBatch, BATCH_DEFAULTS } = pp.internals.batch;
+      const written: { name: string; size: number }[] = [];
+      const items = ['a.png', 'b.png'].map(name => ({
+        name, read: async () => pp.bytes(b), write: async (data: Uint8Array, out: string) => { written.push({ name: out, size: data.length }); },
+      }));
+      const src = { kind: 'folder' as const, folder: 'Photos', items, outLabel: '', openOutput: async () => { throw new Error('no folder'); } };
+      const ops = { ...BATCH_DEFAULTS, resize: true, enlarge: true, overwrite: true, long: 4294967297 };
+      const res = await runBatch(src, ops, null, () => {}, () => false);
+      return { written, done: res.done, errors: res.errors };
+    }, square);
+    expect(r.written).toEqual([]);
+    expect(r.done).toBe(0);
+    expect(r.errors.map(e => e.name)).toEqual(['a.png', 'b.png']);
+    expect(r.errors[0].message).toContain('4294967297');
+  });
+
+  test('the window shows and uses the default instead, and no picture comes out 1 × 1', async ({ app }, testInfo) => {
+    const source = testInfo.outputPath('Photos');
+    const output = join(source, 'processed');
+    await mkdir(output, { recursive: true });
+    const originals = { 'square.png': unb64(await quartersFile(app, 64, 64)), 'wide.png': unb64(await quartersFile(app, 64, 48)) };
+    for (const [name, data] of Object.entries(originals)) await writeFile(join(source, name), data);
+    await serveFolder(app, source, output);
+    await app.evaluate(() => {
+      window.__photopane.app.settings.batch = { resize: true, enlarge: true, overwrite: false, long: 4294967297, quality: 1e9, format: 'png' };
+    });
+
+    await app.getByRole('button', { name: 'File', exact: true }).click();
+    await app.locator('.menu.open .mi-label', { hasText: /^Batch Processing/ }).click();
+    const batch = dialog(app, 'Batch Processing');
+    await batch.getByRole('button', { name: 'Choose folder' }).click();
+    await expect(batch.getByText('Folder "Photos": 2 images')).toBeVisible();
+    await expect(batch.locator('.batch-row', { hasText: 'Reduce by the long side' }).getByRole('textbox')).toHaveValue('2000');
+    await expect(batch.locator('.batch-quality input')).toHaveValue('90');
+    await batch.getByRole('button', { name: 'Process', exact: true }).click();
+    await expect.poll(async () => (await readdir(output)).sort(), { timeout: 30_000 }).toEqual(['square.png', 'wide.png']);
+    await expect(app.locator('.toast', { hasText: 'Done — 2 images processed' })).toBeVisible();
+
+    for (const [name, bytes] of Object.entries(originals)) expect(await readFile(join(source, name))).toEqual(bytes);
+    const square = await decode(app, await readFile(join(output, 'square.png')));
+    const wide = await decode(app, await readFile(join(output, 'wide.png')));
+    expect([square.width, square.height]).toEqual([2000, 2000]);
+    expect([wide.width, wide.height]).toEqual([2000, 1500]);
+    expect(await app.evaluate(() => (window.__photopane.app.settings.batch as { long: number }).long)).toBe(2000);
+  });
 });

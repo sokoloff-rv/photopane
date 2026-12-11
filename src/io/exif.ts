@@ -39,14 +39,14 @@ export function exifFromTiff(data: Uint8Array | undefined | null): Uint8Array | 
   const tiff = EXIF_ID.every((v, i) => data[i] === v) ? data.subarray(6) : data;
   const le = tiff[0] === 0x49 && tiff[1] === 0x49 && tiff[2] === 42 && tiff[3] === 0;
   const be = tiff[0] === 0x4d && tiff[1] === 0x4d && tiff[2] === 0 && tiff[3] === 42;
-  if (tiff.length < 8 || !(le || be)) return null;
+  // (one too long for a segment is not kept, before anything is done with it: even with its thumbnail dropped)
+  if (tiff.length < 8 || !(le || be) || 8 + tiff.length > SEGMENT_MAX) return null;
   let seg: Uint8Array = new Uint8Array(10 + tiff.length);
   seg.set([0xff, 0xe1, 0, 0, ...EXIF_ID]);
   seg.set(tiff, 10);
   resetOrientation(seg);
   seg = dropThumbnail(seg);
   const len = seg.length - 2;
-  if (len > SEGMENT_MAX) return null;
   seg[2] = len >> 8; seg[3] = len & 0xff;
   return seg;
 }
@@ -172,11 +172,14 @@ function dropThumbnail(seg: Uint8Array): Uint8Array {
     }
     for (const [s, t] of pieces) { seg.fill(0, s, t); wiped.push([s, t]); }
   }
-  // what is wiped up to the end is cut off (a value stored after it takes more than 4 bytes; fewer are padding)
+  // what is wiped up to the end is cut off (a value stored after it takes more than 4 bytes; fewer are padding): the
+  // wiped ranges from the last one back, each reaching the part cut off so far moving its start (a range that does
+  // not reach it ends the cut, as every one before it ends earlier still)
   let tail = seg.length;
-  for (let moved = true; moved;) {
-    moved = false;
-    for (const [s, t] of wiped) if (s < tail && t >= tail - 4) { tail = s; moved = true; }
+  wiped.sort((x, y) => y[1] - x[1]);
+  for (const [s, t] of wiped) {
+    if (t < tail - 4) break;
+    if (s < tail) tail = s;
   }
   if (tail === seg.length || used.some(([a, b]) => b > tail && a < seg.length)) return seg;
   const out = seg.slice(0, tail);

@@ -111,6 +111,30 @@ describe('guides in a PSD', () => {
     expect(new Set([...got, ids[1]]).size).toBe(4);
   });
 
+  it('a new guide keeps the id it was given at the next save; moved, it gets another', () => {
+    const file = psdFile({ guides: { guides: [{ location: 10, direction: 'vertical', id: 'aaaaaaaa-0000-0000-0000-000000000001' }] } });
+    const d = open(file);
+    const copy = cloneDoc(d, 'copy');
+    const before = copy.psdGuides;
+    d.guides = { v: [10, 20], h: [7] };
+    const ids = () => psdGuides(save(d))!.guides!.map(g => [g.direction, g.location, g.id]);
+    const first = ids();
+    expect(first[0][2]).toBe('aaaaaaaa-0000-0000-0000-000000000001');
+    expect(new Set(first.map(g => g[2])).size).toBe(3);
+    // (Ctrl+S twice: the same file)
+    expect(ids()).toEqual(first);
+    expect(ids()).toEqual(first);
+    // the guide moved from 20 to 25 gets a new id; the others keep theirs
+    d.guides = { v: [10, 25], h: [7] };
+    const moved = ids();
+    expect([moved[0], moved[2]]).toEqual([first[0], first[2]]);
+    expect(moved[1][2]).not.toBe(first[1][2]);
+    expect(ids()).toEqual(moved);
+    // (a copy of the document made before has the guides of the file it came from, as they were)
+    expect(copy.psdGuides).toBe(before);
+    expect(before!.guides.map(g => g.id)).toEqual(['aaaaaaaa-0000-0000-0000-000000000001']);
+  });
+
   it('a guide added to a file whose guides have upper-case ids gets one written the same way; a file without ids gets none', () => {
     const upper = psdFile({ guides: { guides: [{ location: 10, direction: 'vertical', id: 'ABCDEF01-0000-0000-0000-000000000001' }] } });
     const d = open(upper);

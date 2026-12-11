@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { extractExif, insertExif } from '../../src/io/exif';
-import { exifSegment, jfifSegment, jpegOf, readExifSegment, findExif } from '../helpers/exif';
+import { extractExif, insertExif, exifFromTiff } from '../../src/io/exif';
+import { exifSegment, jfifSegment, jpegOf, readExifSegment, findExif, stripThumbTiff, STRIP_CAMERA } from '../helpers/exif';
 
 const buf = (b: Uint8Array) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 const THUMB = new Uint8Array(200).fill(0xab);
@@ -82,5 +82,75 @@ describe('EXIF put into an encoded JPEG', () => {
   it('leaves what is not a JPEG alone', async () => {
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
     expect(await insertExif(blob, exifSegment())).toBe(blob);
+  });
+});
+
+const segmentOf = (tiff: Uint8Array) => {
+  const seg = new Uint8Array(10 + tiff.length);
+  seg.set([0xff, 0xe1, (tiff.length + 8) >> 8, (tiff.length + 8) & 255, 0x45, 0x78, 0x69, 0x66, 0, 0]);
+  seg.set(tiff, 10);
+  return seg;
+};
+
+describe('an uncompressed thumbnail', () => {
+  const cases = [
+    { type: 4, strips: [120] },          // one LONG, in the entry
+    { type: 3, strips: [60, 50] },       // two SHORTs, in the entry
+    { type: 3, strips: [40, 30, 50] },   // SHORTs after the entries
+    { type: 4, strips: [40, 30, 50] },   // LONGs after the entries
+  ] as const;
+  for (const bigEndian of [false, true]) {
+    for (const c of cases) {
+      it(`has its strips wiped and cut off the end (${bigEndian ? 'big' : 'little'}-endian, ${c.type === 3 ? 'SHORT' : 'LONG'}, ${c.strips.length} strip(s))`, () => {
+        const tiff = stripThumbTiff({ bigEndian, type: c.type, strips: [...c.strips] });
+        expect(has(tiff, 0xcd, 30)).toBe(true);
+        const kept = c.strips.reduce((s, v) => s + v + 2, 0);
+        for (const seg of [exifFromTiff(tiff)!, extractExif(buf(jpegOf(segmentOf(tiff))))!]) {
+          expect(has(seg, 0xcd, 4)).toBe(false);
+          const r = readExifSegment(seg);
+          expect(r.nextIfd).toBe(0);
+          expect(r.make).toBe(STRIP_CAMERA);
+          expect(seg.length).toBe(10 + tiff.length - kept);
+          expect((seg[2] << 8) | seg[3]).toBe(seg.length - 2);
+        }
+      });
+    }
+    it(`has its strips wiped in place when a value comes after them (${bigEndian ? 'big' : 'little'}-endian)`, () => {
+      const tiff = stripThumbTiff({ bigEndian, type: 4, strips: [40, 30], nameLast: true });
+      const seg = exifFromTiff(tiff)!;
+      expect(has(seg, 0xcd, 4)).toBe(false);
+      expect(seg.length).toBe(10 + tiff.length);
+      expect(readExifSegment(seg).make).toBe(STRIP_CAMERA);
+    });
+  }
+
+  it('survives strips said to be beyond the segment, and wipes the part of one that is in it', () => {
+    const ifd1 = 8 + 2 + 2 * 12 + 4;
+    // (the second strip said to be far beyond the segment: it is left alone, the first one is wiped)
+    let first = 0;
+    const beyond = stripThumbTiff({ type: 4, strips: [40, 30], place: at => { first = at[0]; return [at[0], 0x7fff0000]; } });
+    const seg = exifFromTiff(beyond)!;
+    expect(seg.length).toBeGreaterThan(10 + first + 40);
+    expect([...seg.subarray(10 + first, 10 + first + 40)].every(v => v === 0)).toBe(true);
+    expect(readExifSegment(seg).make).toBe(STRIP_CAMERA);
+    // (the first strip said to be larger than the segment: wiped up to its end)
+    const long = stripThumbTiff({ type: 4, strips: [40, 30], counts: [0xffffffff, 30] });
+    const cut = exifFromTiff(long)!;
+    expect(has(cut, 0xcd, 4)).toBe(false);
+    expect(readExifSegment(cut).make).toBe(STRIP_CAMERA);
+    // (a count of offsets far beyond the segment)
+    const odd = stripThumbTiff({ type: 4, strips: [40, 30] });
+    new DataView(odd.buffer).setUint32(ifd1 + 14 + 4, 0xffffffff, true);
+    expect(() => exifFromTiff(odd)).not.toThrow();
+    expect(readExifSegment(exifFromTiff(odd)!).make).toBe(STRIP_CAMERA);
+  });
+
+  it('keeps the bytes a strip shares with another value, and wipes the rest of it', () => {
+    // (the first strip said to start at the camera's name, which comes right before it, and to take both)
+    const tiff = stripThumbTiff({ type: 4, strips: [40, 30], counts: [60, 30], place: (at, make) => [make, at[1]] });
+    for (const seg of [exifFromTiff(tiff)!, extractExif(buf(jpegOf(segmentOf(tiff))))!]) {
+      expect(readExifSegment(seg).make).toBe(STRIP_CAMERA);
+      expect(has(seg, 0xcd, 4)).toBe(false);
+    }
   });
 });

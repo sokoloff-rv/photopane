@@ -112,8 +112,8 @@ function usedRanges(seg: Uint8Array, ifd0: number): [number, number][] {
 
 /**
  * The thumbnail (IFD1) shows the picture as it was taken, before any cropping or retouching: it is unlinked from
- * IFD0 and its bytes are wiped; when it ends the segment (as cameras write it), it is cut off. Nothing else moves,
- * so the offsets of the other tags and values stay as they were.
+ * IFD0 and its bytes are wiped, whether it is a JPEG or uncompressed strips (or tiles); when it ends the segment (as
+ * cameras write it), it is cut off. Nothing else moves, so the offsets of the other tags and values stay as they were.
  */
 function dropThumbnail(seg: Uint8Array): Uint8Array {
   const { tiff, u16, u32 } = tiffOf(seg);
@@ -127,22 +127,59 @@ function dropThumbnail(seg: Uint8Array): Uint8Array {
   seg.fill(0, link, link + 4);
   const ifd1 = tiff + next;
   if (!next || ifd1 + 2 > seg.length) return seg;
-  let start = 0, size = 0;
+  // the values of a SHORT or LONG entry (those of a damaged one as far as the segment goes)
+  const values = (e: number): number[] => {
+    const type = u16(e + 2), size = type === 3 ? 2 : type === 4 ? 4 : 0;
+    if (!size) return [];
+    const count = u32(e + 4), at = count * size <= 4 ? e + 8 : tiff + u32(e + 8);
+    const out: number[] = [];
+    for (let i = 0; i < count && at + (i + 1) * size <= seg.length; i++) out.push(size === 2 ? u16(at + i * 2) : u32(at + i * 4));
+    return out;
+  };
+  let jpeg = 0, jpegSize = 0;
+  const tags = new Map<number, number[]>();
   for (let i = 0, n = u16(ifd1); i < n; i++) {
     const e = ifd1 + 2 + i * 12;
     if (e + 12 > seg.length) break;
     const tag = u16(e);
-    if (tag === 0x0201) start = tiff + u32(e + 8);      // JPEGInterchangeFormat
-    else if (tag === 0x0202) size = u32(e + 8);         // JPEGInterchangeFormatLength
+    if (tag === 0x0201) jpeg = u32(e + 8);              // JPEGInterchangeFormat
+    else if (tag === 0x0202) jpegSize = u32(e + 8);     // JPEGInterchangeFormatLength
+    // StripOffsets, StripByteCounts, TileOffsets, TileByteCounts
+    else if (tag === 0x0111 || tag === 0x0117 || tag === 0x0144 || tag === 0x0145) tags.set(tag, values(e));
   }
-  if (!size || start >= seg.length) return seg;
-  const end = Math.min(seg.length, start + size);
-  // (bytes other metadata uses too, in a damaged segment or a preview shared with the MakerNote: only unlinked)
-  if (usedRanges(seg, ifd0).some(([a, b]) => a < end && b > start)) return seg;
-  seg.fill(0, start, end);
-  // (a value stored after the thumbnail takes more than 4 bytes; fewer are padding)
-  if (seg.length - end > 4) return seg;
-  const out = seg.slice(0, start);
+  // the thumbnail's bytes, within the segment
+  const parts: [number, number][] = [];
+  const add = (at: number, size: number) => { if (size && at < seg.length) parts.push([at, Math.min(seg.length, at + size)]); };
+  add(tiff + jpeg, jpegSize);
+  for (const [offsets, counts] of [[0x0111, 0x0117], [0x0144, 0x0145]]) {
+    const o = tags.get(offsets) ?? [], c = tags.get(counts) ?? [];
+    for (let i = 0; i < Math.min(o.length, c.length); i++) add(tiff + o[i], c[i]);
+  }
+  if (!parts.length) return seg;
+  // (bytes other metadata uses too, in a damaged segment or a preview shared with the MakerNote, are left alone)
+  const used = usedRanges(seg, ifd0);
+  const wiped: [number, number][] = [];
+  for (const part of parts) {
+    let pieces = [part];
+    for (const [a, b] of used) {
+      pieces = pieces.flatMap(([s, t]): [number, number][] => {
+        if (a >= t || b <= s) return [[s, t]];
+        const out: [number, number][] = [];
+        if (s < a) out.push([s, a]);
+        if (b < t) out.push([b, t]);
+        return out;
+      });
+    }
+    for (const [s, t] of pieces) { seg.fill(0, s, t); wiped.push([s, t]); }
+  }
+  // what is wiped up to the end is cut off (a value stored after it takes more than 4 bytes; fewer are padding)
+  let tail = seg.length;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const [s, t] of wiped) if (s < tail && t >= tail - 4) { tail = s; moved = true; }
+  }
+  if (tail === seg.length || used.some(([a, b]) => b > tail && a < seg.length)) return seg;
+  const out = seg.slice(0, tail);
   const len = out.length - 2;
   out[2] = len >> 8; out[3] = len & 0xff;
   return out;

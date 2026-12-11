@@ -68,6 +68,53 @@ export function exifSegment(o: ExifOptions = {}): Uint8Array {
   return seg;
 }
 
+/** The camera's name in stripThumbTiff. */
+export const STRIP_CAMERA = 'PhotoPane Strip Cam';
+
+/**
+ * A TIFF structure (as a PSD keeps its EXIF) whose thumbnail is uncompressed: IFD0 with the camera's name, then IFD1
+ * with the thumbnail's strips (bytes 0xCD), their offsets and sizes as SHORT or LONG values, in the entries
+ * themselves or after them. The strips come last unless the name is put after them; `place` and `counts` change what
+ * IFD1 says of them.
+ */
+export function stripThumbTiff(o: { bigEndian?: boolean; type: 3 | 4; strips: number[]; nameLast?: boolean; counts?: number[]; place?: (at: number[], make: number) => number[] }) {
+  const le = !o.bigEndian, size = o.type === 3 ? 2 : 4, n = o.strips.length;
+  const name = STRIP_CAMERA + '\0';
+  const even = (v: number) => v + (v & 1);
+  const ifd0 = 8, ifd1 = ifd0 + 2 + 2 * 12 + 4;
+  const inline = n * size <= 4;
+  const offsetsAt = ifd1 + 2 + 4 * 12 + 4, countsAt = offsetsAt + (inline ? 0 : even(n * size));
+  const after = countsAt + (inline ? 0 : even(n * size));
+  const data = o.strips.reduce((s, v) => s + v + 2, 0);
+  let make = after, first = after + even(name.length);
+  if (o.nameLast) { first = after; make = after + data; }
+  const at: number[] = [];
+  for (let i = 0, p = first; i < n; p += o.strips[i] + 2, i++) at.push(p);
+  const t = new Uint8Array(after + data + even(name.length)), dv = new DataView(t.buffer);
+  const u16 = (p: number, v: number) => dv.setUint16(p, v, le), u32 = (p: number, v: number) => dv.setUint32(p, v, le);
+  const put = (p: number, v: number) => (o.type === 3 ? u16(p, v) : u32(p, v));
+  t.set(le ? [0x49, 0x49] : [0x4d, 0x4d]); u16(2, 42); u32(4, ifd0);
+  u16(ifd0, 2);
+  u16(ifd0 + 2, 0x010f); u16(ifd0 + 4, 2); u32(ifd0 + 6, name.length); u32(ifd0 + 10, make);     // Make
+  u16(ifd0 + 14, 0x0112); u16(ifd0 + 16, 3); u32(ifd0 + 18, 1); u16(ifd0 + 22, 1);                 // Orientation
+  u32(ifd0 + 26, ifd1);
+  for (let i = 0; i < name.length; i++) t[make + i] = name.charCodeAt(i);
+  for (let i = 0; i < n; i++) t.fill(0xcd, at[i], at[i] + o.strips[i]);
+  const where = o.place ? o.place(at, make) : at;
+  const entry = (e: number, tag: number, values: number[], array: number) => {
+    u16(e, tag); u16(e + 2, o.type); u32(e + 4, values.length);
+    const p = inline ? e + 8 : array;
+    if (!inline) u32(e + 8, array);
+    values.forEach((v, i) => put(p + i * size, v));
+  };
+  u16(ifd1, 4);
+  u16(ifd1 + 2, 0x0103); u16(ifd1 + 4, 3); u32(ifd1 + 6, 1); u16(ifd1 + 10, 1);                    // Compression: none
+  entry(ifd1 + 14, 0x0111, where, offsetsAt);                                                     // StripOffsets
+  u16(ifd1 + 26, 0x0116); u16(ifd1 + 28, 3); u32(ifd1 + 30, 1); u16(ifd1 + 34, 4);                 // RowsPerStrip
+  entry(ifd1 + 38, 0x0117, o.counts ?? o.strips, countsAt);                                                   // StripByteCounts
+  u32(ifd1 + 50, 0);
+  return t;
+}
 /** What a reader finds in an EXIF segment made by exifSegment (or kept from one). */
 export function readExifSegment(seg: Uint8Array) {
   const T = 10, dv = new DataView(seg.buffer, seg.byteOffset, seg.byteLength);

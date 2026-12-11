@@ -870,8 +870,9 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
 
 /**
  * The document's guides for the file (in pixels: the file keeps them to 1/32 of one), with the grid of the PSD it
- * was opened from. A guide still where that file has it keeps its color and id. Nothing for a document that has no
- * guides and did not come from a PSD.
+ * was opened from. A guide still where that file has it keeps its color and id. When every guide of that file has an
+ * id, a new or moved guide gets a new one: the file keeps the ids only when every guide has one. Nothing for a
+ * document that has no guides and did not come from a PSD.
  */
 function guidesTo(d: Doc): PsdGuides | undefined {
   const of = (list: number[], direction: 'horizontal' | 'vertical') => list.filter(Number.isFinite).map(location => ({ location, direction }));
@@ -879,11 +880,30 @@ function guidesTo(d: Doc): PsdGuides | undefined {
   const file = d.psdGuides;
   if (!file && !now.length) return undefined;
   const left = [...(file?.guides ?? [])];
+  const withIds = !!file?.guides.length && file.guides.every(g => g.id);
+  const taken = new Set(file?.guides.map(g => g.id));
+  const upper = withIds && file!.guides.every(g => g.id === g.id!.toUpperCase());
+  const freshId = () => {
+    let id: string;
+    do id = guid(upper); while (taken.has(id));
+    taken.add(id);
+    return id;
+  };
   const guides = now.map(g => {
     const i = left.findIndex(f => f.direction === g.direction && f.location === g.location);
-    return i < 0 ? g : left.splice(i, 1)[0];
+    if (i >= 0) return left.splice(i, 1)[0];
+    return withIds ? { ...g, id: freshId() } : g;
   });
   return { ...(file?.grid ? { grid: file.grid } : {}), guides };
+}
+
+/** A random GUID (8-4-4-4-12 hex digits), as a PSD names its guides. */
+function guid(upper: boolean): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(v => v.toString(16).padStart(2, '0')).join('');
+  const s = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  return upper ? s.toUpperCase() : s;
 }
 
 /** The document as a PSD, with its guides and the EXIF kept with the picture. */

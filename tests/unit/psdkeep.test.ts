@@ -7,7 +7,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { psdFile, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
-import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif } from '../helpers/exif';
+import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumbTiff, STRIP_CAMERA } from '../helpers/exif';
 import { psdToDoc, docToPsd } from '../../src/io/psd';
 import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
 import { readExif } from '../../src/io/exifread';
@@ -28,7 +28,7 @@ beforeAll(() => installFakeCanvas());
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
 const open = (b: Uint8Array) => psdToDoc(buf(b), 'x');
 const save = (d: Parameters<typeof docToPsd>[0]) => new Uint8Array(docToPsd(d));
-const GUIDES = 1032, EXIF = 1058;
+const GUIDES = 1032, EXIF = 1058, GUIDE_IDS = 1097;
 
 describe('guides in a PSD', () => {
   it('are written in 1/32 of a pixel, down and across, and read back where they were', () => {
@@ -80,25 +80,49 @@ describe('guides in a PSD', () => {
     expect(readGuidesResource(psdResource(save(d), GUIDES)!)).toEqual({ version: 1, grid: [320, 640], guides: [] });
   });
 
-  it('a guide still where the file has it keeps its colour and id; a moved or new one gets the usual colour', () => {
+  it('a guide still where the file has it keeps its colour and id; a moved or new one gets the usual colour and a new id', () => {
     const red = { r: 255, g: 0, b: 0 }, green = { r: 0, g: 200, b: 0 };
+    const ids = ['aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002'];
     const file = psdFile({
       guides: {
         grid: { horizontal: 320, vertical: 320 },
-        guides: [{ location: 10, direction: 'vertical', color: red, id: 'aaaaaaaa-0000-0000-0000-000000000001' }, { location: 5, direction: 'horizontal', color: green, id: 'aaaaaaaa-0000-0000-0000-000000000002' }],
+        guides: [{ location: 10, direction: 'vertical', color: red, id: ids[0] }, { location: 5, direction: 'horizontal', color: green, id: ids[1] }],
       },
     });
+    expect(psdResource(file, GUIDE_IDS)).not.toBeNull();
     const d = open(file);
     expect(d.guides).toEqual({ v: [10], h: [5] });
     expect(psdGuides(save(d))).toEqual(psdGuides(file));
+    // (the guide moved from 5 to 6 down is a new one)
     d.guides = { v: [10, 20], h: [6] };
-    const now = psdGuides(save(d))!;
+    const bytes = save(d);
+    expect(psdResource(bytes, GUIDE_IDS)).not.toBeNull();
+    const now = psdGuides(bytes)!;
     expect(now.grid).toEqual({ horizontal: 320, vertical: 320 });
-    expect(now.guides).toEqual([
+    const cyan = { r: 74, g: 255, b: 255 };
+    expect(now.guides!.map(({ id: _, ...g }) => g)).toEqual([
       { location: 10, direction: 'vertical', color: red },
-      { location: 20, direction: 'vertical', color: { r: 74, g: 255, b: 255 } },
-      { location: 6, direction: 'horizontal', color: { r: 74, g: 255, b: 255 } },
+      { location: 20, direction: 'vertical', color: cyan },
+      { location: 6, direction: 'horizontal', color: cyan },
     ]);
+    const got = now.guides!.map(g => g.id!);
+    expect(got[0]).toBe(ids[0]);
+    for (const id of got.slice(1)) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(new Set([...got, ids[1]]).size).toBe(4);
+  });
+
+  it('a guide added to a file whose guides have upper-case ids gets one written the same way; a file without ids gets none', () => {
+    const upper = psdFile({ guides: { guides: [{ location: 10, direction: 'vertical', id: 'ABCDEF01-0000-0000-0000-000000000001' }] } });
+    const d = open(upper);
+    d.guides = { v: [10, 15], h: [] };
+    const ids = psdGuides(save(d))!.guides!.map(g => g.id);
+    expect(ids[0]).toBe('ABCDEF01-0000-0000-0000-000000000001');
+    expect(ids[1]).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
+    const plain = open(psdFile({ guides: { guides: [{ location: 10, direction: 'vertical' }] } }));
+    plain.guides = { v: [10, 15], h: [] };
+    const bytes = save(plain);
+    expect(psdResource(bytes, GUIDE_IDS)).toBeNull();
+    expect(psdGuides(bytes)!.guides!.map(g => g.id)).toEqual([undefined, undefined]);
   });
 
   it('go with a copy of the document (Compare), the file\'s grid too', () => {
@@ -149,6 +173,19 @@ describe('EXIF in a PSD', () => {
     const written = psdResource(save(d), EXIF)!;
     expect(written.length).toBe(d.exif!.length - 10);
     expect(written.includes(0xab)).toBe(false);
+  });
+
+  it.each([false, true])('an uncompressed thumbnail in a PSD\'s EXIF is dropped with its strips, from the PSD and a JPEG (big-endian: %s)', async bigEndian => {
+    const tiff = stripThumbTiff({ bigEndian, type: 4, strips: [48, 48, 24] });
+    const strip = (b: Uint8Array) => b.some((v, i) => v === 0xcd && b[i + 1] === 0xcd && b[i + 2] === 0xcd && b[i + 3] === 0xcd);
+    expect(strip(tiff)).toBe(true);
+    const d = open(psdFile({ exif: tiff }));
+    expect(readExifSegment(d.exif!)).toMatchObject({ nextIfd: 0, make: STRIP_CAMERA });
+    const written = psdResource(save(d), EXIF)!;
+    expect(strip(written)).toBe(false);
+    expect(written.length).toBeLessThan(tiff.length - 100);
+    const jpeg = new Uint8Array(await (await insertExif(new Blob([jpegOf(jfifSegment(72)) as BlobPart], { type: 'image/jpeg' }), d.exif!)).arrayBuffer());
+    expect(strip(findExif(jpeg)!)).toBe(false);
   });
 
   it('is always written into a PSD when the picture has it; a picture without it writes none', () => {

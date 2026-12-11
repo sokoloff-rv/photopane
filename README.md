@@ -55,7 +55,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 ![The built-in Help → Learn PhotoPane window open beside the canvas](docs/screenshots/en/learn.jpg)
 
-The interface is available in English and Russian, with the keyboard shortcuts you already know from Photoshop.
+The interface is available in English and Russian, with the keyboard shortcuts you already know from Photoshop. Your settings, tool options, and presets can be exported to a file and imported on another computer (**Edit → Settings → Transfer Settings**).
 
 ## Download
 
@@ -72,7 +72,7 @@ Grab the latest release from the [Releases](https://github.com/sokoloff-rv/photo
 
 ## Privacy
 
-PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts come from Google's servers, and nothing is sent there until you agree: the font list is built into the app and makes no network requests. Once you agree (PhotoPane asks before the first download), picking a font, clicking Download all, or agreeing to download the fonts of a PSD you open sends Google your IP address and the name of the font. Downloaded fonts are kept on your device and work offline, and you can turn font downloads off again in Settings. Cloud AI features (Stability AI and Topaz Labs) send your active image using your own API key only when you explicitly start them; the keys themselves are stored only on your device.
+PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts come from Google's servers, and nothing is sent there until you agree: the font list is built into the app and makes no network requests. Once you agree (PhotoPane asks before the first download), picking a font, clicking Download all, or agreeing to download the fonts of a PSD you open sends Google your IP address and the name of the font. Downloaded fonts are kept on your device and work offline, and you can turn font downloads off again in Settings. Cloud AI features (Stability AI and Topaz Labs) send your active image using your own API key only when you explicitly start them; the keys themselves are stored only on your device. A settings export leaves them out unless you choose to include them, and then they're encrypted with a password you set; the file never holds a key in plain text.
 
 <details>
 <summary><b>Building from source</b></summary>

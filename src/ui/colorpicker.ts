@@ -5,7 +5,8 @@ import { openDialog, onDialogClose } from './dialog';
 import { numberInput } from './numexpr';
 import { app } from '../app';
 
-const RECENT_KEY = 'pp.recentColors';
+/** The colours last picked, newest first (kept apart from the settings; Transfer Settings carries them). */
+export const RECENT_KEY = 'pp.recentColors';
 
 /** Cancels the picker that is open (there is one at a time). */
 let cancelOpen: (() => void) | null = null;

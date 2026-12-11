@@ -1,0 +1,399 @@
+import { test, expect, dialog, memoryFile, waitForWrites } from './helpers';
+import type { Page } from '@playwright/test';
+
+/**
+ * Edit → Settings → Transfer Settings (ui/settingstransfer.ts, io/settingsfile.ts): Export Settings… writes the
+ * settings into photopane-settings.json, Import Settings… reads such a file back, says what it replaces, and applies it
+ * at once. The cloud API keys go into the file only encrypted with a password, when asked for.
+ */
+
+const FILE = 'photopane-settings.json';
+const STABILITY = 'sk-stability-e2e-0123456789';
+const TOPAZ = 'topaz-e2e-abcdef';
+
+const settings = (page: Page) => dialog(page, /^(Settings|Настройки)$/);
+const transfer = (page: Page) => settings(page).locator('.prefs-transfer');
+
+async function openSettings(page: Page) {
+  await page.evaluate(() => window.__photopane.run('settings'));
+  await expect(transfer(page)).toBeVisible();
+}
+
+/** Export Settings… pressed, the save window giving a file in memory; the file's JSON once written. */
+async function startExport(page: Page) {
+  await page.evaluate(() => window.__photopane.savePicker('memory'));
+  await transfer(page).locator('button').nth(0).click();
+}
+async function exported(page: Page): Promise<{ text: string; json: any }> {
+  await waitForWrites(page, FILE);
+  const f = await memoryFile(page, FILE);
+  const text = new TextDecoder().decode(f!.bytes);
+  return { text, json: JSON.parse(text) };
+}
+
+/** Import Settings… pressed, this file picked in the browser's file picker. */
+async function pickForImport(page: Page, text: string, name = FILE) {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), transfer(page).locator('button').nth(1).click()]);
+  await chooser.setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(text) });
+}
+/** The import's question (its window, the last one open). */
+const importAsk = (page: Page) => page.locator('.dlg', { has: page.locator('.xfer') }).last();
+
+const appSettings = (page: Page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__photopane.app.settings)));
+const keys = (page: Page) => page.evaluate(() => { const ai = window.__photopane.app.settings.ai || {}; return [ai.stabilityKey, ai.topazKey]; });
+const setKeys = (page: Page, k: [string | undefined, string | undefined]) => page.evaluate(([s, tz]) => {
+  const a = window.__photopane.app;
+  a.settings.ai = { ...(a.settings.ai || {}), stabilityKey: s, topazKey: tz };
+  a.saveSettings();
+}, k);
+const html = (page: Page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? 'dark', textSize: document.documentElement.dataset.textSize ?? 'normal', lang: document.documentElement.lang }));
+const toasts = (page: Page) => page.locator('.toast');
+
+test.describe('Transfer Settings', () => {
+  test('exported settings come back as they were after they are changed', async ({ app }) => {
+    // the settings to carry: a theme and a text size (chosen in the window), a tool's option, an Adjust preset, a crop
+    // preset, the batch options, the history steps, a view toggle, recent colours
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.setTool('brush', { size: 77, hardness: 0.25 });
+      a.settings.adjustPresets = [{ name: 'Warm evening', p: { ...a.settings.adjustPresets?.[0]?.p, exposure: 0.4, warmth: 20 } }];
+      a.settings.cropPresets = [{ kind: 'px', w: 1234, h: 567, name: 'Banner' }, { kind: 'ratio', w: 5, h: 4 }];
+      a.settings.batch = { format: 'webp', quality: 77, long: 1500, resize: true };
+      a.settings.historySteps = 60;
+      a.settings.rulers = true;
+      a.saveSettings();
+      localStorage.setItem('pp.recentColors', JSON.stringify(['#123456', '#abcdef']));
+    });
+    await openSettings(app);
+    await settings(app).getByRole('radio', { name: 'Light' }).first().click();
+    await settings(app).getByRole('radio', { name: 'Large', exact: true }).click();
+    expect(await html(app)).toEqual({ theme: 'light', textSize: 'large', lang: 'en' });
+
+    // no keys: no question, straight to the save window
+    await startExport(app);
+    const { json } = await exported(app);
+    await expect(toasts(app).last()).toHaveText('Settings exported');
+    expect(json).toMatchObject({
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: { theme: 'light', textSize: 'large', language: 'en' },
+      recentColors: ['#123456', '#abcdef'],
+      settings: {
+        tools: { brush: { size: 77, hardness: 0.25 } }, historySteps: 60, rulers: true,
+        adjustPresets: [{ name: 'Warm evening', p: { exposure: 0.4, warmth: 20 } }],
+        cropPresets: [{ kind: 'px', w: 1234, h: 567, name: 'Banner' }, { kind: 'ratio', w: 5, h: 4 }],
+        batch: { format: 'webp', quality: 77, long: 1500 },
+      },
+    });
+    expect(Date.parse(json.exported)).toBeGreaterThan(Date.now() - 60_000);
+    expect(json.appVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(json.apiKeys).toBeUndefined();
+
+    // changed: Reset All Settings (presets stay through it: removed by hand), the language Russian
+    await settings(app).getByRole('button', { name: 'Reset All Settings' }).click();
+    await dialog(app).getByRole('button', { name: 'Reset' }).click();
+    await app.evaluate(() => {
+      const a = window.__photopane.app;
+      a.settings.adjustPresets = []; a.settings.cropPresets = []; a.saveSettings();
+      localStorage.setItem('pp.recentColors', '[]');
+    });
+    await settings(app).locator('select').first().selectOption('ru');
+    expect(await html(app)).toEqual({ theme: 'dark', textSize: 'normal', lang: 'ru' });
+    expect((await app.evaluate(() => window.__photopane.tools().find(t => t.id === 'brush')!.options)).size).not.toBe(77);
+
+    // imported: the question says what is replaced, the file's date, and that there are no keys in it
+    await pickForImport(app, JSON.stringify(json));
+    const ask = importAsk(app);
+    await expect(ask.locator('.dlg-title')).toHaveText('Импорт настроек');
+    await expect(ask).toContainText('Настройки из файла «photopane-settings.json» заменят нынешние');
+    await expect(ask).toContainText('Пресеты и наборы кадрирования из файла добавятся к вашим; одноимённые заменятся.');
+    await expect(ask).toContainText(/Файл создан .* в PhotoPane \d/);
+    await expect(ask).toContainText('API-ключей в файле нет: нынешние ключи останутся.');
+    await ask.getByRole('button', { name: 'Импортировать' }).click();
+    await expect(ask).toHaveCount(0);
+    // in English again (the language was in the file), applied at once
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    expect(await html(app)).toEqual({ theme: 'light', textSize: 'large', lang: 'en' });
+    const s = await appSettings(app);
+    expect(s.tools.brush).toMatchObject({ size: 77, hardness: 0.25 });
+    expect(await app.evaluate(() => window.__photopane.tools().find(t => t.id === 'brush')!.options)).toMatchObject({ size: 77, hardness: 0.25 });
+    expect(s.adjustPresets).toEqual([expect.objectContaining({ name: 'Warm evening', p: expect.objectContaining({ exposure: 0.4, warmth: 20 }) })]);
+    expect(s.cropPresets).toEqual([{ kind: 'px', w: 1234, h: 567, name: 'Banner' }, { kind: 'ratio', w: 5, h: 4 }]);
+    expect(s.batch).toMatchObject({ format: 'webp', quality: 77, long: 1500 });
+    expect([s.historySteps, s.rulers]).toEqual([60, true]);
+    expect(await app.evaluate(() => JSON.parse(localStorage.getItem('pp.recentColors') || '[]'))).toEqual(['#123456', '#abcdef']);
+    // kept as well (a restart reads them): the theme and the text size under their keys, the settings in theirs
+    expect(await app.evaluate(() => [localStorage.getItem('pp.theme'), localStorage.getItem('pp.textSize'), localStorage.getItem('pp.lang')])).toEqual(['light', 'large', 'en']);
+    expect(JSON.parse(await app.evaluate(() => localStorage.getItem('pp.settings') || '{}')).cropPresets).toHaveLength(2);
+    // the Settings window, drawn anew, shows them: in English, Light and Large chosen
+    await expect(settings(app).locator('.dlg-title')).toHaveText('Settings');
+    await expect(settings(app).getByRole('radio', { name: 'Light' }).first()).toHaveAttribute('aria-checked', 'true');
+    await expect(settings(app).getByRole('radio', { name: 'Large', exact: true })).toHaveAttribute('aria-checked', 'true');
+    // the brush's options bar shows its size
+    await app.evaluate(() => window.__photopane.setTool('brush'));
+    await expect(app.locator('.optionsbar input').first()).toHaveValue('77');
+  });
+
+  test('without the option the API keys are not in the file, and importing it leaves the keys there are', async ({ app }) => {
+    await setKeys(app, [STABILITY, TOPAZ]);
+    await openSettings(app);
+    await startExport(app);
+    // there are keys: the question, the box unticked, no password fields
+    const ask = dialog(app, 'Export Settings');
+    await expect(ask).toContainText('Cloud service API keys are left out by default.');
+    await expect(ask.locator('input[type=checkbox]')).not.toBeChecked();
+    await expect(ask.locator('input[type=password]').first()).toBeHidden();
+    await ask.getByRole('button', { name: 'Export' }).click();
+    const { text, json } = await exported(app);
+    for (const secret of [STABILITY, TOPAZ, 'stabilityKey', 'topazKey']) expect(text).not.toContain(secret);
+    expect(json.apiKeys).toBeUndefined();
+
+    // other keys meanwhile: the import keeps them
+    await setKeys(app, ['sk-other', undefined]);
+    await pickForImport(app, text);
+    await expect(importAsk(app)).toContainText('The file has no API keys, so your current keys stay.');
+    await expect(importAsk(app).locator('input[type=password]')).toHaveCount(0);
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    expect(await keys(app)).toEqual(['sk-other', undefined]);
+  });
+
+  test('with the option the keys are in the file encrypted, and come back with the right password only', async ({ app }) => {
+    await setKeys(app, [STABILITY, TOPAZ]);
+    await openSettings(app);
+    await startExport(app);
+    const ask = dialog(app, 'Export Settings');
+    await ask.locator('label.check').click();
+    const [pw, again] = [ask.locator('input[type=password]').nth(0), ask.locator('input[type=password]').nth(1)];
+    await expect(pw).toBeFocused();
+    // too short, then not the same twice: said, and the window stays
+    await pw.fill('short');
+    await again.fill('short');
+    await ask.getByRole('button', { name: 'Export' }).click();
+    await expect(ask.locator('.xfer-error')).toHaveText('The password must be at least 8 characters long');
+    await pw.fill('correct horse');
+    await again.fill('correct horsf');
+    await app.keyboard.press('Enter');
+    await expect(ask.locator('.xfer-error')).toHaveText('The passwords don\'t match');
+    expect(await app.evaluate(f => window.__photopane.file(f), FILE)).toBeNull();
+    await again.fill('correct horse');
+    await ask.getByRole('button', { name: 'Export' }).click();
+    const { text, json } = await exported(app);
+    await expect(toasts(app).last()).toHaveText('Settings exported, with the API keys encrypted');
+    for (const secret of [STABILITY, TOPAZ, 'stabilityKey', 'topazKey']) expect(text).not.toContain(secret);
+    expect(json.apiKeys).toMatchObject({ cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: 600000 });
+
+    // the keys gone and the theme changed: imported with the right password, both come back, and the key fields show it
+    await setKeys(app, [undefined, undefined]);
+    await settings(app).getByRole('radio', { name: 'Gray' }).click();
+    await pickForImport(app, text);
+    const imp = importAsk(app);
+    await expect(imp).toContainText('The file includes API keys encrypted with a password.');
+    await expect(imp.locator('input[type=password]')).toBeFocused();
+    await imp.locator('input[type=password]').fill('correct horse');
+    await imp.getByRole('button', { name: 'Import' }).click();
+    await expect(imp).toHaveCount(0);
+    await expect(toasts(app).last()).toHaveText('Settings imported, including the API keys');
+    expect(await keys(app)).toEqual([STABILITY, TOPAZ]);
+    expect((await html(app)).theme).toBe('dark');
+    await expect(settings(app).locator('.ai-key input').first()).toHaveValue(STABILITY);
+
+    // a wrong password: said, the keys there are stay, the rest is imported (the theme)
+    await setKeys(app, ['sk-mine', undefined]);
+    await settings(app).getByRole('radio', { name: 'Light' }).first().click();
+    await pickForImport(app, text);
+    await importAsk(app).locator('input[type=password]').fill('wrong password');
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('The password was wrong, so your API keys didn\'t change. The other settings were imported.');
+    await expect(toasts(app).last()).toHaveClass(/error/);
+    expect(await keys(app)).toEqual(['sk-mine', undefined]);
+    expect((await html(app)).theme).toBe('dark');
+
+    // no password typed: the keys there are stay, as said
+    await settings(app).getByRole('radio', { name: 'Light' }).first().click();
+    await pickForImport(app, text);
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    expect(await keys(app)).toEqual(['sk-mine', undefined]);
+    expect((await html(app)).theme).toBe('dark');
+  });
+
+  test('a browser without a save window gets the file as a download', async ({ app }) => {
+    await app.evaluate(() => { const a = window.__photopane.app; a.settings.cropPresets = [{ kind: 'ratio', w: 7, h: 5 }]; a.saveSettings(); });
+    await openSettings(app);
+    await app.evaluate(() => window.__photopane.savePicker('none'));
+    await transfer(app).locator('button').nth(0).click();
+    await app.waitForFunction(() => window.__photopane.downloads().some(d => d.bytes.length > 0));
+    const [d] = await app.evaluate(() => window.__photopane.downloads().map(x => ({ name: x.name, text: new TextDecoder().decode(x.bytes) })));
+    expect(d.name).toBe(FILE);
+    expect(JSON.parse(d.text)).toMatchObject({ app: 'PhotoPane', kind: 'settings', settings: { cropPresets: [{ kind: 'ratio', w: 7, h: 5 }] } });
+  });
+
+  test('an import adds the file\'s presets to this computer\'s: a same-named one is replaced, the others are kept', async ({ app }) => {
+    await app.evaluate(() => {
+      const a = window.__photopane.app;
+      a.settings.adjustPresets = [{ name: 'Shared', p: { exposure: 0.1 } }, { name: 'From file', p: { exposure: 0.2 } }];
+      a.settings.cropPresets = [{ kind: 'px', w: 800, h: 600, name: 'Shared crop' }];
+      a.saveSettings();
+    });
+    await openSettings(app);
+    await startExport(app);
+    const { json } = await exported(app);
+    // on this computer meanwhile: its own presets, one with the same name as the file's but other values
+    await app.evaluate(() => {
+      const a = window.__photopane.app;
+      a.settings.adjustPresets = [{ name: 'Mine only', p: { exposure: -0.5 } }, { name: 'Shared', p: { exposure: 0.9 } }];
+      a.settings.cropPresets = [{ kind: 'ratio', w: 3, h: 1, name: 'Mine crop' }, { kind: 'px', w: 10, h: 10, name: 'Shared crop' }];
+      a.saveSettings();
+    });
+    await pickForImport(app, JSON.stringify(json));
+    await expect(importAsk(app)).toContainText('Presets and crop presets from the file are added to yours; ones with the same name are replaced.');
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    const s = await appSettings(app);
+    expect(s.adjustPresets.map((p: any) => [p.name, p.p.exposure])).toEqual([['Mine only', -0.5], ['Shared', 0.1], ['From file', 0.2]]);
+    expect(s.cropPresets).toEqual([{ kind: 'ratio', w: 3, h: 1, name: 'Mine crop' }, { kind: 'px', w: 800, h: 600, name: 'Shared crop' }]);
+    expect(JSON.parse(await app.evaluate(() => localStorage.getItem('pp.settings') || '{}')).adjustPresets).toHaveLength(3);
+  });
+
+  test('a file over 1 MB is refused as not a settings file, and changes nothing', async ({ app }) => {
+    await openSettings(app);
+    const before = await app.evaluate(() => ({ ...localStorage }));
+    const big = { app: 'PhotoPane', kind: 'settings', version: 1, settings: { historySteps: 33, zzz: 'x'.repeat(1024 * 1024) }, interface: {}, recentColors: [] };
+    await pickForImport(app, JSON.stringify(big));
+    await expect(toasts(app).last()).toHaveText('Couldn\'t read the file: it\'s damaged or isn\'t a PhotoPane settings file.');
+    await expect(importAsk(app)).toHaveCount(0);
+    expect(await app.evaluate(() => ({ ...localStorage }))).toEqual(before);
+    expect((await appSettings(app)).historySteps).toBeUndefined();
+  });
+
+  test('settings the storage refuses are not applied, and the import says so instead of reporting success', async ({ app }) => {
+    await app.evaluate(() => { const a = window.__photopane.app; a.settings.rulers = false; a.saveSettings(); });
+    await openSettings(app);
+    const before = await app.evaluate(() => ({ ...localStorage }));
+    // (the storage full: what writes the settings is refused, as when they exceed its quota)
+    await app.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (this: Storage, k: string, v: string) {
+        if (k === 'pp.settings') throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return set.call(this, k, v);
+      };
+    });
+    const file = { app: 'PhotoPane', kind: 'settings', version: 1, settings: { rulers: true, historySteps: 33 }, interface: { theme: 'light' }, recentColors: ['#010203'] };
+    await pickForImport(app, JSON.stringify(file));
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Couldn\'t import the settings: there isn\'t enough room for them in the app\'s storage. Nothing was changed.');
+    await expect(toasts(app).last()).toHaveClass(/error/);
+    const s = await appSettings(app);
+    expect([s.rulers, s.historySteps]).toEqual([false, undefined]);
+    expect((await html(app)).theme).toBe('dark');
+    expect(await app.evaluate(() => ({ ...localStorage }))).toEqual(before);
+  });
+
+  test('while the password is checked the window says so, and a file asking for too many rounds is refused', async ({ app }) => {
+    await setKeys(app, [STABILITY, undefined]);
+    await openSettings(app);
+    await startExport(app);
+    const ask = dialog(app, 'Export Settings');
+    await ask.locator('label.check').click();
+    await ask.locator('input[type=password]').nth(0).fill('correct horse');
+    await ask.locator('input[type=password]').nth(1).fill('correct horse');
+    await ask.getByRole('button', { name: 'Export' }).click();
+    const { json } = await exported(app);
+    await setKeys(app, ['sk-mine', undefined]);
+    // (the most rounds a file may ask for: the right password still opens nothing, the key was made with fewer)
+    const slow = { ...json, apiKeys: { ...json.apiKeys, iterations: 2_000_000 } };
+    await pickForImport(app, JSON.stringify(slow));
+    await importAsk(app).locator('input[type=password]').fill('correct horse');
+    const ok = importAsk(app).locator('.dlg-foot .btn.primary');
+    await ok.click();
+    await expect(ok).toHaveText('Checking password…');
+    await expect(ok).toBeDisabled();
+    await expect(toasts(app).last()).toHaveText('The password was wrong, so your API keys didn\'t change. The other settings were imported.', { timeout: 30_000 });
+    expect(await keys(app)).toEqual(['sk-mine', undefined]);
+    // one round more than that: refused at once
+    await pickForImport(app, JSON.stringify({ ...json, apiKeys: { ...json.apiKeys, iterations: 2_000_001 } }));
+    await importAsk(app).locator('input[type=password]').fill('correct horse');
+    const t0 = Date.now();
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(importAsk(app)).toHaveCount(0);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(await keys(app)).toEqual(['sk-mine', undefined]);
+  });
+
+  test('a broken, foreign or newer file is refused with a message and changes nothing', async ({ app }) => {
+    await app.evaluate(() => { const a = window.__photopane.app; a.settings.cropPresets = [{ kind: 'ratio', w: 3, h: 2 }]; a.settings.rulers = true; a.saveSettings(); });
+    await openSettings(app);
+    const before = await app.evaluate(() => ({ ...localStorage }));
+    const cases: [string, string][] = [
+      ['{ "app": "PhotoPane", "kind": "settings", "version": 1, "settings": {', 'Couldn\'t read the file: it\'s damaged or isn\'t a PhotoPane settings file.'],
+      [JSON.stringify({ name: 'some-package', version: '1.0.0' }), 'This isn\'t a PhotoPane settings file.'],
+      [JSON.stringify({ app: 'PhotoPane', kind: 'settings', version: 99, settings: {} }), 'This settings file is from a newer version of PhotoPane. Update the app to import it.'],
+    ];
+    for (const [text, message] of cases) {
+      await pickForImport(app, text, 'settings.json');
+      await expect(toasts(app).last()).toHaveText(message);
+      await expect(importAsk(app)).toHaveCount(0);
+    }
+    expect(await app.evaluate(() => ({ ...localStorage }))).toEqual(before);
+  });
+
+  test('a damaged value in a file is left out, the rest imported, and the app goes on working', async ({ app }) => {
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, exported: new Date().toISOString(), appVersion: '0.9.2',
+      interface: { theme: 'neon', textSize: 'large', language: 'xx' }, recentColors: ['nope', '#00ff00'],
+      settings: {
+        tools: { brush: { size: 'huge', hardness: 0.5 } }, historySteps: 'all', rulers: 'yes', checker: 'dark',
+        cropPresets: [{ kind: 'px', w: -1, h: 5 }, { kind: 'px', w: 640, h: 480 }], fg: { r: 'x' }, bg: { r: 1, g: 2, b: 3 },
+        ai: { stabilityKey: 'sk-planted' },
+      },
+    };
+    await openSettings(app);
+    await pickForImport(app, JSON.stringify(file));
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    const s = await appSettings(app);
+    expect(s.tools.brush).toMatchObject({ hardness: 0.5 });
+    expect(typeof s.tools.brush.size).toBe('number');
+    expect([s.historySteps, s.rulers, s.checker]).toEqual([undefined, undefined, 'dark']);
+    expect(s.cropPresets).toEqual([{ kind: 'px', w: 640, h: 480 }]);
+    expect([s.fg, s.bg]).toEqual([{ r: 0, g: 0, b: 0 }, { r: 1, g: 2, b: 3 }]);
+    // (a key in the open part of a file is never taken)
+    expect(s.ai?.stabilityKey).toBeUndefined();
+    expect(await html(app)).toEqual({ theme: 'dark', textSize: 'large', lang: 'en' });
+    // still working: a picture made and drawn on
+    await app.evaluate(async () => { await window.__photopane.newDocument({ width: 100, height: 80 }); });
+    expect(await app.evaluate(() => window.__photopane.app.docs.length)).toBe(1);
+  });
+});
+
+test.describe('Transfer Settings without encryption in the system', () => {
+  test.beforeEach(async ({ page }) => {
+    // (a web view without WebCrypto's subtle, as an old system's may be)
+    await page.addInitScript(() => { Object.defineProperty(Crypto.prototype, 'subtle', { get: () => undefined, configurable: true }); });
+  });
+
+  test('export says the keys will not be in the file and leaves them out; import says a file\'s keys cannot be read', async ({ app }) => {
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    expect(await app.evaluate(() => !!crypto.subtle)).toBe(false);
+    await setKeys(app, [STABILITY, TOPAZ]);
+    await openSettings(app);
+    await startExport(app);
+    const ask = dialog(app, 'Export Settings');
+    await expect(ask).toContainText('Encryption isn\'t available on this version of the system, so API keys won\'t be included in the file.');
+    await expect(ask.locator('input')).toHaveCount(0);
+    await ask.getByRole('button', { name: 'Export' }).click();
+    const { text } = await exported(app);
+    await expect(toasts(app).last()).toHaveText('Settings exported');
+    for (const secret of [STABILITY, TOPAZ, 'apiKeys']) expect(text).not.toContain(secret);
+
+    // a file with encrypted keys (made elsewhere): no password field, the reason said, the keys there are kept
+    const withKeys = { ...JSON.parse(text), apiKeys: { cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: 600000, salt: 'AAAAAAAAAAAAAAAAAAAAAA==', iv: 'AAAAAAAAAAAAAAAA', data: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA' } };
+    await setKeys(app, ['sk-mine', undefined]);
+    await pickForImport(app, JSON.stringify(withKeys));
+    await expect(importAsk(app)).toContainText('encryption isn\'t available on this version of the system, so they can\'t be read. Your current keys stay.');
+    await expect(importAsk(app).locator('input[type=password]')).toHaveCount(0);
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    expect(await keys(app)).toEqual(['sk-mine', undefined]);
+  });
+});

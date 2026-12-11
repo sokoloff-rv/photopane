@@ -3,6 +3,7 @@
  * and is kept with the others (app.settings in localStorage; the language under its own key). The last group is
  * the AI settings (local models, cloud services); a missing API key opens the window on its field. Fonts: whether
  * fonts may be downloaded from Google (the answer to the question asked before the first download, fontconsent.ts).
+ * Below them, Transfer Settings: the settings exported into a file and imported from one (settingstransfer.ts).
  */
 import { app } from '../app';
 import { el, setGpuAllowed } from '../core/util';
@@ -13,7 +14,7 @@ import { openDialog, confirmDialog, toast, resetDialogPositions } from './dialog
 import { resetPanelLayout } from './panels/panel';
 import { checkbox, select, numberField } from './controls';
 import { aiSettingsPane } from './aidialogs';
-import type { Service } from '../ai/cloud';
+import { keyOf, type Service } from '../ai/cloud';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
@@ -21,6 +22,7 @@ import { getTheme, setTheme, resetTheme, THEMES } from './theme';
 import { getTextSize, setTextSize, resetTextSize, TEXT_SIZES } from './textsize';
 import { CHECKER_TONES, checkerTone, setCheckerTone, checkerColors } from './checker';
 import { googleConsent, setGoogleConsent } from '../core/gfonts';
+import { exportSettings, importSettings } from './settingstransfer';
 
 let isOpen = false;
 
@@ -125,12 +127,28 @@ export function settingsDialog(o: { key?: Service; show?: 'fonts'; onClose?: () 
     return group(t('prefs.performance'), row(t('prefs.history'), steps), gpu);
   };
 
+  const transfer = () => {
+    const out = el('button', { class: 'btn sm', type: 'button' }, t('xfer.exportBtn'));
+    out.addEventListener('click', () => void exportSettings());
+    const into = el('button', { class: 'btn sm', type: 'button' }, t('xfer.importBtn'));
+    into.addEventListener('click', () => void importSettings(() => {
+      build();
+      ai.refresh(true);
+      // (the key fields show the keys the settings have now: imported, or the ones kept)
+      for (const s of ['stability', 'topaz'] as Service[]) ai.keyField(s).value = keyOf(s) || '';
+    }));
+    const g = group(t('xfer.title'), el('div', { class: 'prefs-buttons' }, out, into),
+      el('div', { class: 'prefs-note muted sm' }, t('xfer.note')));
+    g.classList.add('prefs-transfer');
+    return g;
+  };
+
   const aiGroup = el('section', { class: 'prefs-group' }, aiHead, ai.el);
   /** Drawn anew in the current language and with the current values (the AI group is kept: it may be downloading). */
   const build = () => {
     aiHead.textContent = t('prefs.ai');
     const top = body.scrollTop;
-    body.replaceChildren(general(), workspace(), fonts(), performance(), aiGroup);
+    body.replaceChildren(general(), workspace(), fonts(), performance(), aiGroup, transfer());
     body.scrollTop = top;
   };
   build();

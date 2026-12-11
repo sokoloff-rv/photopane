@@ -572,6 +572,18 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .prefs-note { line-height: 1.45; margin-top: -4px; }
 /* (room for «Сетка прозрачности» on one line, also in the wider fonts of macOS and Linux) */
 .prefs .form-row > label:first-child { width: calc(130px * var(--text-k)); }
+/* Settings → Transfer Settings: Export and Import side by side; their windows' password fields under the text */
+.prefs-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.xfer { display: flex; flex-direction: column; gap: 10px; }
+.xfer .dlg-text, .xfer p { margin: 0; }
+.xfer .check { align-self: flex-start; }
+.xfer-password { display: flex; flex-direction: column; gap: 8px; }
+.xfer-password.hidden { display: none; }
+.xfer .form-row > label:first-child { width: calc(140px * var(--text-k)); flex: none; }
+.xfer-busy, .xfer-busy * { cursor: progress; }
+.xfer .form-row > input { flex: 1; min-width: 0; }
+.xfer-error { color: var(--error-text); min-height: 1.2em; }
+.xfer-error:empty { display: none; }
 /* Settings → Theme and Transparency grid: a round swatch per choice (a theme in the colour of its workspace, the grid
    in its tone), outlined to stand out on any window; the chosen one ringed in the accent colour, a light ring under
    the pointer */

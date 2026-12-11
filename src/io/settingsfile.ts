@@ -1,0 +1,374 @@
+/**
+ * Settings → Transfer Settings: PhotoPane's settings as a JSON file, to carry them to another computer or keep a copy
+ * (ui/settingstransfer.ts writes and reads the file; this module only makes it and checks it, with nothing of the
+ * page in it, so that it can be tested on its own).
+ *
+ * In the file: everything kept in app.settings (the options of the app and of every tool, the remembered values of the
+ * windows, Adjust's and the crop's presets, the batch options, the AI engines chosen, the view's toggles; keys a later
+ * version adds come along by themselves), the theme, the text size, the language and the recent colours.
+ * Never in it: the answer about downloading fonts from Google (a choice made on each device), the tool in hand and the
+ * section Learn was last open at (where work stopped, not settings), and, kept elsewhere, the recent files (paths of
+ * this computer), where windows and panels were put (this screen's), the record of cloud spending (this computer's)
+ * and the downloaded fonts and AI models.
+ * The cloud API keys are never in the file as they are: only when asked for, encrypted with a password typed at export
+ * (PBKDF2-SHA-256 from the password and a random salt, then AES-GCM), and nothing that would open them is stored.
+ */
+
+export const SETTINGS_FILE_VERSION = 1;
+export const SETTINGS_FILE_NAME = 'photopane-settings.json';
+
+/** What of app.settings stays on this device (see above); the API keys go only encrypted, as `apiKeys`. */
+const LOCAL_ONLY = ['googleFonts', 'tool', 'guideSection'];
+/** The API keys, in app.settings.ai. */
+export const SECRET_KEYS = ['stabilityKey', 'topazKey'] as const;
+export type Secrets = Partial<Record<(typeof SECRET_KEYS)[number], string>>;
+
+/** The API keys as the file holds them: encrypted, with what is needed to open them given the password. */
+export interface EncryptedKeys {
+  cipher: 'AES-GCM';
+  kdf: 'PBKDF2-SHA-256';
+  iterations: number;
+  /** base64 */
+  salt: string;
+  iv: string;
+  data: string;
+}
+
+export interface SettingsFile {
+  app: 'PhotoPane';
+  kind: 'settings';
+  version: number;
+  /** when it was written (ISO 8601) */
+  exported: string;
+  appVersion: string;
+  settings: Record<string, unknown>;
+  interface: { theme?: string; textSize?: string; language?: string };
+  recentColors: string[];
+  apiKeys?: EncryptedKeys;
+}
+
+/** What is exported, as the app holds it now. */
+export interface SettingsNow {
+  settings: Record<string, any>;
+  theme: string;
+  textSize: string;
+  language: string;
+  recentColors: string[];
+}
+
+const isObj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** An object's own field (not one every object has, as `constructor`). */
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+/** An object's fields, without `__proto__` (a file's own field of that name would change what the copy is). */
+const fields = (o: Record<string, unknown>) => Object.entries(o).filter(([k]) => k !== '__proto__');
+
+/** The API keys there are (non-empty). */
+export function secretsOf(settings: Record<string, any>): Secrets {
+  const out: Secrets = {};
+  const ai = isObj(settings.ai) ? settings.ai : {};
+  for (const k of SECRET_KEYS) if (typeof ai[k] === 'string' && ai[k]) out[k] = ai[k];
+  return out;
+}
+
+/**
+ * The file's content. `password`: the API keys go into it encrypted with it (none without one, or when there are no
+ * keys). `iterations`: of PBKDF2 (fewer only in tests).
+ */
+export async function makeSettingsFile(now: SettingsNow, o: { appVersion: string; date?: Date; password?: string; iterations?: number }): Promise<SettingsFile> {
+  // (a deep copy: what is written cannot change with the app's settings meanwhile, nor they with it)
+  const settings: Record<string, any> = JSON.parse(JSON.stringify(now.settings ?? {}));
+  for (const k of LOCAL_ONLY) delete settings[k];
+  if (isObj(settings.ai)) {
+    for (const k of SECRET_KEYS) delete settings.ai[k];
+    if (!Object.keys(settings.ai).length) delete settings.ai;
+  }
+  const file: SettingsFile = {
+    app: 'PhotoPane', kind: 'settings', version: SETTINGS_FILE_VERSION,
+    exported: (o.date ?? new Date()).toISOString(), appVersion: o.appVersion,
+    settings,
+    interface: { theme: now.theme, textSize: now.textSize, language: now.language },
+    recentColors: [...now.recentColors],
+  };
+  const secrets = secretsOf(now.settings ?? {});
+  // (no encryption here: the keys stay out; never in clear text)
+  if (o.password && Object.keys(secrets).length && encryptionAvailable()) file.apiKeys = await encryptKeys(secrets, o.password, o.iterations);
+  return file;
+}
+
+export const settingsFileText = (f: SettingsFile) => JSON.stringify(f, null, 2) + '\n';
+
+/* ---------------- the API keys, encrypted ---------------- */
+
+/**
+ * Whether the keys can be encrypted and decrypted here: WebCrypto's `subtle` is there only in a secure context, and an
+ * old system's web view may have none.
+ */
+export const encryptionAvailable = () => typeof crypto !== 'undefined' && !!crypto?.subtle && typeof crypto.getRandomValues === 'function';
+
+/** Iterations of PBKDF2-SHA-256 for a new file (the number OWASP recommends); a file says its own. */
+export const KDF_ITERATIONS = 600_000;
+/**
+ * What a file may ask for: below, no real protection was meant; above, opening it would keep the app waiting too long
+ * (2 000 000 take a few seconds on a slow machine).
+ */
+const ITERATIONS_RANGE = [10_000, 2_000_000] as const;
+
+const toB64 = (b: Uint8Array) => { let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
+const fromB64 = (s: string): Uint8Array | null => {
+  try { return Uint8Array.from(atob(s), c => c.charCodeAt(0)); } catch { return null; }
+};
+
+async function aesKey(password: string, salt: Uint8Array, iterations: number, use: KeyUsage): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations },
+    base, { name: 'AES-GCM', length: 256 }, false, [use]);
+}
+
+export async function encryptKeys(secrets: Secrets, password: string, iterations = KDF_ITERATIONS): Promise<EncryptedKeys> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await aesKey(password, salt, iterations, 'encrypt');
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(secrets))));
+  return { cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations, salt: toB64(salt), iv: toB64(iv), data: toB64(data) };
+}
+
+/**
+ * The API keys opened with the password; null when it is not the password they were encrypted with, or the encrypted
+ * part was changed or damaged (AES-GCM tells neither apart from the other); 'unavailable' where there is no encryption
+ * (encryptionAvailable).
+ */
+export async function decryptKeys(block: unknown, password: string): Promise<Secrets | null | 'unavailable'> {
+  if (!encryptionAvailable()) return 'unavailable';
+  if (!isObj(block) || block.cipher !== 'AES-GCM' || block.kdf !== 'PBKDF2-SHA-256') return null;
+  const it = block.iterations;
+  if (!Number.isInteger(it) || it < ITERATIONS_RANGE[0] || it > ITERATIONS_RANGE[1]) return null;
+  const salt = typeof block.salt === 'string' ? fromB64(block.salt) : null;
+  const iv = typeof block.iv === 'string' ? fromB64(block.iv) : null;
+  const data = typeof block.data === 'string' ? fromB64(block.data) : null;
+  if (!salt || salt.length < 8 || !iv || iv.length !== 12 || !data || data.length < 16) return null;
+  try {
+    const key = await aesKey(password, salt, it, 'decrypt');
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, data as BufferSource);
+    const parsed = JSON.parse(new TextDecoder().decode(plain));
+    const out: Secrets = {};
+    if (isObj(parsed)) for (const k of SECRET_KEYS) if (typeof parsed[k] === 'string' && parsed[k]) out[k] = parsed[k];
+    return out;
+  } catch { return null; }
+}
+
+/* ---------------- reading a file ---------------- */
+
+/**
+ * `json`: not a readable file of settings (not JSON, or its parts missing); `kind`: a JSON file of something else;
+ * `newer`: settings of a later PhotoPane, in a form this one does not know.
+ */
+export type ReadError = 'json' | 'kind' | 'newer';
+
+export function parseSettingsFile(text: string): { file: SettingsFile } | { error: ReadError } {
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { return { error: 'json' }; }
+  if (!isObj(v) || v.app !== 'PhotoPane' || v.kind !== 'settings') return { error: 'kind' };
+  if (!Number.isInteger(v.version) || v.version < 1) return { error: 'json' };
+  if (v.version > SETTINGS_FILE_VERSION) return { error: 'newer' };
+  if (!isObj(v.settings)) return { error: 'json' };
+  return {
+    file: {
+      app: 'PhotoPane', kind: 'settings', version: v.version,
+      exported: typeof v.exported === 'string' ? v.exported : '',
+      appVersion: typeof v.appVersion === 'string' ? v.appVersion : '',
+      settings: v.settings,
+      interface: isObj(v.interface) ? v.interface : {},
+      recentColors: Array.isArray(v.recentColors) ? v.recentColors : [],
+      apiKeys: v.apiKeys === undefined ? undefined : v.apiKeys,
+    },
+  };
+}
+
+/** What the app knows of itself to check a file against. */
+export interface ImportContext {
+  /** each tool's options as a new tool has them (their types are the ones taken) */
+  toolDefaults: Record<string, Record<string, unknown>>;
+  /** an Adjust preset's parameters with their defaults */
+  enhanceDefaults: Record<string, unknown>;
+  /** the batch options with their defaults */
+  batchDefaults: Record<string, unknown>;
+  themes: readonly string[];
+  textSizes: readonly string[];
+  languages: readonly string[];
+}
+
+/** What a file brings, checked: each value of a known setting is of its type or left out. */
+export interface ImportedSettings {
+  settings: Record<string, any>;
+  theme?: string;
+  textSize?: string;
+  language?: string;
+  recentColors?: string[];
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const positive = (v: unknown): v is number => num(v) && v > 0;
+const prim = (v: unknown) => typeof v === 'string' || typeof v === 'boolean' || num(v);
+const isRgb = (v: unknown): v is { r: number; g: number; b: number } => isObj(v) && ['r', 'g', 'b'].every(k => num(v[k]) && v[k] >= 0 && v[k] <= 255);
+
+/** A value taken when it is of the default's kind (an RGB colour where the default is one); undefined if not. */
+function like(def: unknown, v: unknown): unknown {
+  if (num(def)) return num(v) ? v : undefined;
+  if (typeof def === 'string' || typeof def === 'boolean') return typeof v === typeof def ? v : undefined;
+  if (Array.isArray(def)) return Array.isArray(v) ? v : undefined;
+  if (isObj(def)) {
+    if (isRgb(def)) return isRgb(v) ? { r: v.r, g: v.g, b: v.b } : undefined;
+    return isObj(v) ? v : undefined;
+  }
+  // (no default to go by: a plain value)
+  return prim(v) ? v : undefined;
+}
+
+/** The fields of an object of options, each of its default's kind; fields with no default kept if plain values. */
+function likeEach(defs: Record<string, unknown>, v: unknown): Record<string, unknown> | undefined {
+  if (!isObj(v)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of fields(v)) {
+    const y = has(defs, k) ? like(defs[k], x) : prim(x) ? x : undefined;
+    if (y !== undefined) out[k] = y;
+  }
+  return out;
+}
+
+const oneOf = (...vs: string[]) => (v: unknown) => (typeof v === 'string' && vs.includes(v) ? v : undefined);
+const bool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+const number = (v: unknown) => (num(v) ? v : undefined);
+const rgb = (v: unknown) => (isRgb(v) ? v : undefined);
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter(x => typeof x === 'string') : undefined);
+const plainObject = (v: unknown) => {
+  if (!isObj(v)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of fields(v)) if (prim(x)) out[k] = x;
+  return out;
+};
+
+const FMTS = ['psd', 'png', 'jpeg', 'webp', 'pdf'];
+const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
+
+/**
+ * The settings this version reads, each with its check: the value as taken, or undefined (left out: the app then
+ * uses its default). Settings not listed (a later version's) are taken as they are: nothing here reads them.
+ */
+const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
+  tools: (v, c) => {
+    if (!isObj(v)) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const [id, defs] of Object.entries(c.toolDefaults)) {
+      const o = likeEach(defs, v[id]);
+      if (o) out[id] = o;
+    }
+    return out;
+  },
+  fg: rgb, bg: rgb, fillColor: rgb, strokeColor: rgb,
+  overscroll: bool, wheelZoom: bool, gpu: bool, snap: bool, rulers: bool, showGuides: bool, layerEdges: bool,
+  autoUpdate: bool, keepExif: bool, transformKeepRatio: bool, fltKeepAlpha: bool,
+  historySteps: v => (Number.isInteger(v) && (v as number) > 0 ? v : undefined),
+  gaussR: number, rotAngle: number, strokeW: number, jpegQuality: number,
+  checker: oneOf('light', 'medium', 'dark'),
+  resample: oneOf('auto', 'bicubic', 'bilinear', 'nearest'),
+  saveFmt: oneOf(...FMTS), exportFmt: oneOf(...FMTS),
+  fillSrc: v => (typeof v === 'string' ? v : undefined),
+  strokePos: oneOf('inside', 'center', 'outside'),
+  quality: v => {
+    if (!isObj(v)) return undefined;
+    const out: Record<string, number> = {};
+    for (const f of FMTS) if (num(v[f])) out[f] = v[f];
+    return out;
+  },
+  newDoc: v => (isObj(v) && positive(v.w) && positive(v.h) && typeof v.bg === 'string' ? { w: v.w, h: v.h, bg: v.bg } : undefined),
+  adjustPresets: (v, c) => Array.isArray(v)
+    ? v.filter(p => isObj(p) && typeof p.name === 'string' && p.name && isObj(p.p))
+      .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined)) } }))
+    : undefined,
+  cropPresets: v => Array.isArray(v)
+    ? v.filter(p => isObj(p) && (p.kind === 'ratio' || p.kind === 'px') && positive(p.w) && positive(p.h) && (p.name === undefined || typeof p.name === 'string'))
+      .map(p => (p.name === undefined ? { kind: p.kind, w: p.w, h: p.h } : { kind: p.kind, w: p.w, h: p.h, name: p.name }))
+    : undefined,
+  batch: (v, c) => likeEach(c.batchDefaults, v),
+  ai: v => {
+    if (!isObj(v)) return undefined;
+    const checks: Record<string, (x: unknown) => unknown> = {
+      upscaleEngine: oneOf(...UPSCALE), enhanceEngine: oneOf(...UPSCALE),
+      subjectEngine: oneOf('local', 'localFast', 'stability'),
+      fillMethod: oneOf('patch', 'migan', 'lama'),
+      usagePeriod: oneOf('7', '30', 'all'),
+    };
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of fields(v)) {
+      // (the keys come only from the encrypted part, never from here)
+      if ((SECRET_KEYS as readonly string[]).includes(k)) continue;
+      const y = has(checks, k) ? checks[k](x) : prim(x) ? x : undefined;
+      if (y !== undefined) out[k] = y;
+    }
+    return out;
+  },
+  filters: v => {
+    if (!isObj(v)) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of fields(v)) if (isObj(x)) out[k] = x;
+    return out;
+  },
+  applyImageLast: plainObject,
+  enhanceFolded: strings,
+  hiddenTools: strings,
+};
+
+/** The settings of a file, checked (see KNOWN), and its theme, text size, language and recent colours if valid. */
+export function readSettingsFile(file: SettingsFile, c: ImportContext): ImportedSettings {
+  const settings: Record<string, any> = {};
+  for (const [k, v] of fields(file.settings)) {
+    if (LOCAL_ONLY.includes(k) || v === undefined || v === null) continue;
+    // (a selection command's remembered radius: Feather, Expand, Contract, Smooth)
+    const check = has(KNOWN, k) ? KNOWN[k] : (/^sel_\w+$/.test(k) ? (x: unknown) => (positive(x) ? x : undefined) : null);
+    const y = check ? check(v, c) : v;
+    if (y !== undefined) settings[k] = y;
+  }
+  const ui = file.interface;
+  const pick = (v: unknown, of: readonly string[]) => (typeof v === 'string' && of.includes(v) ? v : undefined);
+  return {
+    settings,
+    theme: pick(ui.theme, c.themes),
+    textSize: pick(ui.textSize, c.textSizes),
+    language: pick(ui.language, c.languages),
+    recentColors: Array.isArray(file.recentColors)
+      ? file.recentColors.filter(x => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)).slice(0, 14)
+      : undefined,
+  };
+}
+
+/* ---------------- applying ---------------- */
+
+/**
+ * The user's own lists merged, not replaced: the file's items are added, one with the same name (or, unnamed, the same
+ * value) taking the place of this device's, and this device's other items kept (an import never deletes a preset).
+ */
+export function mergeLists<T>(local: unknown, incoming: T[] | undefined, key: (x: T) => string): T[] | undefined {
+  const mine = Array.isArray(local) ? (local as T[]) : [];
+  if (!incoming) return mine.length ? [...mine] : undefined;
+  const out = [...mine];
+  for (const x of incoming) {
+    const i = out.findIndex(y => key(y) === key(x));
+    if (i >= 0) out[i] = x; else out.push(x);
+  }
+  return out;
+}
+
+/** The lists merged on import (mergeLists), with what tells their items apart. */
+export const MERGED_LISTS: Record<string, (x: any) => string> = {
+  adjustPresets: (p: { name: string }) => p?.name,
+  cropPresets: (p: { kind: string; w: number; h: number; name?: string }) => (p?.name ? 'n:' + p.name : `v:${p?.kind}:${p?.w}:${p?.h}`),
+};
+
+/**
+ * The settings written to the storage, true once they are there. False when they do not fit (the browser's storage
+ * for the app is a few megabytes) or the storage refuses: the old ones are then still there, as they were.
+ */
+export function storeSettings(storage: Pick<Storage, 'setItem'>, key: string, settings: Record<string, unknown>): boolean {
+  try { storage.setItem(key, JSON.stringify(settings)); return true; } catch { return false; }
+}

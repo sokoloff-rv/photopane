@@ -66,4 +66,31 @@ describe('interface texts', () => {
     expect(prefs[0]).toContain(`В группе «Шрифты» — «${ru}»`);
     expect(prefs[1]).toContain(`Under Fonts, ${en}`);
   });
+
+  it('Transfer Settings: Learn names the group, its buttons and the API key option as the Settings window does, and says keys are never in clear text', () => {
+    const prefs = GUIDE.flatMap(s => s.items ?? []).find(i => i.t[1] === 'Settings')!.d;
+    const [group, out, into, keys] = ['xfer.title', 'xfer.exportBtn', 'xfer.importBtn', 'xfer.includeKeys'].map(both);
+    expect(group).toEqual(['Перенос настроек', 'Transfer Settings']);
+    expect(prefs[0]).toContain(`В группе «${group[0]}» кнопка «${out[0]}»`);
+    expect(prefs[0]).toContain(`а «${into[0]}»`);
+    expect(keys).toEqual(['Включить API-ключи, зашифровав их паролем', 'Include API keys, encrypted with a password']);
+    expect(prefs[0]).toContain(`отметить «${keys[0]}»`);
+    expect(prefs[0]).toContain('В открытом виде ключей в файле не бывает.');
+    expect(prefs[1]).toContain(`Under ${group[1]}, ${out[1]} saves`);
+    expect(prefs[1]).toContain(`and ${into[1]} loads`);
+    expect(prefs[1]).toContain('if you turn on the option to include them, they\'re encrypted with a password you set');
+    // (presets are merged, said in Learn as in the import's question)
+    expect(prefs[0]).toContain('Пресеты и наборы кадрирования из файла добавляются к вашим (одноимённые заменяются)');
+    expect(prefs[1]).toContain('Presets and crop presets from the file are added to yours (ones with the same name are replaced)');
+    expect(both('xfer.importMerge')).toEqual(['Пресеты и наборы кадрирования из файла добавятся к вашим; одноимённые заменятся.', 'Presets and crop presets from the file are added to yours; ones with the same name are replaced.']);
+    // (the app's term: «API-ключи»; English quotes straight)
+    for (const k of ['xfer.note', 'xfer.includeKeys', 'xfer.importKeys', 'xfer.importNoKeys', 'xfer.importedKeys', 'xfer.wrongPassword', 'xfer.exportedKeys', 'xfer.noCrypto']) expect(both(k)[0], k).not.toMatch(/(^|[\s«])ключ\S* API/i);
+    expect(both('xfer.importAsk')[1]).toContain('The settings in "{0}" will replace');
+    expect(both('xfer.note')[0]).toContain('недавние цвета');
+    expect(both('xfer.note')[1]).toContain('recent colors');
+    expect(prefs[1]).toContain('The file never holds a key in plain text.');
+    // (the window's note says the same)
+    expect(both('xfer.note')[0]).toContain('API-ключей в открытом виде в нём нет');
+    expect(both('xfer.note')[1]).toContain('API keys are never stored in it as plain text');
+  });
 });

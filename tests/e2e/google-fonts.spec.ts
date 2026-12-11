@@ -301,7 +301,7 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     expect(await consent(app)).toBeUndefined();
   });
 
-  test('picking a font asks once: on "Download" the font is downloaded and used, and later picks do not ask', async ({ app }) => {
+  test('picking a font asks once: on "Allow" the font is downloaded and used, and later picks do not ask', async ({ app }) => {
     const out = outside(app);
     const referers: (string | undefined)[] = [];
     app.on('request', r => { if (/^https:\/\/fonts\.g/.test(r.url())) referers.push(r.headers().referer); });
@@ -311,16 +311,18 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     await pick(app, 'Roboto');
     const ask = question(app);
     await expect(ask).toBeVisible();
-    // said plainly: where the font comes from and what Google sees, and that it then works without the internet
-    await expect(ask.locator('.dlg-text').nth(0)).toHaveText('The "Roboto" font hasn\'t been downloaded yet.');
-    await expect(ask.locator('.dlg-text').nth(1)).toHaveText(/Google's servers \(Google Fonts\).*Google sees your IP address and the name of the font.*works without an internet connection/);
-    await expect(ask.locator('.dlg-text').nth(2)).toHaveText(/asked this only once.*Settings/);
+    // said plainly: where the font comes from, what Google is sent, and where the permission is withdrawn
+    await expect(ask.locator('.dlg-text')).toHaveText([
+      'The "Roboto" font hasn\'t been downloaded yet.',
+      'Fonts from the Google Fonts list are downloaded from Google\'s servers. When downloading, you send Google your IP address and the name of the font you are downloading. Allow downloading Google Fonts? You can withdraw this later in Settings.',
+    ]);
+    await expect(ask.locator('.dlg-foot .btn')).toHaveText(['Don\'t Allow', 'Allow']);
     // (the menu is out of the way, and nothing has gone anywhere while the question waits)
     await expect(app.locator('.font-pop')).toHaveCount(0);
     expect(out).toEqual([]);
     expect(await layerFont(app)).toBe('Arial');
 
-    await ask.getByRole('button', { name: 'Download', exact: true }).click();
+    await ask.getByRole('button', { name: 'Allow', exact: true }).click();
     await expect.poll(() => layerFont(app)).toBe('Roboto');
     await expect(ask).toHaveCount(0);
     await expect.poll(() => fill(app)).toBeGreaterThan(0.8);
@@ -348,10 +350,23 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     await expect(menu.locator('.font-row[data-family="Roboto Mono"] .font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
   });
 
-  test('the question closed with Esc or its × is no answer: nothing is downloaded or kept, and it is asked again', async ({ app }) => {
+  test('the question closed with Esc or its × is no answer: nothing is downloaded or kept, and the next pick asks again', async ({ app }) => {
     const out = outside(app);
     await families(app);
     await textLayer(app, 'HHHH');
+    await pick(app, 'Roboto');
+    await expect(question(app)).toBeVisible();
+    await app.keyboard.press('Escape');
+    await expect(question(app)).toHaveCount(0);
+    expect(await consent(app)).toBeUndefined();
+    expect(await layerFont(app)).toBe('Arial');
+    // (the menu still offers the downloads, as before)
+    const menu = await openMenu(app, 'Roboto');
+    await expect(menu.locator('.font-row[data-family="Roboto"] .font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
+    await expect(menu.locator('.font-foot button')).toHaveText(/^Download all \(\d+\)$/);
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.toast')).toHaveCount(0);
+
     await pick(app, 'Roboto');
     await expect(question(app)).toBeVisible();
     await app.keyboard.press('Escape');
@@ -367,90 +382,109 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     expect(out).toEqual([]);
   });
 
-  test('after "Don\'t download" nothing is requested and nothing asks again; the switch in Settings turns downloading on', async ({ app }) => {
+  test('"Don\'t Allow" keeps nothing: nothing is requested, the list still offers the downloads, and every next pick asks again, also after a restart', async ({ app }) => {
     const out = outside(app);
-    const asked = await families(app);
+    await families(app);
     await textLayer(app, 'HHHH');
 
     await pick(app, 'Roboto');
-    await question(app).getByRole('button', { name: 'Don\'t download', exact: true }).click();
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
     await expect(question(app)).toHaveCount(0);
-    expect(await consent(app)).toBe(false);
+    expect(await consent(app)).toBeUndefined();
     expect(await layerFont(app)).toBe('Arial');
 
-    // the menu: the families are all there with their names, marked as not downloaded, and in place of "Download
-    // all" it says that downloading is off, with the way to Settings
-    let menu = await openMenu(app, 'Roboto');
+    // the menu: as before any answer, the family marked as downloaded when picked, "Download all" offered
+    const menu = await openMenu(app, 'Roboto');
     const row = menu.locator('.font-row[data-family="Roboto"]');
-    await expect(row).toHaveClass(/off/);
-    await expect(row.locator('.font-row-name svg path')).toHaveCount(1);
-    await expect(row.locator('.font-row-state')).toHaveAttribute('data-tip', 'Not downloaded: font downloads are off');
-    await expect(menu.locator('.font-foot .font-off')).toHaveText('Font downloads are off');
-    await expect(menu.locator('.font-foot button')).toHaveText('Settings');
-
-    // a pick: no question, no download, a short word why with the way to Settings (once, however often it is tried)
+    await expect(row.locator('.font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
+    await expect(menu.locator('.font-foot button')).toHaveText(/^Download all \(\d+\)$/);
+    // picked again: the same question, every time
     await row.click();
-    const note = app.locator('.toast.with-action');
-    await expect(note.locator('.toast-text')).toHaveText('This font isn\'t downloaded: Google Fonts downloads are off. You can turn them on in Settings.');
-    await row.click();
-    await expect(note).toHaveCount(1);
+    await expect(question(app)).toBeVisible();
+    await expect(question(app).locator('.dlg-text').nth(0)).toHaveText('The "Roboto" font hasn\'t been downloaded yet.');
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
     await expect(question(app)).toHaveCount(0);
-    await expect(menu).toBeVisible();
+    await restart(app);
+    await textLayer(app, 'HHHH');
+    await pick(app, 'Lobster');
+    await expect(question(app)).toBeVisible();
+    await app.keyboard.press('Escape');
+    expect(await consent(app)).toBeUndefined();
     expect(await layerFont(app)).toBe('Arial');
+    // (never a message in place of the question)
+    await expect(app.locator('.toast')).toHaveCount(0);
     expect(out).toEqual([]);
+  });
 
-    // its button opens Settings at Fonts: the switch is off; turned on, it is the consent
-    await note.getByRole('button', { name: 'Settings', exact: true }).click();
-    await expect(note).toHaveCount(0);
+  test('the switch in Settings: "Allow" turns it on; off is no consent, and the question is put before each download again', async ({ app }) => {
+    const asked = await families(app);
+    await textLayer(app, 'HHHH');
+    // not answered yet: off
+    await app.evaluate(() => window.__photopane.run('settings'));
     const fonts = settings(app).locator('.prefs-fonts');
-    await expect(fonts).toBeVisible();
     await expect(fonts.locator('.prefs-head')).toHaveText('Fonts');
-    await expect(fonts.locator('.prefs-note')).toHaveText(/Google sees your IP address and the name of the font/);
+    await expect(fonts.locator('.check')).toHaveText('Allow downloading Google Fonts');
+    await expect(fonts.locator('.prefs-note')).toHaveText('Fonts from the Google Fonts list are downloaded from Google\'s servers. When downloading, you send Google your IP address and the name of the font you are downloading. Each font is downloaded once and then kept on your device.');
     const box = fonts.locator('input[type=checkbox]');
     await expect(box).not.toBeChecked();
-    await fonts.locator('.check').click();
-    await expect(box).toBeChecked();
-    expect(await consent(app)).toBe(true);
-    expect(out).toEqual([]);
     await app.keyboard.press('Escape');
     await expect(settings(app)).toHaveCount(0);
 
-    // the menu offers the downloads again, and a pick downloads with no question
-    menu = await openMenu(app, 'Roboto');
-    await expect(menu.locator('.font-row[data-family="Roboto"]')).not.toHaveClass(/off/);
-    await expect(menu.locator('.font-foot button')).toHaveText(/^Download all \(\d+\)$/);
-    await menu.locator('.font-row[data-family="Roboto"]').click();
+    // "Allow" in the question: on
+    await pick(app, 'Roboto');
+    await question(app).getByRole('button', { name: 'Allow', exact: true }).click();
     await expect.poll(() => layerFont(app)).toBe('Roboto');
-    await expect(question(app)).toHaveCount(0);
-    await expect.poll(() => fill(app)).toBeGreaterThan(0.8);
-    expect(asked).toEqual(expect.arrayContaining([fileOf('Roboto', 1), fileOf('Roboto', 2)]));
-
-    // turned off again in Settings: the downloaded font goes on working, a new one is not downloaded
     await app.evaluate(() => window.__photopane.run('settings'));
-    await settings(app).locator('.prefs-fonts .check').click();
-    await expect(settings(app).locator('.prefs-fonts input[type=checkbox]')).not.toBeChecked();
+    await expect(box).toBeChecked();
+
+    // turned off: the downloaded font goes on working; a new one asks again, and is not downloaded without "Allow"
+    await fonts.locator('.check').click();
+    await expect(box).not.toBeChecked();
     expect(await consent(app)).toBe(false);
     await app.keyboard.press('Escape');
     await expect(settings(app)).toHaveCount(0);
     asked.length = 0;
     await pick(app, 'Lobster');
-    await expect(app.locator('.toast.with-action')).toBeVisible();
+    await expect(question(app)).toBeVisible();
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
+    await expect(question(app)).toHaveCount(0);
     expect(await layerFont(app)).toBe('Roboto');
+    expect(await fill(app)).toBeGreaterThan(0.8);
     expect(asked).toEqual([]);
+    await expect(app.locator('.toast')).toHaveCount(0);
+
+    // turned on in Settings: a pick downloads with no question
+    await app.evaluate(() => window.__photopane.run('settings'));
+    await fonts.locator('.check').click();
+    await expect(box).toBeChecked();
+    expect(await consent(app)).toBe(true);
+    await app.keyboard.press('Escape');
+    await pick(app, 'Lobster');
+    await expect.poll(() => layerFont(app)).toBe('Lobster');
+    await expect(question(app)).toHaveCount(0);
   });
 
-  test('"Download all" asks first too: nothing is requested before the answer', async ({ app }) => {
+  test('"Download all" asks first too: nothing is requested before the answer, and the question closed downloads nothing and keeps nothing', async ({ app }) => {
     const out = outside(app);
     const asked = await families(app);
     await textLayer(app, 'HHHH');
-    const menu = await openMenu(app, 'PT S');
+    let menu = await openMenu(app, 'PT S');
+    await menu.locator('.font-foot button').click();
+    await expect(question(app)).toBeVisible();
+    await app.keyboard.press('Escape');
+    await expect(question(app)).toHaveCount(0);
+    await expect(dialog(app)).toHaveCount(0);
+    expect(await consent(app)).toBeUndefined();
+    expect(out).toEqual([]);
+
+    menu = await openMenu(app, 'PT S');
     const count = await menu.locator('.font-row').count();
     await menu.locator('.font-foot button').click();
     await expect(question(app)).toBeVisible();
     // (no family is named: the question is about them all)
-    await expect(question(app).locator('.dlg-text')).toHaveCount(2);
+    await expect(question(app).locator('.dlg-text')).toHaveCount(1);
     expect(out).toEqual([]);
-    await question(app).getByRole('button', { name: 'Download', exact: true }).click();
+    await question(app).getByRole('button', { name: 'Allow', exact: true }).click();
     // then the usual question of "Download all", and the download
     const sure = dialog(app);
     await expect(sure).toContainText(`Download all ${count} fonts in the list for offline use?`);
@@ -496,25 +530,61 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     await expect.poll(() => fill(app)).toBeGreaterThan(0.8);
   });
 
-  test('a PSD with a font of the catalogue: nothing is requested before the answer; agreed to, the font is downloaded', async ({ app }) => {
+  test('a PSD with a font of the catalogue: nothing is requested before the answer; the question closed keeps nothing; allowed, the font is downloaded', async ({ app }) => {
     const out = outside(app);
     const asked = await families(app);
     await openPsd(app);
     const ask = question(app);
     await expect(ask).toBeVisible();
+    await ask.locator('.dlg-x').click();
+    await expect(ask).toHaveCount(0);
+    expect(await consent(app)).toBeUndefined();
+    expect(await missing(app)).toEqual(['Rubik Wet Paint']);
+    expect(out).toEqual([]);
+
+    // opened again: asked again
+    await openPsd(app);
+    await expect(ask).toBeVisible();
     await expect(ask.locator('.dlg-text').nth(0)).toHaveText('The document "words.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Rubik Wet Paint.');
-    await expect(ask.locator('.dlg-text').nth(1)).toHaveText(/Google sees your IP address and the name of the font/);
+    await expect(ask.locator('.dlg-text').nth(1)).toHaveText(/you send Google your IP address and the name of the font/);
     expect(await missing(app)).toEqual(['Rubik Wet Paint']);
     expect(await registered(app, 'Rubik Wet Paint')).toBe(false);
     expect(out).toEqual([]);
 
-    await ask.getByRole('button', { name: 'Download', exact: true }).click();
+    await ask.getByRole('button', { name: 'Allow', exact: true }).click();
     await expect.poll(() => missing(app)).toEqual([]);
     expect(await registered(app, 'Rubik Wet Paint')).toBe(true);
     expect(await consent(app)).toBe(true);
     expect(asked).toEqual(expect.arrayContaining([fileOf('Rubik Wet Paint', 1), fileOf('Rubik Wet Paint', 2)]));
     expect(out.every(u => /rubik(\+|%20)?wet/i.test(u))).toBe(true);
 
+  });
+
+  test('"Don\'t Allow" asked by "Download all" or by an opened PSD keeps nothing either: nothing is requested, and the next time asks again', async ({ app }) => {
+    const out = outside(app);
+    await families(app);
+    await textLayer(app, 'HHHH');
+    for (let i = 0; i < 2; i++) {
+      const menu = await openMenu(app, 'PT S');
+      await expect(menu.locator('.font-foot button')).toHaveText(/^Download all \(\d+\)$/);
+      await menu.locator('.font-foot button').click();
+      await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
+      await expect(question(app)).toHaveCount(0);
+      // (no question about downloading them all follows)
+      await expect(dialog(app)).toHaveCount(0);
+      expect(await consent(app)).toBeUndefined();
+    }
+    for (let i = 0; i < 2; i++) {
+      await openPsd(app);
+      await expect(question(app)).toContainText('The document "words.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Rubik Wet Paint.');
+      await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
+      await expect(question(app)).toHaveCount(0);
+      expect(await consent(app)).toBeUndefined();
+      expect(await missing(app)).toEqual(['Rubik Wet Paint']);
+    }
+    expect(await registered(app, 'Rubik Wet Paint')).toBe(false);
+    await expect(app.locator('.toast.with-action')).toHaveCount(0);
+    expect(out).toEqual([]);
   });
 
   test('a PSD whose font was downloaded before takes it from the cache when the app is started again: no question, no request', async ({ app, browserName }) => {
@@ -559,14 +629,17 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     expect(await consent(app)).toBe(true);
   });
 
-  test('a PSD with a font of the catalogue, with downloading refused: no question, a word why, nothing requested', async ({ app }) => {
+  test('a PSD with a font of the catalogue, with downloading turned off in Settings (or refused in an earlier version): asked, as with no answer', async ({ app }) => {
     await answer(app, false);
     const out = outside(app);
     await families(app);
     await openPsd(app);
-    await expect(app.locator('.toast.with-action .toast-text')).toHaveText('This document\'s fonts aren\'t downloaded (Rubik Wet Paint): Google Fonts downloads are off. You can turn them on in Settings.');
+    await expect(question(app)).toBeVisible();
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
     await expect(question(app)).toHaveCount(0);
     expect(await missing(app)).toEqual(['Rubik Wet Paint']);
+    expect(await consent(app)).toBe(false);
+    await expect(app.locator('.toast.with-action')).toHaveCount(0);
     expect(out).toEqual([]);
   });
 
@@ -762,17 +835,17 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(await layerFont(app)).toBe('Lobster');
   });
 
-  test('downloading turned off while a font is on its way: nothing more is requested, the reason is said, the font is not shown as downloaded', async ({ app }) => {
+  test('downloading turned off while a font is on its way: nothing more is requested, nothing is said, the font is not shown as downloaded, and the next pick asks', async ({ app }) => {
     await answer(app, true);
     // (turned off, as by the switch in Settings in another tab, when the stylesheet has been asked for)
     const asked = await families(app, () => false, () => answer(app, false));
     await textLayer(app, 'HHHH');
     await pick(app, 'Roboto');
-    const note = app.locator('.toast.with-action .toast-text');
-    await expect(note).toHaveText('This font isn\'t downloaded: Google Fonts downloads are off. You can turn them on in Settings.');
-    // (not put down to the network)
-    await expect(app.locator('.toast', { hasText: 'Couldn\'t download' })).toHaveCount(0);
-    expect(asked).toHaveLength(1);
+    await expect.poll(() => asked.length).toBe(1);
+    await expect(app.locator('.font-row[data-family="Roboto"]')).not.toHaveClass(/busy/);
+    // (the user turned it off: neither a message about it nor one putting it down to the network)
+    await app.waitForTimeout(300);
+    await expect(app.locator('.toast')).toHaveCount(0);
     expect(asked[0]).toMatch(/^https:\/\/fonts\.googleapis\.com\/css2\?family=Roboto:/);
     expect(await layerFont(app)).toBe('Arial');
     expect(await registered(app, 'Roboto')).toBe(false);
@@ -782,12 +855,69 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     // the menu: Roboto is not downloaded (its stylesheet alone is kept), and nothing is asked for by looking
     const menu = await openMenu(app, 'Roboto');
     const row = menu.locator('.font-row[data-family="Roboto"]');
-    await expect(row).toHaveClass(/off/);
-    await expect(row.locator('.font-row-state')).toHaveAttribute('data-tip', 'Not downloaded: font downloads are off');
+    await expect(row.locator('.font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
+    expect(asked).toHaveLength(1);
+    // picked again: the question, as before any answer
+    await row.click();
+    await expect(question(app)).toBeVisible();
     expect(asked).toHaveLength(1);
   });
 
-  test('a refusal made in one tab of the app holds in another open tab, and is not undone by it', async ({ app }) => {
+  test('a font still downloading when the user goes to another picture is put on neither: only on the text it was picked for, if that is still chosen', async ({ app }) => {
+    // the stylesheet is answered only when the test says so (a slow connection)
+    let release!: () => void;
+    const slow = new Promise<void>(r => { release = r; });
+    const asked = await families(app, () => false, () => slow);
+    // two pictures, each with a text layer in Arial, the second one in front
+    await typeIn(app, 'Arial');
+    await app.evaluate(() => { window.__photopane.app.doc!.name = 'First'; });
+    await typeIn(app, 'Arial');
+    await app.evaluate(() => { window.__photopane.app.doc!.name = 'Second'; window.__photopane.app.update('all'); });
+    const fonts = () => app.evaluate(() => window.__photopane.app.docs.map(d => `${d.name}: ${d.layers.filter(l => l.kind === 'text').map(l => l.text!.font).join()}`));
+    const tab = (name: string) => app.locator('.tab .tab-name', { hasText: new RegExp(`^${name}( •)?$`) });
+    await tab('First').click();
+    await expect(app.locator('.tab.on .tab-name')).toHaveText(/^First/);
+
+    // Roboto picked for the first picture's text and agreed to; while it downloads, the second picture is chosen
+    await pick(app, 'Roboto');
+    await question(app).getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect.poll(() => asked.length).toBe(1);
+    await tab('Second').click();
+    await expect(app.locator('.tab.on .tab-name')).toHaveText(/^Second/);
+    release();
+    await expect.poll(() => registered(app, 'Roboto')).toBe(true);
+    await app.waitForTimeout(300);
+    // the font is downloaded, and no text has taken it: not the second picture's, nor the first one, no longer in front
+    expect(await fonts()).toEqual(['First: Arial', 'Second: Arial']);
+    expect(await errors(app)).toEqual([]);
+    await expect(app.locator('.optionsbar .font-pick-name')).toHaveText('Arial');
+
+    // back on the first picture, picked again: downloaded already, it is put on its text at once
+    await tab('First').click();
+    await pick(app, 'Roboto');
+    await expect.poll(fonts).toEqual(['First: Roboto', 'Second: Arial']);
+    await expect(question(app)).toHaveCount(0);
+
+    // while a picture's text is edited, a font is put on the characters selected when it was picked; with another
+    // part of the text selected by the time it has downloaded, on none
+    await clickAt(app, 40, 40);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.evaluate(() => (document.querySelector('.text-input-proxy') as HTMLTextAreaElement).select());
+    let release2!: () => void;
+    const slow2 = new Promise<void>(r => { release2 = r; });
+    await app.unroute('https://fonts.googleapis.com/**');
+    await app.unroute('https://fonts.gstatic.com/**');
+    await families(app, () => false, () => slow2);
+    await pick(app, 'Lobster');
+    await expect(app.locator('.optionsbar .font-pick-name')).toHaveText('Loading…');
+    await app.evaluate(() => (document.querySelector('.text-input-proxy') as HTMLTextAreaElement).setSelectionRange(0, 1));
+    release2();
+    await expect.poll(() => registered(app, 'Lobster')).toBe(true);
+    await app.waitForTimeout(300);
+    expect(await app.evaluate(() => JSON.stringify(window.__photopane.app.doc!.active!.text))).not.toContain('Lobster');
+  });
+
+  test('the consent taken back in one tab of the app holds in another open tab, and is not given back by it', async ({ app }) => {
     await answer(app, true);
     // a second tab, opened while the answer is "download"
     const other = await app.context().newPage();
@@ -808,17 +938,17 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(await consent(app)).toBe(false);
     await app.keyboard.press('Escape');
 
-    // the second tab: downloading is off there too, and a pick downloads nothing
+    // the second tab: a pick there asks first, and "Don't Allow" downloads nothing
     await other.bringToFront();
     const menu = await openMenu(other, 'Lobster');
-    await expect(menu.locator('.font-foot .font-off')).toHaveText('Font downloads are off');
     await menu.locator('.font-row[data-family="Lobster"]').click();
-    await expect(other.locator('.toast.with-action')).toBeVisible();
+    await expect(question(other)).toBeVisible();
+    await question(other).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
     await expect(question(other)).toHaveCount(0);
+    await expect(other.locator('.toast')).toHaveCount(0);
     expect(await layerFont(other)).toBe('Arial');
     expect(out).toEqual([]);
-    // it saves a setting of its own (another tool): the refusal stays
-    await other.keyboard.press('Escape');
+    // it saves a setting of its own (another tool): the consent stays taken back
     await other.evaluate(() => window.__photopane.setTool('brush'));
     expect(await consent(other)).toBe(false);
     expect(await other.evaluate(() => window.__photopane.app.settings.googleFonts)).toBe(false);
@@ -841,24 +971,25 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     await other.close();
   });
 
-  test('a tab that did not hear of the refusal (asleep in the background) takes it when it next looks or saves', async ({ app }) => {
+  test('a tab that did not hear the consent was taken back (asleep in the background) takes it when it next looks or saves', async ({ app }) => {
     await answer(app, true);
     const out = outside(app);
     await families(app);
     await textLayer(app, 'HHHH');
-    // another tab writes its settings with the refusal, and this one gets no word of it
+    // another tab writes its settings with the consent taken back, and this one gets no word of it
     await app.evaluate(() => {
       window.addEventListener('storage', e => e.stopImmediatePropagation(), true);
       const s = JSON.parse(localStorage.getItem('pp.settings') || '{}');
       s.googleFonts = false;
       localStorage.setItem('pp.settings', JSON.stringify(s));
     });
-    // it saves a setting of its own: the refusal is not overwritten
+    // it saves a setting of its own: the consent is not written back
     await app.evaluate(() => window.__photopane.app.saveSettings());
     expect(await consent(app)).toBe(false);
-    // and a pick downloads nothing
+    // and a pick asks first
     await pick(app, 'Roboto');
-    await expect(app.locator('.toast.with-action')).toBeVisible();
+    await expect(question(app)).toBeVisible();
+    await app.keyboard.press('Escape');
     expect(await layerFont(app)).toBe('Arial');
     expect(out).toEqual([]);
   });
@@ -884,7 +1015,7 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     const ask = question(app);
     await expect(ask).toHaveCount(1);
     await expect(ask.locator('.dlg-text').nth(0)).toHaveText('The document "first.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Rubik Wet Paint.');
-    await ask.getByRole('button', { name: 'Download', exact: true }).click();
+    await ask.getByRole('button', { name: 'Allow', exact: true }).click();
     // the first file's font is downloaded; the second file's is not, until its own question is answered
     await expect.poll(() => out.some(u => /rubik(\+|%20)?wet/i.test(u))).toBe(true);
     const next = app.locator('.dlg', { hasText: 'The document "second.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Lobster. Download them from Google\'s servers?' });
@@ -898,15 +1029,15 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(await registered(app, 'Lobster')).toBe(false);
   });
 
-  test('a PSD with a font of the catalogue, downloading refused, where the computer\'s fonts cannot be looked into: one message, not two', async ({ app }) => {
+  test('a PSD with a font of the catalogue, "Don\'t Allow", where the computer\'s fonts cannot be looked into: no message after the answer', async ({ app }) => {
     await answer(app, false);
     const out = outside(app);
     // (as in Safari and the macOS and Linux apps: no access to the computer's fonts to ask for)
     await app.evaluate(() => { (window as any).queryLocalFonts = undefined; });
     await openPsd(app);
-    await expect(app.locator('.toast.with-action .toast-text')).toHaveText('This document\'s fonts aren\'t downloaded (Rubik Wet Paint): Google Fonts downloads are off. You can turn them on in Settings.');
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
     await app.waitForTimeout(500);
-    await expect(app.locator('.toast')).toHaveCount(1);
+    await expect(app.locator('.toast')).toHaveCount(0);
     await expect(app.locator('.dlg')).toHaveCount(0);
     expect(await missing(app)).toEqual(['Rubik Wet Paint']);
     expect(out).toEqual([]);

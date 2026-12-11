@@ -41,8 +41,12 @@ const checks = new Map<string, Promise<boolean>>();
 const listeners = new Set<(family: string) => void>();
 
 /* ---------- the user's consent to downloading from Google ---------- */
-/** 'ask': not answered yet; 'yes' / 'no': the answer, kept in the settings (Settings shows it as a switch). */
-export type GoogleConsent = 'ask' | 'yes' | 'no';
+/**
+ * 'yes': downloading is allowed (by the question or the switch in Settings), kept in the settings; 'ask': it is not
+ * (never allowed, or the switch turned off: a kept `false` means the same), and the question is put before each
+ * download. There is no refusal to keep.
+ */
+export type GoogleConsent = 'ask' | 'yes';
 export interface ConsentStore { get: () => unknown; set: (allow: boolean) => void }
 let memory: boolean | undefined;
 let consentStore: ConsentStore = { get: () => memory, set: v => { memory = v; } };
@@ -50,22 +54,21 @@ let consentStore: ConsentStore = { get: () => memory, set: v => { memory = v; } 
 export function bindGoogleConsent(store: ConsentStore) { consentStore = store; }
 export function googleConsent(): GoogleConsent {
   const v = consentStore.get();
-  return v === true ? 'yes' : v === false ? 'no' : 'ask';
+  return v === true ? 'yes' : 'ask';
 }
 export function setGoogleConsent(allow: boolean) { consentStore.set(allow); }
 
 let asking: Promise<boolean> | null = null;
 /**
- * May fonts be downloaded from Google? The answer given before, else `ask` puts the question (once, also when several
- * things ask at the same time) and its answer is kept: true to download, false not to, null when the question was
- * closed unanswered (nothing is kept, and it is asked again the next time).
+ * May fonts be downloaded from Google? Yes when allowed before; else `ask` puts the question (once, also when several
+ * things ask at the same time): true allows it, and that is kept; false keeps nothing, and the next download asks
+ * again.
  */
-export function googleDownloadAllowed(ask: () => Promise<boolean | null>): Promise<boolean> {
-  const c = googleConsent();
-  if (c !== 'ask') return Promise.resolve(c === 'yes');
+export function googleDownloadAllowed(ask: () => Promise<boolean>): Promise<boolean> {
+  if (googleConsent() === 'yes') return Promise.resolve(true);
   asking ??= ask().then(answer => {
-    if (answer !== null) setGoogleConsent(answer);
-    return answer === true;
+    if (answer) setGoogleConsent(true);
+    return answer;
   }).finally(() => { asking = null; });
   return asking;
 }

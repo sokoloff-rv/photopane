@@ -186,6 +186,23 @@ describe('Enhance Quality: the picture enlarged and scaled back', () => {
     expect(px(v.seen[0].data, W, 2, 2)).toEqual(secret(2, 2));
   });
 
+  it('with selectedOnly, a feathered selection is blended in by its coverage all the way out, its faintest edge too', async () => {
+    // an opaque picture, the selection fading from 255 to 0 across it: what the upscaler is shown is cut out by the
+    // selection (its faint edge too faint to be shown in its own colour), but every pixel selected at all, however
+    // faintly, takes the result as much as it is selected
+    const W = 256, H = 4, src = canvas(W, H, () => [255, 0, 255, 255]);
+    const sel = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) sel[y * W + x] = 255 - x;
+    const u = upscaler();
+    const d = read((await enhanceCanvas(src, u.enlarge, { sel, selectedOnly: true }))!);
+    expect(u.seen.length).toBe(1);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const f = sel[y * W + x] / 255, want = [255 + (half(255) - 255) * f, half(0) * f, 255 + (half(255) - 255) * f];
+      const p = px(d, W, x, y);
+      if (p[3] !== 255 || p.slice(0, 3).some((v, i) => Math.abs(v - want[i]) > 1)) throw new Error(`pixel ${x},${y} (selected ${sel[y * W + x]}): ${p} instead of ${want.map(Math.round)}`);
+    }
+  });
+
   it('works a large picture in pieces that join without a seam, and skips the pieces with nothing to change', async () => {
     // 150 px wide in pieces of 64: the upscaler never gets more than 64 px a side
     const W = 150, H = 70;

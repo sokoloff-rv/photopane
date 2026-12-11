@@ -391,6 +391,109 @@ test.describe('Enhance Quality (AI)', () => {
     for (const [x, y] of [[31, 21], [20, 10], [90, 70], [5, 5]]) expect(at(after, x, y)).toEqual(at(before, x, y));
   });
 
+  test('a cloud service with a feathered selection: every pixel selected at all takes the result as much as it is selected, its faintest edge too', async ({ app }) => {
+    // a red layer; the selection fades in from left to right: nothing up to x = 20, then 4, 8, … 252 a pixel, then all
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 80 });
+      await pp.addLayer({ name: 'Photo', fill: 'rgb(224,32,32)' });
+      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
+      const a = new Uint8Array(120 * 80);
+      for (let y = 0; y < 80; y++) for (let x = 0; x < 120; x++) a[y * 120 + x] = x <= 20 ? 0 : x < 84 ? (x - 20) * 4 : 255;
+      pp.app.doc!.selection = pp.internals.Selection.fromAlphaArray(a, 120, 80);
+      pp.app.update('overlay');
+    });
+    await stub(app);
+    // the box around what is selected (x 21…119) with the margin: 115 × 80 is sent; the answer, 4× that, is green
+    const answer = unb64(await app.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = 460; c.height = 320;
+      const g = c.getContext('2d')!;
+      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 460, 320);
+      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
+      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
+    }));
+    await app.route('https://api.stability.ai/**', async route => {
+      const r = route.request();
+      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
+      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
+    });
+    const before = await layerPixels(app, 'Photo');
+    const win = await openWindow(app);
+    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await win.locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
+    const after = await layerPixels(app, 'Photo');
+    for (let y = 0; y < 80; y += 7) for (let x = 0; x < 120; x++) {
+      const k = x <= 20 ? 0 : x < 84 ? (x - 20) * 4 : 255, f = k / 255;
+      if (!k) { expect(at(after, x, y), `outside the selection at ${x},${y}`).toEqual(at(before, x, y)); continue; }
+      expectColor(at(after, x, y), [224 + (20 - 224) * f, 32 + (180 - 32) * f, 32 + (90 - 32) * f, 255].map(Math.round), 2, `selected ${k} at ${x},${y}`);
+    }
+  });
+
+  test('a cloud service with a selection the service can take: the margin around it is made narrower, not the selection refused', async ({ app }) => {
+    // Stability AI takes 1536 px a side at most: a selection 1530 px wide on a wider layer fits, 16 px of margin on
+    // each side would not; one 1540 px wide does not fit at all (and is refused as before, with its margin)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1600, height: 120 });
+      await pp.addLayer({ name: 'Photo', fill: 'rgb(224,32,32)' });
+      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
+      await pp.select({ rect: [30, 10, 1540, 100] });
+    });
+    await stub(app);
+    // (a margin of 3 px: 1536 × 106 is sent, the answer 4× that)
+    const answer = unb64(await app.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = 6144; c.height = 424;
+      const g = c.getContext('2d')!;
+      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 6144, 424);
+      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
+      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
+    }));
+    let requests = 0;
+    await app.route('https://api.stability.ai/**', async route => {
+      const r = route.request();
+      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
+      requests++;
+      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
+    });
+    await app.evaluate(() => {
+      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
+      w.uploads = [];
+      window.fetch = (input, init) => {
+        const image = init?.body instanceof FormData ? init.body.get('image') : null;
+        if (image instanceof Blob) w.uploads.push(image);
+        return real(input, init);
+      };
+    });
+    const tooBig = 'Stability AI accepts images up to 1536 px per side and 1 MP, and this image is 1572 × 120.';
+    let win = await openWindow(app);
+    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await expect(win).toContainText(tooBig);
+    await expect(win.locator('.btn.primary')).toBeDisabled();
+    await win.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await app.evaluate(() => window.__photopane.select({ rect: [30, 10, 1530, 100] }));
+    const before = await layerPixels(app, 'Photo');
+    win = await openWindow(app);
+    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await expect(win).toContainText('Cost: 2 credits · 100 credits remaining');
+    await expect(win.locator('.warn-text')).toHaveText(['', '']);
+    await win.locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
+    expect(requests).toBe(1);
+    expect(await app.evaluate(async () => {
+      const uploads = (window as unknown as { uploads: Blob[] }).uploads, bmp = await createImageBitmap(uploads[0]);
+      return [uploads.length, bmp.width, bmp.height];
+    })).toEqual([1, 1536, 106]);
+    const after = await layerPixels(app, 'Photo');
+    for (const [x, y] of [[30, 10], [800, 60], [1559, 109]]) expectColor(at(after, x, y), [20, 180, 90, 255], 3, `the selection at ${x},${y}`);
+    for (const [x, y] of [[29, 60], [1560, 60], [800, 9], [800, 110]]) expect(at(after, x, y)).toEqual(at(before, x, y));
+  });
+
   test('Upscale (AI) still enlarges the picture through the window the two commands share', async ({ app }) => {
     await picture(app);
     await stub(app);

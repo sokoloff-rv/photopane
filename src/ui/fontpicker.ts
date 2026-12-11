@@ -14,7 +14,7 @@ import {
   GOOGLE_FONTS, GFamily, NamePreview, googleNamePreviews, ensureGoogleFont, isGoogleLoaded, googleNotCached,
   downloadGoogleFonts, googleConsent,
 } from '../core/gfonts';
-import { allowGoogleDownload, downloadsOffToast, openFontSettings } from './fontconsent';
+import { allowGoogleDownload } from './fontconsent';
 import { retryStandIns } from '../core/text';
 
 export interface SystemFonts {
@@ -54,7 +54,12 @@ function drawName(label: HTMLElement, family: string, p: NamePreview) {
   label.replaceChildren(el('span', { class: 'font-row-text' }, family), svg);
 }
 
-export function fontPicker(current: string, sys: SystemFonts, onPick: (family: string) => void): HTMLElement {
+/**
+ * `onPick` is called as a family is clicked, and says what it is for then; the function it returns puts the family
+ * there once it is ready (it may have had to be downloaded first) and says whether it did (false: what it was for is
+ * gone or no longer chosen).
+ */
+export function fontPicker(current: string, sys: SystemFonts, onPick: () => (family: string) => boolean): HTMLElement {
   const name = el('span', { class: 'font-pick-name', style: { fontFamily: `"${current}", sans-serif` } }, current);
   const btn = el('button', { class: 'font-pick', title: t('opt.font') }, name, icon('chevronDown', 14));
   btn.addEventListener('mousedown', e => e.preventDefault());   // keep the text selection of the editor
@@ -89,6 +94,7 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: (family: s
 
     const pick = async (fam: string, row: HTMLElement, google: boolean) => {
       if (row.classList.contains('busy')) return;
+      const apply = onPick();
       row.classList.add('busy');
       const st = row.querySelector('.font-row-state') as HTMLElement;
       const state = [...st.childNodes];
@@ -100,7 +106,7 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: (family: s
           // (the question is a window: the menu goes first, so that its keys are the window's)
           row.classList.remove('busy');
           st.replaceChildren(...state);
-          if (googleConsent() === 'ask') closeContextMenu();
+          closeContextMenu();
           if (!(await allowGoogleDownload(t('gf.consent.pick', fam)))) return;
         }
         ok = await fetching(fam);
@@ -108,20 +114,20 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: (family: s
       row.classList.remove('busy');
       if (!ok) {
         st.replaceChildren(...state);
-        // (downloading turned off while the font was on its way, in Settings or in another tab of the app: that is
-        // the reason then, not the network)
-        if (google && googleConsent() !== 'yes') downloadsOffToast(); else toast(t('gf.failed', fam), 'error', 5000);
+        // (the consent taken back while the font was on its way, in Settings or in another tab of the app: that is
+        // the reason then, not the network, and the user knows it)
+        if (!google || googleConsent() === 'yes') toast(t('gf.failed', fam), 'error', 5000);
         return;
       }
       closeContextMenu();
+      if (!apply(fam)) return;
       name.textContent = fam;
       name.style.fontFamily = `"${fam}", sans-serif`;
-      onPick(fam);
     };
 
     let footSeq = 0;
     const downloadAll = async (families: string[]) => {
-      if (googleConsent() === 'ask') closeContextMenu();
+      if (googleConsent() !== 'yes') closeContextMenu();
       if (!(await allowGoogleDownload())) return;
       if (!(await confirmDialog(t('gf.downloadAllAsk', families.length), t('gf.downloadAllOk')))) return;
       let stop = false;
@@ -131,9 +137,11 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: (family: s
         const mb = (r.bytes / 1048576).toFixed(0);
         // layers drawn with a stand-in for a font that is downloaded now are drawn in the font
         retryStandIns();
-        if (googleConsent() !== 'yes') downloadsOffToast(t('gf.off.all'));
-        else if (r.failed.length) toast(t('gf.downloadAllFailed', families.length - r.failed.length, r.failed.length), 'error', 6000);
-        else if (!stop) toast(t('gf.downloadAllDone', families.length, mb), 'info', 4000);
+        // (stopped by the consent taken back meanwhile: nothing to say, the rest stays to be downloaded)
+        if (googleConsent() === 'yes') {
+          if (r.failed.length) toast(t('gf.downloadAllFailed', families.length - r.failed.length, r.failed.length), 'error', 6000);
+          else if (!stop) toast(t('gf.downloadAllDone', families.length, mb), 'info', 4000);
+        }
       } finally { ui.close(); }
       render();
     };
@@ -168,24 +176,15 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: (family: s
         if (!items.length) list.append(el('div', { class: 'font-empty' }, t('gf.empty')));
         else {
           // what is not downloaded yet is marked in its row, and can be downloaded in one go (all, or the found /
-          // the chosen category) for offline work: no button once all of them are downloaded. With downloading
-          // turned off the rows say so, and in place of the button is the way to turn it on
-          const off = googleConsent() === 'no';
+          // the chosen category) for offline work: no button once all of them are downloaded
           void googleNotCached(items.map(g => g.family)).then(missing => {
             if (seq !== footSeq) return;
             for (const fam of missing) {
               const st = rows.get(fam)!.querySelector('.font-row-state') as HTMLElement;
-              rows.get(fam)!.classList.toggle('off', off);
-              if (fam !== current) st.replaceChildren(icon(off ? 'cloudOff' : 'cloudDown', 13));
-              st.title = t(off ? 'gf.off.row' : 'gf.download');
+              if (fam !== current) st.replaceChildren(icon('cloudDown', 13));
+              st.title = t('gf.download');
             }
             if (!missing.length) return;
-            if (off) {
-              const open = el('button', { class: 'btn sm', type: 'button' }, t('prefs.title'));
-              open.addEventListener('click', () => { closeContextMenu(); openFontSettings(); });
-              foot.append(el('span', { class: 'font-off muted sm' }, t('gf.off')), open);
-              return;
-            }
             const all = el('button', { class: 'btn sm' }, t('gf.downloadAll', missing.length));
             all.addEventListener('click', () => void downloadAll(missing));
             foot.append(all);

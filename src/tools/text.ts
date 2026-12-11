@@ -390,10 +390,24 @@ export class TextTool extends Tool<TextOpts> {
     return baseStyle(l.text);
   }
 
-  private setStyle(patch: Partial<CharStyle>) {
+  /**
+   * What the options apply to now: the document, its text layer (none: only the tool's own options) and, while it is
+   * edited, the characters selected.
+   */
+  private styleTarget() {
+    return { doc: app.doc, layer: this.targetLayer(), editing: !!this.editing, range: this.range() };
+  }
+
+  /**
+   * `target`: what the change was asked for (see styleTarget); when the options no longer apply to that, nothing
+   * changes. Whether it changed anything.
+   */
+  private setStyle(patch: Partial<CharStyle>, target = this.styleTarget()): boolean {
+    const now = this.styleTarget();
+    if (now.doc !== target.doc || now.layer !== target.layer || now.editing !== target.editing || String(now.range) !== String(target.range)) return false;
     for (const [k, v] of Object.entries(patch)) if (k in this.o) this.set(k as keyof TextOpts, v as never);
     const l = this.targetLayer();
-    if (!l?.text) return;
+    if (!l?.text) return true;
     const r = this.range();
     if (r) applyStyle(l.text, r[0], r[1], patch);
     else applyStyleAll(l.text, patch);
@@ -401,6 +415,7 @@ export class TextTool extends Tool<TextOpts> {
     if (!this.editing) app.commit('h.text'); else app.update('canvas', 'overlay');
     if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b), 0); }
     app.update('options');
+    return true;
   }
 
   options() {
@@ -417,7 +432,12 @@ export class TextTool extends Tool<TextOpts> {
         return false;
       },
       register: async f => { if (systemFonts?.includes(f)) await registerFamily(f); },
-    }, f => { clearFontCaches(); this.setStyle({ font: f, psName: undefined }); });
+    }, () => {
+      // (what the font is for is taken as it is picked: one that takes a while to download is not put on another
+      // document, layer or part of the text the user has gone to meanwhile)
+      const target = this.styleTarget();
+      return f => { clearFontCaches(); return this.setStyle({ font: f, psName: undefined }, target); };
+    });
     // style toggles as icons of one size (letters in different faces looked uneven)
     const toggle = (k: 'italic' | 'underline' | 'strike' | 'caps', ico: string) => {
       const on = !!(td as any)[k];

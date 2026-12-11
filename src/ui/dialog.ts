@@ -14,8 +14,11 @@ export interface DialogOptions {
   cancelLabel?: string | null;
   width?: number;
   onOk?: () => boolean | void | Promise<boolean | void>;
-  /** May return a promise: the window stays open (and blocks the editor) until it settles. */
-  onCancel?: () => void | Promise<void>;
+  /**
+   * May return a promise: the window stays open (and blocks the editor) until it settles. `dismissed`: closed with
+   * Esc or the ×, not with the Cancel button (a question whose Cancel is an answer of its own tells them apart).
+   */
+  onCancel?: (dismissed: boolean) => void | Promise<void>;
   extraButtons?: HTMLElement[];
   /** Non-dimming dialog placed beside the image (adjustments with live preview). */
   side?: boolean;
@@ -281,9 +284,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     pending = true;
     try { return await fn(); } finally { pending = false; }
   };
-  const doCancel = async () => {
+  const doCancel = async (dismissed = false) => {
     if (pending || closed) return;
-    await settleWith(() => o.onCancel?.());
+    await settleWith(() => o.onCancel?.(dismissed));
     close();
   };
   const doOk = async () => {
@@ -301,7 +304,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     const tgt = e.target as HTMLElement | null;
     if (tgt && tgt !== document.body && !card.contains(tgt) && tgt.matches?.('input, select, textarea, [contenteditable]')) return;
     // stopImmediatePropagation: the window below, now on top, must not take the same key and close too
-    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); void doCancel(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); void doCancel(true); }
     // (an Enter held down from before the window opened, repeating, is not an OK: a crop applied with Enter
     // would accept the download or the cloud charge it asks about)
     else if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -316,8 +319,8 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   };
   window.addEventListener('keydown', onKey, true);
   ok?.addEventListener('click', doOk);
-  cancel?.addEventListener('click', doCancel);
-  closeX.addEventListener('click', doCancel);
+  cancel?.addEventListener('click', () => doCancel());
+  closeX.addEventListener('click', () => doCancel(true));
 
   // draggable by header
   header.addEventListener('pointerdown', e => {
@@ -393,9 +396,16 @@ export function promptNumber(title: string, label: string, value: number, min: n
 
 /* ---------- toasts ---------- */
 let toastHost: HTMLElement | null = null;
-export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) {
+/** `action`: a button in the message (where to change what it speaks of); pressing it takes the message away. */
+export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600, action?: { label: string; run: () => void }) {
   if (!toastHost) { toastHost = el('div', { class: 'toasts' }); document.body.append(toastHost); }
   const tEl = el('div', { class: 'toast ' + kind }, text);
+  if (action) {
+    const b = el('button', { class: 'btn sm', type: 'button' }, action.label);
+    b.addEventListener('click', () => { tEl.remove(); action.run(); });
+    tEl.classList.add('with-action');
+    tEl.replaceChildren(el('span', { class: 'toast-text' }, text), b);
+  }
   toastHost.append(tEl);
   setTimeout(() => { tEl.classList.add('out'); setTimeout(() => tEl.remove(), 250); }, ms);
 }

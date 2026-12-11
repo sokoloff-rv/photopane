@@ -1,7 +1,8 @@
 /**
  * Edit → Settings (Ctrl+K): the editor's own settings, in one list under group headings. Each one applies at once
  * and is kept with the others (app.settings in localStorage; the language under its own key). The last group is
- * the AI settings (local models, cloud services); a missing API key opens the window on its field.
+ * the AI settings (local models, cloud services); a missing API key opens the window on its field. Fonts: whether
+ * fonts may be downloaded from Google (the answer to the question asked before the first download, fontconsent.ts).
  */
 import { app } from '../app';
 import { el, setGpuAllowed } from '../core/util';
@@ -19,14 +20,15 @@ import { createTools } from '../tools';
 import { getTheme, setTheme, resetTheme, THEMES } from './theme';
 import { getTextSize, setTextSize, resetTextSize, TEXT_SIZES } from './textsize';
 import { CHECKER_TONES, checkerTone, setCheckerTone, checkerColors } from './checker';
+import { googleConsent, setGoogleConsent } from '../core/gfonts';
 
 let isOpen = false;
 
 /**
  * `key`: opened for that service's missing API key (scrolled to the cloud services, its field focused);
- * `onClose`: once it closes.
+ * `show`: opened for that group (scrolled to it); `onClose`: once it closes.
  */
-export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) {
+export function settingsDialog(o: { key?: Service; show?: 'fonts'; onClose?: () => void } = {}) {
   if (isOpen) return;
   isOpen = true;
   // (made once: it may be downloading while the rest is drawn anew)
@@ -92,6 +94,15 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     return group(t('prefs.workspace'), row(t('prefs.checker'), checker), over, wheel);
   };
 
+  const fonts = () => {
+    // (on: the consent to downloading from Google, as given to the question before the first download; off: the
+    // refusal. Not answered yet shows as off, and nothing downloads until it is asked)
+    const google = checkbox(t('prefs.googleFonts'), googleConsent() === 'yes', setGoogleConsent);
+    const g = group(t('prefs.fonts'), google, el('div', { class: 'prefs-note muted sm' }, t('prefs.googleFontsNote')));
+    g.classList.add('prefs-fonts');
+    return g;
+  };
+
   const performance = () => {
     // (the steps beyond a lowered number go when the window closes: a number typed by mistake or a slider passing
     // through a low value takes none away)
@@ -119,7 +130,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
   const build = () => {
     aiHead.textContent = t('prefs.ai');
     const top = body.scrollTop;
-    body.replaceChildren(general(), workspace(), performance(), aiGroup);
+    body.replaceChildren(general(), workspace(), fonts(), performance(), aiGroup);
     body.scrollTop = top;
   };
   build();
@@ -159,6 +170,8 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     keys: swatchKey, onOk: closed, onCancel: closed,
   });
   if (o.key) ai.loadBalances();
+  // (the list is the offset parent of what is in it)
+  if (o.show === 'fonts') body.scrollTop = body.querySelector<HTMLElement>('.prefs-fonts')!.offsetTop;
   // (the cloud services are in their place once the list of models is drawn above them)
   void ai.ready.catch(e => console.error(e)).then(() => {
     if (shut) return;
@@ -234,8 +247,9 @@ function viewLimitsChanged() {
  * downloaded AI models, the recent colours, the recent files and the record of cloud spending (they are the user's,
  * not settings).
  * Reset: the options of every tool, the colours, the remembered values of the windows, the view's toggles
- * (rulers, guides, snapping), this window's settings, the language, the theme, the text size, and where windows and
- * panels were put.
+ * (rulers, guides, snapping), this window's settings, the language, the theme, the text size, where windows and
+ * panels were put, and the answer about downloading fonts from Google (asked again before the next download; the
+ * fonts already downloaded stay).
  */
 function resetAllSettings() {
   const s = app.settings;

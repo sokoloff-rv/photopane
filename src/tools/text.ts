@@ -5,6 +5,7 @@ import { Layer, TextData, defaultText, CharStyle, numberedName } from '../core/l
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
   caretPos, hitIndex, selectionRects, baseStyle, toLocalPoint, toDocPoint, textQuad, textMatrix, fontWeight,
+  onFontNotDownloaded,
 } from '../core/text';
 import { icon } from '../ui/icons';
 import { fontPicker } from '../ui/fontpicker';
@@ -31,6 +32,9 @@ onGoogleFontLoaded(family => {
   }
   app.update('canvas', 'overlay', 'options');
 });
+// a text layer drawn in a Google family that is not downloaded: said once, with what to do (nothing is downloaded
+// unless the user picks the font)
+onFontNotDownloaded(family => toast(t('gf.standIn', family), 'info', 7000));
 
 let systemFonts: string[] | null = null;
 

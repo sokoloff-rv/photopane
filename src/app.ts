@@ -4,6 +4,7 @@ import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
 import { el, setGpuAllowed } from './core/util';
 import { HISTORY_STEPS, setHistoryLimit } from './core/history';
+import { bindGoogleConsent } from './core/gfonts';
 import { t, setLang, getLang } from './i18n';
 import { Tool } from './tools/tool';
 import { createTools } from './tools';
@@ -107,6 +108,29 @@ export class App {
     // Edit → Settings → Performance
     setGpuAllowed(this.settings.gpu !== false);
     setHistoryLimit(this.settings.historySteps ?? HISTORY_STEPS.def);
+    // the answer to "download fonts from Google?" (asked before the first download; a switch in Settings → Fonts),
+    // the same in every open tab of the app
+    this.consentStored = this.settings.googleFonts;
+    bindGoogleConsent({
+      get: () => { this.syncConsent(); return this.settings.googleFonts; },
+      set: allow => { this.syncConsent(); this.settings.googleFonts = allow; this.saveSettings(); },
+    });
+    window.addEventListener('storage', e => { if (e.key === 'pp.settings' || e.key === null) this.syncConsent(); });
+  }
+
+  /** The answer about downloading fonts from Google as this tab last read it from the storage, or wrote it there. */
+  private consentStored: unknown;
+  /**
+   * The answer about downloading fonts from Google, taken from the storage when another tab of the app has changed
+   * it there (each tab reads its settings once, at the start, and writes them whole): a refusal made in one tab
+   * holds in the others at once, and a tab that saves some other setting does not write its old answer back.
+   */
+  private syncConsent() {
+    let stored: unknown;
+    try { stored = JSON.parse(localStorage.getItem('pp.settings') || '{}').googleFonts; } catch { return; }
+    if (stored === this.consentStored) return;
+    this.consentStored = stored;
+    if (stored === undefined) delete this.settings.googleFonts; else this.settings.googleFonts = stored;
   }
 
   init() {
@@ -257,11 +281,15 @@ export class App {
 
   /* ---------------- settings ---------------- */
   saveSettings() {
+    this.syncConsent();
     this.settings.tools = Object.fromEntries(this.tools.map(tl => [tl.id, tl.o]));
     this.settings.tool = (this.prevTool ?? this.tool).id;
     this.settings.fg = this.fg;
     this.settings.bg = this.bg;
-    try { localStorage.setItem('pp.settings', JSON.stringify(this.settings)); } catch {}
+    try {
+      localStorage.setItem('pp.settings', JSON.stringify(this.settings));
+      this.consentStored = this.settings.googleFonts;
+    } catch {}
   }
 
   /* ---------------- updates ---------------- */

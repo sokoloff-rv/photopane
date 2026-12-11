@@ -350,11 +350,37 @@ export function selectionRects(t: TextData, a: number, b: number, lay = layoutTe
 }
 
 /* ---------------- rendering ---------------- */
+const standIn = new Set<string>();
+let fontNotDownloaded: ((family: string) => void) | null = null;
+/**
+ * Told when a text layer is drawn in a Google Fonts family that is not downloaded, and so in a stand-in font (the
+ * tool remembers a font whose files the browser has dropped since, a document's font was not downloaded): once a
+ * session for a family. Not for a family that is installed on the computer: the text is drawn in that.
+ */
+export function onFontNotDownloaded(f: (family: string) => void) { fontNotDownloaded = f; }
+
+/**
+ * The families drawn with a stand-in, looked for in the cache again ("Download all" has just put fonts there): one
+ * that is there now is registered, and the layers drawn with the stand-in are drawn anew in it (they are redrawn by
+ * whoever listens to onGoogleFontLoaded).
+ */
+export function retryStandIns() {
+  for (const font of [...standIn]) void ensureGoogleFont(font).then(ok => { if (ok) standIn.delete(font); });
+}
+
 export function renderTextLayer(l: Layer) {
   const t = l.text;
   if (!t) return;
-  // a Google Fonts family that is not here yet: fetch it (the layer is redrawn when it arrives)
-  for (const r of getRuns(t)) if (isGoogleFamily(r.s.font) && !isGoogleLoaded(r.s.font)) void ensureGoogleFont(r.s.font);
+  // a Google Fonts family that is not registered yet: taken from the cache if it was downloaded before (the layer is
+  // redrawn when it is ready); nothing is asked of the network here, a download is only what the user asks for
+  for (const font of new Set(getRuns(t).map(r => r.s.font))) {
+    if (!isGoogleFamily(font) || isGoogleLoaded(font)) continue;
+    void ensureGoogleFont(font).then(ok => {
+      if (ok || standIn.has(font) || fontAvailable(font)) return;
+      standIn.add(font);
+      fontNotDownloaded?.(font);
+    });
+  }
   t.psdPixels = false;
   const lay = layoutText(t);
   const maxSize = Math.max(t.size, ...getRuns(t).map(r => r.s.size));

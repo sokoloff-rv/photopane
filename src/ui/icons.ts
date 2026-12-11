@@ -6,7 +6,7 @@ import {
   Lasso, CornerLeftDown, SquarePlus, Link, Link2, Maximize, FilePlus, Image as ImageIcon, Settings, ArrowLeftRight,
   TextAlignStart, TextAlignCenter, TextAlignEnd, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
   AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, Ruler, Magnet, RotateCw, RotateCcw,
-  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, RefreshCw, Info, Pencil,
+  Italic, Underline, Strikethrough, CaseUpper, SlidersHorizontal, CloudDownload, CloudOff, RefreshCw, Info, Pencil,
 } from 'lucide';
 
 type IconNode = Parameters<typeof createElement>[0];
@@ -43,7 +43,7 @@ const lucideMap: Record<string, IconNode> = {
   move: Move, marquee: SquareDashed, ellipse: CircleDashed, lasso: LassoSelect, freeLasso: Lasso, wand: WandSparkles, crop: Crop,
   perspCrop: Grid3x3, eyedropper: Pipette, heal: Bandage, brush: Brush, stamp: Stamp,
   eraser: Eraser, bucket: PaintBucket, blur: Droplet, triangle: Triangle, smudge: Pointer, dodge: Sun,
-  italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload,
+  italic: Italic, underline: Underline, strike: Strikethrough, caps: CaseUpper, sliders: SlidersHorizontal, cloudDown: CloudDownload, cloudOff: CloudOff,
   burn: Moon, text: Type, shape: Shapes, hand: Hand, eye: Eye, eyeOff: EyeOff, lock: Lock, lockOpen: LockOpen,
   folder: Folder, folderOpen: FolderOpen, folderPlus: FolderPlus, plus: Plus, trash: Trash, copy: Copy,
   chevronDown: ChevronDown, chevronRight: ChevronRight, chevronUp: ChevronUp, sparkles: Sparkles,

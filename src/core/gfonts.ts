@@ -1,8 +1,14 @@
 /**
- * Google Fonts with Cyrillic, usable without installing anything: a family is downloaded the first time it is
- * picked (only its Latin and Cyrillic files where the font service splits a family by script), kept in the browser
+ * Google Fonts with Cyrillic, usable without installing anything: a family is downloaded when the user picks it
+ * (only its Latin and Cyrillic files where the font service splits a family by script), kept in the browser
  * cache storage for offline use and registered as FontFace objects under its family name, so text layers simply
  * name it like any other font.
+ *
+ * Nothing here asks the network for anything on its own. A download is what the user asked for (a font picked in the
+ * font menu, "Download all", the fonts of an opened document agreed to) and needs the user's consent to downloading
+ * from Google, asked for once and kept in the settings: Google sees the IP address and the name of the font. Every
+ * request goes through `download`, which refuses without that consent. A family already in the cache is loaded from
+ * there with no request at all. The font menu draws the names from pictures kept in the app (data/gfontpreviews.ts).
  */
 import { GFONT_ROWS } from '../data/gfonts';
 
@@ -27,12 +33,51 @@ const CACHE = 'photopane-fonts-v1';
 const SUBSETS = new Set(['latin', 'latin-ext', 'cyrillic', 'cyrillic-ext']);
 
 const loaded = new Set<string>();
-const loading = new Map<string, Promise<boolean>>();
+const loading = new Map<string, { p: Promise<boolean>; net: boolean }>();
 /** Families put into the cache whole in this session (by "Download all", or picked with every file kept). */
 const kept = new Set<string>();
 /** What isGoogleCached found in the cache, per family, once a session (a download since then is in `kept`). */
 const checks = new Map<string, Promise<boolean>>();
 const listeners = new Set<(family: string) => void>();
+
+/* ---------- the user's consent to downloading from Google ---------- */
+/** 'ask': not answered yet; 'yes' / 'no': the answer, kept in the settings (Settings shows it as a switch). */
+export type GoogleConsent = 'ask' | 'yes' | 'no';
+export interface ConsentStore { get: () => unknown; set: (allow: boolean) => void }
+let memory: boolean | undefined;
+let consentStore: ConsentStore = { get: () => memory, set: v => { memory = v; } };
+/** Where the answer is kept (the app's settings; until bound, only in memory). */
+export function bindGoogleConsent(store: ConsentStore) { consentStore = store; }
+export function googleConsent(): GoogleConsent {
+  const v = consentStore.get();
+  return v === true ? 'yes' : v === false ? 'no' : 'ask';
+}
+export function setGoogleConsent(allow: boolean) { consentStore.set(allow); }
+
+let asking: Promise<boolean> | null = null;
+/**
+ * May fonts be downloaded from Google? The answer given before, else `ask` puts the question (once, also when several
+ * things ask at the same time) and its answer is kept: true to download, false not to, null when the question was
+ * closed unanswered (nothing is kept, and it is asked again the next time).
+ */
+export function googleDownloadAllowed(ask: () => Promise<boolean | null>): Promise<boolean> {
+  const c = googleConsent();
+  if (c !== 'ask') return Promise.resolve(c === 'yes');
+  asking ??= ask().then(answer => {
+    if (answer !== null) setGoogleConsent(answer);
+    return answer === true;
+  }).finally(() => { asking = null; });
+  return asking;
+}
+
+/**
+ * The only way to the network: a request to the font service, refused without the user's consent (looked up at each
+ * request: a download under way stops when the consent is withdrawn). The address of the app's page is not sent along.
+ */
+function download(url: string): Promise<Response> {
+  if (googleConsent() !== 'yes') return Promise.reject(new Error('downloading from Google Fonts is not allowed'));
+  return fetch(url, { referrerPolicy: 'no-referrer' });
+}
 
 /** Called after a family has finished loading (text layers using it are redrawn). */
 export function onGoogleFontLoaded(f: (family: string) => void) { listeners.add(f); }
@@ -86,12 +131,12 @@ export function parseCss(css: string): Face[] {
 export const neededFaces = (css: string) => parseCss(css).filter(f => (f.subset !== null ? SUBSETS.has(f.subset) : !f.range));
 
 /**
- * The faces of a family to download, from its stylesheet in the cache, else from the network (then kept, unless
- * it names no face). A kept stylesheet that names none (a page a captive portal served in its place, a form of the
- * answer this version cannot read) is dropped and fetched again, so it does not keep the family broken. `kept`:
- * whether the stylesheet is in the cache (failing to keep it is an error when `strict`).
+ * The faces of a family, from its stylesheet in the cache, else (`net`) from the network (then kept, unless it names
+ * no face). A kept stylesheet that names none (a page a captive portal served in its place, a form of the answer this
+ * version cannot read) is dropped and fetched again, so it does not keep the family broken. `kept`: whether the
+ * stylesheet is in the cache (failing to keep it is an error when `strict`).
  */
-async function familyFaces(g: GFamily, strict = false): Promise<{ faces: Face[]; kept: boolean }> {
+async function familyFaces(g: GFamily, net: boolean, strict = false): Promise<{ faces: Face[]; kept: boolean }> {
   const url = cssUrl(g);
   const cache = await openCache();
   const hit = await fromCache(cache, url);
@@ -100,7 +145,8 @@ async function familyFaces(g: GFamily, strict = false): Promise<{ faces: Face[];
     if (faces.length) return { faces, kept: true };
     await cache!.delete(url).catch(() => false);
   }
-  const r = await fetch(url);
+  if (!net) throw new Error(`not downloaded: ${url}`);
+  const r = await download(url);
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   const faces = neededFaces(await r.clone().text());
   if (!faces.length) throw new Error(`no font faces in ${url}`);
@@ -141,10 +187,10 @@ export function isGoogleCached(family: string): Promise<boolean> {
 
 /**
  * A face of a family, loaded, the size of its file and whether the file is in the cache: the file from the cache,
- * else from the network (kept once it reads as a font; `strict`: failing to keep it is an error). A kept file that
- * does not read as a font is dropped and fetched again.
+ * else (`net`) from the network (kept once it reads as a font; `strict`: failing to keep it is an error). A kept file
+ * that does not read as a font is dropped and fetched again.
  */
-async function loadFace(family: string, f: Face, strict = false): Promise<{ face: FontFace; bytes: number; kept: boolean }> {
+async function loadFace(family: string, f: Face, net: boolean, strict = false): Promise<{ face: FontFace; bytes: number; kept: boolean }> {
   const load = async (r: Response) => {
     const buf = await r.arrayBuffer();
     const face = new FontFace(family, buf, { style: f.style, weight: f.weight, unicodeRange: f.range || undefined });
@@ -156,25 +202,35 @@ async function loadFace(family: string, f: Face, strict = false): Promise<{ face
   if (hit) {
     try { return await load(hit); } catch { await cache!.delete(f.url).catch(() => false); }
   }
-  const r = await fetch(f.url);
+  if (!net) throw new Error(`not downloaded: ${f.url}`);
+  const r = await download(f.url);
   if (!r.ok) throw new Error(`${r.status} ${f.url}`);
   const copy = r.clone();
   const loadedFace = await load(r);
   return { ...loadedFace, kept: await keep(cache, f.url, copy, strict) };
 }
 
-/** Download (or take from the cache) and register a Google family. Resolves false when it cannot be loaded. */
-export function ensureGoogleFont(family: string): Promise<boolean> {
+/**
+ * Register a Google family for use. By default only from the cache, with no request to the network (a text layer
+ * being drawn, a document being opened): false when the family is not downloaded, or not whole. `net`: the user asked
+ * for this family, so what the cache lacks is downloaded (with the user's consent, see `download`). Resolves false
+ * when it cannot be loaded.
+ */
+export function ensureGoogleFont(family: string, net = false): Promise<boolean> {
   const g = googleFamily(family);
   if (!g) return Promise.resolve(false);
   const key = g.family.toLowerCase();
   if (loaded.has(key)) return Promise.resolve(true);
-  let p = loading.get(key);
-  if (p) return p;
-  p = (async () => {
+  const running = loading.get(key);
+  // (a download waits for a load from the cache under way, and goes on from what that found)
+  if (running) return running.net || !net ? running.p : running.p.then(ok => ok || ensureGoogleFont(family, true));
+  const p = (async () => {
     try {
-      const css = await familyFaces(g);
-      const loadedFaces = await Promise.all(css.faces.map(f => loadFace(g.family, f)));
+      // (what the cache holds is looked into once a session: a family that is not there costs a layer drawn many
+      // times nothing more)
+      if (!net && !(await isGoogleCached(g.family))) return false;
+      const css = await familyFaces(g, net);
+      const loadedFaces = await Promise.all(css.faces.map(f => loadFace(g.family, f, net)));
       for (const { face } of loadedFaces) document.fonts.add(face);
       loaded.add(key);
       // (usable offline only when the cache took the stylesheet and every file)
@@ -191,7 +247,7 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
       loading.delete(key);
     }
   })();
-  loading.set(key, p);
+  loading.set(key, { p, net });
   return p;
 }
 
@@ -200,25 +256,35 @@ export function ensureGoogleFont(family: string): Promise<boolean> {
  * picking it later is instant and works offline.
  */
 async function cacheGoogleFont(g: GFamily): Promise<number> {
-  const { faces } = await familyFaces(g, true);
+  const { faces } = await familyFaces(g, true, true);
   let bytes = 0;
-  for (const f of faces) bytes += (await loadFace(g.family, f, true)).bytes;
+  for (const f of faces) bytes += (await loadFace(g.family, f, true, true)).bytes;
   kept.add(g.family.toLowerCase());
   return bytes;
 }
 
+/** Of these families, the ones not downloaded yet, or not whole: what "Download all" still has to fetch. */
+export async function googleNotCached(families: string[]): Promise<string[]> {
+  const cached = await Promise.all(families.map(isGoogleCached));
+  return families.filter((_, i) => !cached[i]);
+}
+
 /**
  * Download many families at once (the font picker's "Download all"), a few at a time. `progress(done, total)`
- * after each family; `cancelled()` stops between families. Returns how many failed and how much was fetched.
+ * after each family; `cancelled()` stops between families. Returns the families that failed and how much was
+ * fetched. A family is kept only whole: one that failed or was not reached is still not downloaded the next time
+ * (googleNotCached), and the files of it that did arrive are not fetched again. Without the user's consent nothing is
+ * asked of the network and every family fails; with the consent withdrawn part-way (the switch in Settings, in
+ * another tab of the app), it stops as when cancelled: the family under way fails, the rest are not tried.
  */
 export async function downloadGoogleFonts(families: string[], progress: (done: number, total: number) => void, cancelled: () => boolean): Promise<{ failed: string[]; bytes: number }> {
   const list = families.map(googleFamily).filter((g): g is GFamily => !!g);
   // without Cache Storage nothing would be kept: report every family as failed
-  if (!(await openCache())) return { failed: list.map(g => g.family), bytes: 0 };
+  if (googleConsent() !== 'yes' || !(await openCache())) return { failed: list.map(g => g.family), bytes: 0 };
   const failed: string[] = [];
   let next = 0, done = 0, bytes = 0;
   const worker = async () => {
-    while (next < list.length && !cancelled()) {
+    while (next < list.length && !cancelled() && googleConsent() === 'yes') {
       const g = list[next++];
       try { bytes += await cacheGoogleFont(g); } catch { failed.push(g.family); }
       progress(++done, list.length);
@@ -228,31 +294,16 @@ export async function downloadGoogleFonts(families: string[], progress: (done: n
   return { failed, bytes };
 }
 
-/* ---------- previews for the font menu: only the letters of the name, a few KB each ---------- */
-const previews = new Map<string, Promise<string | null>>();
+/* ---------- the names in the font menu: pictures kept in the app, nothing from the network ---------- */
+/** The name of a family drawn in it: an SVG path at `em` units per em, `width` units wide, the baseline at y = 0. */
+export interface NamePreview { em: number; width: number; path: string }
+let previews: Promise<Map<string, NamePreview>> | null = null;
 
-/** A font family name that shows `family` well enough to draw its own name (loads a tiny subset). */
-export function googlePreview(family: string): Promise<string | null> {
-  const g = googleFamily(family);
-  if (!g) return Promise.resolve(null);
-  if (loaded.has(g.family.toLowerCase())) return Promise.resolve(g.family);
-  let p = previews.get(g.family);
-  if (!p) {
-    p = (async () => {
-      try {
-        const name = encodeURIComponent(g.family).replace(/%20/g, '+');
-        const w = g.range ? Math.min(Math.max(400, g.range[0]), g.range[1]) : g.weights.includes(400) ? 400 : g.weights[0] ?? 400;
-        const css = await (await fetch(`https://fonts.googleapis.com/css2?family=${name}:wght@${w}&text=${encodeURIComponent(g.family)}&display=block`)).text();
-        const url = /url\(([^)]+)\)/.exec(css)?.[1]?.replace(/['"]/g, '');
-        if (!url) return null;
-        const alias = 'pp-preview-' + g.family;
-        const face = new FontFace(alias, `url(${url})`, { weight: String(w) });
-        await face.load();
-        document.fonts.add(face);
-        return alias;
-      } catch { return null; }
-    })();
-    previews.set(g.family, p);
-  }
-  return p;
+/** The drawn names of the catalogue, by family (their data is loaded the first time the font menu opens). */
+export function googleNamePreviews(): Promise<Map<string, NamePreview>> {
+  previews ??= import('../data/gfontpreviews')
+    .then(m => new Map(m.GFONT_PREVIEWS.map(([family, em, width, path]) => [family, { em, width, path }])))
+    // (not arrived: asked for again the next time the menu opens)
+    .catch(e => { previews = null; throw e; });
+  return previews;
 }

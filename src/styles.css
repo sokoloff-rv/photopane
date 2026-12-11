@@ -553,6 +553,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .prefs-head { font-size: calc(14.5px + var(--text-d)); font-weight: 600; color: var(--text); }
 .prefs-sub { color: var(--text); font-weight: 600; }
 .prefs .check { align-self: flex-start; }
+.prefs-note { line-height: 1.45; margin-top: -4px; }
 /* (room for «Сетка прозрачности» on one line, also in the wider fonts of macOS and Linux) */
 .prefs .form-row > label:first-child { width: calc(130px * var(--text-k)); }
 /* Settings → Theme and Transparency grid: a round swatch per choice (a theme in the colour of its workspace, the grid
@@ -579,6 +580,9 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }
 .toast { background: var(--toast-bg); backdrop-filter: blur(20px); color: var(--text); padding: 7px 14px; border-radius: 8px; box-shadow: var(--shadow); transition: opacity 0.25s, transform 0.25s; }
 .toast.error { color: var(--error-text); }
+/* a message with a button (where to change what it speaks of): the only kind that takes clicks */
+.toast.with-action { display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 32px)); pointer-events: auto; }
+.toast.with-action .btn { flex: none; }
 /* what keeps a window's action from working, said in it (the same colour as an error toast) */
 .warn-text { color: var(--error-text); line-height: 1.4; }
 .toast.out { opacity: 0; transform: translateY(4px); }
@@ -775,9 +779,16 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .font-row.on { background: var(--accent-soft); }
 .font-row.busy { opacity: 0.7; }
 .font-row-name { font-size: calc(16px + var(--text-d)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the name of a Google family as a picture of it in that family (the outline of its letters), in the row's text colour
+   and size: its baseline where the row's text has its own, the name itself kept as text out of sight */
+.font-row-name.drawn { position: relative; display: flex; align-items: center; align-self: stretch; text-overflow: clip; }
+.font-row-name.drawn svg { flex: none; display: block; height: 1.5em; overflow: visible; fill: currentColor; }
+.font-row-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.font-row.off .font-row-name { opacity: 0.55; }
 .font-row-state { flex: none; color: var(--text2); font-size: calc(11px + var(--text-d)); display: flex; align-items: center; }
 .font-empty { padding: 20px; text-align: center; color: var(--text2); }
-.font-foot { display: flex; justify-content: center; text-align: center; }
+.font-foot { display: flex; justify-content: center; align-items: center; gap: 8px; text-align: center; }
+.font-pick.busy { opacity: 0.7; }
 .font-foot:empty { display: none; }
 /* batch processing: steps under group headings, as in Settings; each row its label (or check box) and options */
 .batch { display: flex; flex-direction: column; gap: 14px; }

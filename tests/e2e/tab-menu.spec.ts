@@ -1,4 +1,4 @@
-import { test, expect, dialog, quartersFile, memoryFile, pixel, pixels, difference, expectColor, toastText } from './helpers';
+import { test, expect, dialog, quartersFile, memoryFile, pixel, pixels, difference, expectColor, toastText, decode } from './helpers';
 import type { Page } from '@playwright/test';
 
 /*
@@ -54,6 +54,29 @@ test.describe('a tab\'s menu', () => {
     await item(app, 'Close').click();
     await expect.poll(() => tabNames(app)).toEqual(['Second', 'Third']);
     await expect(active(app)).toHaveText('Second');
+  });
+
+  test('on a Mac a click with Control opens it without showing the tab, as a right click does', async ({ app }) => {
+    await app.addInitScript(() => { Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'macOS' }, configurable: true }); });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await three(app);
+    // (what a Mac's browser sends for it: a press of the main button with Control held, then the menu asked for)
+    const b = (await tab(app, 'First').locator('.tab-name').boundingBox())!;
+    await app.evaluate(([x, y]) => {
+      const at = document.elementFromPoint(x, y)!, o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1, ctrlKey: true };
+      at.dispatchEvent(new PointerEvent('pointerdown', { ...o, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      at.dispatchEvent(new MouseEvent('mousedown', o));
+      at.dispatchEvent(new MouseEvent('contextmenu', o));
+      at.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    }, [b.x + b.width / 2, b.y + b.height / 2]);
+    await expect(menu(app)).toBeVisible();
+    await expect(active(app)).toHaveText('Third');
+    expectColor(await pixel(app, 10, 10), [0, 0, 255, 255]);
+    // the menu is the clicked tab's
+    await item(app, 'Close').click();
+    await expect.poll(() => tabNames(app)).toEqual(['Second', 'Third']);
+    await expect(active(app)).toHaveText('Third');
   });
 
   test('in Russian the items are named in Russian', async ({ app }) => {
@@ -208,6 +231,59 @@ test.describe('Close Others', () => {
     expectColor(await pixel(app, 10, 10), [255, 0, 0, 255]);
     expect((await memoryFile(app, 'Two.png'))?.writes).toBe(0);
   });
+
+  test('two tabs of one file both saved over it: the second asks first, and goes to another file or back to its save window', async ({ app }) => {
+    // Shot.png opened twice (one file, two tabs), a different change in each; Keep after them
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      const one = await pp.openFile(b, 'Shot.png');
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
+      await pp.openFile(b, 'Shot.png', { file: false });
+      const d1 = pp.app.docs.find(d => d.id === one.id)!, d2 = pp.app.doc!;
+      d2.fileHandle = d1.fileHandle; d2.fileName = d1.fileName;
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#10e0a0');
+      await pp.newDocument({ width: 80, height: 60, name: 'Keep' });
+    }, await quartersFile(app, 64, 48));
+    expect(await tabNames(app)).toEqual(['Shot •', 'Shot •', 'Keep']);
+    const saveOver = async () => {
+      const save = dialog(app, 'Save As');
+      await expect(save).toBeVisible();
+      await save.getByRole('button', { name: 'PNG', exact: true }).click();
+      await expect(save.locator('input.text-input')).toHaveValue('Shot');
+      await save.getByRole('button', { name: 'Save', exact: true }).click();
+    };
+    await openMenu(app, 'Keep');
+    await item(app, 'Close Others').click();
+    // the first: saved over its file, as always
+    await question(app, 'Shot').getByRole('button', { name: 'Save', exact: true }).click();
+    await saveOver();
+    await expect.poll(() => tabNames(app)).toEqual(['Shot •', 'Keep']);
+    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
+    // the second: asked before that version is replaced
+    await question(app, 'Shot').getByRole('button', { name: 'Save', exact: true }).click();
+    await saveOver();
+    const warn = dialog(app, 'PhotoPane').filter({ hasText: '"Shot.png" has just been saved from another tab.' });
+    await expect(warn).toBeVisible();
+    // Cancel: back to the save window, nothing written
+    await warn.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(warn).toHaveCount(0);
+    await expect(dialog(app, 'Save As')).toBeVisible();
+    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
+    // Save As…: the system's save window, where another name is picked
+    await app.evaluate(() => {
+      const w = window as any, pick = w.showSaveFilePicker;
+      w.showSaveFilePicker = (o: { suggestedName?: string }) => pick({ ...o, suggestedName: 'Shot (2).png' });
+    });
+    await dialog(app, 'Save As').getByRole('button', { name: 'Save', exact: true }).click();
+    await warn.getByRole('button', { name: 'Save As…', exact: true }).click();
+    await expect.poll(() => tabNames(app)).toEqual(['Keep']);
+    // each version in a file of its own
+    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
+    expect((await memoryFile(app, 'Shot (2).png'))?.writes).toBe(1);
+    expectColor((await decode(app, (await memoryFile(app, 'Shot.png'))!.bytes, [[12, 12]])).colors[0], [192, 42, 220, 255]);
+    expectColor((await decode(app, (await memoryFile(app, 'Shot (2).png'))!.bytes, [[12, 12]])).colors[0], [16, 224, 160, 255]);
+  });
 });
 
 test.describe('Duplicate', () => {
@@ -280,6 +356,33 @@ test.describe('Duplicate', () => {
     // (the layers are the copy's own)
     const ids = await app.evaluate(([a, b]) => [window.__photopane.layers(a).map(l => l.id), window.__photopane.layers(b).map(l => l.id)], [id, copy] as const);
     expect(ids[0].some(x => ids[1].includes(x))).toBe(false);
+  });
+
+  test('its groups are open or closed as the original\'s are now, though that is no step of History', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 80, height: 60, name: 'Folders' });
+      for (const n of ['A', 'B']) {
+        const l = await pp.addLayer({ name: n, x: 10, y: 10, width: 20, height: 20, fill: '#c02adc' });
+        await pp.setActiveLayer(l.id);
+        await pp.run('groupLayers');
+        await pp.setActiveLayer(pp.layers()[0].id);
+      }
+    });
+    const groupRow = (name: string) => app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: new RegExp(`^${name}$`) }) });
+    const expanded = () => app.evaluate(() => window.__photopane.app.doc!.layers.filter(l => l.isGroup).map(l => [l.name, l.expanded]));
+    expect(await expanded()).toEqual([['Group 2', true], ['Group 1', true]]);
+    // Group 1 closed by its arrow in the panel, no step made
+    const steps = await app.evaluate(() => window.__photopane.history().steps.length);
+    await groupRow('Group 1').locator('.lrow-chev').click();
+    expect(await expanded()).toEqual([['Group 2', true], ['Group 1', false]]);
+    expect(await app.evaluate(() => window.__photopane.history().steps.length)).toBe(steps);
+    await openMenu(app, 'Folders');
+    await item(app, 'Duplicate').click();
+    await expect(active(app)).toHaveText('Folders (copy) •');
+    expect(await expanded()).toEqual([['Group 2', true], ['Group 1', false]]);
+    await expect(groupRow('A')).toHaveCount(0);
+    await expect(groupRow('B')).toHaveCount(1);
   });
 
   test('the copy and the original change apart', async ({ app }) => {

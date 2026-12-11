@@ -3,7 +3,7 @@ import { Doc } from '../core/document';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
-import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
+import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
 import { docSizeProblem } from '../ui/docdialogs';
@@ -12,7 +12,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, saveBaseName } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, sameFile, saveBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -443,9 +443,15 @@ const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp:
  * The quality last used for each format (JPEG at 80 %, WebP at 75 % … as the user likes them); a format
  * not used yet starts from the one quality kept before (or 92 %).
  */
-function qualityFor(fmt: Fmt): number {
-  const q = app.settings.quality as Partial<Record<Fmt, number>> | undefined;
-  return q?.[fmt] ?? app.settings.jpegQuality ?? 92;
+/**
+ * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 10 to 100, from a
+ * damaged or hand-made settings file, is not used: Ctrl+S writes over the file with it.)
+ */
+export function qualityFor(fmt: Fmt): number {
+  const q = app.settings.quality as Partial<Record<Fmt, unknown>> | undefined;
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 10 && v <= 100;
+  for (const v of [q?.[fmt], app.settings.jpegQuality]) if (ok(v)) return v;
+  return 92;
 }
 function rememberQuality(fmt: Fmt, v: number) {
   app.settings.quality = { ...(app.settings.quality || {}), [fmt]: v };
@@ -593,6 +599,24 @@ const savedStep = (d: Doc) => d.history.entries[d.history.index];
  */
 const savedMark = (d: Doc) => ({ step: savedStep(d), guides: d.guideEdits });
 const stillAt = (d: Doc, m: ReturnType<typeof savedMark>) => savedStep(d) === m.step && d.guideEdits === m.guides;
+
+/**
+ * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
+ * over its own file, the one written for another tab of the same file a moment before, asks first instead of
+ * replacing that version unseen (its tab, and its History, are gone by then). Null outside such a run.
+ */
+let runWrites: any[] | null = null;
+/** `job` closes several pictures in turn: see runWrites. */
+export async function savingInOneRun<T>(job: () => Promise<T>): Promise<T> {
+  const outer = runWrites;
+  runWrites = outer ?? [];
+  try { return await job(); }
+  finally { runWrites = outer; }
+}
+async function writtenInThisRun(target: any): Promise<boolean> {
+  for (const w of runWrites ?? []) if (await sameFile(w, target)) return true;
+  return false;
+}
 
 /** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
 const flattenAgreed = new WeakSet<Doc>();
@@ -773,8 +797,15 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       app.settings.keepExif = keepExif;
       app.saveSettings();
       const name = targetName();
-      const own = ownFile(name);
-      const withExif = exifKept();
+      let own = ownFile(name);
+      let withExif = exifKept();
+      // (its own file, just written for another tab of it in this run: Save As… picks another file in the system's
+      // window, which asks itself before replacing one; Cancel comes back here)
+      if (own && runWrites && (await writtenInThisRun(own))) {
+        if (!(await confirmDialog(t('dlg.sameFile.text', name), t('dlg.flatten.saveAs')))) return false;
+        own = undefined;
+        withExif = keepExif;
+      }
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
       const f = fmt, q = quality, sz = saveAs ? undefined : size;
       try {
@@ -786,6 +817,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)
           const mark = savedMark(d);
           await writeTarget(h, await encode(d, f, q, withExif, sz), name);
+          if (runWrites && h !== 'download') runWrites.push(h);
           if (!saveAs) return;
           if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
           // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file

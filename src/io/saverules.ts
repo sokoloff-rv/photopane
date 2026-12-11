@@ -42,3 +42,20 @@ export function hasLayers(d: Pick<Doc, 'layers'>): boolean {
 export function isOwnFile(d: Pick<Doc, 'fileHandle' | 'fileName'>, fmt: Fmt, name: string): boolean {
   return !!d.fileHandle && !!d.fileName && fmtOf(d.fileName) === fmt && baseName(d.fileName) === baseName(name);
 }
+
+/**
+ * Whether two files the app writes to (what saveTarget gives: a browser's file handle, or the desktop app's
+ * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash), or two
+ * handles a browser says are of one entry (the same file opened twice).
+ */
+export async function sameFile(a: any, b: any): Promise<boolean> {
+  if (!a || !b || a === 'download' || b === 'download') return false;
+  if (a === b) return true;
+  if (typeof a.tauriPath === 'string' || typeof b.tauriPath === 'string') {
+    if (typeof a.tauriPath !== 'string' || typeof b.tauriPath !== 'string') return false;
+    const norm = (p: string) => (/^[a-z]:[\\/]|^\\\\/i.test(p) ? p.replace(/\//g, '\\').toLowerCase() : p);
+    return norm(a.tauriPath) === norm(b.tauriPath);
+  }
+  try { return typeof a.isSameEntry === 'function' && !!(await a.isSameEntry(b)); }
+  catch { return false; }
+}

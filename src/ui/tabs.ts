@@ -1,7 +1,7 @@
 import { app } from '../app';
 import type { Doc } from '../core/document';
 import { el } from '../core/util';
-import { t } from '../i18n';
+import { t, isMac } from '../i18n';
 import { dialogOpen, toast } from './dialog';
 import { icon } from './icons';
 import { showContextMenu, type CtxItem } from './contextmenu';
@@ -221,8 +221,9 @@ export class Tabs {
   /* ---------- dragging a tab ---------- */
   private down(e: PointerEvent, d: TabItem) {
     if (e.button === 1) { e.preventDefault(); this.close(d); return; }
-    // (a right click opens the tab's menu and shows nothing: a tab can be closed or copied without going to it)
-    if (e.button === 2) return;
+    // (a right click opens the tab's menu and shows nothing: a tab can be closed or copied without going to it; on a
+    // Mac a click with Control is that right click, though it comes as a press of the main button)
+    if (e.button === 2 || (isMac && e.button === 0 && e.ctrlKey)) return;
     this.show(d);
     if (e.button !== 0 || this.drag) return;
     this.drag = { item: d, id: e.pointerId, x0: e.clientX, x: e.clientX, grab: 0, on: false, raf: 0 };

@@ -179,6 +179,35 @@ describe('copies of layers for another document', () => {
     expect([c1.clipped, c2.clipped]).toEqual([true, true]);
   });
 
+  it('clip a copy only to the copy of the layer its clipping rested on, as the copy below it, a group left behind changing nothing', () => {
+    // Base; a group clipped to it holding Inner and Inner 2 (clipped to Inner); Top clipped to Base above the group
+    const d = doc(layer('Base', [0, 0, 10, 10], [0, 0, 10, 10]), layer('Inner', [0, 0, 10, 10], [0, 0, 10, 10]), layer('Inner 2', [0, 0, 10, 10], [0, 0, 10, 10]), layer('Top', [0, 0, 10, 10], [0, 0, 10, 10]));
+    const [base, inner, inner2, top] = d.root.children;
+    const g = group(d, 'G', inner, inner2);
+    g.clipped = top.clipped = inner2.clipped = true;
+    expect(names(d)).toEqual(['Base', 'G', '  Inner', '  Inner 2', 'Top']);
+    const flags = (ls: Layer[]) => copiesForOtherDoc(d, ls).map(l => [l.name, l.clipped]);
+    // a layer of the group taken without it: within Base, as the group was, and Top above it within Base too (not within it)
+    expect(flags([base, inner, top])).toEqual([['Base', false], ['Inner', true], ['Top', true]]);
+    // without Base, nothing is clipped: Top is not clipped to Inner
+    expect(flags([inner, top])).toEqual([['Inner', false], ['Top', false]]);
+    // a layer clipped within the group, its own base along: within it; the group's base along too, all within that
+    expect(flags([inner, inner2])).toEqual([['Inner', false], ['Inner 2', true]]);
+    expect(flags([base, inner, inner2, top])).toEqual([['Base', false], ['Inner', true], ['Inner 2', true], ['Top', true]]);
+    // its own base left behind: within the group's base still
+    expect(flags([base, inner2])).toEqual([['Base', false], ['Inner 2', true]]);
+    // the group itself: clipped to Base, which comes along; Top too
+    expect(flags([base, g, top])).toEqual([['Base', false], ['G', true], ['Top', true]]);
+    // (an unclipped layer between takes the place of the base: what is above it is not clipped to it)
+    const other = layer('Other', [0, 0, 10, 10], [0, 0, 10, 10]);
+    const e = doc(layer('B', [0, 0, 10, 10], [0, 0, 10, 10]), layer('Free', [0, 0, 10, 10], [0, 0, 10, 10]), other);
+    const [b, free] = e.root.children;
+    const h = group(e, 'H', free);
+    other.clipped = true;
+    expect(copiesForOtherDoc(e, [b, free, other]).map(l => [l.name, l.clipped])).toEqual([['B', false], ['Free', false], ['Other', false]]);
+    expect(h.clipped).toBe(false);
+  });
+
   it('link the copies of layers linked with each other with each other only', () => {
     const d = doc(layer('A', [0, 0, 10, 10], [0, 0, 10, 10]), layer('B', [0, 0, 10, 10], [0, 0, 10, 10]), layer('C', [0, 0, 10, 10], [0, 0, 10, 10]));
     const [a, b, c] = d.root.children;

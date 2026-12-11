@@ -86,11 +86,8 @@ describe('interface texts', () => {
     // (the app's term: «API-ключи»; English quotes straight)
     for (const k of ['xfer.note', 'xfer.includeKeys', 'xfer.importKeys', 'xfer.importNoKeys', 'xfer.importedKeys', 'xfer.wrongPassword', 'xfer.exportedKeys', 'xfer.noCrypto']) expect(both(k)[0], k).not.toMatch(/(^|[\s«])ключ\S* API/i);
     expect(both('xfer.importAsk')[1]).toContain('The settings in "{0}" will replace');
-    expect(both('xfer.note')[0]).toContain('недавние цвета');
-    expect(both('xfer.note')[1]).toContain('recent colors');
     expect(prefs[1]).toContain('The file never holds a key in plain text.');
-    // (the window's note says the same)
-    expect(both('xfer.note')[0]).toContain('API-ключей в открытом виде в нём нет');
-    expect(both('xfer.note')[1]).toContain('API keys are never stored in it as plain text');
+    // (the window's note is short, in the owner's words; the details are in Learn)
+    expect(both('xfer.note')).toEqual(['Файл настроек можно перенести на другое устройство или сохранить в качестве резервной копии. В нём хранятся параметры из раздела «Настройки», пресеты коррекции и наборы кадрирования.', 'The settings file can be moved to another device or kept as a backup. It holds the options from Settings, the adjustment presets and the crop presets.']);
   });
 });

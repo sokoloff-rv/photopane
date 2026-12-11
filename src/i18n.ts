@@ -526,7 +526,7 @@ const D: Record<string, [string, string]> = {
   'xfer.title': ['Перенос настроек', 'Transfer Settings'],
   'xfer.exportBtn': ['Экспортировать настройки…', 'Export Settings…'],
   'xfer.importBtn': ['Импортировать настройки…', 'Import Settings…'],
-  'xfer.note': ['Файл настроек можно перенести на другой компьютер или сохранить как резервную копию. В нём параметры программы и инструментов, пресеты, наборы кадрирования, параметры пакетной обработки, тема, размер текста, язык и недавние цвета. API-ключей в открытом виде в нём нет: их можно добавить только зашифрованными паролем.', 'Use a settings file to move your settings to another computer or keep a backup. It holds the app and tool options, presets, crop presets, batch processing options, the theme, the text size, the language, and recent colors. API keys are never stored in it as plain text: you can only include them encrypted with a password.'],
+  'xfer.note': ['Файл настроек можно перенести на другое устройство или сохранить в качестве резервной копии. В нём хранятся параметры из раздела «Настройки», пресеты коррекции и наборы кадрирования.', 'The settings file can be moved to another device or kept as a backup. It holds the options from Settings, the adjustment presets and the crop presets.'],
   'xfer.exportTitle': ['Экспорт настроек', 'Export Settings'],
   'xfer.exportText': ['Настройки будут сохранены в файл. API-ключи облачных сервисов в него по умолчанию не попадают.', 'Your settings will be saved to a file. Cloud service API keys are left out by default.'],
   'xfer.includeKeys': ['Включить API-ключи, зашифровав их паролем', 'Include API keys, encrypted with a password'],

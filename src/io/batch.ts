@@ -42,8 +42,16 @@ export const BATCH_DEFAULTS: BatchOps = {
   resize: true, long: 2000, enlarge: false, adjust: '', format: 'same', quality: 90, keepExif: true, overwrite: false,
 };
 
+/**
+ * The numbers the window takes: the long side in pixels and the quality in percent, whole numbers in these ranges.
+ * A remembered one outside them (from a settings file or anywhere else) is not used: the default is.
+ */
+export const BATCH_RANGES = { long: [16, 30000], quality: [10, 100] } as const;
+const FORMATS: BatchFormat[] = ['same', 'jpeg', 'png', 'webp'];
 const UPSCALE_ENGINES: UpscaleEngine[] = ['local', 'localPhoto', 'topaz', 'stability'];
 const SUBJECT_ENGINES: SubjectEngine[] = ['local', 'localFast', 'stability'];
+/** A long side the batch can make: a whole number within the window's range. */
+const longOk = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= BATCH_RANGES.long[0] && (v as number) <= BATCH_RANGES.long[1];
 
 /**
  * The options remembered (`app.settings.batch`), with the defaults for what is missing: the local models (the
@@ -54,13 +62,17 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
   // (0.8 fitted them into maxW × maxH, only reducing: the frame's longer side is the long side now)
   if (saved && saved.long === undefined && (saved.maxW > 0 || saved.maxH > 0)) o.long = Math.max(saved.maxW || 0, saved.maxH || 0);
   delete o.maxW; delete o.maxH;
+  // each option of its kind, else its default (a wrong one could make the batch write broken files over the originals)
+  for (const [k, d] of Object.entries(BATCH_DEFAULTS)) if (typeof o[k] !== typeof d) o[k] = d;
+  if (!FORMATS.includes(o.format)) o.format = BATCH_DEFAULTS.format;
+  if (!(Number.isInteger(o.quality) && o.quality >= BATCH_RANGES.quality[0] && o.quality <= BATCH_RANGES.quality[1])) o.quality = BATCH_DEFAULTS.quality;
   if (o.scale !== 4) o.scale = 2;
   if (!UPSCALE_ENGINES.includes(o.upscaleEngine)) o.upscaleEngine = 'local';
   if (!UPSCALE_ENGINES.includes(o.enhanceEngine)) o.enhanceEngine = 'local';
   // (one of the two, as the window offers them)
   if (o.enhance && o.upscale) o.enhance = false;
   if (!SUBJECT_ENGINES.includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
-  if (!(o.long >= 16)) o.long = BATCH_DEFAULTS.long;
+  if (!longOk(o.long)) o.long = BATCH_DEFAULTS.long;
   return o;
 }
 
@@ -235,6 +247,9 @@ const aborted = () => new DOMException('Aborted', 'AbortError');
 export async function processImage(bytes: Uint8Array, name: string, ops: BatchOps, ai?: BatchAi): Promise<{ data: Uint8Array; name: string }> {
   const srcFmt = formatOf(name);
   const fmt = ops.overwrite || ops.format === 'same' ? srcFmt : ops.format;
+  // (a long side the window cannot give is refused before anything is made: a canvas sized past its limit wraps
+  // around to a tiny one, and that picture would be written, over the original too)
+  if (ops.resize && !longOk(ops.long)) throw new Error(t('batch.badSize', String(ops.long)));
   // (a damaged file: said in the interface's language, not the browser's)
   const bmp = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' } as any)
     .catch(() => { throw new Error(t('app.openFailed')); });
@@ -280,6 +295,8 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
       g.imageSmoothingQuality = 'high';
       g.drawImage(c, 0, 0, dw, dh);
     }
+    // (the canvas did not take that size: nothing is written rather than a picture of another size)
+    if (out.width !== dw || out.height !== dh) throw new Error(t('batch.badSize', `${dw} × ${dh}`));
     c = out;
   }
   // Auto or a saved Adjust preset

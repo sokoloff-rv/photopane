@@ -201,6 +201,27 @@ describe('reading a file', () => {
     });
   });
 
+  it('a number outside what its window takes is left out: the batch never gets a long side its canvas cannot make', () => {
+    // (4294967297 px wraps around to 1 px in a canvas: the batch would write 1 × 1 pictures over the originals)
+    const withRanges: ImportContext = { ...ctx, batchRanges: { long: [16, 30000], quality: [10, 100] } };
+    const read = (settings: Record<string, unknown>) => readSettingsFile(fileWith(settings), withRanges).settings;
+    expect(read({ batch: { resize: true, long: 4294967297, quality: 1e9 } }).batch).toEqual({ resize: true });
+    expect(read({ batch: { long: 15, quality: 9 } }).batch).toEqual({});
+    expect(read({ batch: { long: 1600.5, quality: 85.5 } }).batch).toEqual({});
+    expect(read({ batch: { long: 16, quality: 10 } }).batch).toEqual({ long: 16, quality: 10 });
+    expect(read({ batch: { long: 30000, quality: 100 } }).batch).toEqual({ long: 30000, quality: 100 });
+    expect(read({ batch: { long: 30001 } }).batch).toEqual({});
+    // the quality a file is saved with, the size of a new document, the numbers of the windows
+    expect(read({ quality: { jpeg: 0, webp: 101, png: 100, pdf: 1 }, jpegQuality: 1000 })).toEqual({ quality: { png: 100, pdf: 1 } });
+    expect(read({ jpegQuality: 80 })).toEqual({ jpegQuality: 80 });
+    expect(read({ newDoc: { w: 4294967297, h: 100, bg: 'white' } })).toEqual({});
+    expect(read({ newDoc: { w: 640.5, h: 100, bg: 'white' } })).toEqual({});
+    expect(read({ newDoc: { w: 30000, h: 1, bg: 'white' } })).toEqual({ newDoc: { w: 30000, h: 1, bg: 'white' } });
+    expect(read({ historySteps: 1e9, gaussR: 1e9, rotAngle: -5, strokeW: 0, sel_feather: 1e6 })).toEqual({});
+    expect(read({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 }))
+      .toEqual({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 });
+  });
+
   it('API keys and this device\'s choices in the settings part of a file are never taken', () => {
     const imp = readSettingsFile(fileWith({
       googleFonts: true, tool: 'crop', guideSection: 'x', ai: { stabilityKey: 'sk-planted', topazKey: 'planted', upscaleEngine: 'local' },

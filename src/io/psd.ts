@@ -871,8 +871,9 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
 /**
  * The document's guides for the file (in pixels: the file keeps them to 1/32 of one), with the grid of the PSD it
  * was opened from. A guide still where that file has it keeps its color and id. When every guide of that file has an
- * id, a new or moved guide gets a new one: the file keeps the ids only when every guide has one. Nothing for a
- * document that has no guides and did not come from a PSD.
+ * id, a new or moved guide gets a new one: the file keeps the ids only when every guide has one. A new id is kept
+ * with the document's guides from the file (Doc.psdGuides, taken to be the guides as written), so that the guide keeps
+ * it at the next save. Nothing for a document that has no guides and did not come from a PSD.
  */
 function guidesTo(d: Doc): PsdGuides | undefined {
   const of = (list: number[], direction: 'horizontal' | 'vertical') => list.filter(Number.isFinite).map(location => ({ location, direction }));
@@ -889,12 +890,18 @@ function guidesTo(d: Doc): PsdGuides | undefined {
     taken.add(id);
     return id;
   };
+  let fresh = false;
   const guides = now.map(g => {
     const i = left.findIndex(f => f.direction === g.direction && f.location === g.location);
     if (i >= 0) return left.splice(i, 1)[0];
-    return withIds ? { ...g, id: freshId() } : g;
+    if (!withIds) return g;
+    fresh = true;
+    return { ...g, id: freshId() };
   });
-  return { ...(file?.grid ? { grid: file.grid } : {}), guides };
+  const out = { ...(file?.grid ? { grid: file.grid } : {}), guides };
+  // (a new object: a duplicate of the document shares the old one)
+  if (fresh) d.psdGuides = { ...(file?.grid ? { grid: { ...file.grid } } : {}), guides: guides.map(g => ({ ...g })) };
+  return out;
 }
 
 /** A random GUID (8-4-4-4-12 hex digits), as a PSD names its guides. */

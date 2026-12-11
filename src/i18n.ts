@@ -281,6 +281,7 @@ const D: Record<string, [string, string]> = {
   'batch.stoppedErrors': ['Остановлено. Обработано: {0}. Не удалось: {1}.', 'Stopped. Processed: {0}. Failed: {1}.'],
   'batch.moreErrors': ['…и ещё {0}', '…and {0} more'],
   'batch.writeFailed': ['Не удалось сохранить файл: {0}', 'Couldn\'t save the file: {0}'],
+  'batch.badSize': ['Недопустимый размер: {0} пикс. — файл не сохранён', 'Invalid size: {0} px — the file was not saved'],
   'opt.font': ['Шрифт', 'Font'],
   'gf.google': ['Google Fonts', 'Google Fonts'],
   'gf.system': ['Системные шрифты', 'System fonts'],

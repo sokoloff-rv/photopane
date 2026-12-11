@@ -193,6 +193,8 @@ export interface ImportContext {
   enhanceDefaults: Record<string, unknown>;
   /** the batch options with their defaults */
   batchDefaults: Record<string, unknown>;
+  /** the batch's numbers that must be whole and within a range (io/batch.ts BATCH_RANGES) */
+  batchRanges?: Record<string, readonly [number, number]>;
   themes: readonly string[];
   textSizes: readonly string[];
   languages: readonly string[];
@@ -236,9 +238,11 @@ function likeEach(defs: Record<string, unknown>, v: unknown): Record<string, unk
   return out;
 }
 
+/** A number within [min, max] (a whole one with `whole`), else undefined. */
+const within = (min: number, max: number, whole = false) => (v: unknown) =>
+  (num(v) && v >= min && v <= max && (!whole || Number.isInteger(v)) ? v : undefined);
 const oneOf = (...vs: string[]) => (v: unknown) => (typeof v === 'string' && vs.includes(v) ? v : undefined);
 const bool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
-const number = (v: unknown) => (num(v) ? v : undefined);
 const rgb = (v: unknown) => (isRgb(v) ? v : undefined);
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter(x => typeof x === 'string') : undefined);
 const plainObject = (v: unknown) => {
@@ -249,6 +253,10 @@ const plainObject = (v: unknown) => {
 };
 
 const FMTS = ['psd', 'png', 'jpeg', 'webp', 'pdf'];
+/** a quality in percent, as Save and Export take it */
+const QUALITY = within(1, 100);
+/** a picture's side in pixels, as New Document and Image Size take it */
+const SIZE = within(1, 30000, true);
 const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
 
 /**
@@ -268,8 +276,10 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
   fg: rgb, bg: rgb, fillColor: rgb, strokeColor: rgb,
   overscroll: bool, wheelZoom: bool, gpu: bool, snap: bool, rulers: bool, showGuides: bool, layerEdges: bool,
   autoUpdate: bool, keepExif: bool, transformKeepRatio: bool, fltKeepAlpha: bool,
-  historySteps: v => (Number.isInteger(v) && (v as number) > 0 ? v : undefined),
-  gaussR: number, rotAngle: number, strokeW: number, jpegQuality: number,
+  // (each number within what its window takes: a value outside could not be typed there, and one way off, as a
+  // size or a quality, would make the picture, or the file saved over the original, of another size or quality)
+  historySteps: within(10, 200, true),
+  gaussR: within(0.1, 250), rotAngle: within(0, 360), strokeW: within(1, 250), jpegQuality: within(1, 100),
   checker: oneOf('light', 'medium', 'dark'),
   resample: oneOf('auto', 'bicubic', 'bilinear', 'nearest'),
   saveFmt: oneOf(...FMTS), exportFmt: oneOf(...FMTS),
@@ -278,10 +288,10 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
   quality: v => {
     if (!isObj(v)) return undefined;
     const out: Record<string, number> = {};
-    for (const f of FMTS) if (num(v[f])) out[f] = v[f];
+    for (const f of FMTS) if (QUALITY(v[f]) !== undefined) out[f] = v[f];
     return out;
   },
-  newDoc: v => (isObj(v) && positive(v.w) && positive(v.h) && typeof v.bg === 'string' ? { w: v.w, h: v.h, bg: v.bg } : undefined),
+  newDoc: v => (isObj(v) && SIZE(v.w) !== undefined && SIZE(v.h) !== undefined && typeof v.bg === 'string' ? { w: v.w, h: v.h, bg: v.bg } : undefined),
   adjustPresets: (v, c) => Array.isArray(v)
     ? v.filter(p => isObj(p) && typeof p.name === 'string' && p.name && isObj(p.p))
       .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined)) } }))
@@ -290,7 +300,12 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     ? v.filter(p => isObj(p) && (p.kind === 'ratio' || p.kind === 'px') && positive(p.w) && positive(p.h) && (p.name === undefined || typeof p.name === 'string'))
       .map(p => (p.name === undefined ? { kind: p.kind, w: p.w, h: p.h } : { kind: p.kind, w: p.w, h: p.h, name: p.name }))
     : undefined,
-  batch: (v, c) => likeEach(c.batchDefaults, v),
+  batch: (v, c) => {
+    const o = likeEach(c.batchDefaults, v);
+    // (a long side or a quality the window cannot give is left out: the batch then uses its default)
+    if (o) for (const [k, [min, max]] of Object.entries(c.batchRanges ?? {})) if (has(o, k) && within(min, max, true)(o[k]) === undefined) delete o[k];
+    return o;
+  },
   ai: v => {
     if (!isObj(v)) return undefined;
     const checks: Record<string, (x: unknown) => unknown> = {
@@ -332,7 +347,7 @@ export function readSettingsFile(file: SettingsFile, c: ImportContext): Imported
   for (const [k, v] of fields(file.settings)) {
     if (LOCAL_ONLY.includes(k) || v === undefined || v === null) continue;
     // (a selection command's remembered radius: Feather, Expand, Contract, Smooth)
-    const check = has(KNOWN, k) ? KNOWN[k] : (/^sel_\w+$/.test(k) ? (x: unknown) => (positive(x) ? x : undefined) : null);
+    const check = has(KNOWN, k) ? KNOWN[k] : (/^sel_\w+$/.test(k) ? within(1, 500) : null);
     const y = check ? check(v, c) : v;
     if (y !== undefined) settings[k] = y;
   }

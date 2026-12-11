@@ -310,6 +310,28 @@ describe('batch: remembered options', () => {
     expect(batchOps({ scale: 4 }).scale).toBe(4);
   });
 
+  it('a long side or quality the window cannot give, or an option of the wrong kind, is the default', () => {
+    // (4294967297 px wraps around to 1 px in a canvas)
+    for (const long of [4294967297, 30001, 15, 1600.5, NaN, Infinity, '2000', null]) expect(batchOps({ long }).long, String(long)).toBe(2000);
+    for (const quality of [1e9, 9, 101, 85.5, NaN, '90']) expect(batchOps({ quality }).quality, String(quality)).toBe(90);
+    expect(batchOps({ long: 16, quality: 10 })).toMatchObject({ long: 16, quality: 10 });
+    expect(batchOps({ long: 30000, quality: 100 })).toMatchObject({ long: 30000, quality: 100 });
+    expect(batchOps({ maxW: 4294967297 }).long).toBe(2000);
+    const o = batchOps({ resize: 'yes', overwrite: 1, enlarge: 'true', keepExif: 0, format: 'exe', adjust: 5, scale: '4' });
+    expect(o).toMatchObject({ resize: true, overwrite: false, enlarge: false, keepExif: true, format: 'same', adjust: '', scale: 2 });
+  });
+
+  it('refuses a long side it cannot make, and writes nothing over the original', async () => {
+    const s = source(['a.png', 'b.png']);
+    const r = await runBatch(s.src, { ...OPS, resize: true, enlarge: true, overwrite: true, long: 4294967297 }, null, () => {}, never);
+    expect(s.overwritten).toEqual([]);
+    expect([r.done, r.errors.map(e => e.name)]).toEqual([0, ['a.png', 'b.png']]);
+    expect(r.errors[0].message).toMatch(/4294967297/);
+    await expect(processImage(bytes('x'), 'a.png', { ...OPS, resize: true, long: 0.5 })).rejects.toThrow();
+    // (without resizing the long side is not used)
+    expect(standInSize((await processImage(bytes('x'), 'a.png', { ...OPS, resize: false, long: 4294967297 })).data)).toEqual({ w: 40, h: 30 });
+  });
+
   it('Enhance quality is off until chosen, with a local model; with Upscale chosen too, Upscale stays', () => {
     expect(batchOps(undefined)).toMatchObject({ enhance: false, enhanceEngine: 'local' });
     expect(batchOps({ enhance: true, enhanceEngine: 'topaz' })).toMatchObject({ enhance: true, enhanceEngine: 'topaz', upscale: false });

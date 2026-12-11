@@ -13,7 +13,7 @@ import { el, setGpuAllowed } from '../core/util';
 import { BLACK, WHITE } from '../core/color';
 import { HISTORY_STEPS, setHistoryLimit } from '../core/history';
 import { ENHANCE_DEFAULTS } from '../core/adjust';
-import { BATCH_DEFAULTS } from '../io/batch';
+import { BATCH_DEFAULTS, BATCH_RANGES } from '../io/batch';
 import { inTauri } from '../io/desktop';
 import { t, getLang, setLang, Lang } from '../i18n';
 import { openDialog, toast } from './dialog';
@@ -176,6 +176,7 @@ export async function importSettings(applied?: () => void): Promise<void> {
     toolDefaults: Object.fromEntries(createTools().map(tl => [tl.id, tl.o as Record<string, unknown>])),
     enhanceDefaults: ENHANCE_DEFAULTS as unknown as Record<string, unknown>,
     batchDefaults: BATCH_DEFAULTS as unknown as Record<string, unknown>,
+    batchRanges: BATCH_RANGES,
     themes: THEMES, textSizes: TEXT_SIZES, languages: LANGS,
   });
   const answer = await askImport(picked.name, file);

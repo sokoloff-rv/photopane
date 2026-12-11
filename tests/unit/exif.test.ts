@@ -145,6 +145,27 @@ describe('an uncompressed thumbnail', () => {
     expect(readExifSegment(exifFromTiff(odd)!).make).toBe(STRIP_CAMERA);
   });
 
+  it('a thumbnail of thousands of strips is cut off at once, and EXIF too long to keep is refused before anything', () => {
+    // (strips in file order, each a byte, two bytes apart: trimming the end one strip at a time over the whole list
+    // took seconds and held up opening the picture)
+    const n = 9000;
+    const tiff = stripThumbTiff({ type: 3, strips: new Array(n).fill(1) });
+    expect(10 + tiff.length).toBeLessThan(0xffff);
+    let t0 = performance.now();
+    const seg = exifFromTiff(tiff)!;
+    expect(performance.now() - t0).toBeLessThan(200);
+    // (every strip cut off: the segment ends where the first one began)
+    expect(seg.length).toBe(10 + tiff.length - 3 * n);
+    expect((seg[2] << 8) | seg[3]).toBe(seg.length - 2);
+    expect(readExifSegment(seg)).toMatchObject({ make: STRIP_CAMERA, nextIfd: 0 });
+    // (a PSD's EXIF of 20 000 strips is longer than a JPEG segment holds: not kept, and refused at once)
+    const big = stripThumbTiff({ type: 4, strips: new Array(20_000).fill(1) });
+    expect(big.length).toBeGreaterThan(0xffff);
+    t0 = performance.now();
+    expect(exifFromTiff(big)).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(200);
+  });
+
   it('keeps the bytes a strip shares with another value, and wipes the rest of it', () => {
     // (the first strip said to start at the camera's name, which comes right before it, and to take both)
     const tiff = stripThumbTiff({ type: 4, strips: [40, 30], counts: [60, 30], place: (at, make) => [make, at[1]] });

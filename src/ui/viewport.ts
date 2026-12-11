@@ -723,19 +723,26 @@ export class Viewport {
   /**
    * Where the guide being dragged goes: under the pointer, on a whole pixel; with View → Snap it sticks to the edges
    * and middles of what the layers show and of the canvas (Ctrl held: freely for the moment), which is how a layout
-   * is marked out. The line it sticks to is shown.
+   * is marked out. The line it sticks to is shown. With the pointer out of the picture (or over its ruler) it does not
+   * stick: let go there, it is removed (see onUp), so it is drawn where the pointer is, not on the edge it would stay on.
    */
   private guidePlace(pe: PEvent): number {
     const g = this.guideDrag!, d = this.doc!;
     const at = g.axis === 'h' ? pe.y : pe.x;
     clearSmart();
-    if (pe.ctrl || !snapEnabled()) return Math.round(at);
+    if (pe.ctrl || !snapEnabled() || this.guideOut(pe)) return Math.round(at);
     // (the other guides are no targets: a guide on a guide is one guide)
     if (g.scene === undefined) g.scene = { ...snapScene(null, d).scene, guides: { v: [], h: [] } };
     const p = snapPointIn(pe.x, pe.y, g.scene!, true);
     const to = Math.round(g.axis === 'h' ? p.y : p.x);
     if ((g.axis === 'h' ? p.y : p.x) !== at) smartLines.push(g.axis === 'h' ? { y: to } : { x: to });
     return to;
+  }
+
+  /** Is the pointer, dragging a guide, out of the picture or over its ruler (let go there, the guide is removed)? */
+  private guideOut(pe: PEvent): boolean {
+    const g = this.guideDrag!, d = this.doc!, ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
+    return g.axis === 'h' ? pe.sy < RB || ptr < 0 || ptr > d.height : pe.sx < RB || ptr < 0 || ptr > d.width;
   }
 
   private guideAt(pe: PEvent): { axis: 'h' | 'v'; index: number } | null {
@@ -888,11 +895,10 @@ export class Viewport {
       const d = this.doc;
       const pos = d.guides[g.axis][g.index];
       // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
-      // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go,
-      // not where the guide stuck: dragged just past an edge, it sticks to that edge, yet it is being taken away (one
-      // on the edge too: it stays where it was, but the pointer has moved).
-      const ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
-      const outside = g.axis === 'h' ? pe.sy < RB || ptr < 0 || ptr > d.height : pe.sx < RB || ptr < 0 || ptr > d.width;
+      // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go
+      // (there the guide does not stick to the edge, see guidePlace; one on the edge dragged just past it is taken
+      // away too, as the pointer has moved).
+      const outside = this.guideOut(pe);
       const moved = pos !== g.from || (g.press !== undefined && (g.axis === 'h' ? pe.sy : pe.sx) !== g.press);
       if (outside && moved) d.guides[g.axis].splice(g.index, 1);
       app.guidesEdited(d);

@@ -21,9 +21,9 @@ import type { CtxItem } from '../ui/contextmenu';
 
 /**
  * `maskFloat`: the piece of the mask edited that is transformed (see beginMask). `held`: for a layer's mask, where it
- * differs from its value beyond its own area (null: nowhere), once found (see heldOf).
+ * differs from its value beyond its own area, piece by piece (empty: nowhere), once found (see heldOf).
  */
-interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect | null }
+interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect[] }
 /**
  * What a handle dragged does: it scales the box ('free': the ordinary transform), or, chosen with the options bar's
  * buttons or the right-click menu, it distorts it ('distort': a corner or a side moves on its own) or changes its
@@ -270,12 +270,14 @@ export class TransformTool extends Tool {
       // distorted: as it will be applied (warp). The quick mesh a layer's preview is drawn with has triangles that
       // overlap a little to hide their seams; on a mask, whose values add up there, they showed as a grid of lines
       // (a large one is shown at a reduced size, about half a million pixels, while it is changed: at full size a step
-      // took half a second on a large mask)
-      const q = rectIntersect(now, m.bounds());
+      // took half a second on a large mask). Over where it lands as applied, the near side of the line where the
+      // perspective turns over only (in a box pushed in, a band around the box is not hidden then shown again)
+      const B = this.B, q = rectIntersect(this.landing(this.doc ?? app.doc!, it.src, it.sx, it.sy, true).r, m.bounds());
       if (q) {
-        const inv = homography(this.quad, rectQuad(this.B)), k = Math.min(1, Math.sqrt(5e5 / (q.w * q.h)));
+        const inv = homography(this.quad, rectQuad(B)), k = Math.min(1, Math.sqrt(5e5 / (q.w * q.h)));
+        const near = applyH(this.hom(), B.x + B.w / 2, B.y + B.h / 2);
         const [pp, cp] = mi.px ??= [readPixels(it.src, 0, 0, it.src.width, it.src.height), readPixels(mi.cov, 0, 0, mi.cov.width, mi.cov.height)];
-        const piece = warp(pp, it.sx, it.sy, inv, q, k), cov = warp(cp, it.sx, it.sy, inv, q, k);
+        const piece = warp(pp, it.sx, it.sy, inv, q, k, near), cov = warp(cp, it.sx, it.sy, inv, q, k, near);
         g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
         g.globalCompositeOperation = 'destination-out';
         g.drawImage(cov, q.x - m.x, q.y - m.y, q.w, q.h);
@@ -497,7 +499,7 @@ export class TransformTool extends Tool {
     const centre = applyH(this.hom(), this.B.x + this.B.w / 2, this.B.y + this.B.h / 2);
     /** `inPicture`: only the part over the picture is needed (a selection's mask) */
     /** `boxed`: the pixels are all within the box (a layer's, a piece cut out); `held`: what a mask holds; see landing */
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false, held?: Rect | null): { c: HTMLCanvasElement; x: number; y: number } => {
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false, held?: Rect[]): { c: HTMLCanvasElement; x: number; y: number } => {
       const { poly: dq, r: r0 } = this.landing(d, src, sx, sy, boxed, held);
       let r = r0;
       if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
@@ -629,10 +631,9 @@ export class TransformTool extends Tool {
   }
 
   /** For a layer's mask: where it differs from its value beyond its own area (what it holds), found once; else undefined. */
-  private heldOf(it: Item): Rect | null | undefined {
+  private heldOf(it: Item): Rect[] | undefined {
     if (it.kind !== 'mask' || !it.layer.mask) return undefined;
-    if (it.held === undefined) it.held = maskContentBounds(it.layer.mask);
-    return it.held;
+    return it.held ??= maskContentParts(it.layer.mask);
   }
 
   /**
@@ -642,31 +643,47 @@ export class TransformTool extends Tool {
    * beyond its pixels, past the line where the perspective turns over, where its corners went nowhere near (the layer
    * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): all of it when all of it lands
    * and a canvas holds that, else the part on the near side of that line, as far as it lands over the picture or the
-   * box, or over what a mask holds (`held`, see heldOf) where that all lands and a canvas holds it.
+   * box, and as far as what a mask holds (`held`, see heldOf) lands (see below).
+   * A box pushed in at a corner (B itself does not land whole: the line crosses it) keeps everything to the box, as
+   * the pixels are kept: on the near side of the line B lands on an endless area, which would reach to the picture's
+   * edges (a selection all the way there, that the box never showed), or to that limit (a mask).
    */
-  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, held?: Rect | null): { poly: P[]; r: Rect } {
+  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, held?: Rect[]): { poly: P[]; r: Rect } {
     const whole = { x: sx, y: sy, w: src.width, h: src.height };
     if (this.aff) {
       const M = this.matrix(), poly = rectQuad(whole).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
       return { poly, r: quadBounds(poly) };
     }
     const h = this.hom(), B = this.B, part = boxed ? rectIntersect(whole, B) : whole, box = quadBounds(this.quad);
-    const ref = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
+    const ref = { x: B.x + B.w / 2, y: B.y + B.h / 2 }, pushed = !landsWhole(rectQuad(B), h, ref);
     // (what a mask holds that lands past the picture and the box is kept, not cut off there)
-    if (!boxed && landsWhole(rectQuad(whole), h, ref)) {
+    if (!boxed && !pushed && landsWhole(rectQuad(whole), h, ref)) {
       const poly = rectQuad(whole).map(p => applyH(h, p.x, p.y)), r = quadBounds(poly);
       if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) return { poly, r };
     }
     // How far it may land (see landingOutline): what is within B, within the box around the box's corners (all of it
     // does in a box that bulges out everywhere; in one pushed in the line crosses B, and what lands is kept
-    // to that box, not painted out to the picture's edges); a mask or the selection, over that box and the picture.
-    // (A box only skewed takes everything along, as an upright one does: nothing of it goes far off.)
-    let reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    // to that box, not painted out to the picture's edges); a mask or the selection, over that box and the picture,
+    // unless the box is pushed in. (A box only skewed takes everything along, as an upright one does: nothing of it
+    // goes far off.)
+    let reach = isParallelogram(this.quad, 1e-6) ? null : boxed || pushed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
     // (a mask whose value all around it crosses that line: what it holds is kept where it lands, past the picture and
-    // the box too, when all of it lands; only the value around it is cut at the line)
-    if (reach && held && landsWhole(rectQuad(held), h, ref)) {
-      const grown = unionRect(reach, quadBounds(rectQuad(held).map(p => applyH(h, p.x, p.y)) as Quad));
-      if (!docSizeProblem(grown.w, grown.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) reach = grown;
+    // the box too, piece by piece, so that a piece beyond the line does not take the others with it; only the value
+    // around it is cut at the line. A piece that lands whole is kept whole, as far as a canvas holds; one the line
+    // crosses, within the picture's own width and height on each side of it (towards the line what lands goes ever
+    // farther off), and so is everything when the whole would be more than a canvas holds)
+    if (reach && !pushed && held?.length) {
+      const near = unionRect(reach, { x: -d.width, y: -d.height, w: 3 * d.width, h: 3 * d.height });
+      const fits = (r: Rect) => !docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
+      let grown = reach;
+      for (const p of held) {
+        const q = rectQuad(p);
+        if (landsWhole(q, h, ref)) { grown = unionRect(grown, quadBounds(q.map(p => applyH(h, p.x, p.y)))); continue; }
+        const o = landingOutline(q, h, ref, near);
+        if (o.length) grown = unionRect(grown, rectIntersect(quadBounds(o), near) ?? grown);
+      }
+      if (!fits(grown)) grown = rectIntersect(grown, near) ?? reach;
+      if (fits(grown)) reach = grown;
     }
     const poly = part ? landingOutline(rectQuad(part), h, ref, reach) : [];
     const r = !poly.length ? null : reach ? rectIntersect(quadBounds(poly), reach) : quadBounds(poly);
@@ -1143,6 +1160,38 @@ function exactBounds(q: Quad, dx: number, dy: number): Rect {
   const xs = q.map(p => p.x + dx), ys = q.map(p => p.y + dy);
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+/**
+ * Where a mask differs from its value beyond its own area (what it holds, see maskContentBounds), as the box around
+ * that within each square of a grid laid over the mask, empty squares left out: finer than one box around all of it,
+ * so that one thing it holds far off does not decide where all the others go (see landing).
+ */
+function maskContentParts(m: LayerMask): Rect[] {
+  const W = m.w, Hh = m.h, src = createCanvas(W, Hh), g = ctx2d(src);
+  if (m.fill === 255) {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, Hh);
+    g.globalCompositeOperation = 'destination-out';
+  }
+  g.drawImage(m.canvas, 0, 0);
+  const a = readPixels(src, 0, 0, W, Hh).data;
+  // (squares of 64 pixels, larger in a large mask: at most 64 of them each way)
+  const T = Math.max(64, Math.ceil(Math.max(W, Hh) / 64)), cols = Math.ceil(W / T), n = cols * Math.ceil(Hh / T);
+  const x0 = new Int32Array(n).fill(W), y0 = new Int32Array(n), x1 = new Int32Array(n).fill(-1), y1 = new Int32Array(n);
+  for (let y = 0, i = 3; y < Hh; y++) {
+    const row = Math.floor(y / T) * cols;
+    for (let x = 0; x < W; x++, i += 4) {
+      if (!a[i]) continue;
+      const k = row + Math.floor(x / T);
+      if (x1[k] < 0) y0[k] = y;
+      if (x < x0[k]) x0[k] = x;
+      if (x > x1[k]) x1[k] = x;
+      y1[k] = y;
+    }
+  }
+  const out: Rect[] = [];
+  for (let k = 0; k < n; k++) if (x1[k] >= 0) out.push({ x: x0[k] + m.x, y: y0[k] + m.y, w: x1[k] - x0[k] + 1, h: y1[k] - y0[k] + 1 });
+  return out;
 }
 
 function unionRect(a: Rect, b: Rect): Rect {

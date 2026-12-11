@@ -1260,6 +1260,115 @@ test.describe('Free Transform: a layer whose canvas is larger than what is drawn
     expect(only, `${only} pixels shown and not made, of ${shown.length}`).toBeLessThan(shown.length * 0.03);
     expect(more, `${more} pixels made and not shown, of ${made.size}`).toBeLessThan(made.size * 0.03);
   });
+
+  // (on the near side of the line where the perspective turns over, a box pushed in lands on an endless area: the
+  // selection was cut only at the picture's edges, and after Enter reached from the box to the picture's corner)
+  test('a corner pushed in: the selection goes where the pixels go, with them and with Transform Selection', async ({ app }) => {
+    await shapeDoc(app, { full: true });
+    const id = await app.evaluate(() => window.__photopane.layer().id);
+    const select = () => app.evaluate(async () => { const pp = window.__photopane; await pp.select({ rect: [150, 120, 100, 60] }); pp.app.commit('h.select'); await pp.settle(); });
+    /** Where the selection is (at least half selected): its pixels, as indices over the picture. */
+    const selected = () => app.evaluate(() => {
+      const s = window.__photopane.app.doc!.selection!, a = s.mask.getContext('2d')!.getImageData(0, 0, s.width, s.height).data, o: number[] = [];
+      for (let i = 3; i < a.length; i += 4) if (a[i] > 127) o.push((i - 3) / 4);
+      return o;
+    });
+    const opaqueAt = async () => { const p = await pixels(app, id), o: number[] = []; for (let i = 3; i < p.data.length; i += 4) if (p.data[i] > 127) o.push((i - 3) / 4); return o; };
+    const within = (o: number[]) => o.filter(i => { const x = i % 400, y = Math.floor(i / 400); return x < 149 || x > 251 || y < 119 || y > 181; }).length;
+    // the selected pixels, the bottom right corner pushed in past the line from the top right one to the bottom left one
+    await select();
+    await startTransform(app);
+    await drag(app, BR, [190, 144], ['Control']);
+    await apply(app);
+    expect(await errors(app)).toEqual([]);
+    const made = await opaqueAt(), sel = await selected();
+    expect(made.length).toBeGreaterThan(1500);
+    expect(within(sel), 'selected outside the box').toBe(0);
+    const set = new Set(made), miss = sel.filter(i => !set.has(i)).length;
+    near(sel.length, made.length, made.length * 0.02, 'selected pixels');
+    expect(miss, `${miss} selected where no pixel went`).toBeLessThan(made.length * 0.02);
+    // Transform Selection with the same box: the same place
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.undo(); await pp.settle(); });
+    await select();
+    await startTransform(app, 'transformSel');
+    await drag(app, BR, [190, 144], ['Control']);
+    await apply(app);
+    expect(await errors(app)).toEqual([]);
+    const sel2 = await selected(), set2 = new Set(sel), miss2 = sel2.filter(i => !set2.has(i)).length;
+    expect(within(sel2), 'selected outside the box').toBe(0);
+    near(sel2.length, sel.length, sel.length * 0.02, 'selected pixels');
+    expect(miss2).toBeLessThan(sel.length * 0.02);
+  });
+
+  // (a mark the mask holds beyond the line where the perspective turns over made it cut all it holds at the picture's
+  // edges, and the hole, which lands past them, was lost)
+  test('perspective keeps a hole of the mask landing past the picture\'s edge, though the mask holds something beyond the line where it turns over', async ({ app }) => {
+    await shapeDoc(app, { full: true });
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.run('maskReveal');
+      const l = a.doc!.active!, m = l.mask!;
+      m.ensureCovers({ x: 0, y: 0, w: 400, h: 300 });
+      // the hole near the right edge, and a mark in the bottom left corner
+      m.ctx.clearRect(380 - m.x, 200 - m.y, 16, 40);
+      m.ctx.clearRect(0 - m.x, 294 - m.y, 6, 6);
+      m.markDirty(); l.touch();
+      a.commit('h.layerProps');
+      a.doc!.editMask = false;
+      a.update('all');
+      await pp.settle();
+    });
+    await startTransform(app);
+    await drag(app, BR, [280, 180], ['Control', 'Alt', 'Shift']);
+    const q = (await box(app)).quad;
+    near(q[2][0] - q[3][0], 160, 1, 'the bottom side');
+    await apply(app);
+    expect(await errors(app)).toEqual([]);
+    const k = (q[2][0] - q[3][0]) / 100, s = (220 - 120) / 60, w = 1 + (1 / k - 1) * s;
+    const hx = 200 + (388 - 200) / w, hy = 120 + 60 * (s / k) / w;
+    near(hx, 701, 8, 'the hole, x'); near(hy, 287, 4, 'the hole, y');
+    const mask = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.maskValue(x, y), [x, y] as const);
+    expect(await mask(hx, hy), `the hole at ${hx}, ${hy}`).toBe(0);
+    expect(await mask(hx - 80, hy)).toBe(255);
+    expect(await mask(300, 150)).toBe(255);
+    expect(await pixel(app, 160, 176)).toEqual(RED);
+  });
+
+  // (the preview warped the mask's piece over the box and 2 px around it, on both sides of the line where the
+  // perspective turns over, and hid a band around the box that Enter did not)
+  test('the mask chosen, a corner pushed in: the mask shown while the box is changed is what Enter makes', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.newDocument({ width: 400, height: 300, background: null });
+      const l = await pp.addLayer({ name: 'Shape' });
+      await pp.fillRect(l.id, { x: 100, y: 100, w: 100, h: 100 }, 'rgb(220,40,40)');
+      await pp.run('snap');
+      await pp.run('maskReveal');
+      const m = a.doc!.active!.mask!;
+      m.ensureCovers({ x: 0, y: 0, w: 400, h: 300 });
+      m.ctx.clearRect(100 - m.x, 100 - m.y, 100, 100);
+      m.markDirty(); a.doc!.active!.touch();
+      a.commit('h.layerProps');
+      a.doc!.editMask = true;
+      await pp.setTool('move');
+      pp.app.viewport.setZoom(1);
+      a.update('all');
+      await pp.settle();
+    });
+    await startTransform(app);
+    expect((await box(app)).quad).toEqual([[100, 100], [200, 100], [200, 200], [100, 200]]);
+    await modeButton(app, 'distort').click();
+    await drag(app, [200, 200], [140, 140]);
+    const read = () => app.evaluate(() => window.__photopane.maskValues({ x: 0, y: 0, w: 400, h: 300 })!.data);
+    const shown = await read();
+    await apply(app);
+    expect(await errors(app)).toEqual([]);
+    const made = await read();
+    let hidden = 0, differ = 0;
+    for (let i = 0; i < made.length; i++) { if (made[i] < 128) hidden++; if (Math.abs(made[i] - shown[i]) > 40) differ++; }
+    expect(hidden).toBeGreaterThan(3000);
+    expect(differ, 'mask pixels shown otherwise than made').toBeLessThan(hidden * 0.01);
+  });
 });
 
 // #1149985: while a transform is under way the selection's outline is not drawn (the box is there in its place);

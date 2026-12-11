@@ -308,10 +308,17 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     }
     return out;
   },
+  // (each filter's parameters as plain values; checked against the filter's defaults and ranges where the filter
+  // reads them, see checkedParams)
   filters: v => {
     if (!isObj(v)) return undefined;
     const out: Record<string, unknown> = {};
-    for (const [k, x] of fields(v)) if (isObj(x)) out[k] = x;
+    for (const [k, x] of fields(v)) {
+      if (!isObj(x)) continue;
+      const o: Record<string, unknown> = {};
+      for (const [f, y] of fields(x)) if (prim(y) || (Array.isArray(y) && y.length <= 4 && y.every(num))) o[f] = Array.isArray(y) ? [...y] : y;
+      out[k] = o;
+    }
     return out;
   },
   applyImageLast: plainObject,
@@ -340,6 +347,64 @@ export function readSettingsFile(file: SettingsFile, c: ImportContext): Imported
       ? file.recentColors.filter(x => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)).slice(0, 14)
       : undefined,
   };
+}
+
+/* ---------------- reading a file of the desktop app ---------------- */
+
+/** A file open for reading (the desktop app's FileHandle). */
+export interface ReadableFile {
+  /** reads into `buf`: how many bytes it got, or null (or 0) at the end of the file */
+  read(buf: Uint8Array): Promise<number | null>;
+  close(): Promise<void>;
+}
+
+/**
+ * At most `max` bytes from the start of a file, never more read: a file larger than a limit is told by asking for one
+ * byte more than the limit, without reading all of it into memory first. The file is closed.
+ */
+export async function readAtMost(file: ReadableFile, max: number): Promise<Uint8Array> {
+  const buf = new Uint8Array(max);
+  let n = 0;
+  try {
+    while (n < max) {
+      const got = await file.read(buf.subarray(n));
+      if (!got) break;
+      n += got;
+    }
+  } finally { await file.close().catch(() => {}); }
+  return buf.subarray(0, n);
+}
+
+/* ---------------- remembered parameters ---------------- */
+
+/** What a remembered parameter may be: a number within [min, max] (each number of a list too), or one of some words. */
+export type ParamRange = readonly [number, number] | readonly string[];
+
+/**
+ * Parameters remembered in the settings (a filter's), read so that a value of the wrong kind or out of range cannot
+ * break what uses them: each field of the defaults is taken from `stored` only when it is of the default's kind (a
+ * finite number, a string, a boolean, a list of as many finite numbers) and within its `ranges` entry if it has one;
+ * otherwise the default. Fields the defaults do not have are left out. A new object; `stored` is not changed.
+ */
+export function checkedParams<T extends object>(def: T, stored: unknown, ranges: Record<string, ParamRange> = {}): T {
+  const out: Record<string, unknown> = { ...(def as Record<string, unknown>) };
+  if (!isObj(stored)) return out as T;
+  const inRange = (k: string, x: unknown) => {
+    const r = ranges[k];
+    if (!r) return true;
+    return typeof r[0] === 'number' ? num(x) && x >= (r[0] as number) && x <= (r[1] as number) : (r as readonly string[]).includes(x as string);
+  };
+  for (const [k, d] of Object.entries(def)) {
+    if (!has(stored, k)) continue;
+    const v = stored[k];
+    let ok: boolean;
+    if (num(d)) ok = num(v);
+    else if (typeof d === 'string' || typeof d === 'boolean') ok = typeof v === typeof d;
+    else if (Array.isArray(d)) ok = Array.isArray(v) && v.length === d.length && v.every(x => num(x) && inRange(k, x));
+    else ok = false;
+    if (ok && (Array.isArray(v) || inRange(k, v))) out[k] = Array.isArray(v) ? [...v] : v;
+  }
+  return out as T;
 }
 
 /* ---------------- applying ---------------- */

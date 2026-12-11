@@ -874,6 +874,30 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(out).toEqual([]);
   });
 
+  test('several PSDs opened at once before any answer: the first answer is for the file it names; the next is asked about on its own', async ({ app }) => {
+    const out = outside(app);
+    await families(app);
+    const second = b64(textPsdFile({ font: 'Lobster-Regular' }));
+    await app.evaluate(([a, b]) => Promise.all([window.__photopane.openFile(a, 'first.psd'), window.__photopane.openFile(b, 'second.psd')]), [PSD, second] as const);
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.docs.length)).toBe(2);
+    // one question, naming the first file only
+    const ask = question(app);
+    await expect(ask).toHaveCount(1);
+    await expect(ask.locator('.dlg-text').nth(0)).toHaveText('The document "first.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Rubik Wet Paint.');
+    await ask.getByRole('button', { name: 'Download', exact: true }).click();
+    // the first file's font is downloaded; the second file's is not, until its own question is answered
+    await expect.poll(() => out.some(u => /rubik(\+|%20)?wet/i.test(u))).toBe(true);
+    const next = app.locator('.dlg', { hasText: 'The document "second.psd" has text set in Google Fonts catalog fonts that haven\'t been downloaded yet: Lobster. Download them from Google\'s servers?' });
+    await expect(next).toHaveCount(1);
+    await expect(question(app)).toHaveCount(0);
+    expect(out.filter(u => /lobster/i.test(u))).toEqual([]);
+    await next.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(next).toHaveCount(0);
+    await expect.poll(() => registered(app, 'Rubik Wet Paint')).toBe(true);
+    expect(out.filter(u => /lobster/i.test(u))).toEqual([]);
+    expect(await registered(app, 'Lobster')).toBe(false);
+  });
+
   test('a PSD with a font of the catalogue, downloading refused, where the computer\'s fonts cannot be looked into: one message, not two', async ({ app }) => {
     await answer(app, false);
     const out = outside(app);

@@ -25,7 +25,7 @@ import { RECENT_KEY } from './colorpicker';
 import {
   SETTINGS_FILE_NAME, SECRET_KEYS, Secrets, SettingsFile, ImportedSettings,
   makeSettingsFile, settingsFileText, secretsOf, parseSettingsFile, readSettingsFile, decryptKeys,
-  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings,
+  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, readAtMost,
 } from '../io/settingsfile';
 
 /** Shorter passwords are refused at export: the keys may be worth money, and the file may travel. */
@@ -197,7 +197,8 @@ async function openFile(): Promise<{ name: string; text: string | null } | null>
     const fs = await import('@tauri-apps/plugin-fs');
     const name = p.split(/[\\/]/).pop() || p;
     try {
-      const bytes = await fs.readFile(p);
+      // (no more than one byte over the limit is read: a huge file is refused without being read into memory)
+      const bytes = await readAtMost(await fs.open(p, { read: true }), MAX_FILE + 1);
       return { name, text: bytes.length > MAX_FILE ? null : new TextDecoder().decode(bytes) };
     } catch (e: any) {
       toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000);

@@ -319,6 +319,78 @@ test.describe('Enhance Quality (AI)', () => {
     expect((await layerPixels(app, 'Photo')).data).toEqual(before.data);
   });
 
+  test('a cloud service with an irregular selection is sent nothing of the picture outside the selection', async ({ app }) => {
+    // a red layer with blue squares just outside an ellipse: in the corner of the box around it and in the margin
+    // around that box (both within what the upscaler is given)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 80 });
+      const w = 120, h = 80, px = new Uint8ClampedArray(w * h * 4);
+      const blue = (x: number, y: number) => (x >= 30 && x < 34 && y >= 20 && y < 24) || (x >= 18 && x < 28 && y >= 8 && y < 18) || (x >= 82 && x < 92 && y >= 62 && y < 72);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(blue(x, y) ? [20, 40, 230, 255] : [224, 32, 32, 255], (y * w + x) * 4);
+      await pp.addLayer({ name: 'Photo', width: w, height: h, pixels: px });
+      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
+      await pp.select({ ellipse: [30, 20, 50, 40] });
+    });
+    await stub(app);
+    // the box around the ellipse with a margin of 16 px: 82 × 72 is sent; the answer, 4× that, is green
+    const answer = unb64(await app.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = 328; c.height = 288;
+      const g = c.getContext('2d')!;
+      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 328, 288);
+      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
+      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
+    }));
+    let requests = 0;
+    await app.route('https://api.stability.ai/**', async route => {
+      const r = route.request();
+      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
+      requests++;
+      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
+    });
+    // the picture in the request, taken from the form as the page sends it (WebKit does not give a form's files to
+    // the route)
+    await app.evaluate(() => {
+      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
+      w.uploads = [];
+      window.fetch = (input, init) => {
+        const image = init?.body instanceof FormData ? init.body.get('image') : null;
+        if (image instanceof Blob) w.uploads.push(image);
+        return real(input, init);
+      };
+    });
+    const before = await layerPixels(app, 'Photo');
+    const win = await openWindow(app);
+    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await expect(win).toContainText('only its selected part');
+    await win.locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
+    expect(requests).toBe(1);
+    const shown = await app.evaluate(async () => {
+      const uploads = (window as unknown as { uploads: Blob[] }).uploads;
+      if (uploads.length !== 1) throw new Error(`${uploads.length} pictures sent`);
+      const bmp = await createImageBitmap(uploads[0]);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      const g = c.getContext('2d', { willReadFrequently: true })!;
+      g.drawImage(bmp, 0, 0);
+      return { w: c.width, h: c.height, data: Array.from(g.getImageData(0, 0, c.width, c.height).data) };
+    });
+    expect([shown.w, shown.h]).toEqual([82, 72]);
+    // nothing blue in it: no pixel outside the selection is sent as it is
+    for (let p = 0; p < shown.w * shown.h; p++) {
+      const [r, g, b] = shown.data.slice(p * 4, p * 4 + 3);
+      if (b > 80) throw new Error(`a blue pixel sent at ${p % shown.w},${Math.floor(p / shown.w)}: ${r},${g},${b}`);
+    }
+    // what is selected is sent as it is, and takes the result; the blue squares stay
+    expectColor(at(shown, 41, 36), [224, 32, 32, 255], 2, 'the middle of the ellipse as sent');
+    const after = await layerPixels(app, 'Photo');
+    expectColor(at(after, 55, 40), [20, 180, 90, 255], 3, 'the middle of the ellipse');
+    for (const [x, y] of [[31, 21], [20, 10], [90, 70], [5, 5]]) expect(at(after, x, y)).toEqual(at(before, x, y));
+  });
+
   test('Upscale (AI) still enlarges the picture through the window the two commands share', async ({ app }) => {
     await picture(app);
     await stub(app);

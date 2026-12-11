@@ -156,6 +156,36 @@ describe('Enhance Quality: the picture enlarged and scaled back', () => {
     }
   });
 
+  it('with selectedOnly, shows the upscaler nothing of the picture outside the selection, and still changes what is selected', async () => {
+    // a picture of scattered colours (a pixel shown as it is can be told from colours carried on from its
+    // neighbours), an irregular selection: a ring with a hole and a faint edge
+    const W = 40, H = 30, secret = (x: number, y: number) => [(x * 37 + y * 11) % 251, (x * 13 + y * 71) % 241, (x * y * 7 + 5) % 239, 255];
+    const src = canvas(W, H, secret);
+    const sel = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const r = Math.hypot(x - 20, y - 15);
+      sel[y * W + x] = r < 4 ? 0 : r < 10 ? 255 : r < 12 ? 100 : 0;
+    }
+    const u = upscaler();
+    const d = read((await enhanceCanvas(src, u.enlarge, { sel, selectedOnly: true }))!);
+    expect(u.seen.length).toBe(1);
+    const shown = u.seen[0].data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (sel[y * W + x]) continue;
+      const p = px(shown, W, x, y);
+      if (p.slice(0, 3).join() === secret(x, y).slice(0, 3).join()) throw new Error(`pixel ${x},${y} outside the selection was shown as it is`);
+    }
+    // (a pixel fully selected is shown in its own colour and takes the result; one outside stays as it was)
+    expect(px(shown, W, 27, 15)).toEqual(secret(27, 15));
+    expect(px(d, W, 27, 15)).toEqual([half(secret(27, 15)[0]), half(secret(27, 15)[1]), half(secret(27, 15)[2]), 255]);
+    expect(px(d, W, 20, 15)).toEqual(secret(20, 15));
+    expect(px(d, W, 2, 2)).toEqual(secret(2, 2));
+    // without it, the picture around the selection is shown as it is (a local model: nothing leaves the computer)
+    const v = upscaler();
+    await enhanceCanvas(src, v.enlarge, { sel });
+    expect(px(v.seen[0].data, W, 2, 2)).toEqual(secret(2, 2));
+  });
+
   it('works a large picture in pieces that join without a seam, and skips the pieces with nothing to change', async () => {
     // 150 px wide in pieces of 64: the upscaler never gets more than 64 px a side
     const W = 150, H = 70;

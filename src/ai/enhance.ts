@@ -7,7 +7,9 @@
  * into what is transparent (left black there, they would darken the edges), and its own alpha is kept as it was:
  * what is transparent stays so, and no pixel becomes more or less opaque. A pixel too faint to have a colour to go by
  * is shown to the upscaler in its neighbours' colour and keeps its own: only pixels given to the upscaler in their own
- * colour take its result. A selection limits the change, a feathered one blending it in.
+ * colour take its result. A selection limits the change, a feathered one blending it in. With `selectedOnly`
+ * (a cloud service) the upscaler is shown nothing outside the selection: the picture as the selection cuts it out,
+ * the rest filled from the colours of its edges like anything transparent.
  *
  * A large picture is worked on in pieces with a margin of the picture around each, so the picture enlarged whole
  * (four times the memory) is never held.
@@ -20,6 +22,11 @@ export type Enlarge = (c: HTMLCanvasElement, progress: (p: number) => void) => P
 export interface EnhanceOptions {
   /** how much of each pixel is replaced, 0…255, one value per pixel of the picture (a selection); all of it without */
   sel?: Uint8Array | null;
+  /**
+   * the upscaler is shown only what is selected (see selectedPart): nothing of the picture outside the selection
+   * leaves it. Without it, the picture around the selection is shown too (the upscaler sees more of what it works on)
+   */
+  selectedOnly?: boolean;
   /** the side of the pieces a large picture is worked on in; 0: the whole picture at once */
   piece?: number;
   onProgress?: (p: number) => void;
@@ -162,6 +169,23 @@ export function modelInput(src: HTMLCanvasElement): HTMLCanvasElement {
   return c;
 }
 
+/**
+ * The picture as a selection cuts it out (a copy): each pixel as opaque as it is and as it is selected, so nothing
+ * outside the selection is left and what is selected faintly is as faint. `sel`: 0…255 per pixel of the picture.
+ */
+export function selectedPart(src: HTMLCanvasElement, sel: Uint8Array): HTMLCanvasElement {
+  const w = src.width, h = src.height, c = canvasOf(w, h);
+  const img = reading(src).getImageData(0, 0, w, h), d = img.data;
+  for (let p = 0; p < w * h; p++) {
+    const k = sel[p];
+    if (k === 255) continue;
+    if (!k) { d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = d[p * 4 + 3] = 0; continue; }
+    d[p * 4 + 3] = Math.round(d[p * 4 + 3] * k / 255);
+  }
+  c.getContext('2d')!.putImageData(img, 0, 0);
+  return c;
+}
+
 /** The enlarged picture scaled back to w × h into `out`, with the sharp filter the view and Export reduce with. */
 function scaleBack(up: HTMLCanvasElement, w: number, h: number, out: HTMLCanvasElement) {
   if (resampleSharp(up, w, h, out)) return;
@@ -179,11 +203,13 @@ function scaleBack(up: HTMLCanvasElement, w: number, h: number, out: HTMLCanvasE
  */
 export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o: EnhanceOptions = {}): Promise<HTMLCanvasElement | null> {
   const W = src.width, H = src.height, sel = o.sel ?? null;
-  const out = canvasOf(W, H), og = reading(out), sg = reading(src);
+  const out = canvasOf(W, H), og = reading(out);
   og.drawImage(src, 0, 0);
+  // what the upscaler is shown: the picture, or only what of it is selected
+  const shown = sel && o.selectedOnly ? selectedPart(src, sel) : src, sg = reading(shown);
   const pieces = piecesOf(W, H, o.piece ?? 0);
   // (one answer for the whole picture: its pieces do not differ in what they take for a colour)
-  const known = knownAlpha(src);
+  const known = knownAlpha(shown);
   const tile = canvasOf(1, 1), back = canvasOf(1, 1);
   for (let i = 0; i < pieces.length; i++) {
     if (o.cancelled?.()) return null;
@@ -208,11 +234,11 @@ export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o:
     const fresh = reading(back).getImageData(pc.ix - pc.ox, pc.iy - pc.oy, pc.iw, pc.ih).data;
     const res = og.getImageData(pc.ix, pc.iy, pc.iw, pc.ih), d = res.data;
     for (let y = 0; y < pc.ih; y++) {
-      const srow = (pc.iy + y) * W + pc.ix;
+      const srow = (pc.iy + y) * W + pc.ix, orow = ((pc.iy - pc.oy + y) * pc.ow + pc.ix - pc.ox) * 4;
       for (let x = 0; x < pc.iw; x++) {
         const q = (y * pc.iw + x) * 4;
         // (a pixel the upscaler saw in a colour not its own keeps the one it has)
-        if (d[q + 3] < known) continue;
+        if (orig.data[orow + x * 4 + 3] < known) continue;
         const k = sel ? sel[srow + x] : 255;
         if (!k) continue;
         if (k === 255) { d[q] = fresh[q]; d[q + 1] = fresh[q + 1]; d[q + 2] = fresh[q + 2]; continue; }

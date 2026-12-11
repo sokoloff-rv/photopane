@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   makeSettingsFile, settingsFileText, parseSettingsFile, readSettingsFile, encryptKeys, decryptKeys, secretsOf,
-  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings,
+  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, checkedParams, readAtMost, type ReadableFile,
   SETTINGS_FILE_VERSION, type ImportContext, type SettingsFile,
 } from '../../src/io/settingsfile';
 
@@ -230,6 +230,77 @@ describe('reading a file', () => {
     }), ctx);
     expect([imp.theme, imp.textSize, imp.language]).toEqual([undefined, undefined, undefined]);
     expect(imp.recentColors).toEqual(['#abcdef', '#ABCDEF']);
+  });
+});
+
+describe('a file of the desktop app read up to a limit', () => {
+  /** A file of `size` bytes (byte i is i % 251) that gives at most `chunk` bytes a read; what was asked of it. */
+  const fakeFile = (size: number, chunk: number, fails = false) => {
+    // (asked: the most asked for in one read)
+    const log = { asked: 0, given: 0, closed: 0 };
+    let pos = 0;
+    const file: ReadableFile = {
+      async read(buf) {
+        if (fails) throw new Error('a directory');
+        log.asked = Math.max(log.asked, buf.length);
+        const n = Math.min(buf.length, chunk, size - pos);
+        for (let i = 0; i < n; i++) buf[i] = (pos + i) % 251;
+        pos += n; log.given += n;
+        return n || null;
+      },
+      async close() { log.closed++; },
+    };
+    return { file, log };
+  };
+
+  it('a huge file: no more than the limit is read, and the file is closed', async () => {
+    const { file, log } = fakeFile(3 * 1024 * 1024 * 1024, 300 * 1024);
+    const b = await readAtMost(file, 1024 * 1024 + 1);
+    expect(b.length).toBe(1024 * 1024 + 1);
+    expect(log.asked).toBe(1024 * 1024 + 1);
+    expect(log.given).toBe(1024 * 1024 + 1);
+    expect(b[1000]).toBe(1000 % 251);
+    expect(b[b.length - 1]).toBe((b.length - 1) % 251);
+    expect(log.closed).toBe(1);
+  });
+
+  it('a small file whole, given in pieces; a file that cannot be read is closed and the error said', async () => {
+    const { file, log } = fakeFile(5000, 1000);
+    const b = await readAtMost(file, 1024 * 1024 + 1);
+    expect(b.length).toBe(5000);
+    expect([...b.subarray(4990)]).toEqual([...Array(10)].map((_, i) => (4990 + i) % 251));
+    expect(log.closed).toBe(1);
+    const bad = fakeFile(10, 10, true);
+    await expect(readAtMost(bad.file, 100)).rejects.toThrow('a directory');
+    expect(bad.log.closed).toBe(1);
+    expect((await readAtMost(fakeFile(0, 10).file, 100)).length).toBe(0);
+  });
+});
+
+describe('a filter\'s remembered parameters', () => {
+  it('a file\'s filter parameters come as plain values only', () => {
+    const imp = readSettingsFile(fileWith({
+      filters: { pixelate: { cell: '16 px', deep: { x: 1 }, fn: [1, 'a'], dark: [1, 2, 3], long: [1, 2, 3, 4, 5], n: 5 }, junk: 'x', list: [1] },
+    }), ctx);
+    expect(imp.settings.filters).toEqual({ pixelate: { cell: '16 px', dark: [1, 2, 3], n: 5 } });
+  });
+
+  it('are read with each value of its default\'s kind and within its range, else the default', () => {
+    const def = { cell: 16, mode: 'zoom', color: false, dark: [20, 30, 80] };
+    const ranges = { cell: [2, 200], mode: ['zoom', 'spin'], dark: [0, 255] } as const;
+    expect(checkedParams(def, { cell: '16 px', mode: 'spin', color: 'yes', dark: [1, 2] }, ranges)).toEqual({ cell: 16, mode: 'spin', color: false, dark: [20, 30, 80] });
+    expect(checkedParams(def, { cell: NaN, mode: 'blur', color: true, dark: [1, 2, 300] }, ranges)).toEqual({ cell: 16, mode: 'zoom', color: true, dark: [20, 30, 80] });
+    expect(checkedParams(def, { cell: 1, dark: [0, 128, 255], extra: 5 }, ranges)).toEqual({ cell: 16, mode: 'zoom', color: false, dark: [0, 128, 255] });
+    expect(checkedParams(def, { cell: 40.5 }, ranges).cell).toBe(40.5);
+    expect(checkedParams(def, { cell: Infinity })).toEqual(def);
+    // (without a range a number of any size is taken; nothing stored, the defaults; neither object is changed)
+    expect(checkedParams(def, { cell: 1e6 }).cell).toBe(1e6);
+    expect(checkedParams(def, undefined)).toEqual(def);
+    expect(checkedParams(def, 'x')).not.toBe(def);
+    const stored = { dark: [1, 2, 3] }, out = checkedParams(def, stored, ranges);
+    out.dark[0] = 9;
+    expect(stored.dark[0]).toBe(1);
+    expect(def.dark[0]).toBe(20);
   });
 });
 

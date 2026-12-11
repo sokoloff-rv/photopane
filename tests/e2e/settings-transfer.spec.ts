@@ -363,6 +363,85 @@ test.describe('Transfer Settings', () => {
     await app.evaluate(async () => { await window.__photopane.newDocument({ width: 100, height: 80 }); });
     expect(await app.evaluate(() => window.__photopane.app.docs.length)).toBe(1);
   });
+
+  test('a filter\'s parameters damaged in a file fall back to the filter\'s own: Pixelate still pixelates and erases nothing', async ({ app }) => {
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: { gpu: false, filters: { pixelate: { cell: '16 px' }, gradmap: { preset: 99, strength: 'all', dark: [1, 2], nested: { x: 1 } } } },
+    };
+    await openSettings(app);
+    await pickForImport(app, JSON.stringify(file));
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    await app.keyboard.press('Escape');
+    await expect(settings(app)).toHaveCount(0);
+    // a 64 × 32 opaque picture: left half red, right half blue
+    const id = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 64, height: 32 });
+      const px = new Uint8ClampedArray(64 * 32 * 4);
+      for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) px.set(x < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255], (y * 64 + x) * 4);
+      return (await pp.addLayer({ name: 'P', width: 64, height: 32, pixels: px })).id;
+    });
+    await app.evaluate(() => window.__photopane.run('pixelate'));
+    const win = dialog(app, 'Pixelate');
+    await expect(win).toBeVisible();
+    // the slider shows the default cell, 16 px
+    expect.soft(await win.locator('input.range').first().inputValue()).toBe('16');
+    await win.locator('.btn.primary').click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('cmd.pixelate');
+    const alpha = await app.evaluate(id => { const d = window.__photopane.pixels({ layer: id }).data; let min = 255; for (let i = 3; i < d.length; i += 4) min = Math.min(min, d[i]); return min; }, id);
+    expect(alpha).toBe(255);
+    // and what is kept is the filter's own value now
+    expect((await appSettings(app)).filters.pixelate).toEqual({ cell: 16 });
+    // Gradient Map opens with its own preset and strength (a preset that does not exist would break it)
+    await app.evaluate(() => window.__photopane.run('gradientMap'));
+    await expect(dialog(app, 'Gradient Map')).toBeVisible();
+    expect((await appSettings(app)).filters.gradmap).toEqual({ preset: 0, strength: 100, dark: [20, 30, 80], light: [255, 200, 120], custom: false });
+  });
+
+  test('in the desktop app a huge file is refused having read no more than one byte over the limit', async ({ app }) => {
+    // the desktop app stood in for: its open window picks a file of `size` bytes (4 GB, then a small settings file);
+    // the file is read through an open handle, a piece at a time, and what is read is counted
+    const desktop = (size: number, text = '') => app.evaluate(({ size, text }) => {
+      const w = window as any, body = new TextEncoder().encode(text);
+      w.__log = { read: 0, readFile: 0, closed: 0 };
+      let pos = 0;
+      w.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+        transformCallback: () => 0,
+        invoke: async (cmd: string, args: { len?: number }) => {
+          if (cmd === 'plugin:dialog|open') return 'C:/Users/u/settings.json';
+          if (cmd === 'plugin:fs|open') { pos = 0; return 7; }
+          if (cmd === 'plugin:fs|read') {
+            const n = Math.max(0, Math.min(args.len!, 256 * 1024, size - pos));
+            const out = new Uint8Array(n + 8);
+            for (let i = 0; i < n; i++) out[i] = body.length ? body[pos + i] : 32;
+            new DataView(out.buffer).setBigUint64(n, BigInt(n));
+            pos += n; w.__log.read += n;
+            return out.buffer;
+          }
+          if (cmd === 'plugin:fs|read_file') { w.__log.readFile++; throw new Error('the whole file was asked for'); }
+          if (cmd === 'plugin:resources|close') { w.__log.closed++; return undefined; }
+          return undefined;
+        },
+      };
+    }, { size, text });
+    const log = () => app.evaluate(() => (window as any).__log as { read: number; readFile: number; closed: number });
+    await openSettings(app);
+    await desktop(4 * 1024 ** 3);
+    await transfer(app).locator('button').nth(1).click();
+    await expect(toasts(app).last()).toHaveText('Couldn\'t read the file: it\'s damaged or isn\'t a PhotoPane settings file.');
+    expect(await log()).toEqual({ read: 1024 * 1024 + 1, readFile: 0, closed: 1 });
+    await expect(importAsk(app)).toHaveCount(0);
+    // a settings file is read whole, and imported
+    const small = JSON.stringify({ app: 'PhotoPane', kind: 'settings', version: 1, settings: { historySteps: 33 }, interface: {}, recentColors: [] });
+    await desktop(small.length, small);
+    await transfer(app).locator('button').nth(1).click();
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect.poll(async () => (await appSettings(app)).historySteps).toBe(33);
+    expect(await log()).toEqual({ read: small.length, readFile: 0, closed: 1 });
+  });
 });
 
 test.describe('Transfer Settings without encryption in the system', () => {

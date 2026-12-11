@@ -24,7 +24,7 @@ import {
   modelSizeMb, onModelNotSaved,
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
-import { enhanceCanvas, contentBounds, modelInput, PIECE_MARGIN } from '../ai/enhance';
+import { enhanceCanvas, contentBounds, modelInput, selectedPart, PIECE_MARGIN } from '../ai/enhance';
 import type { RgbProfile } from '../core/colormgmt';
 import { confirmModelDownload } from './modeldownload';
 import { settingsDialog } from './settings';
@@ -721,7 +721,8 @@ function toSrgb(c: HTMLCanvasElement, profile: RgbProfile | null): HTMLCanvasEle
 
 /**
  * A picture enhanced by the engine (Enhance Quality, batch processing): enlarged and scaled back, on a new canvas
- * of its size, its transparency as it was; `sel` limits the change (see ai/enhance.ts). What it is doing and its
+ * of its size, its transparency as it was; `sel` limits the change (see ai/enhance.ts), and a cloud service is sent
+ * nothing outside it (a local model sees the picture around it too). What it is doing and its
  * progress are said through `ui`; null when cancelled (a cloud request is not stopped: it is charged by then). Errors
  * are thrown. `profile`: the colour profile of the picture, when it is not sRGB (a cloud service is sent sRGB).
  */
@@ -743,7 +744,7 @@ export function enhanceWith(
       g.putImageData(data, 0, 0);
     }
     return up;
-  }, { sel: o.sel, piece: enhancePiece(engine), cancelled, onProgress: local ? p => ui.set(label, p) : undefined });
+  }, { sel: o.sel, selectedOnly: !local, piece: enhancePiece(engine), cancelled, onProgress: local ? p => ui.set(label, p) : undefined });
 }
 
 /** The part of a layer Enhance Quality works on: its place in the layer's own pixels, a copy of it, the selection over it. */
@@ -804,8 +805,8 @@ export function enhanceQualityDialog() {
     title: t('cmd.enhanceQuality'), d, engine: defaultEnhanceEngine(), scales: false,
     lead: t('ai.enhanceLead') + (d.selection ? ' ' + t('ai.enhanceSelection') : ''),
     size: () => { const s = source(); return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
-    // (the same pixels as the service gets: opaque, in sRGB)
-    sent: () => { const s = source(); return s ? toSrgb(modelInput(s.crop), d.colorProfile) : createCanvas(1, 1); },
+    // (the same pixels as the service gets: only what is selected, opaque, in sRGB)
+    sent: () => { const s = source(); return s ? toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile) : createCanvas(1, 1); },
     localNote: (engine, mb) => {
       const cpuHint = engine === 'localPhoto' && !hasWebGpu() ? ' ' + t('ai.realplksrCpuNote') : '';
       return `${t('ai.enhanceDesc.' + engine)} ${mb == null ? t('ai.subjectLocalCached') : t('ai.subjectLocalNote', mb)}${cpuHint}`;

@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { openDialog, confirmDialog, toast } from './dialog';
 import { localFontsPermission, registerNeeded, inDesktopApp } from '../core/fonts';
 import { clearFontCaches, renderTextLayer } from '../core/text';
-import { isGoogleFamily, ensureGoogleFont, googleConsent } from '../core/gfonts';
+import { isGoogleFamily, ensureGoogleFont, googleConsent, googleConsentPending } from '../core/gfonts';
 import { allowGoogleDownload, downloadsOffToast } from './fontconsent';
 
 /** Of these Google families, the ones that could be made usable: from the cache, or (`net`) downloaded. */
@@ -22,6 +22,9 @@ const loadGoogle = async (families: string[], net: boolean) =>
 async function downloadDocFonts(d: Doc, families: string[]): Promise<{ ok: string[]; said?: 'declined' | 'off' }> {
   const names = families.join(', ');
   const lead = t('gf.doc.lead', names, d.fileName ?? d.name);
+  // the question about downloading from Google already up (another document's, a font picked) is answered for what
+  // it names, not for this document: this one is asked about once that answer is given
+  for (let q = googleConsentPending(); q && googleConsent() === 'ask'; q = googleConsentPending()) await q.then(() => {}, () => {});
   if (googleConsent() === 'no') { downloadsOffToast(t('gf.off.doc', names)); return { ok: [], said: 'off' }; }
   const agreed = googleConsent() === 'yes'
     ? await confirmDialog(`${lead} ${t('gf.doc.ask')}`, t('gf.downloadAllOk'))

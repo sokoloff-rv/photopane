@@ -70,6 +70,9 @@ export function googleDownloadAllowed(ask: () => Promise<boolean | null>): Promi
   return asking;
 }
 
+/** The question about downloading from Google while it is up (its answer to come), else null. */
+export const googleConsentPending = (): Promise<boolean> | null => asking;
+
 /**
  * The only way to the network: a request to the font service, refused without the user's consent (looked up at each
  * request: a download under way stops when the consent is withdrawn). The address of the app's page is not sent along.

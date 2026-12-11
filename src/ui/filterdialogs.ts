@@ -7,24 +7,30 @@ import { toast } from './dialog';
 import { openColorPicker } from './colorpicker';
 import { gradientMap, gradientTable, parseCube, applyLut, Lut3D, RGBc } from '../core/fx';
 import { runJob, FxJob } from '../core/fxjobs';
+import { checkedParams, ParamRange } from '../io/settingsfile';
 
-/** Remembered filter settings (per filter, in app settings). */
-function mem<T extends object>(key: string, def: T): T {
+/**
+ * Remembered filter settings (per filter, in app settings), each value of its default's kind and within its range
+ * (`ranges`), else the default: a value stored wrong (by hand, an imported file) cannot break the filter.
+ */
+function mem<T extends object>(key: string, def: T, ranges: Record<string, ParamRange> = {}): T {
   const all = (app.settings.filters ||= {});
-  return (all[key] = { ...def, ...(all[key] || {}) });
+  return (all[key] = checkedParams(def, all[key], ranges));
 }
 
 /** A filter dialog made of sliders over a parameter object. */
 function sliderFilter<P extends Record<string, any>>(o: {
   cmd: string; key: string; def: P; sliders: (SliderSpec & { key: keyof P & string })[];
   extra?: (p: P, refresh: () => void) => HTMLElement[];
+  /** the words a parameter set by `extra` may be */
+  choices?: Record<string, readonly string[]>;
   alpha?: boolean;
   /** Fast enough at full size: no draft preview or worker. */
   fast?: boolean;
   /** The filter as a data job; `k` scales sizes in pixels (1 for the real result, < 1 for the draft preview). */
   job: (p: P, w: number, h: number, ox: number, oy: number, k: number) => FxJob;
 }) {
-  const p = mem(o.key, o.def);
+  const p = mem(o.key, o.def, { ...o.choices, ...Object.fromEntries(o.sliders.map(s => [s.key, [s.min, s.max] as const])) });
   let refresh = () => {};
   const body = el('div', { class: 'adj' },
     ...o.sliders.map(s => sliderRow(s, p[s.key], v => { (p as any)[s.key] = v; refresh(); })),
@@ -52,7 +58,7 @@ export function motionBlurDialog() {
 
 export function radialBlurDialog() {
   sliderFilter({
-    cmd: 'radialBlur', key: 'radial', def: { amount: 30, cx: 50, cy: 50, mode: 'zoom' as 'zoom' | 'spin' }, alpha: true,
+    cmd: 'radialBlur', key: 'radial', def: { amount: 30, cx: 50, cy: 50, mode: 'zoom' as 'zoom' | 'spin' }, alpha: true, choices: { mode: ['zoom', 'spin'] },
     sliders: [S('amount', 'adj.amount', 1, 100, 30) as any, S('cx', 'flt.centerX', 0, 100, 50, '%') as any, S('cy', 'flt.centerY', 0, 100, 50, '%') as any],
     extra: (p, refresh) => [segmented<'zoom' | 'spin'>([
       { value: 'zoom', label: t('flt.zoom'), title: t('flt.zoom') }, { value: 'spin', label: t('flt.spin'), title: t('flt.spin') },
@@ -200,7 +206,9 @@ const css = (c: RGBc) => `rgb(${c[0]},${c[1]},${c[2]})`;
 const grad = (stops: { p: number; c: RGBc }[]) => `linear-gradient(90deg, ${stops.map(s => `${css(s.c)} ${s.p * 100}%`).join(', ')})`;
 
 export function gradientMapDialog() {
-  const p = mem('gradmap', { preset: 0, strength: 100, dark: [20, 30, 80] as RGBc, light: [255, 200, 120] as RGBc, custom: false });
+  const p = mem('gradmap', { preset: 0, strength: 100, dark: [20, 30, 80] as RGBc, light: [255, 200, 120] as RGBc, custom: false },
+    { preset: [0, GM_PRESETS.length - 1], strength: [0, 100], dark: [0, 255], light: [0, 255] });
+  p.preset = Math.round(p.preset);
   let refresh = () => {};
   const stops = () => p.custom ? [{ p: 0, c: p.dark }, { p: 1, c: p.light }] : GM_PRESETS[p.preset].stops;
   const presets = el('div', { class: 'gm-presets' });

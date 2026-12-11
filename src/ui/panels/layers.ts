@@ -411,6 +411,8 @@ export class LayersPanel extends Panel {
     // (Blending Options was a second way to the same Layer Style window: only Layer Style… stays)
     const items: CtxItem[] = [
       { cmd: 'layerStyle' },
+      { cmd: 'copyStyle' },
+      { cmd: 'pasteStyle' },
       { cmd: 'clearStyle' },
       '-',
       // (the key goes through Edit → Clear, which deletes the layers when there is no selection)

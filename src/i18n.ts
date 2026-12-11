@@ -374,6 +374,8 @@ const D: Record<string, [string, string]> = {
 
   // stage 4
   'cmd.clearStyle': ['Очистить стиль слоя', 'Clear Layer Style'],
+  'cmd.copyStyle': ['Скопировать стиль слоя', 'Copy Layer Style'],
+  'cmd.pasteStyle': ['Вставить стиль слоя', 'Paste Layer Style'],
   'fx.blending': ['Параметры наложения', 'Blending Options'],
   'fx.bevel': ['Тиснение', 'Bevel & Emboss'],
   'fx.stroke': ['Обводка', 'Stroke'],

@@ -34,7 +34,7 @@ import { enhanceDialog, levelsDialog, curvesDialog, gaussianDialog, unsharpDialo
 import { instantAdjust, invert, desaturate, autoTone, autoContrast, autoColor } from './core/adjust';
 import { blurGalleryTool } from './tools/blurgallery';
 import { layerStyleDialog, clearLayerStyle } from './ui/layerstyle';
-import { hasEffects } from './core/layer';
+import { hasStyle, copyStyle, copiedStyle, pasteStyle } from './core/stylecopy';
 import { linkAction, toggleLinks, withLinked, ungroupLinks } from './core/links';
 import { drawNode } from './core/render';
 
@@ -409,13 +409,22 @@ export function registerCommands(app: App) {
   });
   R('layerStyle', () => layerStyleDialog(), [], () => hasLayer() && oneLayer());
   // (these act on every layer selected in the panel that they apply to, as one step; available when there is one)
-  const styled = (l: Layer) => hasEffects(l.effects) || l.fillOpacity !== 1;
+  // (a style is what the panel lists under a layer, effects hidden with their eye included, or a fill below 100 %:
+  // the same for Copy and Clear)
+  const styled = hasStyle;
   R('clearStyle', () => {
     const ls = app.layersPanel.selected().filter(styled);
     if (!ls.length) return;
     for (const l of ls) clearLayerStyle(l);
     done('cmd.clearStyle');
   }, [], () => app.layersPanel.selected().some(styled));
+  // the style of the layer whose menu it is (the active one), kept for the session for pasting in any tab; the
+  // picture is as it was, not a History step
+  R('copyStyle', () => { copyStyle(A()); }, [], () => hasLayer() && hasStyle(A()));
+  // the style copied, in place of the whole style of each layer selected, as one step
+  R('pasteStyle', () => {
+    if (pasteStyle(app.layersPanel.selected()).length) done('cmd.pasteStyle');
+  }, [], () => hasLayer() && !!copiedStyle());
   R('rasterize', () => {
     const ls = app.layersPanel.selected().filter(l => l.kind === 'text');
     if (!ls.length) return;

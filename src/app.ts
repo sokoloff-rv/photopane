@@ -1,4 +1,4 @@
-import { Doc, cloneDoc, forgetLayerRead } from './core/document';
+import { Doc, cloneDoc, duplicateDoc, forgetLayerRead } from './core/document';
 import { RGB, BLACK, WHITE } from './core/color';
 import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
@@ -417,9 +417,12 @@ export class App {
     this.update('all');
   }
 
-  addDoc(doc: Doc, historyLabel = 'h.open') {
+  /** `after`: the document whose tab the new one comes right after (its copy), instead of last. */
+  addDoc(doc: Doc, historyLabel = 'h.open', after?: Doc) {
+    const at = after ? this.docs.indexOf(after) : -1;
+    if (at >= 0) this.insertDoc(doc, at + 1);
     // the empty tab, when it is the one shown, gives its place to the new picture
-    if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
+    else if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
     else this.insertDoc(doc, this.docs.length);
     doc.history.push(historyLabel);
     this.setDoc(doc);
@@ -458,14 +461,15 @@ export class App {
     catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
   }
 
-  async closeDoc(doc: Doc) {
+  /** True once the document is closed (false: its question was cancelled, or its tool's work is still under way). */
+  async closeDoc(doc: Doc): Promise<boolean> {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
-    if (!this.docs.includes(doc)) return;
-    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
-    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
+    if (!this.docs.includes(doc)) return true;
+    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return false; }
+    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return false;
     // (closed meanwhile, while the question was open: nothing more to close)
-    if (!this.docs.includes(doc)) return;
+    if (!this.docs.includes(doc)) return true;
     forgetLayerRead();
     forgetSharp();
     emptyPool();
@@ -481,6 +485,44 @@ export class App {
     // setDoc(null) changes nothing when the last picture closes (doc is already null): the pointer here
     this.viewport.updateCursor();
     this.update('all');
+    return true;
+  }
+
+  private closingOthers = false;
+  /**
+   * The tab menu's Close Others: every tab but `keep` (a document's, or null for the empty tab) closes, in the tabs'
+   * order. `keep` is shown from the start, so nothing else flashes by; a document with unsaved changes is shown and
+   * asked about in its turn, as when it is closed alone (Save, Don't Save, Cancel), and Cancel stops there: the tabs
+   * before it are closed already, it and those after it stay.
+   */
+  async closeOtherTabs(keep: Doc | null) {
+    if (this.closingOthers || (keep ? !this.docs.includes(keep) : this.newTabAt === null)) return;
+    // (what the tool has under way is finished first, as before any tab closes)
+    this.tool.finish();
+    if (this.tool.busy()) return;
+    this.closingOthers = true;
+    try {
+      this.setDoc(keep);
+      for (const d of this.tabOrder()) {
+        if (d === keep) continue;
+        if (!d) { this.closeNewTab(); continue; }
+        if (!(await this.closeDoc(d))) return;
+        // (the question showed that document, and closing it its neighbour)
+        if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
+      }
+    } finally { this.closingOthers = false; }
+  }
+
+  /**
+   * The tab menu's Duplicate: a copy of the document in a tab of its own, right after it, and shown. The picture as it
+   * is now (see duplicateDoc in core/document.ts), named as a copy, with a History of its own that starts here; it has
+   * no file and is not saved yet. The original, its file and its unsaved changes stay as they are.
+   */
+  duplicateDoc(src: Doc) {
+    if (!this.docs.includes(src)) return;
+    // (a transform under way in it is applied first, as before a command: the copy is of the picture as it leaves it)
+    if (src === this.doc && this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
+    this.addDoc(duplicateDoc(src, t('app.compareCopy', src.name)), 'h.duplicateDoc', src);
   }
 
   /* ---------------- compare ---------------- */

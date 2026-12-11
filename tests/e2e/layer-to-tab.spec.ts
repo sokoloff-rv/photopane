@@ -1,0 +1,654 @@
+import { test, expect, dialog, pixel, expectColor, toastText, clickAt } from './helpers';
+import type { Page, Locator } from '@playwright/test';
+
+/*
+ * Layers dragged onto the tab bar (tools/layerdrag.ts), with the Move tool from the canvas or as rows out of the Layers
+ * panel: let go on another document's tab, they are copied into that document at once, in its middle (the tab is ready
+ * as soon as it is marked; resting on it still shows its document first); let go on «+» or the empty tab, they make a
+ * new document as large as what they show. The rest of the bar's empty part takes nothing. The source stays as it was.
+ */
+
+const tab = (page: Page, name: string) => page.locator('.tab', { has: page.locator('.tab-name', { hasText: new RegExp(`^${name}( •)?$`) }) });
+/** The tabs' names in their order (without the mark of unsaved changes). */
+const tabNames = async (page: Page) => (await page.locator('.tabs-list .tab-name').allTextContents()).map(n => n.replace(/ •$/, ''));
+const plus = (page: Page) => page.locator('.tab-add');
+const row = (page: Page, n: string) => page.locator('.layers-list .lrow .lrow-name', { hasText: new RegExp(`^${n}$`) });
+const settle = (page: Page) => page.evaluate(() => window.__photopane.settle());
+const docs = (page: Page) => page.evaluate(() => window.__photopane.documents().map(d => ({ id: d.id, name: d.name, size: [d.width, d.height], active: d.active, dirty: d.dirty, hasFile: d.hasFile, ppi: d.ppi })));
+const steps = (page: Page, doc?: number) => page.evaluate(doc => window.__photopane.history(doc).steps, doc);
+/** The layers of a document, bottom to top: name (indented in a group), kind, place and size of its own pixels. */
+const layers = (page: Page, doc?: number) => page.evaluate(doc => window.__photopane.layers(doc).map(l => ['  '.repeat(l.depth) + l.name, l.kind, l.x, l.y, l.width, l.height]), doc);
+const center = (b: { x: number; y: number; width: number; height: number }) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+
+const RED = [220, 40, 40, 255], BLUE = [40, 60, 200, 255], WHITE = [255, 255, 255, 255];
+
+/**
+ * Source (200 × 150, white) with the layer Box (a red 40 × 30 at 20, 20), and Target (120 × 80, blue) after it; Source
+ * shown, the Move tool chosen. Returns their ids.
+ */
+async function twoDocs(page: Page) {
+  return page.evaluate(async () => {
+    const pp = window.__photopane;
+    const a = await pp.newDocument({ width: 200, height: 150, name: 'Source' });
+    await pp.addLayer({ name: 'Box', x: 20, y: 20, width: 40, height: 30, fill: 'rgb(220,40,40)' });
+    const b = await pp.newDocument({ width: 120, height: 80, name: 'Target', background: 'rgb(40,60,200)' });
+    await pp.activate(a.id);
+    await pp.setTool('move');
+    return { src: a.id, target: b.id };
+  });
+}
+/** The Move tool's press on a document point and a first move away from it: the drag is under way. */
+async function grab(page: Page, x: number, y: number) {
+  const from = await page.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 6, from.y - 6, { steps: 3 });
+}
+/** A drag with the Move tool from a document point to a point of the window, let go there at once. */
+async function dragTo(page: Page, from: [number, number], to: { x: number; y: number }) {
+  await grab(page, from[0], from[1]);
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+  await settle(page);
+}
+/** What Source is before anything is dragged out of it: compared with after. */
+const sourceState = async (page: Page, id: number) => ({ layers: await layers(page, id), steps: await steps(page, id), dirty: (await docs(page)).find(d => d.id === id)!.dirty });
+
+test.describe('a layer dragged with the Move tool onto another document\'s tab', () => {
+  test('is copied into that document the moment it is let go on the marked tab, without waiting for the tab to open', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await grab(app, 40, 35);
+    const to = center((await tab(app, 'Target').boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    // the tab is marked at once, and its document is not shown yet
+    await expect(tab(app, 'Target')).toHaveClass(/drop-target/);
+    expect((await docs(app)).find(d => d.active)!.id).toBe(src);
+    await app.mouse.up();
+    await settle(app);
+    // the copy is there, in the middle of Target, as one step; Target is shown
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 40, 25, 40, 30]]);
+    expect(await steps(app, target)).toEqual(['h.new', 'cmd.duplicate']);
+    expect((await docs(app)).find(d => d.active)!.id).toBe(target);
+    expectColor(await pixel(app, 60, 40), RED);
+    expectColor(await pixel(app, 41, 26), RED);
+    expectColor(await pixel(app, 78, 53), RED);
+    expectColor(await pixel(app, 38, 40), BLUE);
+    expectColor(await pixel(app, 82, 40), BLUE);
+    // the source is as it was: the layer at its place, no step, not changed
+    expect(await sourceState(app, src)).toEqual(before);
+    // and nothing is left marked
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    await expect(app.locator('html.layer-drop')).toHaveCount(0);
+    // undone in Target, the copy is gone
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+  });
+
+  test('with Shift lands at the same place as in its own document', async ({ app }) => {
+    const { target } = await twoDocs(app);
+    await grab(app, 40, 35);
+    const to = center((await tab(app, 'Target').boundingBox())!);
+    await app.keyboard.down('Shift');
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await app.mouse.up();
+    await app.keyboard.up('Shift');
+    await settle(app);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 20, 20, 40, 30]]);
+  });
+
+  test('resting on the tab still shows its document, and the layer let go over its canvas lands in the middle', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await grab(app, 40, 35);
+    const to = center((await tab(app, 'Target').boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await app.mouse.move(to.x + 2, to.y);
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().id), { timeout: 5000 }).toBe(target);
+    // (nothing is copied until it is let go)
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+    const over = await app.evaluate(() => window.__photopane.toScreen(20, 60));
+    await app.mouse.move(over.x, over.y, { steps: 5 });
+    await app.mouse.up();
+    await settle(app);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 40, 25, 40, 30]]);
+    expect(await steps(app, target)).toEqual(['h.new', 'cmd.duplicate']);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('takes the other selected layers along, in their order', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Dot', x: 100, y: 20, width: 20, height: 30, fill: 'rgb(40,180,40)' }));
+    await row(app, 'Box').click();
+    await row(app, 'Dot').click({ modifiers: ['ControlOrMeta'] });
+    const before = await sourceState(app, src);
+    await dragTo(app, [40, 35], center((await tab(app, 'Target').boundingBox())!));
+    // together they show 100 × 30 at (20, 20): in the middle of 120 × 80 that is (10, 25)
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 10, 25, 40, 30], ['Dot', 'raster', 90, 25, 20, 30]]);
+    expect(await steps(app, target)).toEqual(['h.new', 'cmd.duplicate']);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('let go on its own document\'s tab copies nothing and makes no document', async ({ app }) => {
+    const { target } = await twoDocs(app);
+    await grab(app, 40, 35);
+    const own = center((await tab(app, 'Source').boundingBox())!);
+    await app.mouse.move(own.x, own.y, { steps: 6 });
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    await expect(app.locator('.tabs.drop-new')).toHaveCount(0);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+  });
+
+  test('Esc during the drag puts the layer back and copies nothing', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await grab(app, 40, 35);
+    const to = center((await tab(app, 'Target').boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await expect(tab(app, 'Target')).toHaveClass(/drop-target/);
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    await app.mouse.up();
+    await settle(app);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+    expect(await sourceState(app, src)).toEqual(before);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+  });
+});
+
+test.describe('a layer dragged with the Move tool onto the tab bar where there is no tab', () => {
+  /**
+   * Source at 300 ppi in Display P3, with the layer «Logo: v/1»: a red 60 × 40 that starts 20 px left of the picture
+   * (at -20, 10), with a transparent 10 × 10 hole in it.
+   */
+  async function logo(page: Page) {
+    const ids = await page.evaluate(async () => {
+      const pp = window.__photopane;
+      const a = await pp.newDocument({ width: 200, height: 150, name: 'Source', ppi: 300 });
+      const px = new Uint8ClampedArray(60 * 40 * 4);
+      for (let y = 0; y < 40; y++) for (let x = 0; x < 60; x++) {
+        if (x >= 25 && x < 35 && y >= 15 && y < 25) continue;
+        px.set([220, 40, 40, 255], (y * 60 + x) * 4);
+      }
+      await pp.addLayer({ name: 'Logo: v/1', x: -20, y: 10, width: 60, height: 40, pixels: px });
+      const b = await pp.newDocument({ width: 120, height: 80, name: 'Target', background: 'rgb(40,60,200)' });
+      await pp.activate(a.id);
+      await pp.run('colorProfile');
+      return { src: a.id, target: b.id };
+    });
+    const profile = dialog(page, 'Color Profile');
+    await profile.getByRole('button', { name: 'Display P3', exact: true }).last().click();
+    await page.keyboard.press('Escape');
+    await expect(profile).toHaveCount(0);
+    await page.evaluate(() => window.__photopane.setTool('move'));
+    return ids;
+  }
+  const profileOf = (page: Page, id?: number) => page.evaluate(id => {
+    const d = id === undefined ? window.__photopane.app.doc! : window.__photopane.app.docs.find(x => x.id === id)!;
+    return { name: d.colorProfile?.name ?? null, bytes: d.iccProfile?.length ?? 0 };
+  }, id);
+
+  test('«+» is marked, and the layer let go on what it says becomes a new document as large as what it shows', async ({ app }) => {
+    const { src, target } = await logo(app);
+    const before = await sourceState(app, src);
+    const srcProfile = await profileOf(app, src);
+    expect(srcProfile.name).toMatch(/P3/);
+    await grab(app, 10, 30);
+    const to = center((await plus(app).boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    // «+» is marked and says what will be made; no tab is
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    await expect(app.locator('.tabs-drop-hint')).toBeVisible();
+    await expect(app.locator('.tabs-drop-hint')).toHaveText('New document from the layer');
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    // on along what it says: still marked
+    const hint = (await app.locator('.tabs-drop-hint').boundingBox())!;
+    await app.mouse.move(hint.x + hint.width - 10, to.y, { steps: 4 });
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    await app.mouse.up();
+    await settle(app);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await expect(app.locator('.tabs-drop-hint')).toBeHidden();
+
+    // a new tab after the others, shown: named after the layer without what a file's name cannot have, not saved
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Logo v 1']);
+    const made = (await docs(app))[2];
+    expect(made).toMatchObject({ name: 'Logo v 1', size: [60, 40], active: true, dirty: true, hasFile: false, ppi: 300 });
+    expect(await profileOf(app)).toEqual(srcProfile);
+    expect(await steps(app)).toEqual(['h.new']);
+    // the layer alone, as it was, filling the picture exactly; no background under it (the hole is transparent)
+    expect(await layers(app)).toEqual([['Logo: v/1', 'raster', 0, 0, 60, 40]]);
+    expectColor(await pixel(app, 0, 0), RED);
+    expectColor(await pixel(app, 59, 39), RED);
+    expectColor(await pixel(app, 24, 20), RED);
+    expectColor(await pixel(app, 30, 20), [0, 0, 0, 0]);
+    expectColor(await pixel(app, 35, 20), RED);
+    // the source and the other document as they were
+    expect(await sourceState(app, src)).toEqual(before);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+  });
+
+  test('«+» takes it', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await grab(app, 40, 35);
+    const to = center((await plus(app).boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Box']);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Box', size: [40, 30], active: true, dirty: true, ppi: 72 });
+    expect(await layers(app)).toEqual([['Box', 'raster', 0, 0, 40, 30]]);
+    expectColor(await pixel(app, 20, 15), RED);
+    expect(await sourceState(app, src)).toEqual(before);
+    // «+» itself still opens the empty tab
+    await plus(app).click();
+    await expect.poll(() => tabNames(app)).toEqual(['Source', 'Target', 'Box', 'New Tab']);
+  });
+
+  test('several selected layers make one document, each at its place in their common box', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Dot', x: 100, y: 60, width: 20, height: 30, fill: 'rgb(40,180,40)' }));
+    await row(app, 'Box').click();
+    await row(app, 'Dot').click({ modifiers: ['ControlOrMeta'] });
+    const before = await sourceState(app, src);
+    // «+» says they are several
+    await grab(app, 40, 35);
+    const to = center((await plus(app).boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await expect(app.locator('.tabs-drop-hint')).toHaveText('New document from the layers');
+    await app.mouse.up();
+    await settle(app);
+    // Box at (20, 20) and Dot at (100, 60) show 100 × 70 together
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Untitled']);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Untitled', size: [100, 70], active: true });
+    expect(await layers(app)).toEqual([['Box', 'raster', 0, 0, 40, 30], ['Dot', 'raster', 80, 40, 20, 30]]);
+    expectColor(await pixel(app, 20, 15), RED);
+    expectColor(await pixel(app, 90, 55), [40, 180, 40, 255]);
+    expectColor(await pixel(app, 60, 35), [0, 0, 0, 0]);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('a type layer stays type', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.setTool('text'));
+    await clickAt(app, 60, 100);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type('Hi');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    await app.evaluate(() => window.__photopane.setTool('move'));
+    const text = await app.evaluate(() => {
+      const pp = window.__photopane, l = pp.layers().find(l => l.kind === 'text')!;
+      // (the box around the letters)
+      const p = pp.pixels({ layer: l.id }), d = p.data;
+      let x0 = p.width, y0 = p.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) if (d[(y * p.width + x) * 4 + 3]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      return { name: l.name, text: l.text, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+    });
+    expect(text.text).toBe('Hi');
+    expect(text.w).toBeGreaterThan(10);
+    const before = await sourceState(app, src);
+    // (the type layer is the active one)
+    await dragTo(app, [40, 35], center((await plus(app).boundingBox())!));
+    expect(await tabNames(app)).toHaveLength(3);
+    const made = (await docs(app))[2];
+    expect(made).toMatchObject({ name: text.name, size: [text.w, text.h], active: true });
+    const there = await app.evaluate(() => window.__photopane.layers().map(l => ({ kind: l.kind, text: l.text, name: l.name })));
+    expect(there).toEqual([{ kind: 'text', text: 'Hi', name: text.name }]);
+    // its letters fill the picture: something is drawn at each edge
+    const edges = await app.evaluate(() => {
+      const p = window.__photopane.pixels(), a = (x: number, y: number) => p.data[(y * p.width + x) * 4 + 3];
+      const col = (x: number) => Array.from({ length: p.height }, (_, y) => a(x, y)).some(Boolean), line = (y: number) => Array.from({ length: p.width }, (_, x) => a(x, y)).some(Boolean);
+      return [col(0), col(p.width - 1), line(0), line(p.height - 1)];
+    });
+    expect(edges).toEqual([true, true, true, true]);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('an empty layer makes no document: a short message says so, and the layer stays where it was', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Nothing' }));
+    const before = await sourceState(app, src);
+    await dragTo(app, [40, 35], center((await plus(app).boundingBox())!));
+    expect(await toastText(app)).toEqual(['The layer is empty — no document was made of it']);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await sourceState(app, src)).toEqual(before);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+  });
+
+  test('Esc during the drag makes no document and puts the layer back', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await grab(app, 40, 35);
+    const to = center((await plus(app).boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('carried on from «+» back over its own picture, the layer is only moved', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await grab(app, 40, 35);
+    const bar = center((await plus(app).boundingBox())!);
+    await app.mouse.move(bar.x, bar.y, { steps: 6 });
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    const back = await app.evaluate(() => window.__photopane.toScreen(140, 95));
+    await app.mouse.move(back.x, back.y, { steps: 6 });
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    // (about a hundred pixels right and down of where it was, give or take what it stuck to on the way)
+    const [, box] = await layers(app, src);
+    expect(box.slice(0, 2).concat(box.slice(4))).toEqual(['Box', 'raster', 40, 30]);
+    expect(Math.abs((box[2] as number) - 120)).toBeLessThanOrEqual(12);
+    expect(Math.abs((box[3] as number) - 80)).toBeLessThanOrEqual(12);
+    expect(await steps(app, src)).toEqual(['h.new', 'cmd.newLayer', 'h.move']);
+  });
+
+  test('pixels of a selection dragged there make a document of that piece', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.select({ rect: [30, 25, 20, 10] }));
+    const before = await sourceState(app, src);
+    await dragTo(app, [40, 30], center((await plus(app).boundingBox())!));
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Box']);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Box', size: [20, 10] });
+    expectColor(await pixel(app, 10, 5), RED);
+    // the source keeps its layer whole
+    expect(await sourceState(app, src)).toEqual(before);
+    expect(await app.evaluate(id => window.__photopane.pixel(40, 30, { doc: id, layer: window.__photopane.layers(id)[1].id }), src)).toEqual(RED);
+  });
+});
+
+test.describe('a layer dragged with the Move tool onto the tab bar: what else', () => {
+  test('let go on the empty part of the bar (a move a little too far up), it is only moved: no document, nothing marked', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await grab(app, 40, 35);
+    // just above the top of the picture's view, on the bar's empty part, well past «+»
+    const bar = (await app.locator('.tabs').boundingBox())!;
+    const to = { x: bar.x + bar.width / 2, y: bar.y + bar.height - 6 };
+    expect(to.x).toBeGreaterThan(((await plus(app).boundingBox())!).x + 60);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    await expect(app.locator('html.layer-drop')).toHaveCount(0);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    // moved: a step of its own in the source, the layer up from where it was
+    expect(await steps(app, src)).toEqual(['h.new', 'cmd.newLayer', 'h.move']);
+    const [, box] = await layers(app, src);
+    expect(box[3] as number).toBeLessThan(20);
+  });
+
+  test('let go on the empty tab, the new document takes its place', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await plus(app).click();
+    await expect.poll(() => tabNames(app)).toEqual(['Source', 'Target', 'New Tab']);
+    await app.evaluate(id => window.__photopane.activate(id), src);
+    await app.evaluate(() => window.__photopane.setTool('move'));
+    await grab(app, 40, 35);
+    const to = center((await tab(app, 'New Tab').boundingBox())!);
+    await app.mouse.move(to.x, to.y, { steps: 6 });
+    // the empty tab is marked, not «+»
+    await expect(tab(app, 'New Tab')).toHaveClass(/drop-target/);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Box']);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Box', size: [40, 30], active: true });
+  });
+
+  test('the new document is as large as what is seen: a layer style past the pixels, a mask', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    // a 40 × 30 box with a 6 px green stroke outside it
+    await app.evaluate(id => window.__photopane.setLayer(window.__photopane.layers(id)[1].id, { effects: { stroke: [{ enabled: true, size: 6, position: 'outside', color: { r: 0, g: 200, b: 0 } }] } }), src);
+    await dragTo(app, [40, 35], center((await plus(app).boundingBox())!));
+    const made = (await docs(app))[2];
+    expect(made.name).toBe('Box');
+    expect(Math.abs(made.size[0] - 52)).toBeLessThanOrEqual(2);
+    expect(Math.abs(made.size[1] - 42)).toBeLessThanOrEqual(2);
+    // the stroke at the edges, the box in the middle; the style stays the layer's
+    expectColor(await pixel(app, Math.round(made.size[0] / 2), 2), [0, 200, 0, 255], 40);
+    expectColor(await pixel(app, 2, Math.round(made.size[1] / 2)), [0, 200, 0, 255], 40);
+    expectColor(await pixel(app, Math.round(made.size[0] / 2), Math.round(made.size[1] / 2)), RED);
+    expect(await app.evaluate(() => window.__photopane.layers()[0].effects.stroke[0].enabled)).toBe(true);
+
+    // a box with its right half masked out: as large as its left half, its pixels all kept
+    await app.evaluate(async id => {
+      const pp = window.__photopane;
+      await pp.activate(id);
+      const l = await pp.addLayer({ name: 'Half', x: 100, y: 60, width: 40, height: 20, fill: 'rgb(220,40,40)' });
+      await pp.run('maskReveal');
+      const d = pp.app.doc!, layer = d.find(l.id)!, m = layer.mask!;
+      m.ctx.clearRect(120 - m.x, 0, 40, m.h);
+      layer.touch();
+      d.invalidate();
+      pp.app.commit('h.layerProps');
+      await pp.setTool('move');
+    }, src);
+    await dragTo(app, [110, 70], center((await plus(app).boundingBox())!));
+    const half = (await docs(app))[3];
+    expect(half).toMatchObject({ name: 'Half', size: [20, 20] });
+    expectColor(await pixel(app, 10, 10), RED);
+    expect((await layers(app))[0]).toEqual(['Half', 'raster', 0, 0, 40, 20]);
+  });
+
+  test('a hidden layer makes a document as large as its pixels, the layer still hidden', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(id => window.__photopane.setLayer(window.__photopane.layers(id)[1].id, { visible: false }), src);
+    // (dragged out of the panel)
+    await row(app, 'Box').dragTo(plus(app));
+    await settle(app);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Box', size: [40, 30], active: true });
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.visible))).toEqual([false]);
+    expect(await toastText(app)).toEqual([]);
+  });
+});
+
+test.describe('a row dragged out of the Layers panel onto the tab bar', () => {
+  /** A row's name dragged (the browser's drag and drop, as the mouse does it) onto `to`, at a point of it when given. */
+  async function dragRow(page: Page, name: string, to: Locator, at?: { x: number; y: number }) {
+    await row(page, name).dragTo(to, at ? { targetPosition: at } : {});
+    await settle(page);
+  }
+  /** The empty part of the bar, as a place in `.tabs`. */
+  async function barSpot(page: Page) {
+    const b = (await page.locator('.tabs').boundingBox())!;
+    return { x: b.width - 80, y: b.height / 2 };
+  }
+
+  test('onto another document\'s tab: the layer is copied into the middle of that document, which is shown', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    await dragRow(app, 'Box', tab(app, 'Target'));
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 40, 25, 40, 30]]);
+    expect(await steps(app, target)).toEqual(['h.new', 'cmd.duplicate']);
+    expect((await docs(app)).find(d => d.active)!.id).toBe(target);
+    expectColor(await pixel(app, 60, 40), RED);
+    expectColor(await pixel(app, 30, 40), BLUE);
+    expect(await sourceState(app, src)).toEqual(before);
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    // the panel shows Target's layers, and its rows can be dragged again
+    await expect(app.locator('.layers-list .lrow .lrow-name')).toHaveText(['Box', 'Background']);
+    expect(await app.evaluate(() => window.__photopane.app.layersPanel.dragging)).toBe(false);
+  });
+
+  test('the tab and «+» are marked while the row is over them, and not its own document\'s tab', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    const from = center((await row(app, 'Box').boundingBox())!);
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    await app.mouse.move(from.x - 30, from.y - 30, { steps: 4 });
+    const other = center((await tab(app, 'Target').boundingBox())!);
+    await app.mouse.move(other.x, other.y, { steps: 8 });
+    await app.mouse.move(other.x + 2, other.y);
+    await expect(tab(app, 'Target')).toHaveClass(/drop-target/);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    const add = center((await plus(app).boundingBox())!);
+    await app.mouse.move(add.x, add.y, { steps: 4 });
+    await app.mouse.move(add.x + 2, add.y);
+    await expect(app.locator('.tabs')).toHaveClass(/drop-new/);
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    const own = center((await tab(app, 'Source').boundingBox())!);
+    await app.mouse.move(own.x, own.y, { steps: 4 });
+    await app.mouse.move(own.x + 2, own.y);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    // let go on its own tab: nothing happens
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await sourceState(app, src)).toEqual(before);
+    expect(await app.evaluate(() => window.__photopane.app.layersPanel.dragging)).toBe(false);
+  });
+
+  test('onto «+»: a new document of that layer, its style\'s stroke in it; the layer comes with its mask, style and opacity, a clipped one unclipped', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    const made = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      const l = await pp.addLayer({ name: 'Fancy', x: 100, y: 60, width: 50, height: 40, fill: 'rgb(40,180,40)', opacity: 0.6, blend: 'multiply', clipped: true, effects: { stroke: [{ enabled: true, size: 4 }] } });
+      await pp.run('maskReveal');
+      return pp.layer(l.id);
+    });
+    expect(made.mask).not.toBeNull();
+    expect(made.clipped).toBe(true);
+    const before = await sourceState(app, src);
+    await dragRow(app, 'Fancy', plus(app));
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Fancy']);
+    // (the 4 px stroke outside it too)
+    expect((await docs(app))[2]).toMatchObject({ name: 'Fancy', size: [58, 48], active: true, dirty: true, hasFile: false });
+    expect(await steps(app)).toEqual(['h.new']);
+    const there = await app.evaluate(() => window.__photopane.layers());
+    expect(there).toHaveLength(1);
+    expect(there[0]).toMatchObject({ name: 'Fancy', kind: 'raster', x: 4, y: 4, width: 50, height: 40, opacity: 0.6, blend: 'multiply', clipped: false, effects: made.effects });
+    expect(there[0].mask).toMatchObject({ enabled: true });
+    // (the mask shows the layer, as it did)
+    expect(await app.evaluate(() => window.__photopane.maskValue(29, 24))).toBe(255);
+    expect(await sourceState(app, src)).toEqual(before);
+    expect((await app.evaluate(id => window.__photopane.layers(id).find(l => l.name === 'Fancy')!, src)).clipped).toBe(true);
+  });
+
+  test('onto the empty tab: a group comes with its layers, in a new document in that tab\'s place', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Dot', x: 100, y: 60, width: 20, height: 30, fill: 'rgb(40,180,40)' }));
+    await row(app, 'Box').click();
+    await row(app, 'Dot').click({ modifiers: ['ControlOrMeta'] });
+    await app.keyboard.press('Control+g');
+    await expect.poll(() => layers(app, src)).toEqual([['Background', 'raster', 0, 0, 200, 150], ['Group 1', 'group', 0, 0, 1, 1], ['  Box', 'raster', 20, 20, 40, 30], ['  Dot', 'raster', 100, 60, 20, 30]]);
+    await plus(app).click();
+    await app.evaluate(id => window.__photopane.activate(id), src);
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'New Tab']);
+    const before = await sourceState(app, src);
+    await dragRow(app, 'Group 1', tab(app, 'New Tab'));
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Group 1']);
+    expect((await docs(app))[2]).toMatchObject({ name: 'Group 1', size: [100, 70], active: true });
+    expect((await layers(app)).map(l => [l[0], l[1], l[2], l[3]])).toEqual([['Group 1', 'group', 0, 0], ['  Box', 'raster', 0, 0], ['  Dot', 'raster', 80, 40]]);
+    expectColor(await pixel(app, 20, 15), RED);
+    expectColor(await pixel(app, 90, 55), [40, 180, 40, 255]);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('a selected row takes the other selected ones along, a row that is not selected goes alone', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.addLayer({ name: 'Dot', x: 100, y: 20, width: 20, height: 30, fill: 'rgb(40,180,40)' });
+      await pp.addLayer({ name: 'Bar', x: 0, y: 100, width: 200, height: 10, fill: 'rgb(20,20,20)' });
+    });
+    await row(app, 'Box').click();
+    await row(app, 'Dot').click({ modifiers: ['ControlOrMeta'] });
+    const before = await sourceState(app, src);
+    // Bar is not one of the selected: it alone
+    await dragRow(app, 'Bar', plus(app));
+    expect((await docs(app))[2]).toMatchObject({ name: 'Bar', size: [200, 10] });
+    await app.evaluate(id => window.__photopane.activate(id), src);
+    // Box, one of the two selected: both, into Target as one step
+    await dragRow(app, 'Box', tab(app, 'Target'));
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80], ['Box', 'raster', 10, 25, 40, 30], ['Dot', 'raster', 90, 25, 20, 30]]);
+    expect(await steps(app, target)).toEqual(['h.new', 'cmd.duplicate']);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('onto the empty part of the bar: nothing, nothing marked', async ({ app }) => {
+    const { src, target } = await twoDocs(app);
+    const before = await sourceState(app, src);
+    const from = center((await row(app, 'Box').boundingBox())!);
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    await app.mouse.move(from.x - 30, from.y - 30, { steps: 4 });
+    const spot = await barSpot(app), bar = (await app.locator('.tabs').boundingBox())!;
+    await app.mouse.move(bar.x + spot.x, bar.y + spot.y, { steps: 8 });
+    await app.mouse.move(bar.x + spot.x + 2, bar.y + spot.y);
+    await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+    await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await sourceState(app, src)).toEqual(before);
+    expect(await layers(app, target)).toEqual([['Background', 'raster', 0, 0, 120, 80]]);
+  });
+
+  test('a group says «+» makes a document of the layers', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.keyboard.press('Control+g');
+    await expect.poll(async () => (await layers(app, src)).map(l => l[0])).toEqual(['Background', 'Group 1', '  Box']);
+    const from = center((await row(app, 'Group 1').boundingBox())!);
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    await app.mouse.move(from.x - 30, from.y - 30, { steps: 4 });
+    const add = center((await plus(app).boundingBox())!);
+    await app.mouse.move(add.x, add.y, { steps: 8 });
+    await app.mouse.move(add.x + 2, add.y);
+    await expect(app.locator('.tabs-drop-hint')).toHaveText('New document from the layers');
+    await app.mouse.up();
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['Source', 'Target', 'Group 1']);
+  });
+
+  test('an empty layer makes no document', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Nothing' }));
+    const before = await sourceState(app, src);
+    await dragRow(app, 'Nothing', plus(app));
+    expect(await toastText(app)).toEqual(['The layer is empty — no document was made of it']);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+    expect(await sourceState(app, src)).toEqual(before);
+  });
+
+  test('a row dragged within the panel still only changes the order of the layers', async ({ app }) => {
+    const { src } = await twoDocs(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Dot', x: 100, y: 20, width: 20, height: 30, fill: 'rgb(40,180,40)' }));
+    const boxRow = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^Box$/ }) });
+    const box = (await boxRow.boundingBox())!;
+    await row(app, 'Dot').dragTo(boxRow, { targetPosition: { x: box.width / 2, y: box.height * 0.8 } });
+    await settle(app);
+    expect((await layers(app, src)).map(l => l[0])).toEqual(['Background', 'Dot', 'Box']);
+    expect(await tabNames(app)).toEqual(['Source', 'Target']);
+  });
+});
+
+test('a tab dragged along the bar is not taken for a layer: the tabs only change places', async ({ app }) => {
+  await twoDocs(app);
+  const first = (await tab(app, 'Source').locator('.tab-name').boundingBox())!, last = (await tab(app, 'Target').boundingBox())!;
+  const y = first.y + first.height / 2;
+  await app.mouse.move(first.x + first.width / 2, y);
+  await app.mouse.down();
+  await app.mouse.move(last.x + last.width - 4, y, { steps: 12 });
+  await expect(app.locator('.tabs')).not.toHaveClass(/drop-new/);
+  await expect(app.locator('.tab.drop-target')).toHaveCount(0);
+  await app.mouse.up();
+  await expect(app.locator('.tabs-list .tab-name')).toHaveText(['Target', 'Source •']);
+  expectColor(await pixel(app, 5, 5), WHITE);
+});

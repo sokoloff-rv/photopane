@@ -319,7 +319,8 @@ extern "system" {
 }
 
 /// Windows: tells Explorer that file associations changed (associate_psd, forget_psd), opens an address in the
-/// system's program for it (shell_open), gives the app its taskbar identity (set_taskbar_id).
+/// system's program for it (shell_open), gives the app its taskbar identity (set_taskbar_id), shows a file in
+/// Explorer (shell_reveal).
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
@@ -333,9 +334,18 @@ extern "system" {
         show_cmd: i32,
     ) -> *mut std::ffi::c_void;
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    // (shell_reveal: a file's id in the shell made of its path, Explorer opened with that item selected, the id freed)
+    fn ILCreateFromPathW(path: *const u16) -> *mut std::ffi::c_void;
+    fn SHOpenFolderAndSelectItems(
+        folder: *const std::ffi::c_void,
+        count: u32,
+        items: *const *const std::ffi::c_void,
+        flags: u32,
+    ) -> i32;
+    fn ILFree(id: *mut std::ffi::c_void);
 }
 
-/// Windows: the COM apartment of the thread that opens an address (shell_open).
+/// Windows: the COM apartment of the thread that opens an address (shell_open) or shows a file (shell_reveal).
 #[cfg(windows)]
 #[link(name = "ole32")]
 extern "system" {
@@ -594,6 +604,90 @@ fn report_page(query: &str) -> Option<String> {
         .then(|| format!("https://photopane.net/report?{query}"))
 }
 
+/// A tab's menu, Show in Explorer (Reveal in Finder, Show in Folder): the system's file manager opened at the folder
+/// of a picture's file, the file selected in it (Linux: the folder opened). Only for a file that is there
+/// (revealed_file): for one that is not, the error is REVEAL_GONE, which the page tells apart from the file manager
+/// failing to show a file that is there (on Windows, a path longer than the shell takes). The path is never part of
+/// a command line: on Windows it is turned into the shell's own id of the file, on macOS and Linux it is one argument
+/// of the program started, as it is.
+#[tauri::command(async)]
+fn reveal_file(path: String) -> Result<(), String> {
+    let file = revealed_file(&path).ok_or(REVEAL_GONE)?;
+    #[cfg(windows)]
+    let r = shell_reveal(&file);
+    #[cfg(not(windows))]
+    let r = {
+        let (program, args) = reveal_command(&file, cfg!(target_os = "macos")).ok_or("the file has no folder")?;
+        std::process::Command::new(program).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+    };
+    r
+}
+
+/// reveal_file's error for a path that names no file on this computer (moved, renamed or deleted since it was opened):
+/// the page says so (tabs.ts).
+const REVEAL_GONE: &str = "gone";
+
+/// The file a path names, when it may be shown in the file manager: a whole path (not one read from the folder the
+/// app happens to run in), without a NUL, of a file that exists (not a folder, nor a file moved or deleted since).
+fn revealed_file(path: &str) -> Option<std::path::PathBuf> {
+    let file = std::path::Path::new(path);
+    (!path.contains('\0') && file.is_absolute() && file.is_file()).then(|| file.to_path_buf())
+}
+
+/// What shows a file in the file manager on macOS and Linux: the program and its arguments. macOS: Finder opens the
+/// folder with the file selected (`open -R`). Linux: the folder is opened in the program the system has for folders
+/// (nothing selects a file in every file manager). The path is an argument of its own, whatever characters it has.
+#[cfg(any(not(windows), test))]
+fn reveal_command(file: &std::path::Path, mac: bool) -> Option<(&'static str, Vec<std::ffi::OsString>)> {
+    if mac {
+        return Some(("open", vec!["-R".into(), file.as_os_str().to_os_string()]));
+    }
+    let folder = file.parent().filter(|p| !p.as_os_str().is_empty())?;
+    Some(("xdg-open", vec![folder.as_os_str().to_os_string()]))
+}
+
+/// Windows: Explorer opened at a file's folder, the file selected (SHOpenFolderAndSelectItems). The path goes to the
+/// shell as it is and comes back as the shell's id of the file, so nothing in it is read as a command line: spaces,
+/// commas, quotes, letters of any alphabet (`explorer.exe /select,` splits its argument at commas and quotes, and
+/// opens the Documents folder when it cannot read it). An Explorer window already open at that folder is used. On a
+/// thread of its own, its COM apartment set as the shell asks.
+#[cfg(windows)]
+fn shell_reveal(file: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    let path = shell_path(file.as_os_str().encode_wide());
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let item = ILCreateFromPathW(path.as_ptr());
+        let result = if item.is_null() {
+            Err("the file was not found".to_string())
+        } else {
+            // (no items listed: the id is the file's own, its folder is opened and it is the one selected)
+            let r = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+            ILFree(item);
+            if r >= 0 {
+                Ok(())
+            } else {
+                Err(format!("the folder could not be opened ({r:#010x})"))
+            }
+        };
+        if com >= 0 {
+            CoUninitialize();
+        }
+        result
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the folder could not be opened".into()))
+}
+
+/// A path as the Windows shell reads it: UTF-16 with backslashes only (a path given with `/` is not found), ended
+/// with a zero.
+#[cfg(any(windows, test))]
+fn shell_path(path: impl Iterator<Item = u16>) -> Vec<u16> {
+    path.map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).chain(Some(0)).collect()
+}
+
 /// Whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), as the page says
 /// each time it changes (reportUnsaved in desktop.ts): macOS asks whether to quit and wants the answer at once
 /// (mac_quit).
@@ -788,7 +882,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -978,5 +1072,56 @@ mod tests {
             assert_eq!(psd_cleanup(Some(command), Some("PhotoPane.psd"), exe), none, "{command}");
         }
         assert_eq!(psd_cleanup(None, Some("PhotoPane.psd"), exe), none);
+    }
+
+    #[test]
+    fn only_a_file_that_is_there_is_shown_in_the_file_manager() {
+        // (the test's own program: a file that surely exists, by its whole path)
+        let exe = std::env::current_exe().unwrap();
+        let path = exe.to_str().unwrap();
+        assert_eq!(revealed_file(path), Some(exe.clone()));
+        let folder = exe.parent().unwrap().to_str().unwrap();
+        let gone = format!("{path}.no-such-file");
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let with_nul = format!("{path}\0.png");
+        for refused in ["", ".", name, "photo.png", "../photo.png", folder, gone.as_str(), with_nul.as_str()] {
+            assert_eq!(revealed_file(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_reported_gone_before_the_file_manager_is_asked() {
+        let exe = std::env::current_exe().unwrap();
+        let gone = format!("{}.no-such-file", exe.to_str().unwrap());
+        assert_eq!(reveal_file(gone), Err(REVEAL_GONE.to_string()));
+        assert_eq!(reveal_file("photo.png".into()), Err(REVEAL_GONE.to_string()));
+        assert_eq!(reveal_file(exe.parent().unwrap().to_str().unwrap().into()), Err(REVEAL_GONE.to_string()));
+    }
+
+    #[test]
+    fn the_file_shown_is_one_argument_whatever_its_name() {
+        use std::path::Path;
+        // spaces, a comma, quotes, an ampersand, a name that starts like an option, Cyrillic: all in one argument
+        let file = Path::new("/home/me/Мои фото, 2026/-R \"best\" & $HOME; rm.png");
+        let (program, args) = reveal_command(file, true).unwrap();
+        assert_eq!(program, "open");
+        assert_eq!(args, [std::ffi::OsString::from("-R"), file.as_os_str().to_os_string()]);
+        // Linux: the folder alone, the file's name not passed on
+        let (program, args) = reveal_command(file, false).unwrap();
+        assert_eq!(program, "xdg-open");
+        assert_eq!(args, [Path::new("/home/me/Мои фото, 2026").as_os_str().to_os_string()]);
+        // (a bare name has no folder to open)
+        assert_eq!(reveal_command(Path::new("photo.png"), false), None);
+        assert!(reveal_command(Path::new("photo.png"), true).is_some());
+    }
+
+    #[test]
+    fn the_shell_gets_the_path_whole_with_backslashes_and_a_zero_at_the_end() {
+        let wide = |s: &str| shell_path(s.encode_utf16());
+        let expected = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let path = r"C:\Users\me\Мои фото, 2026\a b, c & d (1).png";
+        assert_eq!(wide(path), expected(path));
+        assert_eq!(wide("C:/Users/me/Мои фото/a.png"), expected(r"C:\Users\me\Мои фото\a.png"));
+        assert_eq!(wide(""), [0]);
     }
 }

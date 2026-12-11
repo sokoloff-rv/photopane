@@ -117,6 +117,15 @@ export class History {
   }
 
   /**
+   * The steps are forgotten, the document left as it is now (a copy that starts its own history: the tab menu's
+   * Duplicate). What the steps knew of its layers' pixels stays, so that the first step made after shares them.
+   */
+  forget() {
+    this.entries = [];
+    this.index = -1;
+  }
+
+  /**
    * The guides were changed by hand (no step of their own): the current step and the ones next to it with the same
    * guides take the new ones, so that undoing or redoing a step that left the guides as they were keeps them as they
    * are now; a step that changed them (a crop, Image Size) still gives back its own.

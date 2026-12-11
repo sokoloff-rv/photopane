@@ -2,8 +2,11 @@ import { app } from '../app';
 import type { Doc } from '../core/document';
 import { el } from '../core/util';
 import { t } from '../i18n';
-import { dialogOpen } from './dialog';
+import { dialogOpen, toast } from './dialog';
 import { icon } from './icons';
+import { showContextMenu, type CtxItem } from './contextmenu';
+import { dropPanelLayers, type TabDrop } from '../tools/layerdrag';
+import { inTauri, docPath, fileManager, revealFile, copyText, REVEAL_GONE } from '../io/desktop';
 
 /** A tab: a document's, or null for the empty tab ("+"). */
 type TabItem = Doc | null;
@@ -20,6 +23,8 @@ const EDGE = 32, EDGE_SPEED = 16;
  * The tab bar: a tab for each document (and the empty tab), in the order of app.tabOrder(). A press shows the tab;
  * dragged along the bar, it follows the pointer and the others make room, the documents taking the new order.
  * "+" after the tabs (in view when they overflow and scroll) opens the empty tab with the start screen.
+ * A right click on a tab opens its menu (closing, a copy in a tab of its own; in the desktop app, where its file is).
+ * Layers dragged onto the bar are copied out of their document: see dropAt and tools/layerdrag.ts.
  */
 export class Tabs {
   /** the tabs, scrolled sideways when they do not fit */
@@ -28,15 +33,38 @@ export class Tabs {
   private els = new Map<TabItem, HTMLElement>();
   /** the tab shown at the last render (scrolled into view when another one is shown) */
   private shown: TabItem | undefined;
-  /** the tab a layer dragged with the Move tool is over (layerdrag.ts) */
-  private dropDoc: Doc | null = null;
+  /** said after "+" while layers are dragged over the bar where they make a new document */
+  private hint = el('span', { class: 'tabs-drop-hint' });
+  /** what layers dragged over the bar would go to: the document of the tab they are over, or a new one (layerdrag.ts) */
+  private dropTo: TabDrop | null = null;
+  private dropMany = false;
   /** a press on a tab: `on` once it is a drag; `grab` is where the tab was taken, from its left edge */
   private drag: { item: TabItem; id: number; x0: number; x: number; grab: number; on: boolean; raf: number } | null = null;
 
   constructor(public el: HTMLElement) {
     // (blurred: kept focused, Enter pressed later opened it again)
     this.add.addEventListener('click', () => { this.add.blur(); app.openNewTab(); });
-    el.append(this.list, this.add);
+    el.append(this.list, this.add, this.hint);
+    // rows dragged out of the Layers panel (the browser's own drag and drop) over the bar, and let go on it
+    const over = (e: DragEvent) => {
+      const at = this.layersOver(e);
+      const ls = at ? app.layersPanel.draggedLayers() : [];
+      this.markDrop(at, ls.length > 1 || ls.some(l => l.isGroup));
+      if (!at) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'copy';
+    };
+    // (marked from the moment the row comes over the bar, not only once it moves on there)
+    el.addEventListener('dragenter', over);
+    el.addEventListener('dragover', over);
+    el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget as Node | null)) this.markDrop(null); });
+    el.addEventListener('drop', e => {
+      const at = this.layersOver(e);
+      this.markDrop(null);
+      if (!at) return;
+      e.preventDefault();
+      dropPanelLayers(at);
+    });
     // a mouse wheel turned over tabs that do not fit scrolls them sideways (a sideways scroll stays the browser's)
     this.list.addEventListener('wheel', e => {
       const L = this.list;
@@ -49,6 +77,7 @@ export class Tabs {
   render() {
     this.el.style.display = app.docs.length ? '' : 'none';
     this.add.dataset.tip = t('tabs.newTab');
+    this.hint.textContent = t(this.dropMany ? 'tabs.dropNewMany' : 'tabs.dropNew');
     const dragging = !!this.drag?.on;
     // (a list built anew forgets how far it was scrolled)
     const scroll = this.list.scrollLeft;
@@ -57,7 +86,7 @@ export class Tabs {
     for (const d of app.tabOrder()) {
       const on = d ? d === app.doc : app.newTabActive;
       const x = el('button', { class: 'tab-x', title: t('cmd.close') }, icon('x', 12));
-      const tab = el('div', { class: 'tab' + (on ? ' on' : '') + (d && d === this.dropDoc ? ' drop-target' : '') },
+      const tab = el('div', { class: 'tab' + (on ? ' on' : '') + ((d ? d === this.dropTo : this.dropTo === 'newTab') ? ' drop-target' : '') },
         el('span', { class: 'tab-name' }, d ? d.name + (d.dirty ? ' •' : '') : t('tabs.newTab')),
         d && el('span', { class: 'tab-zoom' }, zoomLabel(d)), x);
       // (no tooltip while dragging: it would show over the dragged tab)
@@ -65,6 +94,7 @@ export class Tabs {
       tab.addEventListener('pointerdown', e => this.down(e, d));
       x.addEventListener('pointerdown', e => { e.stopPropagation(); });
       x.addEventListener('click', e => { e.stopPropagation(); this.close(d); });
+      tab.addEventListener('contextmenu', e => { e.preventDefault(); this.menu(e, d); });
       this.list.append(tab);
       this.els.set(d, tab);
     }
@@ -102,10 +132,79 @@ export class Tabs {
     return null;
   }
 
-  /** The tab a layer is dragged over with the Move tool, highlighted (null: none). */
-  markDrop(d: Doc | null) {
-    this.dropDoc = d;
-    for (const [x, tab] of this.els) tab.classList.toggle('drop-target', !!x && x === d);
+  /**
+   * What layers let go at this point of the window go to: the document whose tab is there (anywhere in the bar's
+   * height, and in the gap beside the tab), 'new' over "+" (and over what it says once it is marked),
+   * 'newTab' over the empty tab, null elsewhere: off the bar, and on its empty part, which lies right over the picture (a layer moved a
+   * little too far up makes no document of it).
+   */
+  dropAt(x: number, y: number): TabDrop | null {
+    const r = this.el.getBoundingClientRect();
+    if (this.el.style.display === 'none' || x < r.left || x >= r.right || y < r.top || y >= r.bottom) return null;
+    const lr = this.list.getBoundingClientRect();
+    if (x >= lr.left && x < lr.right) for (const [d, tab] of this.els) {
+      const tr = tab.getBoundingClientRect();
+      if (x >= tr.left - 1 && x < tr.right + 1) return d ?? 'newTab';
+    }
+    const ar = this.add.getBoundingClientRect();
+    const end = this.el.classList.contains('drop-new') ? Math.max(ar.right, this.hint.getBoundingClientRect().right) : ar.right;
+    return x >= ar.left - 3 && x < end + 3 ? 'new' : null;
+  }
+
+  /**
+   * What dragged layers are over, marked as ready to take them: a document's tab, or "+" for a new document (null:
+   * nothing). `many`: several layers, or a group, are dragged (what "+" says).
+   */
+  markDrop(to: TabDrop | null, many = false) {
+    this.dropTo = to;
+    this.dropMany = many;
+    this.hint.textContent = t(many ? 'tabs.dropNewMany' : 'tabs.dropNew');
+    for (const [x, tab] of this.els) tab.classList.toggle('drop-target', x ? x === to : to === 'newTab');
+    this.el.classList.toggle('drop-new', to === 'new');
+  }
+
+  /**
+   * Where rows dragged out of the Layers panel would go, let go at this point of the bar: another document's tab, or
+   * a new document; null when no row is dragged (files are: ui/filedrop.ts), over their own document's tab, or while
+   * a window is open.
+   */
+  private layersOver(e: DragEvent): TabDrop | null {
+    const src = app.doc;
+    if (!src || !app.layersPanel.dragging || dialogOpen()) return null;
+    const at = this.dropAt(e.clientX, e.clientY);
+    return at === src ? null : at;
+  }
+
+  /**
+   * A tab's menu (a right click on it): for that tab, which need not be the one shown, and is not shown by the click.
+   * Where the document's file is on disk is known in the desktop app only (a browser tells a page a file's name, never
+   * its folder), so the two items about it are there alone; they wait for a document kept in a file.
+   */
+  private menu(e: MouseEvent, d: TabItem) {
+    const here = () => (d ? app.docs.includes(d) : app.newTabAt !== null);
+    const items: CtxItem[] = [
+      { label: t('cmd.close'), run: () => { if (here()) this.close(d); } },
+      { label: t('tabs.closeOthers'), run: () => { if (here()) void app.closeOtherTabs(d); }, disabled: app.tabOrder().length < 2 },
+      '-',
+      { label: t('tabs.duplicate'), run: () => { if (d) app.duplicateDoc(d); }, disabled: !d },
+    ];
+    if (inTauri()) {
+      const path = d ? docPath(d) : null;
+      items.push('-',
+        {
+          label: t('tabs.reveal.' + fileManager()), disabled: !path,
+          run: () => void revealFile(path!).catch(err => {
+            console.warn('PhotoPane: reveal file', err);
+            // (the file is not there any more, or it is and the file manager could not show it: a path too long for it)
+            toast(t(err === REVEAL_GONE ? 'tabs.revealGone' : 'tabs.revealFailed.' + fileManager()), 'error', 5000);
+          }),
+        },
+        {
+          label: t('tabs.copyPath'), disabled: !path,
+          run: () => void copyText(path!).then(ok => (ok ? toast(t('tabs.pathCopied'), 'info', 1600) : toast(t('tabs.copyFailed'), 'error', 5000))),
+        });
+    }
+    showContextMenu(e.clientX, e.clientY, items);
   }
 
   private show(d: TabItem) { if (d) app.setDoc(d); else app.openNewTab(); }
@@ -122,6 +221,8 @@ export class Tabs {
   /* ---------- dragging a tab ---------- */
   private down(e: PointerEvent, d: TabItem) {
     if (e.button === 1) { e.preventDefault(); this.close(d); return; }
+    // (a right click opens the tab's menu and shows nothing: a tab can be closed or copied without going to it)
+    if (e.button === 2) return;
     this.show(d);
     if (e.button !== 0 || this.drag) return;
     this.drag = { item: d, id: e.pointerId, x0: e.clientX, x: e.clientX, grab: 0, on: false, raf: 0 };

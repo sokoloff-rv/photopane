@@ -327,7 +327,8 @@ export class LayersPanel extends Panel {
       this.activate(d, l, e, d.editMask && l.id === d.activeId);
     });
     r.addEventListener('dragstart', e => { this.dragId = l.id; e.dataTransfer!.effectAllowed = 'copyMove'; e.dataTransfer!.setData('text/x-layer', String(l.id)); });
-    r.addEventListener('dragend', () => { this.dragId = -1; this.clearDrop(); });
+    // (cancelled over the tab bar, with Esc: its mark goes)
+    r.addEventListener('dragend', () => { this.dragEnded(); app.tabs.markDrop(null); });
     return r;
   }
 
@@ -523,6 +524,13 @@ export class LayersPanel extends Panel {
 
   /* ---------- drag & drop reordering ---------- */
   private dropInfo: { target: Layer; where: 'above' | 'below' | 'into' } | null = null;
+
+  /** A row is being dragged (the browser's own drag and drop): the tab bar takes it too (ui/tabs.ts). */
+  get dragging(): boolean { return this.dragId >= 0; }
+  /** The layers the row dragged now takes along (see dragged); none when no row is dragged. */
+  draggedLayers(): Layer[] { const d = app.doc; return d && this.dragId >= 0 ? this.dragged(d) : []; }
+  /** The drag is over: let go on the tab bar, its row may be gone (another document shown) before the browser says so. */
+  dragEnded() { this.dragId = -1; this.clearDrop(); }
 
   private clearDrop() {
     this.list.querySelectorAll('.drop-above,.drop-below,.drop-into').forEach(n => n.classList.remove('drop-above', 'drop-below', 'drop-into'));

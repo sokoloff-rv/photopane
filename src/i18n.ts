@@ -18,6 +18,24 @@ const D: Record<string, [string, string]> = {
   'app.opening': ['Открытие файла…', 'Opening the file…'],
   'app.openingMany': ['Открытие файлов…', 'Opening the files…'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
+  // a tab's menu (a right click on it); where the file is: the desktop app only, named as the system names its file manager
+  'tabs.closeOthers': ['Закрыть другие', 'Close Others'],
+  'tabs.duplicate': ['Дублировать', 'Duplicate'],
+  'tabs.reveal.explorer': ['Открыть в проводнике', 'Show in Explorer'],
+  'tabs.reveal.finder': ['Показать в Finder', 'Reveal in Finder'],
+  'tabs.reveal.folder': ['Открыть в папке', 'Show in Folder'],
+  'tabs.copyPath': ['Скопировать путь', 'Copy Path'],
+  'tabs.pathCopied': ['Путь скопирован', 'Path copied'],
+  'tabs.copyFailed': ['Не удалось скопировать путь', 'Could not copy the path'],
+  'tabs.revealGone': ['Не удалось показать файл: его переместили, переименовали или удалили', 'Could not show the file: it was moved, renamed or deleted'],
+  'tabs.revealFailed.explorer': ['Не удалось показать файл в проводнике', 'Could not show the file in Explorer'],
+  'tabs.revealFailed.finder': ['Не удалось показать файл в Finder', 'Could not show the file in Finder'],
+  'tabs.revealFailed.folder': ['Не удалось открыть папку с файлом', 'Could not open the file\'s folder'],
+  // layers dragged onto the tab bar where there is no document's tab: said after «+»; and when they show nothing
+  'tabs.dropNew': ['Новый документ из слоя', 'New document from the layer'],
+  'tabs.dropNewMany': ['Новый документ из слоёв', 'New document from the layers'],
+  'tabs.dropEmpty': ['Слой пуст — документ из него не создан', 'The layer is empty — no document was made of it'],
+  'tabs.dropEmptyMany': ['Слои пусты — документ из них не создан', 'The layers are empty — no document was made of them'],
   // files dragged into the window: the hint in the zone they go to
   'drop.open': ['Открыть в новой вкладке', 'Open in a new tab'],
   'drop.openMany': ['Открыть в новых вкладках', 'Open in new tabs'],
@@ -994,6 +1012,7 @@ const D: Record<string, [string, string]> = {
   // history labels
   'h.open': ['Открыть', 'Open'],
   'h.new': ['Новый', 'New'],
+  'h.duplicateDoc': ['Дубликат', 'Duplicate'],
   'h.brush': ['Кисть', 'Brush'],
   'h.eraser': ['Ластик', 'Eraser'],
   'h.bucket': ['Заливка', 'Paint Bucket'],

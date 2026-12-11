@@ -414,6 +414,17 @@ export function cloneDoc(src: Doc, name: string): Doc {
   return d;
 }
 
+/**
+ * A copy of a document for a tab of its own (the tab menu's Duplicate): the picture as it is now, with its layers,
+ * masks, styles, selection, guides, colour profile, resolution and shooting data (see cloneDoc), but none of its
+ * History, and no file: a new document, not saved yet. The first step of its History is for the caller to make.
+ */
+export function duplicateDoc(src: Doc, name: string): Doc {
+  const d = cloneDoc(src, name);
+  d.history.forget();
+  return d;
+}
+
 type ReadCopy<T> = { layer: Layer; canvas: HTMLCanvasElement; ver: number; x: number; y: number; img: T };
 let layerRead: ReadCopy<ImageData> | null = null;
 let maskRead: ReadCopy<GrayImage> | null = null;

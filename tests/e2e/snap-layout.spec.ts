@@ -941,7 +941,8 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.keyboard.press('Escape');
   });
 
-  test('a guide dragged just past the picture\'s edge is taken away; one outside the picture only clicked stays', async ({ app }) => {
+  // (it was shown stuck to the edge while the pointer was past it, then taken away when let go there)
+  test('a guide dragged just past the picture\'s edge is shown there, not stuck to the edge, and taken away; one outside the picture only clicked stays', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 900, height: 300, background: '#ffffff' });
@@ -955,13 +956,29 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
       await pp.settle();
     });
     const guides = async () => (await app.evaluate(() => window.__photopane.document())).guides.v;
-    // 240 dragged to 4 px past the right edge: near enough to stick to the edge (900), yet let go outside: removed
+    const lines = () => app.evaluate(() => window.__photopane.snapLines());
+    /** The first guide is past the right edge, where the pointer is (a picture pixel is half a screen pixel here). */
+    const outOfPicture = async () => { const [g, ...rest] = await guides(); return g > 900 && g <= 905 && rest.every(r => r === 950); };
+    // 240 dragged to 4 px past the right edge: near enough to stick to the edge (900), but the pointer is outside, so
+    // it does not: it is drawn where it is, and let go there it is removed
     let a = await at(app, 240, 150), b = await at(app, 904, 150);
     await app.mouse.move(a.x, a.y);
     await app.mouse.down();
     await app.mouse.move(b.x, b.y, { steps: 6 });
     await settle(app);
+    expect(await outOfPicture()).toBe(true);
+    expect(await lines()).toEqual([]);
+    // back 4 px inside the edge, it sticks to it; past it again, it does not
+    b = await at(app, 896, 150);
+    await app.mouse.move(b.x, b.y, { steps: 3 });
+    await settle(app);
     expect(await guides()).toEqual([900, 950]);
+    expect(await lines()).toEqual([{ x: 900 }]);
+    b = await at(app, 904, 150);
+    await app.mouse.move(b.x, b.y, { steps: 3 });
+    await settle(app);
+    expect(await outOfPicture()).toBe(true);
+    expect(await lines()).toEqual([]);
     await release(app);
     expect(await guides()).toEqual([950]);
     // the one outside, clicked: it stays
@@ -977,13 +994,15 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.mouse.move(b.x, b.y, { steps: 6 });
     await release(app);
     expect(await guides()).toEqual([900]);
-    // now on the edge: dragged 6 px past it, it sticks where it was, on the edge, yet it is let go outside: removed
+    // now on the edge: dragged 6 px past it, it goes with the pointer, out of the picture, and let go there is removed
     a = await at(app, 900, 150); b = await at(app, 906, 150);
     await app.mouse.move(a.x, a.y);
     await app.mouse.down();
     await app.mouse.move(b.x, b.y, { steps: 6 });
     await settle(app);
-    expect(await guides()).toEqual([900]);
+    const [g] = await guides();
+    expect(g).toBeGreaterThan(904);
+    expect(g).toBeLessThanOrEqual(907);
     await release(app);
     expect(await guides()).toEqual([]);
   });

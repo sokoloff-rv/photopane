@@ -400,6 +400,37 @@ test.describe('Transfer Settings', () => {
     expect((await appSettings(app)).filters.gradmap).toEqual({ preset: 0, strength: 100, dark: [20, 30, 80], light: [255, 200, 120], custom: false });
   });
 
+  test('Apply Image\'s values damaged in a file fall back to its own: the layer is not turned black', async ({ app }) => {
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: { gpu: false, applyImageLast: { opacity: 'full', scale: 7, offset: '1', channel: 'x', mode: 'normal', invert: 'yes' } },
+    };
+    await openSettings(app);
+    await pickForImport(app, JSON.stringify(file));
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    await app.keyboard.press('Escape');
+    await expect(settings(app)).toHaveCount(0);
+    const id = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 40, height: 30 });
+      const px = new Uint8ClampedArray(40 * 30 * 4);
+      for (let i = 0; i < px.length; i += 4) px.set([204, 136, 68, 255], i);
+      return (await pp.addLayer({ name: 'P', width: 40, height: 30, pixels: px })).id;
+    });
+    await app.evaluate(() => window.__photopane.run('applyImage'));
+    const win = dialog(app, 'Apply Image');
+    await expect(win).toBeVisible();
+    // the Opacity field shows the window's own 100 %, not "NaN"
+    await expect.soft(win.locator('input.slider-val').first()).toHaveValue('100%');
+    // the merged picture blended Normal at 100 % onto the layer it is made of: the layer as it was
+    await win.locator('.btn.primary').click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('cmd.applyImage');
+    const px = await app.evaluate(id => Array.from(window.__photopane.pixels({ layer: id }).data.slice(0, 4)), id);
+    for (const [i, v] of [204, 136, 68, 255].entries()) expect(Math.abs(px[i] - v)).toBeLessThanOrEqual(2);
+    expect((await appSettings(app)).applyImageLast).toEqual({ channel: 'rgb', invert: false, mode: 'normal', opacity: 1, scale: 1, offset: 0, preserveTransparency: true });
+  });
+
   test('in the desktop app a huge file is refused having read no more than one byte over the limit', async ({ app }) => {
     // the desktop app stood in for: its open window picks a file of `size` bytes (4 GB, then a small settings file);
     // the file is read through an open handle, a piece at a time, and what is read is counted

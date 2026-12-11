@@ -253,8 +253,8 @@ const plainObject = (v: unknown) => {
 };
 
 const FMTS = ['psd', 'png', 'jpeg', 'webp', 'pdf'];
-/** a quality in percent, as Save and Export take it */
-const QUALITY = within(1, 100);
+/** a quality in percent, as Save and Export take it (a whole number, io/files.ts qualityFor) */
+const QUALITY = within(1, 100, true);
 /** a picture's side in pixels, as New Document and Image Size take it */
 const SIZE = within(1, 30000, true);
 const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
@@ -279,7 +279,7 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
   // (each number within what its window takes: a value outside could not be typed there, and one way off, as a
   // size or a quality, would make the picture, or the file saved over the original, of another size or quality)
   historySteps: within(10, 200, true),
-  gaussR: within(0.1, 250), rotAngle: within(0, 360), strokeW: within(1, 250), jpegQuality: within(1, 100),
+  gaussR: within(0.1, 250), rotAngle: within(0, 360), strokeW: within(1, 250), jpegQuality: QUALITY,
   checker: oneOf('light', 'medium', 'dark'),
   resample: oneOf('auto', 'bicubic', 'bilinear', 'nearest'),
   saveFmt: oneOf(...FMTS), exportFmt: oneOf(...FMTS),
@@ -432,9 +432,13 @@ export function mergeLists<T>(local: unknown, incoming: T[] | undefined, key: (x
   const mine = Array.isArray(local) ? (local as T[]) : [];
   if (!incoming) return mine.length ? [...mine] : undefined;
   const out = [...mine];
+  // (where each key is first in the list: a hand-made file may hold tens of thousands of items)
+  const at = new Map<string, number>();
+  out.forEach((y, i) => { const k = key(y); if (!at.has(k)) at.set(k, i); });
   for (const x of incoming) {
-    const i = out.findIndex(y => key(y) === key(x));
-    if (i >= 0) out[i] = x; else out.push(x);
+    const k = key(x), i = at.get(k);
+    if (i !== undefined) out[i] = x;
+    else { at.set(k, out.length); out.push(x); }
   }
   return out;
 }

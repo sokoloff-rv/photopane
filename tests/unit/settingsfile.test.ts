@@ -4,6 +4,7 @@ import {
   encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, checkedParams, readAtMost, type ReadableFile,
   SETTINGS_FILE_VERSION, type ImportContext, type SettingsFile,
 } from '../../src/io/settingsfile';
+import { APPLY_DEFAULTS, APPLY_RANGES } from '../../src/core/applyimage';
 
 /**
  * Settings → Transfer Settings (io/settingsfile.ts): what the settings file holds and what it never does, the API keys
@@ -214,6 +215,8 @@ describe('reading a file', () => {
     // the quality a file is saved with, the size of a new document, the numbers of the windows
     expect(read({ quality: { jpeg: 0, webp: 101, png: 100, pdf: 1 }, jpegQuality: 1000 })).toEqual({ quality: { png: 100, pdf: 1 } });
     expect(read({ jpegQuality: 80 })).toEqual({ jpegQuality: 80 });
+    // (whole numbers from 1, as the Save window's field gives them and the save takes them)
+    expect(read({ quality: { jpeg: 5, webp: 80.5, pdf: '90' }, jpegQuality: 70.5 })).toEqual({ quality: { jpeg: 5 } });
     expect(read({ newDoc: { w: 4294967297, h: 100, bg: 'white' } })).toEqual({});
     expect(read({ newDoc: { w: 640.5, h: 100, bg: 'white' } })).toEqual({});
     expect(read({ newDoc: { w: 30000, h: 1, bg: 'white' } })).toEqual({ newDoc: { w: 30000, h: 1, bg: 'white' } });
@@ -323,6 +326,18 @@ describe('a filter\'s remembered parameters', () => {
     expect(stored.dark[0]).toBe(1);
     expect(def.dark[0]).toBe(20);
   });
+
+  it('Apply Image\'s are read the same way: a value of the wrong kind or out of range gives the default', () => {
+    const read = (stored: unknown) => checkedParams(APPLY_DEFAULTS, stored, APPLY_RANGES);
+    // (an opacity as a word made the window show "NaN%" and the result black)
+    expect(read({ opacity: 'full', scale: 7, offset: '1', channel: 'x', mode: 'nope', invert: 'yes', preserveTransparency: 0 })).toEqual(APPLY_DEFAULTS);
+    expect(read({ opacity: 1.5, scale: 0.5, offset: -256, mode: '-' })).toEqual(APPLY_DEFAULTS);
+    expect(read({ opacity: NaN, scale: Infinity })).toEqual(APPLY_DEFAULTS);
+    const ok = { channel: 'a', invert: true, mode: 'subtract', opacity: 0.25, scale: 2, offset: -255, preserveTransparency: false };
+    expect(read({ ...ok, extra: 1 })).toEqual(ok);
+    expect(read({ opacity: 0, offset: 255, channel: 'g', mode: 'linear-light' })).toEqual({ ...APPLY_DEFAULTS, opacity: 0, offset: 255, channel: 'g', mode: 'linear-light' });
+    expect(read(undefined)).toEqual(APPLY_DEFAULTS);
+  });
 });
 
 describe('without encryption in the system (no WebCrypto)', () => {
@@ -358,6 +373,23 @@ describe('applying a file', () => {
       [{ kind: 'px', w: 100, h: 50, name: 'Banner' }, { kind: 'ratio', w: 4, h: 3 }, { kind: 'ratio', w: 16, h: 9 }],
       [{ kind: 'px', w: 1200, h: 600, name: 'Banner' }, { kind: 'ratio', w: 4, h: 3 }, { kind: 'px', w: 10, h: 10 }], crop))
       .toEqual([{ kind: 'px', w: 1200, h: 600, name: 'Banner' }, { kind: 'ratio', w: 4, h: 3 }, { kind: 'ratio', w: 16, h: 9 }, { kind: 'px', w: 10, h: 10 }]);
+    // (the same name twice in the file: the later one wins, in the first one's place)
+    expect(mergeLists([{ name: 'A', p: 1 }], [{ name: 'B', p: 2 }, { name: 'A', p: 3 }, { name: 'B', p: 4 }], adj))
+      .toEqual([{ name: 'A', p: 3 }, { name: 'B', p: 4 }]);
+  });
+
+  it('tens of thousands of presets are merged at once', () => {
+    // (each item looked up through the whole list took seconds for a hand-made file of 20 000 crop presets)
+    const crop = MERGED_LISTS.cropPresets;
+    const mine = Array.from({ length: 20_000 }, (_, i) => ({ kind: 'px', w: i + 1, h: 1 }));
+    const theirs = Array.from({ length: 20_000 }, (_, i) => ({ kind: 'px', w: i + 10_001, h: 1 }));
+    const t0 = performance.now();
+    const out = mergeLists(mine, theirs, crop)!;
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(out.length).toBe(30_000);
+    expect(out[0]).toEqual({ kind: 'px', w: 1, h: 1 });
+    expect(out[10_000]).toBe(theirs[0]);
+    expect(out.at(-1)).toEqual({ kind: 'px', w: 30_000, h: 1 });
   });
 
   it('settings the storage cannot hold are reported, not taken as saved', () => {

@@ -109,9 +109,10 @@ test.describe('opening and saving', () => {
     const got = await app.evaluate(() => {
       const pp = window.__photopane, files = pp.internals.files as unknown as { qualityFor(f: string): number };
       const at = (q: unknown, jpegQuality?: unknown) => { pp.app.settings.quality = { jpeg: q }; pp.app.settings.jpegQuality = jpegQuality; return files.qualityFor('jpeg'); };
-      return [at(80), at(4294967297), at(5), at('90'), at(90.5), at(undefined, 70), at(-1, 300)];
+      return [at(80), at(4294967297), at(5), at(1), at(100), at(0), at(101), at('90'), at(90.5), at(undefined, 70), at(-1, 300)];
     });
-    expect(got).toEqual([80, 92, 92, 92, 92, 70, 92]);
+    // (1 to 100, as the Save window's field takes it)
+    expect(got).toEqual([80, 92, 5, 1, 100, 92, 92, 92, 92, 70, 92]);
   });
 
   test('a PSD keeps layers, groups, masks, blend modes and layer styles through a save and reopen', async ({ app }) => {

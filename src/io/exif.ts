@@ -158,28 +158,30 @@ function dropThumbnail(seg: Uint8Array): Uint8Array {
   if (!parts.length) return seg;
   // (bytes other metadata uses too, in a damaged segment or a preview shared with the MakerNote, are left alone)
   const used = usedRanges(seg, ifd0);
-  const wiped: [number, number][] = [];
-  for (const part of parts) {
-    let pieces = [part];
-    for (const [a, b] of used) {
-      pieces = pieces.flatMap(([s, t]): [number, number][] => {
-        if (a >= t || b <= s) return [[s, t]];
-        const out: [number, number][] = [];
-        if (s < a) out.push([s, a]);
-        if (b < t) out.push([b, t]);
-        return out;
-      });
-    }
-    for (const [s, t] of pieces) { seg.fill(0, s, t); wiped.push([s, t]); }
+  // (the bytes marked once, not each part cut against each used range: a crafted segment can hold thousands of
+  // both, and the cost stays in proportion to its length; counts of the ranges over each byte, from their edges)
+  const L = seg.length;
+  const inUsed = new Int32Array(L + 1), inPart = new Int32Array(L + 1);
+  const mark = (to: Int32Array, a: number, b: number) => {
+    a = Math.max(0, Math.min(L, a)); b = Math.max(0, Math.min(L, b));
+    if (a < b) { to[a]++; to[b]--; }
+  };
+  for (const [a, b] of used) mark(inUsed, a, b);
+  for (const [a, b] of parts) mark(inPart, a, b);
+  const wiped = new Uint8Array(L);
+  for (let i = 0, u = 0, p = 0; i < L; i++) {
+    u += inUsed[i]; p += inPart[i];
+    if (p > 0 && u === 0) { seg[i] = 0; wiped[i] = 1; }
   }
-  // what is wiped up to the end is cut off (a value stored after it takes more than 4 bytes; fewer are padding): the
-  // wiped ranges from the last one back, each reaching the part cut off so far moving its start (a range that does
-  // not reach it ends the cut, as every one before it ends earlier still)
-  let tail = seg.length;
-  wiped.sort((x, y) => y[1] - x[1]);
-  for (const [s, t] of wiped) {
-    if (t < tail - 4) break;
-    if (s < tail) tail = s;
+  // what is wiped up to the end is cut off (a value stored after it takes more than 4 bytes; fewer are padding): from
+  // the end back, each wiped run ending at most 4 bytes before the part cut off so far moves its start
+  let tail = L;
+  for (;;) {
+    let t = tail;
+    while (t > tail - 4 && t > 0 && !wiped[t - 1]) t--;
+    if (t <= 0 || !wiped[t - 1]) break;
+    while (t > 0 && wiped[t - 1]) t--;
+    tail = t;
   }
   if (tail === seg.length || used.some(([a, b]) => b > tail && a < seg.length)) return seg;
   const out = seg.slice(0, tail);

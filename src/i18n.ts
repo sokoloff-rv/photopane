@@ -225,7 +225,7 @@ const D: Record<string, [string, string]> = {
   'batch.filesInfo': ['Выбрано файлов: {0}', '{0} files chosen'],
   'batch.processing': ['Обработка', 'Processing'],
   'batch.upscale': ['Увеличить разрешение', 'Upscale'],
-  'batch.enhance': ['Повышение качества', 'Enhance quality'],
+  'batch.enhance': ['Повысить качество', 'Enhance quality'],
   'batch.removeBg': ['Удалить фон', 'Remove background'],
   'batch.costFile': ['{0}: {1} за файл', '{0}: {1} per file'],
   'batch.costTotal': ['{0}: {1} за файл, всего {2}', '{0}: {1} per file, {2} in all'],
@@ -610,7 +610,7 @@ const D: Record<string, [string, string]> = {
   'cmd.flipCanvasV': ['Отразить холст по вертикали', 'Flip Canvas Vertical'],
   'cmd.cropToSel': ['Кадрировать по выделению', 'Crop to Selection'],
   'cmd.upscale': ['Увеличить разрешение (ИИ)', 'Upscale (AI)'],
-  'cmd.enhanceQuality': ['Повышение качества (ИИ)', 'Enhance Quality (AI)'],
+  'cmd.enhanceQuality': ['Повысить качество (ИИ)', 'Enhance Quality (AI)'],
   'cmd.removeBg': ['Удалить фон (ИИ)', 'Remove Background (AI)'],
 
   'cmd.newLayer': ['Новый слой', 'New Layer'],

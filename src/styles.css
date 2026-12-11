@@ -255,6 +255,18 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .tool-btn.on { background: var(--fill-active); color: var(--text-hi); }
 .tool-btn.soon { opacity: 0.32; }
 .tool-btn.soon:hover { opacity: 0.55; }
+/* tools hidden from the toolbar: «•••» at its end, showing a hidden tool that is on with three dots in its corner,
+   and the list it opens (ui/toolbar.ts) */
+.tool-more.holds::after { content: ''; position: absolute; right: 2px; bottom: 3px; width: 9px; height: 3px; background: radial-gradient(circle closest-side, currentColor 92%, transparent) 0 0 / 3px 3px repeat-x; }
+.hidden-tools { min-width: calc(220px * var(--text-k)); }
+.hidden-tools .ht-item > .ico { color: var(--text2); margin-right: 4px; }
+.hidden-tools .ht-item.on { background: var(--fill-active); }
+.hidden-tools .ht-item.soon { opacity: 0.5; }
+.hidden-tools .mi-key { margin-left: 16px; min-width: 12px; }
+.ht-show { width: 22px; height: 22px; margin: -3px -4px -3px 6px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text3); display: flex; align-items: center; justify-content: center; }
+.ht-show .ico { color: inherit !important; }
+.menu-item:hover .ht-show { color: rgba(255, 255, 255, 0.85); }
+.menu-item .ht-show:hover { background: rgba(255, 255, 255, 0.22); color: #fff; }
 /* the app's one tooltip (ui/tooltip.ts): every data-tip and title shows it */
 .pp-tip { position: fixed; left: 0; top: 0; z-index: 1000; max-width: calc(320px * var(--text-k)); background: var(--raised); color: var(--text); padding: 4px 8px; border-radius: 5px; font-size: calc(11.5px + var(--text-d)); line-height: 1.35; white-space: pre-line; pointer-events: none; box-shadow: var(--shadow); opacity: 0; visibility: hidden; transition: opacity 0.12s ease-out; }
 .pp-tip.on { opacity: 1; visibility: visible; }

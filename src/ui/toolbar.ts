@@ -4,17 +4,24 @@ import { css } from '../core/color';
 import { t } from '../i18n';
 import { icon } from './icons';
 import { openColorPicker } from './colorpicker';
+import { showContextMenu, showPopup, closeContextMenu, CtxItem } from './contextmenu';
+import { parseHiddenTools, toolbarItems, ALWAYS_SHOWN } from './hiddentools';
 
 export class Toolbar {
   private list: HTMLElement;
   private colors: HTMLElement;
   private buttons = new Map<string, HTMLButtonElement>();
+  /** «•••» at the end of the tools, there while some are hidden: it lists them (and shows a hidden one that is on). */
+  private more: HTMLButtonElement;
+  /** The hidden tools the list was built for: Reset All Settings changes the settings under it. */
+  private builtFor = '';
 
   constructor(public el: HTMLElement) {
     this.list = el.appendChild(document.createElement('div'));
     this.list.className = 'tools';
     this.colors = el.appendChild(document.createElement('div'));
     this.colors.className = 'colors';
+    this.more = this.buildMore();
     this.build();
     this.buildColors();
     // laid out at once, before the frame is drawn (put off to the next frame, the desktop app opening maximized
@@ -26,7 +33,8 @@ export class Toolbar {
   /** One column when there is room, otherwise wrap into more columns. */
   private layout() {
     const avail = this.el.clientHeight - this.colors.offsetHeight - 20;
-    const n = this.buttons.size;
+    // (the buttons shown: the hidden tools' are not in the list, «•••» is)
+    const n = this.list.querySelectorAll('.tool-btn').length;
     const rows = Math.max(1, Math.floor((avail + 2) / 32));
     const cols = Math.ceil(n / rows);
     const rowsCss = `repeat(${Math.ceil(n / cols)}, 30px)`, wCss = cols * 30 + (cols - 1) * 3 + 'px';
@@ -34,21 +42,100 @@ export class Toolbar {
     if (this.list.style.width !== wCss) this.list.style.width = wCss;
   }
 
+  /** The tools hidden from the toolbar, in its order (as remembered in the settings). */
+  hiddenTools(): string[] {
+    const hidden = parseHiddenTools(app.settings.hiddenTools, app.tools.map(tl => tl.id));
+    return app.tools.map(tl => tl.id).filter(id => hidden.includes(id));
+  }
+
+  /** Hide a tool from the toolbar or show it again; remembered. A hidden tool still works by its key. */
+  setHidden(id: string, hide: boolean) {
+    const hidden = this.hiddenTools().filter(x => x !== id);
+    if (hide && id !== ALWAYS_SHOWN) hidden.push(id);
+    this.store(hidden);
+  }
+
+  showAll() { this.store([]); }
+
+  private store(hidden: string[]) {
+    if (hidden.length) app.settings.hiddenTools = hidden; else delete app.settings.hiddenTools;
+    app.saveSettings();
+    this.build();
+    this.render();
+    this.layout();
+  }
+
   private build() {
-    this.list.innerHTML = '';
-    this.buttons.clear();
-    const groups = ['move', 'marquee', 'crop', 'eyedropper', 'gradient', 'blur', 'dodge', 'text', 'hand'];
-    for (const tl of app.tools) {
-      if (groups.includes(tl.id) && tl.id !== 'move') this.list.append(el('div', { class: 'tool-sep' }));
-      const b = el('button', { class: 'tool-btn' + (tl.implemented ? '' : ' soon') }, icon(tl.iconName, 19)) as HTMLButtonElement;
-      b.dataset.icon = tl.iconName;
-      b.addEventListener('click', () => app.setTool(tl.id));
-      this.buttons.set(tl.id, b);
-      this.list.append(b);
+    const hidden = this.hiddenTools();
+    this.builtFor = hidden.join(',');
+    if (!this.buttons.size) {
+      for (const tl of app.tools) {
+        const b = el('button', { class: 'tool-btn' + (tl.implemented ? '' : ' soon') }, icon(tl.iconName, 19)) as HTMLButtonElement;
+        b.dataset.icon = tl.iconName;
+        b.addEventListener('click', () => app.setTool(tl.id));
+        b.addEventListener('contextmenu', e => { e.preventDefault(); this.toolMenu(tl.id, e.clientX, e.clientY); });
+        this.buttons.set(tl.id, b);
+      }
     }
+    // (the separators are there for the groups, kept even where they are not drawn)
+    const items = toolbarItems(app.tools.map(tl => tl.id), hidden).map(id => (id === '-' ? el('div', { class: 'tool-sep' }) : this.buttons.get(id)!));
+    if (hidden.length) items.push(this.more);
+    this.list.replaceChildren(...items);
+  }
+
+  /** A right click on a tool's button: hide it (and show all the hidden ones, when there are some). */
+  private toolMenu(id: string, x: number, y: number) {
+    const items: CtxItem[] = [id === ALWAYS_SHOWN ? { label: t('tools.hideMove'), run: () => {}, disabled: true } : { label: t('tools.hide'), run: () => this.setHidden(id, true) }];
+    if (this.hiddenTools().length) items.push('-', { label: t('tools.showAll'), run: () => this.showAll() });
+    showContextMenu(x, y, items);
+  }
+
+  private buildMore() {
+    const b = el('button', { class: 'tool-btn tool-more', 'aria-haspopup': 'menu' }, icon('more', 19)) as HTMLButtonElement;
+    b.dataset.icon = 'more';
+    b.dataset.tipPos = 'right';
+    // (a second click closes the list: the mouse's is taken by the popup itself, Enter or Space on the button come here)
+    b.addEventListener('click', () => { if (document.querySelector('.hidden-tools')) closeContextMenu(); else this.openHidden(); });
+    b.addEventListener('contextmenu', e => { e.preventDefault(); showContextMenu(e.clientX, e.clientY, [{ label: t('tools.showAll'), run: () => this.showAll() }]); });
+    return b;
+  }
+
+  /**
+   * The list of the hidden tools, beside «•••»: a click on one chooses it (it stays hidden), its eye or a right
+   * click on it shows it on the toolbar again, and Show All Tools at the end shows them all.
+   */
+  private openHidden() {
+    const hidden = this.hiddenTools();
+    if (!hidden.length) return;
+    const pop = el('div', { class: 'menu-drop ctx-menu hidden-tools', role: 'menu', 'aria-label': t('tools.hidden') });
+    const unhide = (id: string) => { this.setHidden(id, false); closeContextMenu(); if (this.hiddenTools().length) this.openHidden(); };
+    for (const id of hidden) {
+      const tl = app.tools.find(x => x.id === id)!;
+      const name = t(tl.nameKey), on = tl === app.tool;
+      const show = el('button', { class: 'ht-show', type: 'button', 'aria-label': `${t('tools.show')}: ${name}` }, icon('eye', 15));
+      show.dataset.tip = t('tools.show');
+      show.addEventListener('click', e => { e.stopPropagation(); unhide(id); });
+      const row = el('div', { class: 'menu-item ht-item' + (on ? ' on' : '') + (tl.implemented ? '' : ' soon'), role: 'menuitemradio', 'aria-checked': String(on), 'data-tool': id },
+        el('span', { class: 'mi-check' }, on ? '✓' : ''), icon(tl.iconName, 17), el('span', { class: 'mi-label' }, name), el('span', { class: 'mi-key' }, tl.key ?? ''), show);
+      row.addEventListener('click', () => { closeContextMenu(); app.setTool(id); });
+      row.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        showContextMenu(e.clientX, e.clientY, [{ label: t('tools.show'), run: () => this.setHidden(id, false) }, '-', { label: t('tools.showAll'), run: () => this.showAll() }]);
+      });
+      pop.append(row);
+    }
+    const all = el('div', { class: 'menu-item ht-all', role: 'menuitem' }, el('span', { class: 'mi-check' }), el('span', { class: 'mi-label' }, t('tools.showAll')));
+    all.addEventListener('click', () => { closeContextMenu(); this.showAll(); });
+    pop.append(el('div', { class: 'menu-sep' }), all);
+    const r = this.more.getBoundingClientRect();
+    showPopup(pop, r.right + 6, r.top, this.more);
+    // beside the button, its top level with the button's, or higher where the window has no room below
+    pop.style.top = Math.max(4, Math.min(r.top, window.innerHeight - pop.offsetHeight - 4)) + 'px';
   }
 
   render() {
+    if (this.hiddenTools().join(',') !== this.builtFor) { this.build(); this.layout(); }
     for (const tl of app.tools) {
       const b = this.buttons.get(tl.id)!;
       b.classList.toggle('on', tl === app.tool);
@@ -58,6 +145,15 @@ export class Toolbar {
       b.dataset.tipPos = 'right';
       b.setAttribute('aria-label', t(tl.nameKey));
     }
+    // a hidden tool that is on: «•••» shows its icon, lit, with the dots in its corner
+    const cur = this.builtFor && this.hiddenTools().includes(app.tool.id) ? app.tool : null;
+    const m = this.more, ico = cur ? cur.iconName : 'more';
+    m.classList.toggle('on', !!cur);
+    m.classList.toggle('holds', !!cur);
+    if (m.dataset.icon !== ico) { m.dataset.icon = ico; m.replaceChildren(icon(ico, 19)); }
+    const label = t('tools.hidden') + (cur ? ` — ${t(cur.nameKey)}${cur.key ? ` (${cur.key})` : ''}` : '');
+    m.dataset.tip = label;
+    m.setAttribute('aria-label', label);
   }
 
   private buildColors() {

@@ -88,8 +88,8 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'tools', t: ['Инструменты', 'Tools'],
     intro: [
-      'Настройки выбранного инструмента всегда отображаются в верхней панели под главным меню. При работе с кистями те же параметры можно быстро открыть прямо на холсте правым кликом мыши, а клавиши [ и ] удобно меняют размер кисти на лету.',
-      'Options for the active tool appear in the bar right below the menus. When using brush tools, you can also right-click anywhere on the canvas to adjust settings on the spot, and press [ or ] to change the brush size.',
+      'Настройки выбранного инструмента всегда отображаются в верхней панели под главным меню. При работе с кистями те же параметры можно быстро открыть прямо на холсте правым кликом мыши, а клавиши [ и ] удобно меняют размер кисти на лету.\n\nИнструмент, которым вы не пользуетесь, можно убрать с панели: щёлкните по нему правой кнопкой мыши и выберите «Скрыть инструмент». Скрытые инструменты собираются под кнопкой «•••» в конце панели — там их можно выбрать или вернуть на место, а их клавиши работают как прежде.',
+      'Options for the active tool appear in the bar right below the menus. When using brush tools, you can also right-click anywhere on the canvas to adjust settings on the spot, and press [ or ] to change the brush size.\n\nTo tidy up the toolbar, right-click a tool you don\'t use and choose Hide Tool. Hidden tools are gathered under the ••• button at the end of the toolbar, where you can pick them or show them again, and their keys keep working.',
     ],
     items: [
       {

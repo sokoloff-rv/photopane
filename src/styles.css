@@ -647,6 +647,8 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .dlg-overlay.pass { background: transparent; pointer-events: none; animation: none; }
 .dlg-overlay.pass .dlg { pointer-events: auto; }
 .icon-btn:disabled { opacity: 0.35; pointer-events: none; }
+/* holds a button of the options bar that is unavailable now, to show the tooltip that says why */
+.opt-off { display: inline-flex; }
 
 /* ---------- stage 4: layer style ---------- */
 .ls { display: grid; grid-template-columns: calc(224px * var(--text-k)) minmax(0, 1fr); gap: 16px; min-height: 380px; }

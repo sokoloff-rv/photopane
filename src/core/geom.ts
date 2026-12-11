@@ -70,8 +70,11 @@ export function isParallelogram(q: Quad, eps = 0.01): boolean {
  * points to document source points. Returns a canvas covering `dst` (document rect).
  * Bilinear sampling with premultiplied alpha.
  */
-export function warp(src: HTMLCanvasElement | ImageData, sx: number, sy: number, inv: H, dst: Rect, k = 1): HTMLCanvasElement {
+export function warp(src: HTMLCanvasElement | ImageData, sx: number, sy: number, inv: H, dst: Rect, k = 1, near?: P): HTMLCanvasElement {
   const sw = src.width, shh = src.height;
+  // (`near`: a destination point the picture does reach. Destination points on the other side of the line where the
+  // perspective turns over are left empty: taken back, they would land on the source again, mirrored)
+  const side = near ? Math.sign(inv[6] * near.x + inv[7] * near.y + 1) : 0;
   // (pixels already read may be given; `k` < 1: the result that much smaller, a preview)
   const sd = src instanceof ImageData ? src.data : ctx2d(src).getImageData(0, 0, sw, shh).data;
   const ow = Math.max(1, Math.round(dst.w * k)), oh = Math.max(1, Math.round(dst.h * k));
@@ -84,6 +87,7 @@ export function warp(src: HTMLCanvasElement | ImageData, sx: number, sy: number,
     for (let i = 0; i < ow; i++) {
       const X = dst.x + (i + 0.5) / k;
       const w = inv[6] * X + inv[7] * Y + 1;
+      if (side && w * side <= 0) continue;
       const u = (inv[0] * X + inv[1] * Y + inv[2]) / w - sx - 0.5;
       const v = (inv[3] * X + inv[4] * Y + inv[5]) / w - sy - 0.5;
       if (u < -1 || v < -1 || u > sw || v > shh) continue;
@@ -107,11 +111,14 @@ export function warp(src: HTMLCanvasElement | ImageData, sx: number, sy: number,
   return out;
 }
 
-/** Draw `img` (placed at sx,sy in doc space) warped by homography `h` (doc→doc) using a triangle mesh. Fast preview. */
-export function drawMesh(g: CanvasRenderingContext2D, img: CanvasImageSource & { width: number; height: number }, sx: number, sy: number, h: H, n = 12) {
-  const W = img.width, Hh = img.height;
+/**
+ * Draw `img` (placed at sx,sy in doc space) warped by homography `h` (doc→doc) using a triangle mesh. Fast preview.
+ * `part`: only this rectangle of the image (its own coordinates) is drawn, the mesh laid over it alone.
+ */
+export function drawMesh(g: CanvasRenderingContext2D, img: CanvasImageSource & { width: number; height: number }, sx: number, sy: number, h: H, n = 12, part?: Rect) {
+  const x0 = part?.x ?? 0, y0 = part?.y ?? 0, W = part?.w ?? img.width, Hh = part?.h ?? img.height;
   const pt = (i: number, j: number) => {
-    const u = (i / n) * W, v = (j / n) * Hh;
+    const u = x0 + (i / n) * W, v = y0 + (j / n) * Hh;
     return { s: { x: u, y: v }, d: applyH(h, sx + u, sy + v) };
   };
   const grid: { s: P; d: P }[][] = [];

@@ -10,18 +10,21 @@ import { icon } from './icons';
 /**
  * A context menu's item: a command (`key`: a shortcut shown beside it that belongs to another command — Delete for
  * Delete Layer, Edit → Clear's), an action (`dot`: a layer colour label's name, shown as a dot in its colour before the
- * label), a submenu, or a separator.
+ * label; `disabled`: shown but not available now), a submenu, or a separator.
  */
-export type CtxItem = '-' | { cmd: string; label?: string; key?: string } | { label: string; run: () => void; checked?: boolean; dot?: string } | { label: string; sub: CtxItem[] };
+export type CtxItem = '-' | { cmd: string; label?: string; key?: string } | { label: string; run: () => void; checked?: boolean; dot?: string; disabled?: boolean } | { label: string; sub: CtxItem[] };
 
 let current: HTMLElement | null = null;
 /** The button that opened the popup: clicking it again closes the popup (instead of reopening it). */
 let anchor: HTMLElement | null = null;
+/** What is open is a list of items (showContextMenu), not a popup with controls of its own: see onKey. */
+let itemList = false;
 
 export function closeContextMenu() {
   current?.remove();
   current = null;
   anchor = null;
+  itemList = false;
   delete document.body.dataset.popup;
   document.removeEventListener('pointerdown', onOutside, true);
   window.removeEventListener('keydown', onKey, true);
@@ -38,7 +41,18 @@ function onOutside(e: Event) {
     setTimeout(() => window.removeEventListener('click', swallow, true), 600);
   }
 }
-function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); closeContextMenu(); } }
+/**
+ * Esc closes what is open. A list of items also keeps Enter and the arrow keys to itself: Enter closes it, as Esc
+ * does, and the arrows do nothing, rather than reach the tool behind it (Free Transform was applied or its box
+ * nudged with its menu still open). Any other key goes on to the editor; a shortcut that runs a command closes it.
+ */
+function onKey(e: KeyboardEvent) {
+  const mine = itemList && (e.key === 'Enter' || e.key.startsWith('Arrow'));
+  if (e.key !== 'Escape' && !mine) return;
+  e.stopPropagation();
+  if (mine) e.preventDefault();
+  if (!e.key.startsWith('Arrow')) closeContextMenu();
+}
 
 function place(node: HTMLElement, x: number, y: number) {
   document.body.append(node);
@@ -74,6 +88,7 @@ export function showContextMenu(x: number, y: number, items: CtxItem[]) {
   const list = menuList(items, 'menu-drop ctx-menu');
   if (!list.children.length) return;
   place(list, x, y);
+  itemList = true;
 }
 
 function menuList(items: CtxItem[], cls: string): HTMLElement {
@@ -99,7 +114,7 @@ function menuList(items: CtxItem[], cls: string): HTMLElement {
       const k = it.key ?? c.keys?.[0];
       key = k ? prettyKey(k) : '';
       run = () => app.run(it.cmd);
-    } else { label = it.label; run = it.run; checked = !!it.checked; dot = it.dot; }
+    } else { label = it.label; run = it.run; checked = !!it.checked; dot = it.dot; enabled = !it.disabled; }
     const row = el('div', { class: 'menu-item' + (enabled ? '' : ' disabled') },
       el('span', { class: 'mi-check' }, checked ? '✓' : ''),
       dot !== undefined ? el('span', { class: 'lc-dot', 'data-lc': dot }) : null,
@@ -215,7 +230,11 @@ export function selectionMenu(): CtxItem[] {
 /** Right click in the canvas: context menu depending on the tool. */
 export function openCanvasContextMenu(e: MouseEvent, pe: PEvent) {
   const d = app.doc;
-  if (!d || app.tool.busy()) return;
+  if (!d) return;
+  // a tool in the middle of its work has its own menu or none (Free Transform's: flips and its modes)
+  const own = app.tool.contextMenu();
+  if (own) { showContextMenu(e.clientX, e.clientY, own); return; }
+  if (app.tool.busy()) return;
   const id = app.tool.id;
   if (app.tool.brushSize() > 0) { brushPopover(e.clientX, e.clientY); return; }
   if (id === 'move') {

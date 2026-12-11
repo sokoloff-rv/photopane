@@ -25,6 +25,7 @@ import * as psd from './io/psd';
 import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import type { PEvent } from './tools/tool';
+import { TransformTool } from './tools/transform';
 import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
@@ -372,6 +373,8 @@ export function installTestHooks(app: App) {
       await settle();
     },
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),
+    /** Free Transform under way: its mode ('free', 'distort', 'perspective'), its box as scale and turn (null once distorted), its four corners; null when it is not the tool. */
+    transform: () => (app.tool instanceof TransformTool ? app.tool.state() : null),
     tools: () => app.tools.map(t => ({ id: t.id, options: { ...t.o } })),
     /** Chooses a toolbar tool, and sets some of its options. */
     async setTool(id: string, options?: Record<string, unknown>) {
@@ -414,10 +417,12 @@ export function installTestHooks(app: App) {
       shownEdges().map(f => ({ ...f.r, hover: f.hover })),
     /**
      * A pixel of what is drawn over the picture (the selection's outline, frames, guides): where document point (x, y)
-     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it.
+     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it. `other`: in Compare, of the
+     * pane that is not the active one (a point of the picture shown there).
      */
-    overlayPixel(x: number, y: number, dx = 0, dy = 0): Rgba {
-      const v = app.viewport, p = toDevice(v, docOf(), x, y);
+    overlayPixel(x: number, y: number, dx = 0, dy = 0, other = false): Rgba {
+      const v = other && app.split ? (app.viewport === app.viewportA ? app.viewportB : app.viewportA) : app.viewport;
+      const p = toDevice(v, v.doc ?? docOf(), x, y);
       return [...v.overlay.getContext('2d')!.getImageData(p.x + dx, p.y + dy, 1, 1).data] as Rgba;
     },
     /** How many of the screen's own pixels (the device's) make one CSS pixel. */

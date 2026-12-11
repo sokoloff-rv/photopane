@@ -4,7 +4,7 @@ import { Tool, PEvent } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
 import { maskCanvas, maskContentBounds } from '../core/maskpixels';
 import { Selection } from '../core/selection';
-import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels } from '../core/util';
+import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
 import { previews } from '../core/render';
 import { layerBounds } from '../core/ops';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, drawMesh, H } from '../core/geom';
@@ -15,10 +15,18 @@ import { docSizeProblem } from '../ui/docdialogs';
 import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import type { Doc } from '../core/document';
 import { withLinked } from '../core/links';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, shapeApplies } from './transformgeometry';
+import type { CtxItem } from '../ui/contextmenu';
 
 /** `maskFloat`: the piece of the mask edited that is transformed (see beginMask). */
 interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat' }
-interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
+/**
+ * What a handle dragged does: it scales the box ('free': the ordinary transform), or, chosen with the options bar's
+ * buttons or the right-click menu, it distorts it ('distort': a corner or a side moves on its own) or changes its
+ * perspective ('perspective': a corner moves along a side of the box and the corner at that side's other end the
+ * opposite way). In every mode Ctrl held does what Distort does and Ctrl+Alt+Shift what Perspective does.
+ */
+type Mode = 'free' | 'distort' | 'perspective';
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M2 9l3 4 3-4" fill="#fff" stroke="#000" stroke-width="1"/></svg>')}") 12 12, crosshair`;
 
@@ -43,6 +51,8 @@ export class TransformTool extends Tool {
   private B: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
+  /** see Mode; chosen for one transform: the next one begins as the ordinary one */
+  private mode: Mode = 'free';
   /** The layers whose selected pixels are lifted and transformed: each one's pixels as they were (at bx, by). */
   private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number }[] = [];
   /** The selection the pixels were lifted with (transformed with them). */
@@ -70,6 +80,8 @@ export class TransformTool extends Tool {
   private asking = false;
   private drag: {
     kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean;
+    /** the last pointer event of the drag: a key pressed or let go applies to it at once (see keyChanged) */
+    last: PEvent;
     /** what the box sticks to while moved or scaled (View → Snap): null while turned, or with snapping off */
     targets: Targets | null;
   } | null = null;
@@ -89,11 +101,12 @@ export class TransformTool extends Tool {
     this.maskStates = [];
     this.selOnly = selOnly;
     this.textLayer = null;
+    this.mode = 'free';
+    this.drag = null;
     if (selOnly) {
       if (!d.selection) return false;
       this.items.push({ layer: d.root, surface: null, src: d.selection.mask, sx: 0, sy: 0, kind: 'sel' });
       this.B = { ...d.selection.bounds };
-      app.hideSelection = true;
     } else if (!l) return false;
     // Several layers selected in the Layers panel are transformed together, in one box (a mask chosen is then left
     // out: it is one layer's). With a selection, the selected pixels of each of them that has pixels (a group stands
@@ -162,6 +175,10 @@ export class TransformTool extends Tool {
     this.aff = { cx: B.x + B.w / 2, cy: B.y + B.h / 2, sx: 1, sy: 1, rot: 0 };
     this.quad = this.quadFromAffine(this.aff);
     this.active = true;
+    // the selection's outline is not drawn while the box is: the box is the selection's frame (Transform Selection),
+    // or goes around what is taken from it, and the outline would stay behind where the pixels were. It is back, as
+    // the selection then is, once the transform is applied or dropped (apply, drop)
+    app.hideSelection = d.selection ? d : null;
     this.installPreview();
     this.redraw('overlay');
     return true;
@@ -293,12 +310,7 @@ export class TransformTool extends Tool {
     app.update('canvas', ...also);
   }
 
-  private quadFromAffine(a: Affine): Quad {
-    const ex = { x: Math.cos(a.rot), y: Math.sin(a.rot) }, ey = { x: -Math.sin(a.rot), y: Math.cos(a.rot) };
-    const W = this.B.w * a.sx / 2, Hh = this.B.h * a.sy / 2;
-    const pt = (u: number, v: number) => ({ x: a.cx + ex.x * u * W + ey.x * v * Hh, y: a.cy + ex.y * u * W + ey.y * v * Hh });
-    return [pt(-1, -1), pt(1, -1), pt(1, 1), pt(-1, 1)];
-  }
+  private quadFromAffine(a: Affine): Quad { return affineQuad(a, this.B.w, this.B.h); }
 
   private matrix(): DOMMatrix {
     const a = this.aff!, B = this.B;
@@ -325,7 +337,12 @@ export class TransformTool extends Tool {
       const m = this.matrix().translate(it.sx, it.sy);
       g.transform(m.a, m.b, m.c, m.d, m.e, m.f);
       g.drawImage(it.src, 0, 0);
-    } else drawMesh(g, it.src, it.sx, it.sy, this.hom(), 14);
+    } else {
+      // (only what is within the box: a layer's canvas may reach far beyond its pixels, past where the perspective
+      // turns over, and a mesh over all of it was coarse over the pixels themselves)
+      const part = rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
+      if (part) drawMesh(g, it.src, it.sx, it.sy, this.hom(), 14, { x: part.x - it.sx, y: part.y - it.sy, w: part.w, h: part.h });
+    }
     g.restore();
   }
 
@@ -404,8 +421,9 @@ export class TransformTool extends Tool {
       a.cx += Math.round(b.x) - b.x; a.cy += Math.round(b.y) - b.y;
       this.quad = this.quadFromAffine(a);
     }
-    // larger than a canvas holds, a layer would come out empty: not applied, the box stays to be made smaller
-    const why = this.sizeProblem(d);
+    // a box no transform makes (two corners in one place, squeezed into a line), or larger than a canvas holds (a
+    // layer would come out empty): not applied, the box stays to be changed
+    const why = this.shapeProblem() ?? this.sizeProblem(d);
     if (why) {
       toast(why, 'error', 6000);
       if (leaving) this.cancel();
@@ -427,7 +445,7 @@ export class TransformTool extends Tool {
       }
       this.items = [];
       this.textLayer = null;
-      app.hideSelection = false;
+      app.hideSelection = null;
       app.commit('cmd.freeTransform', d);
       if (pop) app.popTool();
       return;
@@ -441,11 +459,12 @@ export class TransformTool extends Tool {
     const affine = !!this.aff;
     const M = affine ? this.matrix() : null;
     const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
+    const centre = applyH(this.hom(), this.B.x + this.B.w / 2, this.B.y + this.B.h / 2);
     /** `inPicture`: only the part over the picture is needed (a selection's mask) */
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false): { c: HTMLCanvasElement; x: number; y: number } => {
-      const corners = rectQuad({ x: sx, y: sy, w: src.width, h: src.height });
-      const dq = affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y));
-      let r = quadBounds(dq);
+    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out), see landing */
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false): { c: HTMLCanvasElement; x: number; y: number } => {
+      const { poly: dq, r: r0 } = this.landing(d, src, sx, sy, boxed);
+      let r = r0;
       if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       if (inPicture) {
         const x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0);
@@ -460,7 +479,7 @@ export class TransformTool extends Tool {
         g.imageSmoothingQuality = 'high';
         g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M!).translate(sx, sy));
         g.drawImage(src, 0, 0);
-      } else c = warp(src, sx, sy, hInv!, r);
+      } else c = warp(src, sx, sy, hInv!, r, 1, centre);
       if (fill === 255) {
         // revealed area outside the transformed mask
         const w = createCanvas(r.w, r.h), g = ctx2d(w);
@@ -484,7 +503,7 @@ export class TransformTool extends Tool {
       if (it.kind === 'maskFloat') {
         // the rest, then the transformed piece over it (the mask grows to hold it), and the selection with it
         const mi = this.maskInfo!, m = mi.m;
-        const res = xform(it.src, it.sx, it.sy, 0), cov = xform(mi.cov, it.sx, it.sy, 0);
+        const res = xform(it.src, it.sx, it.sy, 0, false, true), cov = xform(mi.cov, it.sx, it.sy, 0, false, true);
         m.replace(mi.rest, m.x, m.y);
         m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         const g = m.ctx, at = { x: cov.x, y: cov.y, w: cov.c.width, h: cov.c.height };
@@ -500,13 +519,13 @@ export class TransformTool extends Tool {
         if (mi.sel) d.selection = Selection.fromPiece({ mask: cov.c, x: cov.x, y: cov.y }, d.width, d.height);
       } else if (it.kind === 'float') {
         const fl = it.layer;
-        const res = xform(it.src, it.sx, it.sy, 0);
+        const res = xform(it.src, it.sx, it.sy, 0, false, true);
         fl.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         fl.content.ctx.drawImage(res.c, res.x - fl.x, res.y - fl.y);
         fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
       else if (it.surface) {
-        const res = xform(it.src, it.sx, it.sy, it.surface.fill);
+        const res = xform(it.src, it.sx, it.sy, it.surface.fill, false, it.kind === 'content');
         it.surface.replace(res.c, res.x, res.y);
       }
       it.layer.touch();
@@ -514,8 +533,7 @@ export class TransformTool extends Tool {
     // the selection the pixels were lifted with, transformed with them: past the picture's edges too (kept there, as a
     // move keeps it, so that moved back it comes back whole), unless that would be larger than a canvas holds
     if (this.floatSel) {
-      const sp = this.floatSel.piece(), corners = rectQuad({ x: sp.x, y: sp.y, w: sp.mask.width, h: sp.mask.height });
-      const r = quadBounds(affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y)));
+      const sp = this.floatSel.piece(), r = this.landing(d, sp.mask, sp.x, sp.y, false).r;
       if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) {
         const res = xform(sp.mask, sp.x, sp.y, 0);
         d.selection = Selection.fromPiece({ mask: res.c, x: res.x, y: res.y }, d.width, d.height);
@@ -527,7 +545,7 @@ export class TransformTool extends Tool {
       }
     }
     this.items = [];
-    app.hideSelection = false;
+    app.hideSelection = null;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     // (a closed picture is not kept in memory by the tool)
     this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
@@ -554,11 +572,9 @@ export class TransformTool extends Tool {
    * come out larger than a canvas holds. (A selection is only kept over the picture: never larger than it.)
    */
   private sizeProblem(d: Doc): string | null {
-    const M = this.aff ? this.matrix() : null, h = M ? null : this.hom();
     for (const it of this.items) {
       if (it.kind === 'sel') continue;
-      const corners = rectQuad({ x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
-      let r = quadBounds(M ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M)) : corners.map(p => applyH(h!, p.x, p.y)));
+      let r = this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask').r;
       if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       // (a piece cut from a selection goes back into its layer, which grows to hold it)
       if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
@@ -568,6 +584,39 @@ export class TransformTool extends Tool {
       if (why) return why;
     }
     return null;
+  }
+
+  /** Why a distorted box cannot be applied as it is (said to the user), or null: see shapeApplies. */
+  private shapeProblem(): string | null {
+    if (this.aff) return null;
+    const src = rectQuad(this.B);
+    return shapeApplies(src, this.quad, this.hom(), homography(this.quad, src)) ? null : t('app.transformShape');
+  }
+
+  /**
+   * Where a canvas at (sx, sy) lands when the transform is applied: its outline there (`poly`) and the box of whole
+   * pixels around it (`r`). Distorted or in perspective, only the part of the canvas that can land is taken. `boxed`
+   * (a layer's pixels, a piece cut out: all within the box B): the part within B, since a layer's canvas may reach far
+   * beyond its pixels, past the line where the perspective turns over, where its corners went nowhere near (the layer
+   * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): the part on the near side of
+   * that line, as far as it lands over the picture or the box.
+   */
+  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean): { poly: P[]; r: Rect } {
+    const whole = { x: sx, y: sy, w: src.width, h: src.height };
+    if (this.aff) {
+      const M = this.matrix(), poly = rectQuad(whole).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
+      return { poly, r: quadBounds(poly) };
+    }
+    const h = this.hom(), B = this.B, part = boxed ? rectIntersect(whole, B) : whole, box = quadBounds(this.quad);
+    // How far it may land (see landingOutline): what is within B, within the box around the box's corners (all of it
+    // does in a box that bulges out everywhere; in one pushed in or twisted the line crosses B, and what lands is kept
+    // to that box, not painted out to the picture's edges); a mask or the selection, over that box and the picture.
+    // (A box only skewed takes everything along, as an upright one does: nothing of it goes far off.)
+    const reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    const poly = part ? landingOutline(rectQuad(part), h, { x: B.x + B.w / 2, y: B.y + B.h / 2 }, reach) : [];
+    const r = !poly.length ? null : reach ? rectIntersect(quadBounds(poly), reach) : quadBounds(poly);
+    // (nothing lands: a pixel's worth of nothing, where the box is)
+    return { poly, r: r ?? { x: Math.floor(this.quad[0].x), y: Math.floor(this.quad[0].y), w: 1, h: 1 } };
   }
 
   /** The box is where it began: not moved, scaled, turned, flipped or distorted. */
@@ -602,7 +651,7 @@ export class TransformTool extends Tool {
     }
     this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
     this.items = [];
-    app.hideSelection = false;
+    app.hideSelection = null;
     app.update('canvas', 'overlay');
   }
 
@@ -639,20 +688,30 @@ export class TransformTool extends Tool {
       const ang = ((Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI + 360) % 180;
       c = ang < 22.5 || ang >= 157.5 ? 'ew-resize' : ang < 67.5 ? 'nwse-resize' : ang < 112.5 ? 'ns-resize' : 'nesw-resize';
       // type is not distorted (it would stop being type): Ctrl on a corner of a type layer still scales
-      if (e.ctrl && !(this.textLayer && h.h % 2 === 0)) c = 'crosshair';
+      if (this.handleAction(h.h, e) !== 'scale') c = 'crosshair';
     }
     if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+  }
+
+  /**
+   * What dragging handle `hi` does, as the drag begins. The keys come first (Ctrl+Alt+Shift: perspective, Ctrl:
+   * distort), then the mode chosen. A type layer's corners only scale (no distort / perspective: it would stop being
+   * type); Ctrl on its side still skews, which stays affine.
+   */
+  private handleAction(hi: number, e: Pick<PEvent, 'shift' | 'alt' | 'ctrl'>): 'scale' | 'distort' | 'perspective' {
+    if (this.textLayer && hi % 2 === 0) return 'scale';
+    if (e.ctrl) return e.alt && e.shift ? 'perspective' : 'distort';
+    return this.mode === 'free' ? 'scale' : this.mode;
   }
 
   down(e: PEvent) {
     if (!this.active) return;
     const h = this.hit(e);
-    // type layers: no distort / perspective on corners (Ctrl on a side handle still skews, which stays affine)
-    const noDistort = !!this.textLayer && h.kind === 'handle' && h.h % 2 === 0;
+    const act = h.kind === 'handle' ? this.handleAction(h.h, e) : 'scale';
     this.drag = {
       kind: h.kind, h: h.kind === 'handle' ? h.h : undefined, start: { x: e.x, y: e.y },
       quad: this.quad.map(p => ({ ...p })) as Quad, aff: this.aff ? { ...this.aff } : null,
-      ctrl: e.ctrl && !noDistort, perspective: e.ctrl && e.alt && e.shift && !noDistort,
+      ctrl: act !== 'scale', perspective: act === 'perspective', last: e,
       // the edges and centres of the other layers, the picture's and the guides (the layers being transformed are
       // not among them; a selection being transformed sticks to every layer)
       targets: h.kind !== 'rotate' && snapEnabled() ? collectTargets(this.selOnly ? null : new Set(this.items.map(it => it.layer)), true) : null,
@@ -662,6 +721,7 @@ export class TransformTool extends Tool {
   move(e: PEvent) {
     const dr = this.drag;
     if (!dr) return;
+    dr.last = e;
     let dx = e.x - dr.start.x, dy = e.y - dr.start.y;
     // the box sticks to the targets as a layer dragged with the Move tool does; Ctrl moves or scales it freely
     const snap = dr.targets && !e.ctrl ? dr.targets : null;
@@ -692,33 +752,14 @@ export class TransformTool extends Tool {
       const hi = dr.h!;
       const corner = hi % 2 === 0;
       const qi = [0, -1, 1, -1, 2, -1, 3, -1][hi];
-      if (!this.aff && corner && this.textLayer) {
-        // type after a skew: scale the parallelogram from the opposite corner (stays affine)
-        const q = dr.quad.map(p => ({ ...p })) as Quad;
-        const o = q[(qi + 2) % 4], n1 = q[(qi + 1) % 4], n2 = q[(qi + 3) % 4];
-        const ux = n1.x - o.x, uy = n1.y - o.y, vx = n2.x - o.x, vy = n2.y - o.y;
-        const px = q[qi].x + dx - o.x, py = q[qi].y + dy - o.y;
-        const det = ux * vy - uy * vx;
-        if (Math.abs(det) > 1e-6) {
-          let s = (px * vy - py * vx) / det, tt = (ux * py - uy * px) / det;
-          if (!e.shift) { const m = (s + tt) / 2; s = tt = m; }
-          q[(qi + 1) % 4] = { x: o.x + ux * s, y: o.y + uy * s };
-          q[(qi + 3) % 4] = { x: o.x + vx * tt, y: o.y + vy * tt };
-          q[qi] = { x: o.x + ux * s + vx * tt, y: o.y + uy * s + vy * tt };
-          this.quad = q;
-        }
-      } else if (dr.ctrl || !this.aff) {
+      if (dr.ctrl) {
         // distort / skew / perspective — free quad
         this.aff = null;
-        const q = dr.quad.map(p => ({ ...p })) as Quad;
+        let q = dr.quad.map(p => ({ ...p })) as Quad;
         if (corner) {
-          if (dr.perspective) {
-            // move the neighbouring corner on the same edge in the opposite direction
-            const horiz = Math.abs(dx) > Math.abs(dy);
-            const nb = horiz ? [1, 0, 3, 2][qi] : [3, 2, 1, 0][qi];
-            q[qi] = { x: q[qi].x + (horiz ? dx : 0), y: q[qi].y + (horiz ? 0 : dy) };
-            q[nb] = { x: q[nb].x - (horiz ? dx : 0), y: q[nb].y - (horiz ? 0 : dy) };
-          } else {
+          // (perspective: along a side of the box, the corner at the side's other end the opposite way)
+          if (dr.perspective) q = perspectiveQuad(dr.quad, qi, dx, dy);
+          else {
             // a corner dragged on its own sticks each way (a distort is begun with Ctrl: it sticks once Ctrl is let go)
             const c = { x: q[qi].x + dx, y: q[qi].y + dy };
             q[qi] = snap ? snapPointTo(c.x, c.y, snap) : c;
@@ -729,38 +770,19 @@ export class TransformTool extends Tool {
         }
         this.quad = q;
       } else {
-        const proportional = (corner || keepRatio()) && !e.shift;
-        const anchor = this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, proportional, e.alt);
-        this.quad = this.quadFromAffine(this.aff);
-        if (snap) this.snapScale(snap, hi, anchor, proportional, e.alt);
+        const { proportional, fromCenter } = scaleMode(corner, e.shift, e.alt, keepRatio());
+        if (this.aff && dr.aff) {
+          const s = scaleBox(dr.aff, this.B.w, this.B.h, HANDLES[hi], { x: e.x, y: e.y }, proportional, fromCenter);
+          this.aff = s.aff;
+          this.quad = this.quadFromAffine(this.aff);
+          if (snap) this.snapScale(snap, hi, s.anchor, proportional, fromCenter);
+        } else {
+          // a box already skewed or distorted is scaled as it looks (a type layer's after a skew too: it stays affine)
+          this.quad = scaleQuad(dr.quad, HANDLES[hi], { x: e.x, y: e.y }, proportional, fromCenter);
+        }
       }
     }
     this.redraw('options');
-  }
-
-  /** Scale from a handle dragged to p; returns the point that stays (the opposite handle, or the centre). */
-  private scaleAffine(a0: Affine, [hx, hy]: [number, number], p: P, proportional: boolean, fromCenter: boolean): P {
-    const ex = { x: Math.cos(a0.rot), y: Math.sin(a0.rot) }, ey = { x: -Math.sin(a0.rot), y: Math.cos(a0.rot) };
-    const W = this.B.w * a0.sx, Hh = this.B.h * a0.sy;
-    const anchor = fromCenter ? { x: a0.cx, y: a0.cy }
-      : { x: a0.cx - ex.x * hx * W / 2 - ey.x * hy * Hh / 2, y: a0.cy - ex.y * hx * W / 2 - ey.y * hy * Hh / 2 };
-    const d = { x: p.x - anchor.x, y: p.y - anchor.y };
-    const lx = d.x * ex.x + d.y * ex.y, ly = d.x * ey.x + d.y * ey.y;
-    const f = fromCenter ? 2 : 1;
-    let W2 = W, H2 = Hh;
-    if (proportional) {
-      const hv = { x: hx * W / f, y: hy * Hh / f };
-      const k = (lx * hv.x + ly * hv.y) / (hv.x * hv.x + hv.y * hv.y || 1);
-      W2 = W * k; H2 = Hh * k;
-    } else {
-      if (hx) W2 = (f * lx) / hx;
-      if (hy) H2 = (f * ly) / hy;
-    }
-    if (Math.abs(W2) < 1) W2 = Math.sign(W2 || 1);
-    if (Math.abs(H2) < 1) H2 = Math.sign(H2 || 1);
-    const c = fromCenter ? anchor : { x: anchor.x + ex.x * hx * W2 / 2 + ey.x * hy * H2 / 2, y: anchor.y + ex.y * hx * W2 / 2 + ey.y * hy * H2 / 2 };
-    this.aff = { cx: c.x, cy: c.y, sx: W2 / this.B.w, sy: H2 / this.B.h, rot: a0.rot };
-    return anchor;
   }
 
   /**
@@ -818,8 +840,22 @@ export class TransformTool extends Tool {
 
   dblclick(e: PEvent) { if (this.active && pointInPoly({ x: e.x, y: e.y }, this.quad)) this.apply(); }
 
+  /**
+   * Shift, Alt or Ctrl pressed or let go while a handle or the box is dragged: the drag is worked out again where
+   * the pointer is, with the keys as they now are, without waiting for the mouse to move.
+   */
+  private keyChanged(e: KeyboardEvent) {
+    const dr = this.drag;
+    if (!this.active || !dr || e.repeat || !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
+    this.move({ ...dr.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
+  }
+
+  keyup(e: KeyboardEvent) { this.keyChanged(e); }
+
   keydown(e: KeyboardEvent) {
     if (!this.active) return false;
+    this.keyChanged(e);
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { this.cancel(); return true; }
     const n = e.shiftKey ? 10 : 1;
@@ -859,6 +895,67 @@ export class TransformTool extends Tool {
     g.restore();
   }
 
+  /**
+   * The status bar's hint says what the handles do now: by the mode, and by «Keep proportions» for the keys (a type
+   * layer on its own is not offered what it cannot take).
+   */
+  get hintKey() {
+    if (this.mode === 'distort') return 'hint.transformDistort';
+    if (this.mode === 'perspective') return 'hint.transformPerspective';
+    return (keepRatio() ? 'hint.transformRatio' : 'hint.transform') + (this.canDistort() ? '' : 'Type');
+  }
+
+  /** The transform under way, for the test access (testhooks.ts): its mode, its box, and whether one is dragged. */
+  state() {
+    return {
+      active: this.active, mode: this.mode, dragging: !!this.drag, aff: this.aff ? { ...this.aff } : null,
+      quad: this.quad.map(p => [p.x, p.y] as [number, number]),
+    };
+  }
+
+  /**
+   * Distort and Perspective are not offered for a type layer on its own (its corners only scale: it would stop
+   * being type). Among several layers or in a group type is distorted with them, and asked about when applied.
+   */
+  private canDistort() { return !this.textLayer; }
+
+  /** The mode chosen (a button of the options bar, an item of the menu); chosen again, back to the ordinary one. */
+  private setMode(m: Mode) {
+    if (!this.active || (m !== 'free' && !this.canDistort())) return;
+    this.mode = this.mode === m ? 'free' : m;
+    app.update('options', 'overlay', 'status');
+  }
+
+  /** The box flipped in place, along its own width ('h') or height ('v'); a distorted one keeps its outline. */
+  private flip(axis: 'h' | 'v') {
+    if (!this.active) return;
+    if (this.aff) {
+      if (axis === 'h') this.aff.sx = -this.aff.sx; else this.aff.sy = -this.aff.sy;
+      this.quad = this.quadFromAffine(this.aff);
+    } else this.quad = flipQuad(this.quad, axis);
+    this.redraw('options', 'overlay');
+  }
+
+  /**
+   * The right-click menu while a transform is under way; none in the middle of a drag. A press that has not moved yet
+   * is not one: on a Mac a click with Ctrl held, which begins a drag as any press does, asks for the menu, so that
+   * drag is let go and the menu shown.
+   */
+  contextMenu(): CtxItem[] | null {
+    if (!this.active || app.doc !== this.doc) return null;
+    const dr = this.drag;
+    if (dr && (dr.last.x !== dr.start.x || dr.last.y !== dr.start.y)) return null;
+    this.drag = null;
+    const off = !this.canDistort();
+    return [
+      { label: t('cmd.flipLayerH'), run: () => this.flip('h') },
+      { label: t('cmd.flipLayerV'), run: () => this.flip('v') },
+      '-',
+      { label: t('opt.distort'), checked: this.mode === 'distort', disabled: off, run: () => this.setMode('distort') },
+      { label: t('opt.perspective'), checked: this.mode === 'perspective', disabled: off, run: () => this.setMode('perspective') },
+    ];
+  }
+
   options() {
     const a = this.aff;
     const els: (HTMLElement | null)[] = [];
@@ -878,7 +975,10 @@ export class TransformTool extends Tool {
         f[axis] = s;
         this.quad = this.quadFromAffine(f);
         this.redraw();
-        if (fin) app.update('options');
+        // (the field shows what was taken, 0 as 0.1 %. Set in place: the bar drawn anew here, as the field is left
+        // for the next one, took that one away with the focus just put into it, and what was typed next went to the
+        // editor's own keys)
+        if (fin) (axis === 'sx' ? wField : hField).set(pct(s));
       };
       const wField = numberField({ label: 'W', value: pct(a.sx), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sx', v, fin) });
       const hField = numberField({ label: 'H', value: pct(a.sy), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sy', v, fin) });
@@ -887,18 +987,32 @@ export class TransformTool extends Tool {
         app.settings.transformKeepRatio = on;
         app.saveSettings();
         link.classList.toggle('on', on);
+        app.update('status');
       }, 'toggle' + (keepRatio() ? ' on' : ''));
       els.push(
         wField, link, hField,
         numberField({ label: t('opt.angle'), value: Math.round(a.rot * 1800 / Math.PI) / 10, min: -360, max: 360, step: 0.1, unit: '°', width: 44, onChange: v => { if (!this.aff) return; this.aff.rot = v * Math.PI / 180; this.quad = this.quadFromAffine(this.aff); this.redraw(); } }),
-        sep(),
-        iconButton('flipH', t('cmd.flipLayerH'), () => { if (!this.aff) return; this.aff.sx = -this.aff.sx; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
-        iconButton('flipV', t('cmd.flipLayerV'), () => { if (!this.aff) return; this.aff.sy = -this.aff.sy; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
       );
     } else {
-      els.push(span(t('opt.distortMode')));
+      // (a distorted box has no one width, height or angle to show)
+      els.push(span(t('opt.boxDistorted')));
     }
-    els.push(sep(), span(t('hint.transformKeys')));
+    const modeButton = (m: 'distort' | 'perspective'): HTMLElement => {
+      const b = iconButton(m, t(m === 'distort' ? 'opt.distortTip' : 'opt.perspectiveTip'), () => this.setMode(m), 'toggle' + (this.mode === m ? ' on' : ''));
+      b.dataset.mode = m;
+      if (this.canDistort()) return b;
+      // unavailable: the tooltip says why (a disabled button takes no pointer, so what holds it shows the tooltip)
+      b.disabled = true;
+      b.removeAttribute('title');
+      return el('span', { class: 'opt-off', title: t('opt.noDistortType') }, b);
+    };
+    els.push(
+      sep(),
+      iconButton('flipH', t('cmd.flipLayerH'), () => this.flip('h')),
+      iconButton('flipV', t('cmd.flipLayerV'), () => this.flip('v')),
+      sep(),
+      modeButton('distort'), modeButton('perspective'),
+    );
     els.push(endGroup(textButton(t('dlg.cancel'), () => this.cancel()), textButton(t('opt.apply'), () => this.apply(), true)));
     return els;
   }

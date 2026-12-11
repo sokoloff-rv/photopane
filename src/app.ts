@@ -73,7 +73,8 @@ export class App {
   /** Offset applied when drawing selection ants (move tool preview). */
   selOffset = { x: 0, y: 0 };
   /** Hide marching ants (selection is being transformed). */
-  hideSelection = false;
+  /** The picture whose selection outline is not drawn now: Free Transform shows its own frame in its place. */
+  hideSelection: Doc | null = null;
   /** Set while the color picker is open: clicks on the canvas sample a color. */
   colorPick: ((c: RGB) => void) | null = null;
   settings: any = {};
@@ -623,6 +624,8 @@ export class App {
 
   /** Temporarily switch to a tool that is not on the toolbar (free transform etc.). */
   pushTool(tl: Tool) {
+    // (an open popup menu goes with the tool it was made for, here and below)
+    closeContextMenu();
     this.prevTool = this.tool;
     this.tool.deactivate();
     this.tool = tl;
@@ -635,6 +638,7 @@ export class App {
     const p = this.prevTool;
     this.prevTool = null;
     if (!p) return;
+    closeContextMenu();
     this.tool = p;
     p.activate();
     this.viewport.updateCursor();
@@ -646,6 +650,7 @@ export class App {
     if (!tl) return;
     if (!tl.implemented) { toast(`${t(tl.nameKey)}: ${t('app.soon')}`); return; }
     if (tl === this.tool) return;
+    closeContextMenu();
     this.prevTool = null;
     this.tool.deactivate();
     this.tool = tl;

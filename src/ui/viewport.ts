@@ -566,7 +566,7 @@ export class Viewport {
     // marching ants: thin black/white dashes flowing along continuous contours,
     // drawn in device pixels and snapped to the pixel grid so they stay crisp on HiDPI screens
     if (!d.selection) this.ants = null;
-    if (d.selection && !app.hideSelection) {
+    if (d.selection && app.hideSelection !== d) {
       const k = this.dpr;
       const z = d.zoom * k;
       const offset = this.active ? app.selOffset : { x: 0, y: 0 };

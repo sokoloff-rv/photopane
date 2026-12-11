@@ -1,4 +1,5 @@
 import { app } from '../app';
+import type { CtxItem } from '../ui/contextmenu';
 
 export interface PEvent {
   x: number; y: number;      // document coordinates (float)
@@ -52,6 +53,8 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   /** Draw overlay, `g` is in viewport css-pixel space. */
   overlay(_g: CanvasRenderingContext2D) {}
   options(): (HTMLElement | null)[] { return []; }
+  /** The tool's own menu for a right click in the canvas, shown in place of the usual one; null: the usual one. */
+  contextMenu(): CtxItem[] | null { return null; }
   activate() {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}

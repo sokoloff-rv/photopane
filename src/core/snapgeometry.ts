@@ -472,8 +472,8 @@ export interface BoxSources<N> {
   /** the box around what a layer shows of its own: its pixels, where its own mask leaves them (not for groups) */
   own(l: N): Rect | null;
   /**
-   * What a group's mask leaves of the box `u` around all the group shows: the box it cuts everything in the group
-   * to, null when it hides all of it, undefined when there is no mask to cut by.
+   * What a group's mask leaves of the box `u` around what one object in the group shows: the box that object is cut
+   * to, null when the mask hides all of it, undefined when there is no mask to cut by.
    */
   groupCut?(g: N, u: Rect): Rect | null | undefined;
   /** the layer (or group) is being moved; everything in a moved group moves with it */
@@ -516,13 +516,15 @@ export function visibleBoxes<N extends SnapNode<N>>(top: readonly N[], src: BoxS
   const isMoving = (l: N) => !!src.moving?.(l);
   /** `other`: something moved that is not a clipped layer moved alone */
   type Boxes = { fixed: Rect[]; moved: Rect[]; frames: Rect[]; other: boolean };
-  /** a group's layers, cut by its mask: what stays always, what moves only when the mask moves along */
+  /**
+   * a group's layers, cut by its mask: what stays always, what moves only when the mask moves along. Each object on
+   * its own (one reaching past the mask's canvas, where the mask may reveal all, leaves the others cut by it).
+   */
   const group = (g: N, moving: boolean): Boxes => {
     const r = walk(g.children, moving);
-    const u = unionBoxes([...r.fixed, ...r.moved]);
-    const by = u && src.groupCut ? src.groupCut(g, u) : undefined;
-    if (by === undefined) return r;
-    const within = (list: Rect[]) => (by ? list.map(b => cut(b, by)).filter((b): b is Rect => !!b) : []);
+    const by = src.groupCut;
+    if (!by) return r;
+    const within = (list: Rect[]) => list.flatMap(b => { const c = by(g, b), k = c === undefined ? b : c && cut(b, c); return k ? [k] : []; });
     return { fixed: within(r.fixed), moved: moving ? within(r.moved) : r.moved, frames: within(r.frames), other: r.other };
   };
   const walk = (children: readonly N[], under: boolean): Boxes => {

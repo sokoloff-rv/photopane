@@ -327,15 +327,11 @@ export class TransformTool extends Tool {
     return new DOMMatrix().translate(a.cx, a.cy).rotate(a.rot * 180 / Math.PI).scale(a.sx, a.sy).translate(-B.w / 2, -B.h / 2).translate(-B.x, -B.y);
   }
 
-  /** Neither scaled nor turned (a flip is fine): the box maps pixels one to one. */
-  private wholeShift(a: Affine) { return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && a.rot === 0; }
   /** Not scaled, turned by whole quarter turns or not at all (a flip is fine): pixels map one to one once the corners are on whole pixels. */
   private quarterTurn(a: Affine) {
     const k = a.rot / (Math.PI / 2);
     return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && Math.abs(k - Math.round(k)) < 1e-9;
   }
-  /** How far the box has moved from where it began (its centre then: the layer's bounds' centre). */
-  private shift(a: Affine): P { return { x: a.cx - this.B.x - this.B.w / 2, y: a.cy - this.B.y - this.B.h / 2 }; }
 
   private hom(): H { return homography(rectQuad(this.B), this.quad); }
 
@@ -740,11 +736,12 @@ export class TransformTool extends Tool {
       // (what sticks is what the layers show; equal gaps are offered to a box that stands square to the picture: the
       // gaps beside the corners of a turned one say little)
       const gaps = isSquare(dr.quad);
-      // a box only moved keeps to whole pixels, as a layer moved with the Move tool (the preview is what applies)
-      const whole = !!this.aff && !!dr.aff && this.wholeShift(dr.aff);
+      // a box only moved, flipped or turned by quarter turns keeps to whole pixels, as a layer moved with the Move tool:
+      // its bounds' corner on a whole pixel, as apply puts it (the preview, its lines and gaps are what applies)
+      const whole = !!this.aff && !!dr.aff && this.quarterTurn(dr.aff);
       if (snap) { const s = snapBox(this.shownBox(dr.quad, dx, dy), snap, { gaps, whole }); dx += s.dx; dy += s.dy; }
       if (whole) {
-        const o = this.shift(dr.aff!);
+        const o = exactBounds(dr.quad, 0, 0);
         dx = Math.round(o.x + dx) - o.x; dy = Math.round(o.y + dy) - o.y;
       }
       if (snap) showHints(this.shownBox(dr.quad, dx, dy), snap, { whole, gaps });

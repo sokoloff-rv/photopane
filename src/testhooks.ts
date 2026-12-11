@@ -22,6 +22,7 @@ import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
 import * as psd from './io/psd';
+import * as colorspace from './core/colorspace';
 import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import * as models from './ai/models';
@@ -189,7 +190,7 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop, models, ortclient },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, colorspace, docdialogs, desktop, models, ortclient },
 
     /* ---------------- AI models ---------------- */
     /**

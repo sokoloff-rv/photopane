@@ -130,6 +130,18 @@ function readIcc(bytes: Uint8Array | undefined | null): RgbProfile | null {
   return { name: name || 'RGB', toSRGB, decode: [trcR.table, trcG.table, trcB.table] };
 }
 
+/**
+ * The name of a document's working colour space, as the interface shows it. A document without a profile of its own
+ * works in sRGB, and so does one whose embedded profile is sRGB under any name ("sRGB IEC61966-2.1") or is not one the
+ * picture is shown through: parseIcc gives null for all of them, and they are all named plainly sRGB. Any other
+ * profile goes by its own name, on one line.
+ */
+export function profileLabel(p: Pick<RgbProfile, 'name'> | null | undefined): string {
+  if (!p) return 'sRGB';
+  // (a description padded with zero bytes, or broken over lines)
+  return p.name.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim() || 'RGB';
+}
+
 /* ---------------- display: WebGL conversion ----------------
  * An SVG feColorMatrix filter in linearRGB looks simpler, but Chrome evaluates it with 8-bit intermediates,
  * which crushes the shadows (errors up to ~20 levels). A tiny shader does the same maths in float.

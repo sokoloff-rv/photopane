@@ -4,6 +4,7 @@ import { el } from '../core/util';
 import { t, getLang } from '../i18n';
 import { openDialog } from './dialog';
 import { readExif } from '../io/exifread';
+import { profileLabel } from '../core/colormgmt';
 
 let open: { close: () => void } | null = null;
 
@@ -18,7 +19,7 @@ export function metadataDialog() {
   // the file
   add('meta.file', d.fileName ?? d.name);
   add('meta.size', `${d.width} × ${d.height} ${t('dlg.px')} (${fmt(d.width * d.height / 1e6)} ${t('meta.mp')})`);
-  add('meta.profile', d.colorProfile?.name ?? 'sRGB');
+  add('meta.profile', profileLabel(d.colorProfile));
   add('meta.layers', String(d.layers.filter(l => !l.isGroup).length));
 
   // how it was taken

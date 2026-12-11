@@ -347,6 +347,9 @@ const D: Record<string, [string, string]> = {
   'blur.fieldHint': ['Кликните по изображению, чтобы поставить булавку', 'Click the image to place a pin'],
 
   'nav.zoomHint': ['Введите масштаб и нажмите Enter', 'Type a zoom level and press Enter'],
+  'nav.zoom': ['Масштаб', 'Zoom'],
+  'nav.sliderHint': ['Двойной клик сбрасывает масштаб: как при открытии файла', 'Double-click to reset the zoom, as when a file is opened'],
+  'status.profile': ['Цветовой профиль документа: {0}', 'Document color profile: {0}'],
 
   'opt.layerGroup': ['Слой:', 'Layer:'],
   'opt.canvasGroup': ['Холст:', 'Canvas:'],

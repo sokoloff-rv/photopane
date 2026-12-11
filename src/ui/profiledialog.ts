@@ -6,7 +6,7 @@ import { t } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { numberField, checkbox } from './controls';
 import { Layer } from '../core/layer';
-import { parseIcc } from '../core/colormgmt';
+import { parseIcc, profileLabel } from '../core/colormgmt';
 import { ProfileId, PROFILE_NAMES, makeIcc, profileOf, convertPixels, medianCut, indexPixels } from '../core/colorspace';
 
 /** Every pixel layer of the document (text stays text, groups are walked into). */
@@ -49,7 +49,7 @@ export function colorProfileDialog() {
   const assignBtns = ids.map(id => el('button', { class: 'btn sm' }, PROFILE_NAMES[id]) as HTMLButtonElement);
   const refresh = () => {
     const cur = currentId();
-    status.textContent = t('prof.current', d.colorProfile?.name ?? 'sRGB');
+    status.textContent = t('prof.current', profileLabel(d.colorProfile));
     ids.forEach((id, i) => { convBtns[i].disabled = cur === id; assignBtns[i].disabled = cur === id; });
   };
   // convert: the colours stay the same, the numbers change

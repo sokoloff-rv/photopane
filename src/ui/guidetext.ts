@@ -16,8 +16,8 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'start', t: ['Начало работы', 'Getting started'],
     intro: [
-      'Интерфейс PhotoPane устроен привычно: наверху находится главное меню, прямо под ним — параметры выбранного инструмента. Слева собраны сами инструменты, справа расположены панели «Навигатор», «История» и «Слои», а внизу идёт строка состояния с масштабом, размерами документа и короткими подсказками.',
-      'PhotoPane uses a familiar layout: the menu bar sits at the top, with the active tool\'s options right below it. Tools are on the left, the Navigator, History, and Layers panels are on the right, and the status bar at the bottom shows the zoom level, document size, and quick tool tips.',
+      'Интерфейс PhotoPane устроен привычно: наверху находится главное меню, прямо под ним — параметры выбранного инструмента. Слева собраны сами инструменты, справа расположены панели «Навигатор», «История» и «Слои», а внизу идёт строка состояния с масштабом, размерами и цветовым профилем документа и короткими подсказками.',
+      'PhotoPane uses a familiar layout: the menu bar sits at the top, with the active tool\'s options right below it. Tools are on the left, the Navigator, History, and Layers panels are on the right, and the status bar at the bottom shows the zoom level, document size, color profile, and quick tool tips.',
     ],
     items: [
       {
@@ -37,8 +37,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Масштаб и перемещение', 'Zoom and navigation'], k: 'Ctrl+0, Ctrl+1, Space',
         d: [
-          'Приближать и отдалять изображение под курсором удобнее всего колесом мыши с зажатым Ctrl или Alt (а если в настройках включить «Масштабирование колёсиком мыши» — и без клавиш). Для пошагового масштабирования есть Ctrl+= и Ctrl+−, Ctrl+0 вписывает документ целиком в окно, а Ctrl+1 показывает его в масштабе 100 %.\n\nЕсли зажать пробел, любой инструмент на время превратится в «Руку», чтобы свободно подвинуть холст. Ориентироваться на крупных снимках помогает и панель «Навигатор»: перетаскивайте в ней рамку видимой области или двигайте ползунок масштаба.',
-          'Zoom in and out around the cursor by holding Ctrl or Alt while scrolling the mouse wheel (or with no key at all if you turn on Zoom with scroll wheel in Settings). You can also step through zoom levels with Ctrl+= and Ctrl+−, fit the whole image on screen with Ctrl+0, or view it at 100% with Ctrl+1.\n\nHold Space to temporarily switch any tool to the Hand so you can pan around the canvas. On large images, you can also drag the visible frame or adjust the zoom slider in the Navigator panel.',
+          'Приближать и отдалять изображение под курсором удобнее всего колесом мыши с зажатым Ctrl или Alt (а если в настройках включить «Масштабирование колёсиком мыши» — и без клавиш). Для пошагового масштабирования есть Ctrl+= и Ctrl+−, Ctrl+0 вписывает документ целиком в окно, а Ctrl+1 показывает его в масштабе 100 %.\n\nЕсли зажать пробел, любой инструмент на время превратится в «Руку», чтобы свободно подвинуть холст. Ориентироваться на крупных снимках помогает и панель «Навигатор»: перетаскивайте в ней рамку видимой области или двигайте ползунок масштаба. Двойной клик по ползунку возвращает масштаб, с которым картинка открывается: большая вписывается в окно, небольшая показывается в масштабе 100 %.',
+          'Zoom in and out around the cursor by holding Ctrl or Alt while scrolling the mouse wheel (or with no key at all if you turn on Zoom with scroll wheel in Settings). You can also step through zoom levels with Ctrl+= and Ctrl+−, fit the whole image on screen with Ctrl+0, or view it at 100% with Ctrl+1.\n\nHold Space to temporarily switch any tool to the Hand so you can pan around the canvas. On large images, you can also drag the visible frame or adjust the zoom slider in the Navigator panel. Double-click the slider to reset the zoom to the one an image opens with: a large image is fitted to the window, and a small one is shown at 100%.',
         ],
       },
       {
@@ -612,8 +612,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Цветовой профиль', 'Color Profile'],
         d: [
-          'Показывает текущий профиль документа и позволяет сменить его. «Преобразовать» переводит цвета в sRGB, Display P3 или Adobe RGB, сохраняя внешний вид картинки, а «Назначить» начинает трактовать те же значения пикселей в другом пространстве, из-за чего цветопередача меняется.\n\nЗдесь же можно перевести изображение в «Индексированные цвета» — свести его к палитре до 256 оттенков с опциональным дизерингом.',
-          'Shows the document\'s active color profile and lets you change it. Convert translates colors into sRGB, Display P3, or Adobe RGB while keeping the image looking the same, whereas Assign reinterprets the existing pixel numbers in another color space, changing how the image looks.\n\nThis window also includes Indexed Colors, which reduces the image to a palette of up to 256 colors with optional dithering.',
+          'Показывает текущий профиль документа и позволяет сменить его (название профиля всегда видно и в строке состояния, рядом с размерами документа). «Преобразовать» переводит цвета в sRGB, Display P3 или Adobe RGB, сохраняя внешний вид картинки, а «Назначить» начинает трактовать те же значения пикселей в другом пространстве, из-за чего цветопередача меняется.\n\nЗдесь же можно перевести изображение в «Индексированные цвета» — свести его к палитре до 256 оттенков с опциональным дизерингом.',
+          'Shows the document\'s active color profile and lets you change it (the profile\'s name is also always visible in the status bar, next to the document size). Convert translates colors into sRGB, Display P3, or Adobe RGB while keeping the image looking the same, whereas Assign reinterprets the existing pixel numbers in another color space, changing how the image looks.\n\nThis window also includes Indexed Colors, which reduces the image to a palette of up to 256 colors with optional dithering.',
         ],
       },
       {

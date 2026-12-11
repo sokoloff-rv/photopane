@@ -428,6 +428,7 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .zoom-input { width: calc(58px * var(--text-k)); background: transparent; border: 0; border-radius: 4px; padding: 1px 4px; font-size: calc(11px + var(--text-d)); font-variant-numeric: tabular-nums; color: var(--text2); }
 .zoom-input:hover, .zoom-input:focus { background: var(--fill); color: var(--text); outline: none; }
 .st-item { white-space: nowrap; }
+.st-profile { max-width: calc(240px * var(--text-k)); overflow: hidden; text-overflow: ellipsis; }
 .st-hint { flex: 1; text-align: right; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- controls ---------- */

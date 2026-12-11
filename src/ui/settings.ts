@@ -97,8 +97,8 @@ export function settingsDialog(o: { key?: Service; show?: 'fonts'; onClose?: () 
   };
 
   const fonts = () => {
-    // (on: the consent to downloading from Google, as given to the question before the first download; off: the
-    // refusal. Not answered yet shows as off, and nothing downloads until it is asked)
+    // (on: the consent to downloading from Google, as "Allow" in the question gives it; off: none, and the question
+    // is put before each download)
     const google = checkbox(t('prefs.googleFonts'), googleConsent() === 'yes', setGoogleConsent);
     const g = group(t('prefs.fonts'), google, el('div', { class: 'prefs-note muted sm' }, t('prefs.googleFontsNote')));
     g.classList.add('prefs-fonts');

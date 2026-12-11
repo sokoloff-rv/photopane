@@ -455,9 +455,9 @@ interface EngineWindow {
   /** what the command does, said above the choices */
   lead?: string;
   /** the size of the picture the engine is given */
-  size(): { w: number; h: number };
+  size(engine: UpscaleEngine): { w: number; h: number };
   /** the picture as a cloud engine is sent it (Topaz picks its model by it) */
-  sent(): HTMLCanvasElement;
+  sent(engine: UpscaleEngine): HTMLCanvasElement;
   /** the sizes before and after, under the choices */
   sizeLine?(scale: 2 | 4): string;
   /** what is said of a local engine: `mb`, its model's size, or null when it is downloaded already */
@@ -497,7 +497,7 @@ function engineWindow(w: EngineWindow) {
   };
   let costSeq = 0;
   // the Topaz request the price was said for: size, scale and model (OK sends only that one)
-  const quote = (m: string) => { const z = w.size(); return `${z.w}x${z.h}|${scale}|${m}`; };
+  const quote = (m: string) => { const z = w.size(engine); return `${z.w}x${z.h}|${scale}|${m}`; };
   let quoted = '';
   const showCost = async (why: string | null) => {
     const my = ++costSeq;
@@ -510,7 +510,7 @@ function engineWindow(w: EngineWindow) {
       cost.textContent = t('ai.costLoading');
       // (OK waits for the price: nothing paid is sent before it is said; the estimate gives up by itself)
       pricing = true; updateOk();
-      const asked = quote(topazPick!.model), z = w.size();
+      const asked = quote(topazPick!.model), z = w.size(s);
       price = await topazEstimate(z.w, z.h, z.w * scale, z.h * scale, topazPick!.model).catch(() => null);
       if (my !== costSeq) return;
       quoted = asked;
@@ -544,7 +544,7 @@ function engineWindow(w: EngineWindow) {
     }
     // Topaz: the model it picks for this picture, and why
     // (from the same pixels as are sent: as displayed, for a document in another colour profile)
-    model.textContent = engine === 'topaz' ? t('ai.topazModel.' + (topazPick ??= topazModelFor(w.sent())).why) : '';
+    model.textContent = engine === 'topaz' ? t('ai.topazModel.' + (topazPick ??= topazModelFor(w.sent(engine))).why) : '';
     model.style.display = engine === 'topaz' ? '' : 'none';
     const why = w.problem(engine, scale);
     problem.textContent = why ?? '';
@@ -579,7 +579,7 @@ function engineWindow(w: EngineWindow) {
       // the picture changed since the price was said (a paste still being decoded, a step undone): the model
       // and the price are said anew first
       if (engine === 'topaz') {
-        const pick = topazModelFor(w.sent());
+        const pick = topazModelFor(w.sent(engine));
         if (quoted !== quote(pick.model)) { topazPick = pick; refresh(); return false; }
       }
       const why = w.problem(engine, scale);
@@ -753,9 +753,11 @@ interface EnhanceSource { x: number; y: number; crop: HTMLCanvasElement; sel: Ui
 /**
  * What of the layer can be enhanced: the box around its pixels that are not fully transparent, wherever they lie (on
  * the canvas or beyond it); with a selection, around those of them inside it, with a margin of the layer around for
- * the upscaler to look at. Null when there is nothing.
+ * the upscaler to look at. Null when there is nothing. A cloud service is shown nothing of that margin (it is
+ * filled in, see ai/enhance.ts): it is made narrower, down to none, where it would take a selection the service can
+ * take past the service's size limits.
  */
-function enhanceSource(d: Doc, l: Layer): EnhanceSource | null {
+function enhanceSource(d: Doc, l: Layer, engine: UpscaleEngine): EnhanceSource | null {
   const s = l.content, W = s.w, H = s.h;
   const img = readPixels(s.canvas, 0, 0, W, H);
   let sel: Uint8Array | null = null;
@@ -768,8 +770,15 @@ function enhanceSource(d: Doc, l: Layer): EnhanceSource | null {
   }
   const b = contentBounds(img.data, W, H, sel);
   if (!b) return null;
-  const m = sel ? PIECE_MARGIN : 0;
-  const x = Math.max(0, b.x - m), y = Math.max(0, b.y - m), w = Math.min(W, b.x + b.w + m) - x, h = Math.min(H, b.y + b.h + m) - y;
+  const box = (m: number) => {
+    const x = Math.max(0, b.x - m), y = Math.max(0, b.y - m);
+    return { x, y, w: Math.min(W, b.x + b.w + m) - x, h: Math.min(H, b.y + b.h + m) - y };
+  };
+  let m = sel ? PIECE_MARGIN : 0;
+  // (the widest margin that fits; when none does, the selection itself does not fit, and the margin stays)
+  const fits = (k: number) => !enhanceProblem(engine, box(k).w, box(k).h);
+  if (m && !isLocalUpscale(engine) && !fits(m)) for (let k = m - 1; k >= 0; k--) if (fits(k)) { m = k; break; }
+  const { x, y, w, h } = box(m);
   const crop = createCanvas(w, h);
   ctx2d(crop).drawImage(s.canvas, -x, -y);
   let part: Uint8Array | null = null;
@@ -794,25 +803,26 @@ export function enhanceQualityDialog() {
   const l = target.layer;
   const nothing = () => t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing');
   // (looked at anew when the picture or the selection has changed behind the window)
-  let memo: { step: unknown; selection: unknown; src: EnhanceSource | null } | null = null;
-  const source = () => {
+  // (and for each engine: a cloud service may be given a narrower margin, see enhanceSource)
+  let memo: { step: unknown; selection: unknown; engine: UpscaleEngine; src: EnhanceSource | null } | null = null;
+  const source = (engine: UpscaleEngine) => {
     const step = d.history.entries[d.history.index];
-    if (!memo || memo.step !== step || memo.selection !== d.selection) memo = { step, selection: d.selection, src: d.find(l.id) && !l.isGroup && l.kind !== 'text' ? enhanceSource(d, l) : null };
+    if (!memo || memo.step !== step || memo.selection !== d.selection || memo.engine !== engine) memo = { step, selection: d.selection, engine, src: d.find(l.id) && !l.isGroup && l.kind !== 'text' ? enhanceSource(d, l, engine) : null };
     return memo.src;
   };
-  if (!source()) { toast(nothing(), 'error'); return; }
+  if (!source(defaultEnhanceEngine())) { toast(nothing(), 'error'); return; }
   engineWindow({
     title: t('cmd.enhanceQuality'), d, engine: defaultEnhanceEngine(), scales: false,
     lead: t('ai.enhanceLead') + (d.selection ? ' ' + t('ai.enhanceSelection') : ''),
-    size: () => { const s = source(); return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
+    size: engine => { const s = source(engine); return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
     // (the same pixels as the service gets: only what is selected, opaque, in sRGB)
-    sent: () => { const s = source(); return s ? toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile) : createCanvas(1, 1); },
+    sent: engine => { const s = source(engine); return s ? toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile) : createCanvas(1, 1); },
     localNote: (engine, mb) => {
       const cpuHint = engine === 'localPhoto' && !hasWebGpu() ? ' ' + t('ai.realplksrCpuNote') : '';
       return `${t('ai.enhanceDesc.' + engine)} ${mb == null ? t('ai.subjectLocalCached') : t('ai.subjectLocalNote', mb)}${cpuHint}`;
     },
     cloudNote: engine => t('ai.enhanceSend', NAME[engine]),
-    problem: engine => { const s = source(); return s ? enhanceProblem(engine, s.crop.width, s.crop.height) : nothing(); },
+    problem: engine => { const s = source(engine); return s ? enhanceProblem(engine, s.crop.width, s.crop.height) : nothing(); },
     run: engine => {
       aiSettings().enhanceEngine = engine;
       app.saveSettings();
@@ -828,7 +838,7 @@ async function runEnhanceQuality(d: Doc, l: Layer, engine: UpscaleEngine) {
   const ac = new AbortController();
   const ui = busy(t('ai.preparing'), () => { stop = true; ac.abort(); });
   try {
-    const src = enhanceSource(d, l);
+    const src = enhanceSource(d, l, engine);
     if (!src) { toast(t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing'), 'error'); return; }
     const why = enhanceProblem(engine, src.crop.width, src.crop.height);
     if (why) { toast(why, 'error', 6000); return; }

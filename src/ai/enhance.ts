@@ -9,7 +9,9 @@
  * is shown to the upscaler in its neighbours' colour and keeps its own: only pixels given to the upscaler in their own
  * colour take its result. A selection limits the change, a feathered one blending it in. With `selectedOnly`
  * (a cloud service) the upscaler is shown nothing outside the selection: the picture as the selection cuts it out,
- * the rest filled from the colours of its edges like anything transparent.
+ * the rest filled from the colours of its edges like anything transparent; which pixels take the result still goes
+ * by the picture's own alpha, so a pixel selected too faintly to be shown in its own colour is blended in by its
+ * selection like any other.
  *
  * A large picture is worked on in pieces with a margin of the picture around each, so the picture enlarged whole
  * (four times the memory) is never held.
@@ -210,6 +212,9 @@ export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o:
   const pieces = piecesOf(W, H, o.piece ?? 0);
   // (one answer for the whole picture: its pieces do not differ in what they take for a colour)
   const known = knownAlpha(shown);
+  // which pixels take the result goes by the layer's own alpha, not by the one the selection cut out for the
+  // upscaler: a pixel selected faintly is still blended in by how much it is selected
+  const ownKnown = shown === src ? known : knownAlpha(src), ownRead = shown === src ? sg : reading(src);
   const tile = canvasOf(1, 1), back = canvasOf(1, 1);
   for (let i = 0; i < pieces.length; i++) {
     if (o.cancelled?.()) return null;
@@ -217,12 +222,13 @@ export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o:
     const progress = (p: number) => o.onProgress?.((i + Math.max(0, Math.min(1, p))) / pieces.length);
     // (from the picture as it was: a neighbouring piece already enhanced is not what this one is made from)
     const orig = sg.getImageData(pc.ox, pc.oy, pc.ow, pc.oh);
+    const own = ownRead === sg ? orig : ownRead.getImageData(pc.ox, pc.oy, pc.ow, pc.oh);
     // nothing of this piece would change (all of it transparent or too faint, or outside the selection): not enlarged
     // at all
     let wanted = false;
     for (let y = 0; y < pc.ih && !wanted; y++) {
       const row = ((pc.iy - pc.oy + y) * pc.ow + pc.ix - pc.ox) * 4, srow = (pc.iy + y) * W + pc.ix;
-      for (let x = 0; x < pc.iw; x++) if (orig.data[row + x * 4 + 3] >= known && (!sel || sel[srow + x])) { wanted = true; break; }
+      for (let x = 0; x < pc.iw; x++) if (own.data[row + x * 4 + 3] >= ownKnown && (!sel || sel[srow + x])) { wanted = true; break; }
     }
     if (!wanted) { progress(1); continue; }
     const solid = opaqueCopy(orig.data, pc.ow, pc.oh, known);
@@ -237,8 +243,8 @@ export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o:
       const srow = (pc.iy + y) * W + pc.ix, orow = ((pc.iy - pc.oy + y) * pc.ow + pc.ix - pc.ox) * 4;
       for (let x = 0; x < pc.iw; x++) {
         const q = (y * pc.iw + x) * 4;
-        // (a pixel the upscaler saw in a colour not its own keeps the one it has)
-        if (orig.data[orow + x * 4 + 3] < known) continue;
+        // (a pixel too faint to have a colour of its own keeps the one it has)
+        if (own.data[orow + x * 4 + 3] < ownKnown) continue;
         const k = sel ? sel[srow + x] : 255;
         if (!k) continue;
         if (k === 255) { d[q] = fresh[q]; d[q + 1] = fresh[q + 1]; d[q + 2] = fresh[q + 2]; continue; }

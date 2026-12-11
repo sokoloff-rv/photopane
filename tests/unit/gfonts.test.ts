@@ -337,7 +337,7 @@ describe('the consent to downloading from Google', () => {
     return settings;
   };
 
-  it('is asked for once: the answer "download" is kept and covers the later downloads', async () => {
+  it('is asked for once: "Allow" is kept and covers the later downloads', async () => {
     const gf = await fresh();
     const settings = bound(gf);
     expect(gf.googleConsent()).toBe('ask');
@@ -349,27 +349,18 @@ describe('the consent to downloading from Google', () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
-  it('a refusal is kept too, and nothing asks again', async () => {
+  it('"Don\'t Allow" (or the question closed) keeps nothing: each next download asks again', async () => {
     const gf = await fresh();
     const settings = bound(gf);
     const ask = vi.fn(async () => false);
     expect(await gf.googleDownloadAllowed(ask)).toBe(false);
-    expect(settings.googleFonts).toBe(false);
-    expect(gf.googleConsent()).toBe('no');
-    expect(await gf.googleDownloadAllowed(ask)).toBe(false);
-    expect(ask).toHaveBeenCalledTimes(1);
-  });
-
-  it('a question closed without an answer keeps nothing and is asked again', async () => {
-    const gf = await fresh();
-    const settings = bound(gf);
-    const ask = vi.fn<() => Promise<boolean | null>>(async () => null);
-    expect(await gf.googleDownloadAllowed(ask)).toBe(false);
     expect('googleFonts' in settings).toBe(false);
     expect(gf.googleConsent()).toBe('ask');
+    expect(await gf.googleDownloadAllowed(ask)).toBe(false);
+    expect(ask).toHaveBeenCalledTimes(2);
     ask.mockResolvedValueOnce(true);
     expect(await gf.googleDownloadAllowed(ask)).toBe(true);
-    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenCalledTimes(3);
     expect(settings.googleFonts).toBe(true);
   });
 
@@ -384,18 +375,20 @@ describe('the consent to downloading from Google', () => {
     expect(await both).toEqual([true, true]);
   });
 
-  it('the switch in Settings is the same answer: on is the consent (no question follows), off the refusal', async () => {
+  it('the switch in Settings: on is the consent (no question follows); off is no consent, and the question is put again', async () => {
     const gf = await fresh();
+    // (a refusal kept by an earlier version, or by a settings file, is no consent: asked)
     const settings = bound(gf, { googleFonts: false });
-    expect(gf.googleConsent()).toBe('no');
+    expect(gf.googleConsent()).toBe('ask');
     gf.setGoogleConsent(true);
     expect(settings.googleFonts).toBe(true);
     const ask = vi.fn(async () => false);
     expect(await gf.googleDownloadAllowed(ask)).toBe(true);
     expect(ask).not.toHaveBeenCalled();
     gf.setGoogleConsent(false);
-    expect(gf.googleConsent()).toBe('no');
-    // settings as after installation (Reset All Settings): not answered again
+    expect(gf.googleConsent()).toBe('ask');
+    expect(await gf.googleDownloadAllowed(ask)).toBe(false);
+    expect(ask).toHaveBeenCalledTimes(1);
     delete settings.googleFonts;
     expect(gf.googleConsent()).toBe('ask');
   });

@@ -40,24 +40,33 @@ describe('interface texts', () => {
     expect(all).not.toMatch(/меню «Фильтр»|Фильтр →|the Filter menu|Filter →/);
   });
 
-  it('downloading from Google Fonts: the question, the switch in Settings and Help → Learn say what Google sees, and name the switch alike', () => {
+  it('downloading from Google Fonts: the question, the switch in Settings and Help → Learn say what Google is sent, and name the switch alike', () => {
     const [ru, en] = both('prefs.googleFonts');
-    expect([ru, en]).toEqual(['Загружать шрифты Google Fonts', 'Download fonts from Google Fonts']);
+    expect([ru, en]).toEqual(['Разрешить скачивание шрифтов Google Fonts', 'Allow downloading Google Fonts']);
     expect(both('prefs.fonts')).toEqual(['Шрифты', 'Fonts']);
     // what is sent is said wherever the user decides: the question before the first download, and the switch
-    for (const key of ['gf.consent.text', 'prefs.googleFontsNote']) {
-      const [r, e] = both(key);
-      expect(r, key).toMatch(/с серверов Google.*Google видит ваш IP-адрес и название шрифта/);
-      expect(e, key).toMatch(/from Google's servers.*Google sees your IP address and the name of the font/);
-    }
-    expect(both('gf.consent.text')[0]).toContain('работает без интернета');
-    expect(both('gf.consent.note')).toEqual(['Этот вопрос задаётся один раз. Изменить ответ можно в «Настройках».', 'You\'ll be asked this only once. You can change your answer in Settings.']);
-    expect([both('gf.consent.yes'), both('gf.consent.no')]).toEqual([['Скачивать', 'Download'], ['Не скачивать', 'Don\'t download']]);
+    const sent = ['Шрифты из раздела «Google Fonts» скачиваются с серверов Google. При скачивании вы передаёте Google свой IP-адрес и название шрифта, который собираетесь скачать.', 'Fonts from the Google Fonts list are downloaded from Google\'s servers. When downloading, you send Google your IP address and the name of the font you are downloading.'];
+    expect(both('prefs.googleFontsNote')).toEqual([
+      sent[0] + ' Каждый шрифт скачивается один раз, после чего сохраняется в памяти вашего устройства.',
+      sent[1] + ' Each font is downloaded once and then kept on your device.',
+    ]);
+    expect(both('gf.consent.text')).toEqual([
+      sent[0] + ' Разрешить скачивание шрифтов Google Fonts? Разрешение можно будет отозвать позже в разделе «Настройки».',
+      sent[1] + ' Allow downloading Google Fonts? You can withdraw this later in Settings.',
+    ]);
+    expect(both('gf.consent.pick')).toEqual(['Шрифт «{0}» ещё не скачан.', 'The "{0}" font hasn\'t been downloaded yet.']);
+    expect([both('gf.consent.yes'), both('gf.consent.no')]).toEqual([['Разрешить', 'Allow'], ['Не разрешать', 'Don\'t Allow']]);
     // Learn: the Type tool says when a font is downloaded and what Google sees; Settings names the switch
     const items = GUIDE.flatMap(s => s.items ?? []);
     const type = items.find(i => i.t[1] === 'Type')!.d, prefs = items.find(i => i.t[1] === 'Settings')!.d;
-    expect(type[0]).toMatch(/Перед первой загрузкой PhotoPane один раз спросит согласия: при загрузке Google видит ваш IP-адрес и название шрифта/);
-    expect(type[1]).toMatch(/Before the first download, PhotoPane asks for your consent once: when a font is downloaded, Google sees your IP address and the name of the font/);
+    expect(type[0]).toContain('Сначала PhotoPane спросит разрешения: при скачивании вы передаёте Google свой IP-адрес и название шрифта.');
+    expect(type[1]).toContain('Before downloading, PhotoPane asks for your permission: when downloading, you send Google your IP address and the name of the font.');
+    // (the buttons named as the question names them: only "Allow" is kept, the question comes again after the other)
+    const [yes, no] = [both('gf.consent.yes'), both('gf.consent.no')];
+    expect(type[0]).toContain(`После «${yes[0]}» шрифты скачиваются без вопросов; после «${no[0]}» ничего не скачивается, а при следующей попытке вопрос появится снова.`);
+    expect(type[1]).toContain(`After ${yes[1]}, fonts download without asking; after ${no[1]}, nothing is downloaded, and you'll be asked again next time.`);
+    expect(prefs[0]).toContain(`когда в окне вопроса нажимают «${yes[0]}»; пока он выключен, этот вопрос появляется перед каждым скачиванием`);
+    expect(prefs[1]).toContain(`when you click ${yes[1]} in the question; while it's off, that question appears before every download`);
     // (all three ways a font is downloaded are named)
     expect(type[0]).toContain('когда вы выбираете шрифт в списке, нажимаете «Скачать все» или соглашаетесь скачать шрифты открытого файла PSD');
     expect(type[1]).toContain('when you pick a font in the list, click Download all, or agree to download the fonts of a PSD file you\'ve opened');

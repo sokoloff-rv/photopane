@@ -5,7 +5,7 @@ import { Selection, SelMode } from '../core/selection';
 import { floodMask, GrayImage } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
-import { snapPoint, clearSmart } from '../core/snap';
+import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import type { Doc } from '../core/document';
 import type { HistoryEntry } from '../core/history';
 import type { Point } from '../core/util';
@@ -62,7 +62,8 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
 
 /** Selection tools move the outline in New Selection mode, while the mask itself stays put until release. */
 abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
-  private outlineDrag: { doc: Doc; selection: Selection; start: Point } | null = null;
+  /** `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show */
+  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene: Scene | null } | null = null;
 
   private selectionAt(p: PointerPosition): Selection | null {
     const selection = app.doc?.selection;
@@ -74,14 +75,23 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
 
   down(e: PEvent) {
     const selection = this.selectionAt(e);
-    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y } };
+    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, scene: snapEnabled() ? snapScene(null).scene : null };
     else this.beginShape(e);
   }
 
   move(e: PEvent) {
     if (!this.outlineDrag) { this.moveShape(e); return; }
-    const { start } = this.outlineDrag;
-    app.selOffset = { x: Math.round(e.x - start.x), y: Math.round(e.y - start.y) };
+    const { start, scene, selection } = this.outlineDrag;
+    let dx = Math.round(e.x - start.x), dy = Math.round(e.y - start.y);
+    clearSmart();
+    // the outline sticks as a moved layer does (Ctrl held: moved freely for the moment), and stays on whole pixels
+    if (scene && !e.ctrl) {
+      const b = selection.bounds;
+      const s = snapBox({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, scene, { whole: true });
+      dx += Math.round(s.dx); dy += Math.round(s.dy);
+      showHints({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, scene, { whole: true });
+    }
+    app.selOffset = { x: dx, y: dy };
   }
 
   up(e: PEvent) {
@@ -103,6 +113,7 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
 
   private cancelOutlineDrag() {
     this.outlineDrag = null;
+    clearSmart();
     app.selOffset = { x: 0, y: 0 };
     app.update('overlay');
   }
@@ -119,6 +130,9 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
   protected endShape(_e: PEvent) {}
 }
 
+/** A frame being drawn sticks by its edges (its middle is not where anything is put). */
+export const EDGES = ['min', 'max'] as const;
+
 /* ---------------- Marquee ---------------- */
 interface MarqueeOpts { shape: 'rect' | 'ellipse'; mode: SelMode; feather: number; antialias: boolean }
 
@@ -131,6 +145,8 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   private mode: SelMode = 'new';
   private modsAtStart = { shift: false, alt: false };
   private live = { shift: false, alt: false };
+  /** what the frame's edges stick to while it is drawn (View → Snap) */
+  private scene: Scene | null = null;
 
   constructor() { super({ shape: 'rect', mode: 'new', feather: 0, antialias: true }); }
 
@@ -139,14 +155,20 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   protected beginShape(e: PEvent) {
     this.mode = modeFromEvent(e, this.o.mode);
     this.modsAtStart = { shift: e.shift, alt: e.alt };
-    this.start = snapPoint(e.x, e.y);
+    this.scene = snapEnabled() ? snapScene(null).scene : null;
+    this.start = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
     this.cur = { ...this.start };
   }
 
   protected moveShape(e: PEvent) {
     if (!this.start) return;
-    this.cur = snapPoint(e.x, e.y);
+    // (Ctrl held: drawn freely for the moment)
+    const snap = this.scene && !e.ctrl ? this.scene : null;
+    this.cur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
     this.live = { shift: e.shift && !this.modsAtStart.shift, alt: e.alt && !this.modsAtStart.alt };
+    clearSmart();
+    // the lines its edges lie on, as the frame comes out (held square or drawn from its centre, not every edge is where the pointer is)
+    if (snap) showHints(this.rect(), snap, { whole: this.o.shape === 'rect', gaps: false, x: EDGES, y: EDGES });
   }
 
   private rect() {
@@ -182,7 +204,7 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
     applySelection(shape, this.mode, this.o.feather);
   }
 
-  cancel() { super.cancel(); this.start = null; app.update('overlay'); }
+  cancel() { super.cancel(); this.start = null; clearSmart(); app.update('overlay'); }
 
   overlay(g: CanvasRenderingContext2D) {
     if (!this.start || !this.cur) return;

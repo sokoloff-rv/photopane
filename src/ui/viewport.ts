@@ -5,7 +5,9 @@ import { el, clamp } from '../core/util';
 import { t } from '../i18n';
 import { PEvent, Tool } from '../tools/tool';
 import { icon } from './icons';
-import { smartLines } from '../core/snap';
+import { snapScene, snapPointIn, smartLines, clearSmart, snapEnabled } from '../core/snap';
+import type { Scene } from '../core/snap';
+import { drawSnapHints } from './snaphints';
 import { openCanvasContextMenu } from './contextmenu';
 import { iconCursor } from './icons';
 import { sampleColor } from '../tools/paint';
@@ -64,7 +66,7 @@ export class Viewport {
    */
   private presses: [Tool | null, Tool | null] = [null, null];
   /** The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler). */
-  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number } | null = null;
+  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; scene?: Scene | null } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
@@ -663,16 +665,9 @@ export class Viewport {
       for (const x of d.guides.v) { const sx = Math.round(x * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
       g.stroke();
     }
-    if (smartLines.length) {
-      g.strokeStyle = '#ff2d92';
-      g.beginPath();
-      for (const l of smartLines) {
-        if (l.x != null) { const sx = Math.round(l.x * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
-        if (l.y != null) { const sy = Math.round(l.y * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
-      }
-      g.stroke();
-    }
     g.restore();
+    // what a dragged thing sticks to (in the view the drag is in)
+    if (this.active) drawSnapHints(g, d, this.w, this.h);
   }
 
   private drawRulers(g: CanvasRenderingContext2D) {
@@ -720,6 +715,24 @@ export class Viewport {
     g.fillStyle = themeColor('--win');
     g.fillRect(0, 0, RB, RB);
     g.restore();
+  }
+
+  /**
+   * Where the guide being dragged goes: under the pointer, on a whole pixel; with View → Snap it sticks to the edges
+   * and middles of what the layers show and of the canvas (Ctrl held: freely for the moment), which is how a layout
+   * is marked out. The line it sticks to is shown.
+   */
+  private guidePlace(pe: PEvent): number {
+    const g = this.guideDrag!, d = this.doc!;
+    const at = g.axis === 'h' ? pe.y : pe.x;
+    clearSmart();
+    if (pe.ctrl || !snapEnabled()) return Math.round(at);
+    // (the other guides are no targets: a guide on a guide is one guide)
+    if (g.scene === undefined) g.scene = { ...snapScene(null, d).scene, guides: { v: [], h: [] } };
+    const p = snapPointIn(pe.x, pe.y, g.scene!, true);
+    const to = Math.round(g.axis === 'h' ? p.y : p.x);
+    if ((g.axis === 'h' ? p.y : p.x) !== at) smartLines.push(g.axis === 'h' ? { y: to } : { x: to });
+    return to;
   }
 
   private guideAt(pe: PEvent): { axis: 'h' | 'v'; index: number } | null {
@@ -838,8 +851,7 @@ export class Viewport {
     }
     if (this.dragging === 'pick') { this.pickAt(pe); return; }
     if (this.dragging === 'guide' && this.guideDrag) {
-      const g = this.guideDrag;
-      this.doc.guides[g.axis][g.index] = Math.round(g.axis === 'h' ? pe.y : pe.x);
+      this.doc.guides[this.guideDrag.axis][this.guideDrag.index] = this.guidePlace(pe);
       this.renderOverlay();
       return;
     }
@@ -873,11 +885,14 @@ export class Viewport {
       const d = this.doc;
       const pos = d.guides[g.axis][g.index];
       // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
-      // PSD can have such) and was only clicked stays where it is
-      const outside = g.axis === 'h' ? pe.sy < RB || pos < 0 || pos > d.height : pe.sx < RB || pos < 0 || pos > d.width;
+      // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go,
+      // not where the guide stuck: dragged just past an edge, it sticks to that edge, yet it is being taken away.
+      const ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
+      const outside = g.axis === 'h' ? pe.sy < RB || ptr < 0 || ptr > d.height : pe.sx < RB || ptr < 0 || ptr > d.width;
       if (outside && pos !== g.from) d.guides[g.axis].splice(g.index, 1);
       app.guidesEdited(d);
       this.guideDrag = null;
+      clearSmart();
       this.renderOverlay();
     }
     this.updateCursor();

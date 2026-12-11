@@ -12,7 +12,8 @@ import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
 import { docSizeProblem } from '../ui/docdialogs';
-import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
+import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, tol, Scene } from '../core/snap';
+import { sideTargets, snapHints } from '../core/snapgeometry';
 import type { Doc } from '../core/document';
 import { withLinked } from '../core/links';
 import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, shapeApplies } from './transformgeometry';
@@ -49,6 +50,12 @@ export class TransformTool extends Tool {
   private selOnly = false;
   private items: Item[] = [];
   private B: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  /**
+   * The box around what the transformed layers show, before the transform (within B, the box around all their
+   * pixels): it is what sticks to the other layers (View → Snap). A photo clipped to a frame and transformed with it
+   * counts by the frame, not by its own hidden edges. Null: the same as B.
+   */
+  private V: Rect | null = null;
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
   /** see Mode; chosen for one transform: the next one begins as the ordinary one */
@@ -83,7 +90,7 @@ export class TransformTool extends Tool {
     /** the last pointer event of the drag: a key pressed or let go applies to it at once (see keyChanged) */
     last: PEvent;
     /** what the box sticks to while moved or scaled (View → Snap): null while turned, or with snapping off */
-    targets: Targets | null;
+    scene: Scene | null;
   } | null = null;
 
   constructor() { super({}); }
@@ -103,6 +110,7 @@ export class TransformTool extends Tool {
     this.textLayer = null;
     this.mode = 'free';
     this.drag = null;
+    this.V = null;
     if (selOnly) {
       if (!d.selection) return false;
       this.items.push({ layer: d.root, surface: null, src: d.selection.mask, sx: 0, sy: 0, kind: 'sel' });
@@ -166,6 +174,8 @@ export class TransformTool extends Tool {
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
+      // (found now: the masks are turned off below, for the preview)
+      this.V = snapScene(new Set(tops), d).moved;
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
       for (const x of tops) this.addWhole(x);
     }
@@ -712,9 +722,9 @@ export class TransformTool extends Tool {
       kind: h.kind, h: h.kind === 'handle' ? h.h : undefined, start: { x: e.x, y: e.y },
       quad: this.quad.map(p => ({ ...p })) as Quad, aff: this.aff ? { ...this.aff } : null,
       ctrl: act !== 'scale', perspective: act === 'perspective', last: e,
-      // the edges and centres of the other layers, the picture's and the guides (the layers being transformed are
-      // not among them; a selection being transformed sticks to every layer)
-      targets: h.kind !== 'rotate' && snapEnabled() ? collectTargets(this.selOnly ? null : new Set(this.items.map(it => it.layer)), true) : null,
+      // the edges and centres of what the other layers show, the picture's and the guides (the layers being
+      // transformed are not among them; a selection being transformed sticks to every layer)
+      scene: h.kind !== 'rotate' && snapEnabled() ? snapScene(this.selOnly ? null : new Set(this.items.map(it => it.layer)), this.doc ?? app.doc!).scene : null,
     };
   }
 
@@ -724,15 +734,20 @@ export class TransformTool extends Tool {
     dr.last = e;
     let dx = e.x - dr.start.x, dy = e.y - dr.start.y;
     // the box sticks to the targets as a layer dragged with the Move tool does; Ctrl moves or scales it freely
-    const snap = dr.targets && !e.ctrl ? dr.targets : null;
+    const snap = dr.scene && !e.ctrl ? dr.scene : null;
     clearSmart();
     if (dr.kind === 'move') {
-      if (snap) { const s = snapRect(exactBounds(dr.quad, dx, dy), snap); dx += s.dx; dy += s.dy; }
+      // (what sticks is what the layers show; equal gaps are offered to a box that stands square to the picture: the
+      // gaps beside the corners of a turned one say little)
+      const gaps = isSquare(dr.quad);
       // a box only moved keeps to whole pixels, as a layer moved with the Move tool (the preview is what applies)
-      if (this.aff && dr.aff && this.wholeShift(dr.aff)) {
-        const o = this.shift(dr.aff);
+      const whole = !!this.aff && !!dr.aff && this.wholeShift(dr.aff);
+      if (snap) { const s = snapBox(this.shownBox(dr.quad, dx, dy), snap, { gaps, whole }); dx += s.dx; dy += s.dy; }
+      if (whole) {
+        const o = this.shift(dr.aff!);
         dx = Math.round(o.x + dx) - o.x; dy = Math.round(o.y + dy) - o.y;
       }
+      if (snap) showHints(this.shownBox(dr.quad, dx, dy), snap, { whole, gaps });
       this.quad = dr.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff && dr.aff) { this.aff.cx = dr.aff.cx + dx; this.aff.cy = dr.aff.cy + dy; }
     } else if (dr.kind === 'rotate') {
@@ -762,7 +777,8 @@ export class TransformTool extends Tool {
           else {
             // a corner dragged on its own sticks each way (a distort is begun with Ctrl: it sticks once Ctrl is let go)
             const c = { x: q[qi].x + dx, y: q[qi].y + dy };
-            q[qi] = snap ? snapPointTo(c.x, c.y, snap) : c;
+            q[qi] = snap ? snapPointIn(c.x, c.y, snap) : c;
+            if (snap) showHints({ x: q[qi].x, y: q[qi].y, w: 0, h: 0 }, snap, { gaps: false, x: ['min'], y: ['min'] });
           }
         } else {
           const edge = [[0, 1], [1, 2], [2, 3], [3, 0]][(hi - 1) / 2];
@@ -786,47 +802,78 @@ export class TransformTool extends Tool {
   }
 
   /**
-   * A handle dragged on a box that is square to the picture (not turned, or by quarter turns): the edges it moves
-   * stick to the targets, as a moved layer's edges do (a corner's both ways, a side's one way, both opposite edges
-   * with Alt). In proportion the nearer one sets the size and the other way follows. The lines shown are the
-   * targets the moved edges then lie on.
+   * The box around what the transformed layers show (see V), as the box `q`, moved by (dx, dy), places it: exact, not
+   * rounded to whole pixels.
    */
-  private snapScale(t: Targets, hi: number, A: P, proportional: boolean, fromCenter: boolean) {
+  private shownBox(q: Quad, dx = 0, dy = 0): Rect {
+    const B = this.B, V = this.V;
+    if (!V || !B.w || !B.h || (V.x === B.x && V.y === B.y && V.w === B.w && V.h === B.h)) return exactBounds(q, dx, dy);
+    const h = homography(rectQuad(B), q);
+    return exactBounds(rectQuad(V).map(p => applyH(h, p.x, p.y)) as Quad, dx, dy);
+  }
+
+  /**
+   * A handle dragged on a box that is square to the picture (not turned, or by quarter turns): the edges it moves
+   * stick as a moved layer's do, to the lines of the scene and to the places where the gap beside the edge equals
+   * another (a corner's both ways, a side's one way, both opposite edges with Alt). The edges are those of what the
+   * layers show (see V). In proportion the nearer place sets the size and the other way follows. The hints shown are
+   * what then holds for the moved edges.
+   */
+  private snapScale(scene: Scene, hi: number, A: P, proportional: boolean, fromCenter: boolean) {
     const f = this.aff;
     if (!f) return;
     const cs = Math.cos(f.rot), sn = Math.sin(f.rot);
     if (Math.abs(cs * sn) > 1e-6) return;
-    /** the edges the handle moves, each way */
-    const moved = () => {
-      const h = this.handlePoints()[hi];
-      const xs: number[] = [], ys: number[] = [];
-      if (Math.abs(h.x - A.x) > 1e-6) { xs.push(h.x); if (fromCenter) xs.push(2 * A.x - h.x); }
-      if (Math.abs(h.y - A.y) > 1e-6) { ys.push(h.y); if (fromCenter) ys.push(2 * A.y - h.y); }
-      return { xs, ys };
-    };
-    const T = tol();
-    /** the nearest target within reach: d, how far the edge goes; m, by how much the size changes for it */
-    const nearest = (vals: number[], targets: number[], a: number) => {
+    const h = this.handlePoints()[hi];
+    /** the sides the handle moves, each way */
+    const sides = (hv: number, a: number): ('min' | 'max')[] => (Math.abs(hv - a) <= 1e-6 ? [] : fromCenter ? ['min', 'max'] : [hv > a ? 'max' : 'min']);
+    const sx = sides(h.x, A.x), sy = sides(h.y, A.y);
+    const T = tol(), b0 = this.shownBox(this.quad);
+    /** the nearest place within reach: d, how far the edge goes; m, by how much the size changes for it */
+    const nearest = (ax: 'x' | 'y', list: ('min' | 'max')[], a: number) => {
       let b: { d: number; m: number } | null = null;
-      for (const v of vals) for (const tt of targets) {
-        const d = tt - v, m = (tt - a) / (v - a);
-        if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
+      for (const side of list) {
+        const v = ax === 'x' ? (side === 'min' ? b0.x : b0.x + b0.w) : (side === 'min' ? b0.y : b0.y + b0.h);
+        if (Math.abs(v - a) <= 1e-6) continue;
+        for (const tt of sideTargets(b0, ax, side, scene, { tol: T, gaps: true, own: !fromCenter })) {
+          const d = tt - v, m = (tt - a) / (v - a);
+          if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
+        }
       }
       return b;
     };
-    const e0 = moved();
-    const bx = nearest(e0.xs, t.xs, A.x), by = nearest(e0.ys, t.ys, A.y);
-    if (!bx && !by) return;
-    let mx = bx?.m ?? 1, my = by?.m ?? 1;
-    if (proportional) mx = my = bx && (!by || Math.abs(bx.d) <= Math.abs(by.d)) ? bx.m : by!.m;
-    // (turned a quarter, the box's width runs along the picture's height)
-    const quarter = Math.abs(sn) > 0.5;
-    f.sx *= quarter ? my : mx; f.sy *= quarter ? mx : my;
-    f.cx = A.x + (f.cx - A.x) * mx; f.cy = A.y + (f.cy - A.y) * my;
-    this.quad = this.quadFromAffine(f);
-    const e1 = moved();
-    for (const v of e1.xs) { const x = t.xs.find(tt => Math.abs(tt - v) < 1e-3); if (x !== undefined) smartLines.push({ x }); }
-    for (const v of e1.ys) { const y = t.ys.find(tt => Math.abs(tt - v) < 1e-3); if (y !== undefined) smartLines.push({ y }); }
+    const bx = nearest('x', sx, A.x), by = nearest('y', sy, A.y);
+    if (bx || by) {
+      let mx = bx?.m ?? 1, my = by?.m ?? 1;
+      /** the ways whose place set the size */
+      const set = { x: !!bx, y: !!by };
+      if (proportional) {
+        const byX = !!bx && (!by || Math.abs(bx.d) <= Math.abs(by.d));
+        mx = my = byX ? bx!.m : by!.m;
+        set.x = byX; set.y = !byX;
+      }
+      const f0 = { ...f };
+      const put = () => {
+        Object.assign(f, f0);
+        // (turned a quarter, the box's width runs along the picture's height)
+        const quarter = Math.abs(sn) > 0.5;
+        f.sx *= quarter ? my : mx; f.sy *= quarter ? mx : my;
+        f.cx = A.x + (f.cx - A.x) * mx; f.cy = A.y + (f.cy - A.y) * my;
+        this.quad = this.quadFromAffine(f);
+      };
+      put();
+      // A gap the edge was put at may be gone where the box now lies (in proportion the other way changes too, and a
+      // neighbour can stop facing it): with nothing to say why, the edge is not stuck this time.
+      const h = snapHints(this.shownBox(this.quad), scene, { eps: 0.01, gaps: true, x: sx, y: sy });
+      const told = (ax: 'x' | 'y') => h.lines.some(l => l[ax] !== undefined) || h.gaps.some(g => g.axis === ax);
+      const lostX = set.x && !told('x'), lostY = set.y && !told('y');
+      if (lostX || lostY) {
+        if (proportional) mx = my = 1;
+        else { if (lostX) mx = 1; if (lostY) my = 1; }
+        put();
+      }
+    }
+    showHints(this.shownBox(this.quad), scene, { x: sx, y: sy });
   }
 
   up() {
@@ -1035,6 +1082,14 @@ function transformPixels(src: HTMLCanvasElement, sx: number, sy: number, M: DOMM
   g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M).translate(sx, sy));
   g.drawImage(src, 0, 0);
   return { c, x: r.x, y: r.y };
+}
+
+/** The quad is a rectangle that stands square to the picture (not turned, skewed or distorted; flipped or turned by quarters it still is). */
+function isSquare(q: Quad): boolean {
+  const e = 1e-6;
+  const level = (a: P, b: P) => Math.abs(a.y - b.y) < e, upright = (a: P, b: P) => Math.abs(a.x - b.x) < e;
+  return (level(q[0], q[1]) && level(q[2], q[3]) && upright(q[1], q[2]) && upright(q[3], q[0]))
+    || (upright(q[0], q[1]) && upright(q[2], q[3]) && level(q[1], q[2]) && level(q[3], q[0]));
 }
 
 /** The quad's bounds moved by (dx, dy), exact (quadBounds rounds them out to whole pixels). */

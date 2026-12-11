@@ -37,8 +37,9 @@ test.describe('guides in a PSD', () => {
     expect(await drawnAt(app, 30, 3, 'x'), 'no guide here').toBe(0);
 
     // dragged with the Move tool (to about 30: where the pointer's whole screen pixel falls): the picture has unsaved
-    // changes, and Ctrl+S writes the guides as they are now
-    await app.evaluate(() => window.__photopane.setTool('move'));
+    // changes, and Ctrl+S writes the guides as they are now (View → Snap off: a guide dragged sticks to the picture's
+    // middle, 25, which is not what is looked at here)
+    await app.evaluate(() => { const pp = window.__photopane; pp.app.settings.snap = false; return pp.setTool('move'); });
     await drag(app, [10, 12], [30, 12]);
     await expect.poll(async () => (await doc(app)).guides.v[0]).toBeGreaterThan(27);
     const at = (await doc(app)).guides.v[0];
@@ -69,7 +70,8 @@ test.describe('guides in a PSD', () => {
       f.writeDelay = 1000;
       f.handle.createWritable = async () => { (window as any).__writing = true; return begin(); };
     });
-    await app.evaluate(() => window.__photopane.setTool('move'));
+    // (View → Snap off, as above)
+    await app.evaluate(() => { const pp = window.__photopane; pp.app.settings.snap = false; return pp.setTool('move'); });
     await change(app);
     await app.keyboard.press('Control+s');
     await app.waitForFunction(() => (window as any).__writing === true);

@@ -29,7 +29,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 ## What it can do
 
-**Layers & typography.** Work freely with layer groups, layer masks, clipping masks, 17 blend modes, opacity, and locked transparency. Add live layer styles — drop shadow, stroke, bevel and emboss, color and gradient overlays — that update as you edit. Free Transform includes distortion and perspective, and text layers stay editable with system fonts and Google Fonts.
+**Layers & typography.** Work freely with layer groups, layer masks, clipping masks, 17 blend modes, opacity, and locked transparency. Add live layer styles — drop shadow, stroke, bevel and emboss, color and gradient overlays — that update as you edit. Free Transform includes distortion and perspective, and text layers stay editable with system fonts and Google Fonts. As you arrange layers, they snap to each other's edges and centers and to equal gaps, with the matching spacing marked in pixels.
 
 **Light and color.** A single **Adjust** window brings together light, color, skin tone, clarity, grain, and vignette — complete with an Auto button and custom presets. For finer control, open Levels, Curves, the HSL Mixer, or Toning. Every adjustment previews live as you move the sliders, and several windows can stay open at once.
 

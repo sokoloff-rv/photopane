@@ -19,6 +19,8 @@ import { spacer, textButton } from './transform';
 import { toast } from '../ui/dialog';
 import { loadLocalFontList, localFamilies, registerFamily, localFontsSupported } from '../core/fonts';
 import { clearFontCaches } from '../core/text';
+import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { EDGES } from './select';
 
 interface TextOpts { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; align: 'left' | 'center' | 'right'; leading: number; tracking: number; weight: number; strike: boolean; caps: boolean }
 
@@ -55,6 +57,10 @@ export class TextTool extends Tool<TextOpts> {
   private lastText = '';
   private dragStart: { x: number; y: number } | null = null;
   private dragCur: { x: number; y: number } | null = null;
+  /** what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show */
+  private scene: Scene | null = null;
+  /** where a text box drawn begins: the press, stuck to that (a click puts a line of text exactly where it is made) */
+  private boxStart: { x: number; y: number } | null = null;
   private selecting: number | null = null;
   private blinkOn = true;
   private blinkTimer = 0;
@@ -93,6 +99,8 @@ export class TextTool extends Tool<TextOpts> {
     if (hit) { this.edit(hit); this.pointerSelect(e); return; }
     this.dragStart = { x: e.x, y: e.y };
     this.dragCur = { x: e.x, y: e.y };
+    this.scene = snapEnabled() ? snapScene(null).scene : null;
+    this.boxStart = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
   }
 
   /** Click / double click / triple click inside the edited text. */
@@ -144,7 +152,15 @@ export class TextTool extends Tool<TextOpts> {
       app.update('overlay');
       return;
     }
-    if (this.dragStart) { this.dragCur = { x: e.x, y: e.y }; app.update('overlay'); }
+    if (this.dragStart) {
+      // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
+      const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
+      const snap = far && this.scene && !e.ctrl ? this.scene : null;
+      this.dragCur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
+      clearSmart();
+      if (snap) { const b = this.boxStart ?? s, r = normRect(b.x, b.y, this.dragCur.x, this.dragCur.y); showHints(r, snap, { gaps: false, x: EDGES, y: EDGES }); }
+      app.update('overlay');
+    }
   }
 
   up() {
@@ -152,11 +168,14 @@ export class TextTool extends Tool<TextOpts> {
     if (!this.dragStart) return;
     const s = this.dragStart, c = this.dragCur!;
     this.dragStart = null;
+    clearSmart();
     const d = app.doc!;
     const td: TextData = { ...defaultText(), ...this.o, color: { ...app.fg }, text: '' };
     const screenDist = Math.hypot(c.x - s.x, c.y - s.y) * d.zoom;
     if (screenDist > 8) {
-      const r = normRect(s.x, s.y, c.x, c.y);
+      // (a box: from where the press stuck to)
+      const b = this.boxStart ?? s;
+      const r = normRect(b.x, b.y, c.x, c.y);
       td.box = { w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
       td.ax = r.x; td.ay = r.y; td.align = this.o.align;
     } else {
@@ -271,7 +290,7 @@ export class TextTool extends Tool<TextOpts> {
     app.update('options', 'overlay');
   }
 
-  cancel() { if (this.editing) this.commit(); this.dragStart = null; }
+  cancel() { if (this.editing) this.commit(); if (this.dragStart) clearSmart(); this.dragStart = null; }
   deactivate() { this.cancel(); }
   busy() { return !!this.editing; }
 
@@ -294,7 +313,8 @@ export class TextTool extends Tool<TextOpts> {
   overlay(g: CanvasRenderingContext2D) {
     const v = app.viewport;
     if (this.dragStart && this.dragCur) {
-      const a = v.toScreen(this.dragStart.x, this.dragStart.y), b = v.toScreen(this.dragCur.x, this.dragCur.y);
+      const from = this.boxStart ?? this.dragStart;
+      const a = v.toScreen(from.x, from.y), b = v.toScreen(this.dragCur.x, this.dragCur.y);
       g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#fff'; g.strokeRect(a.x + 0.5, a.y + 0.5, b.x - a.x, b.y - a.y); g.restore();
     }
     const l = this.editing || app.doc?.active;

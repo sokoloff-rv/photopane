@@ -11,10 +11,9 @@ import type { Targets } from './snap';
  */
 
 /**
- * A pixel belongs to the picture when its alpha is above this (of 255): the same as for the boxes of layers that
- * layers stick to (see snap.ts). A hard edge is found at its very last pixel, a smoothed one too (its faintest pixels
- * lie within the same pixel row), while the all but invisible end of a soft shadow or of an eraser's soft edge (under
- * about 3 % opacity) does not push the box out to where nothing is seen.
+ * A pixel belongs to the picture when its alpha is above this (of 255). A hard edge is found at its very last pixel,
+ * a smoothed one too (its faintest pixels lie within the same pixel row), while the all but invisible end of a soft
+ * shadow or of an eraser's soft edge (under about 3 % opacity) does not push the box out to where nothing is seen.
  */
 export const CONTENT_ALPHA = 8;
 

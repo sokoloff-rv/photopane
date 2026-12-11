@@ -295,13 +295,22 @@ export function edgesOf(
   if (!l.isGroup) { const own = pixelBounds(l, doc, mode); return o.leaf ? o.leaf(l, own) : own; }
   let u: Rect | null = null;
   for (const c of l.children) if (c.visible) u = rectUnion(u, edgesOf(c, doc, o));
+  if (!u) return u;
+  const r = groupReveal(l, u, doc, mode);
+  return r === undefined ? u : r && rectIntersect(u, r);
+}
+
+/**
+ * The box around what a group's mask reveals, as far as it cuts the box `u` around what the group's layers show: null
+ * when it reveals nothing, undefined when the group has no mask turned on, or one that cuts nothing off `u`.
+ */
+export function groupReveal(l: Layer, u: Rect, doc: Changes, mode: EdgeMode = 'normal'): Rect | null | undefined {
   const m = l.mask;
-  if (!u || !m?.enabled) return u;
+  if (!m?.enabled) return undefined;
   // (a mask revealing all beyond its canvas restricts nothing that reaches past it)
   const mr = m.bounds();
-  if (m.fill === 255 && !(u.x >= mr.x && u.y >= mr.y && u.x + u.w <= mr.x + mr.w && u.y + u.h <= mr.y + mr.h)) return u;
-  const r = revealedBounds(l, m, doc, mode);
-  return r && rectIntersect(u, r);
+  if (m.fill === 255 && !(u.x >= mr.x && u.y >= mr.y && u.x + u.w <= mr.x + mr.w && u.y + u.h <= mr.y + mr.h)) return undefined;
+  return revealedBounds(l, m, doc, mode);
 }
 
 /**

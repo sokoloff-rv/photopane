@@ -30,7 +30,7 @@ import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
 import { CropTool, PerspCropTool } from './tools/crop';
-import { smartLines } from './core/snap';
+import { smartLines, smartGaps } from './core/snap';
 import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
@@ -488,7 +488,12 @@ export function installTestHooks(app: App) {
     /** The Perspective Crop tool's frame: its four corners, clockwise from the top left (null: none, or another tool is chosen). */
     perspCropCorners: (): { x: number; y: number }[] | null => (app.tool instanceof PerspCropTool ? app.tool.corners() : null),
     /** The lines shown across the picture while something dragged sticks to them: `x` of an upright one, `y` of a level one. */
-    snapLines: (): { x?: number; y?: number }[] => smartLines.map(l => ({ ...l })),
+    snapLines: (): { x?: number; y?: number; from?: number; to?: number }[] => smartLines.map(l => ({ ...l })),
+    /**
+     * The equal gaps marked while something dragged sticks to them: each runs along `axis` between `from` and `to`, at
+     * `at` across (document coordinates); `size` is the width its label shows.
+     */
+    snapGaps: (): { axis: 'x' | 'y'; from: number; to: number; at: number; size: number }[] => smartGaps.map(g => ({ ...g, size: g.to - g.from })),
     tools: () => app.tools.map(t => ({ id: t.id, options: { ...t.o } })),
     /** Chooses a toolbar tool, and sets some of its options. */
     async setTool(id: string, options?: Record<string, unknown>) {

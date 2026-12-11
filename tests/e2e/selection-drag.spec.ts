@@ -83,6 +83,8 @@ test('while dragging in Compare, the other picture keeps its own outline', async
   await app.evaluate(async b => {
     const pp = window.__photopane;
     await pp.openFile(b, 'q.png');
+    // (the outline sticks to the picture's edges and middle as it is dragged: not what is looked at here)
+    pp.app.settings.snap = false;
     await pp.select({ rect: [24, 22, 48, 40] });
     pp.app.commit('h.select');
     await pp.run('compare');
@@ -109,6 +111,8 @@ for (const tool of ['lasso', 'wand'] as const) {
     await app.evaluate(async ({ b, tool }) => {
       const pp = window.__photopane;
       await pp.openFile(b, 'q.png');
+      // (the outline sticks to the picture's edges and middle as it is dragged: not what is looked at here)
+      pp.app.settings.snap = false;
       await pp.select({ rect: [24, 22, 48, 40] });
       await pp.setTool(tool, { ...(tool === 'lasso' ? { type: 'poly' } : {}) });
     }, { b: await quartersFile(app, 220, 140), tool });

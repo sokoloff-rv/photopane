@@ -3,9 +3,9 @@ import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { RGB, css } from '../core/color';
 import { newRasterLayer, numberedName } from '../core/layer';
-import { snapPoint, clearSmart } from '../core/snap';
+import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
-import { snap45 } from './select';
+import { snap45, EDGES } from './select';
 import { applyBuffer } from './paint';
 import { createCanvas, ctx2d } from '../core/util';
 
@@ -22,30 +22,51 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private a: { x: number; y: number } | null = null;
   private b: { x: number; y: number } | null = null;
   private live = { shift: false, alt: false };
+  /** what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show */
+  private scene: Scene | null = null;
+  /** Ctrl is held: drawn freely for the moment */
+  private free = false;
 
   constructor() {
     super({ kind: 'rect', fill: true, fillColor: { r: 10, g: 132, b: 255 }, strokeWidth: 0, strokeColor: { r: 0, g: 0, b: 0 }, radius: 0, layer: 'current' });
   }
 
   down(e: PEvent) {
-    const p = snapPoint(e.x, e.y);
+    this.scene = snapEnabled() ? snapScene(null).scene : null;
+    this.free = e.ctrl;
+    const p = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
     this.a = p; this.b = { ...p };
   }
 
   move(e: PEvent) {
     if (!this.a) return;
     this.live = { shift: e.shift, alt: e.alt };
-    this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : snapPoint(e.x, e.y);
+    this.free = e.ctrl;
+    const snap = this.scene && !e.ctrl ? this.scene : null;
+    this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
+    this.hints();
     app.update('overlay');
+  }
+
+  /**
+   * The lines the shape's edges lie on, as it comes out (held square or drawn from its centre, not every edge is
+   * where the pointer is); a line's, those its end lies on.
+   */
+  private hints() {
+    clearSmart();
+    if (!this.scene || this.free || !this.a || !this.b) return;
+    if (this.o.kind === 'line') { showHints({ x: this.b.x, y: this.b.y, w: 0, h: 0 }, this.scene, { gaps: false, x: ['min'], y: ['min'] }); return; }
+    const k = this.geom();
+    showHints({ x: k.x0, y: k.y0, w: k.x1 - k.x0, h: k.y1 - k.y0 }, this.scene, { gaps: false, x: EDGES, y: EDGES });
   }
 
   /** Alt (from the centre) and Shift (square/circle) pressed or released mid-drag apply at once, without moving. */
   keydown(e: KeyboardEvent) {
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; app.update('overlay'); return true; }
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); return true; }
     return false;
   }
   keyup(e: KeyboardEvent) {
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; app.update('overlay'); }
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
   }
 
   /** Geometry in document coordinates. */
@@ -132,7 +153,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
     app.commit('tool.shape');
   }
 
-  cancel() { this.a = null; app.update('overlay'); }
+  cancel() { this.a = null; clearSmart(); app.update('overlay'); }
 
   overlay(g: CanvasRenderingContext2D) {
     if (!this.a || !this.b) return;

@@ -258,7 +258,7 @@ export class CropTool extends Tool<CropOpts> {
    * transparent), so that the margins can be cut off exactly.
    */
   private targets(): Targets {
-    const tg = collectTargets(null, false);
+    const tg = collectTargets();
     if (!snapEnabled()) return tg;
     const c = contentTargets(app.doc!);
     return { xs: [...tg.xs, ...c.xs], ys: [...tg.ys, ...c.ys] };
@@ -283,7 +283,7 @@ export class CropTool extends Tool<CropOpts> {
       // moved whole, the frame's edges (and middle) stick to the picture's edges, middle and guides within a few
       // screen pixels, so a frame as wide or as high as the picture is easy to place exactly; it can go past them
       const r0 = { ...dr.r, x: dr.r.x + e.x - dr.start.x, y: dr.r.y + e.y - dr.start.y };
-      const s = snapRect(r0, collectTargets(null, false));
+      const s = snapRect(r0, collectTargets());
       // its edges (not its middle) stick to where the picture's content ends as well, each way to whichever is nearer
       if (snapEnabled()) {
         const c = snapEdges(r0, contentTargets(app.doc), tol());

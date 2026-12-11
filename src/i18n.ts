@@ -936,7 +936,7 @@ const D: Record<string, [string, string]> = {
   'tools.showAll': ['Показать все инструменты', 'Show All Tools'],
   'tools.hidden': ['Скрытые инструменты', 'Hidden tools'],
 
-  'hint.move': ['Перетаскивайте слой по холсту. Ctrl выбирает слой под курсором, стрелки сдвигают на 1 px (с Shift — на 10 px)', 'Drag to move the layer. Hold Ctrl to pick a layer under the cursor, or use arrow keys to nudge 1 px (Shift: 10 px)'],
+  'hint.move': ['Перетаскивайте слой. Нажатие с Ctrl выбирает слой под курсором, Ctrl при перетаскивании отключает привязку. Стрелки сдвигают на 1 px (с Shift — на 10)', 'Drag to move the layer. Press with Ctrl to pick the layer under the cursor; hold Ctrl while dragging to turn snapping off. Arrow keys nudge 1 px (Shift: 10)'],
   'hint.marquee': ['Shift добавляет, Alt вычитает, Shift+Alt пересекает. При рисовании Shift держит пропорции, Alt рисует от центра', 'Shift adds, Alt subtracts, Shift+Alt intersects. While dragging, hold Shift for a square/circle or Alt to draw from the center'],
   'hint.lasso': ['Обычное — обведите от руки, прямолинейное — по кликам, магнитное — ведите вдоль края. Ctrl правит точку, Enter или двойной клик замыкают, Backspace или Ctrl+Z убирает точку, Esc отменяет', 'Freehand: drag around; polygonal: click corners; magnetic: guide along an edge. Hold Ctrl to adjust a point, press Enter or double-click to close, Backspace or Ctrl+Z to undo a point, Esc to cancel'],
   'hint.lassoReopen': ['Ctrl+Z — снова открыть только что замкнутый контур и продолжить его, клик — начать новый', 'Press Ctrl+Z to reopen the outline you just closed and continue it, or click to start a new one'],

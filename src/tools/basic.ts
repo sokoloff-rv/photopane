@@ -13,7 +13,7 @@ import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
 import { applyBuffer, compositeStroke, sampleColor } from './paint';
 import { snap45 } from './select';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
-import { collectTargets, snapRect, clearSmart, Targets, snapEnabled } from '../core/snap';
+import { snapScene, shownBounds, snapBox, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { layerBounds, cloneLayer } from '../core/ops';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
 import { withLinked, relinkCopies } from '../core/links';
@@ -157,8 +157,12 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
   private layers: Layer[] = [];
+  /** the box around what is moved, as it lay when the drag began: it is what sticks (View → Snap) */
   private startBounds: Rect | null = null;
-  private targets: Targets | null = null;
+  /** what it sticks to: the canvas, the guides and what the layers that stay show */
+  private scene: Scene | null = null;
+  /** the drag's last pointer event: Ctrl or Shift pressed or let go applies to it at once (see keyChanged) */
+  private last: PEvent | null = null;
 
   constructor() { super({ autoSelect: false }); }
 
@@ -219,7 +223,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
         const ab = b.w * b.h <= 4e6 ? alphaBounds(f.canvas) : { x: 0, y: 0, w: b.w, h: b.h };
         if (ab) sb = unionRect(sb, { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h });
       }
-      for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
+      const tb = texts.length ? shownBounds(texts) : null;
+      if (tb) sb = unionRect(sb, tb);
       this.startBounds = sb;
     } else {
       // every layer selected in the panel moves together (Ctrl/Shift+click there), and so do the layers linked with
@@ -228,17 +233,18 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const sel = app.layersPanel.selected();
       this.layers = withLinked(sel.length ? sel : [l], d.layers);
       this.items = this.layers.flatMap(movable);
-      let b: Rect | null = null;
-      if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
-        const r = layerBounds(x);
-        if (!r) continue;
-        if (!b) { b = r; continue; }
-        const x0 = Math.min(b.x, r.x), y0 = Math.min(b.y, r.y);
-        b = { x: x0, y: y0, w: Math.max(b.x + b.w, r.x + r.w) - x0, h: Math.max(b.y + b.h, r.y + r.h) - y0 };
-      }
-      this.startBounds = b;
+      this.startBounds = null;
     }
-    this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
+    // What sticks is what the eye sees move: the box around what the moved layers show (a photo clipped to a frame
+    // counts by the frame, not by its own hidden edges), over the boxes of what the other layers show. (Not for an
+    // arrow key, which moves by exact steps.)
+    this.scene = null;
+    this.last = null;
+    if (e.button >= 0 && snapEnabled()) {
+      const s = snapScene(new Set(this.layers), d);
+      if (!this.floats.length && !this.mfloat) this.startBounds = s.moved;
+      if (this.startBounds) this.scene = s.scene;
+    } else this.startBounds = null;
     // dragged onto another document's tab, the layers are copied there (layerdrag.ts); a piece of a mask is not a
     // layer: it stays in this document, and no tab takes it
     if (e.button === 0 && !this.mfloat) dragLayersToTabs(d, this);
@@ -298,17 +304,32 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
 
   move(e: PEvent) {
     if (!this.start) return;
+    this.last = e;
     let dx = Math.round(e.x - this.start.x), dy = Math.round(e.y - this.start.y);
     if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-    if (this.startBounds && this.targets && !e.ctrl) {
+    clearSmart();
+    // (Ctrl held: moved freely for the moment)
+    if (this.startBounds && this.scene && !e.ctrl) {
       const b = this.startBounds;
-      const s = snapRect({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.targets);
-      if (!(e.shift && dx === 0)) dx += Math.round(s.dx);
-      if (!(e.shift && dy === 0)) dy += Math.round(s.dy);
+      // with Shift the move is held to one direction: it sticks along it only
+      const fx = !(e.shift && dx === 0), fy = !(e.shift && dy === 0);
+      const s = snapBox({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.scene, { x: fx, y: fy, whole: true });
+      // (a layer lies on whole pixels: a line half a pixel off, as the middle of an odd width is, is met as nearly as they allow)
+      dx += Math.round(s.dx); dy += Math.round(s.dy);
+      showHints({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.scene, { whole: true, x: fx ? undefined : [], y: fy ? undefined : [] });
     }
     if (dx || dy) this.moved = true;
     this.apply(dx, dy);
   }
+
+  /** Ctrl or Shift pressed or let go during a drag: the move is worked out again where the pointer is, at once. */
+  private keyChanged(e: KeyboardEvent) {
+    if (!this.start || !this.last || e.repeat || !['Shift', 'Control', 'Meta'].includes(e.key)) return;
+    this.move({ ...this.last, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
+  }
+
+  keyup(e: KeyboardEvent) { this.keyChanged(e); }
 
   private apply(dx: number, dy: number) {
     if (this.mfloat) { this.showMask(dx, dy); return; }
@@ -596,6 +617,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   keydown(e: KeyboardEvent) {
     const k = e.key;
     const arrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k);
+    this.keyChanged(e);
     // during a drag: Esc puts everything back; an arrow waits for the release (it lifted the dragged pixels
     // again, into an empty piece, and they were lost)
     if (this.start) {
@@ -609,7 +631,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const dx = k === 'ArrowLeft' ? -n : k === 'ArrowRight' ? n : 0;
     const dy = k === 'ArrowUp' ? -n : k === 'ArrowDown' ? n : 0;
     this.down({ x: 0, y: 0, sx: 0, sy: 0, shift: false, alt: false, ctrl: false, button: -1, pressure: 1, pen: false });
-    this.startBounds = null; this.targets = null;
+    this.startBounds = null; this.scene = null;
     this.moved = true;
     this.apply(dx, dy);
     this.up();

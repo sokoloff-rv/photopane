@@ -49,7 +49,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 **Files & color profiles.** Open PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files. Save PSD with layers, masks, styles, and editable text, or export to JPEG, PNG, WebP, and PDF with a live file-size preview as you choose the quality. Batch-process folders or groups of files in one go, and work accurately across sRGB, Display P3, and Adobe RGB color profiles.
 
-**Optional AI.** Upscale images 2x or 4x offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
+**Optional AI.** Upscale images 2x or 4x offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Enhance Quality cleans noise and compression marks from a layer with the same models, without changing the image size. Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
 
 **Learn as you go.** Open **Help → Learn PhotoPane** (`F1`) for a searchable, plain-language guide to every tool, adjustment, and filter in a floating window that stays beside your work.
 

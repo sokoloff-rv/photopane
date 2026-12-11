@@ -121,7 +121,7 @@ describe('batch: errors', () => {
 
   it('stops at the first result it cannot write when a cloud service is paid for each file', async () => {
     const sent: number[] = [];
-    const ai: BatchAi = { upscale: async c => { sent.push(c.width); return c; }, matte: async c => c };
+    const ai: BatchAi = { enhance: async c => c, upscale: async c => { sent.push(c.width); return c; }, matte: async c => c };
     const s = source(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg'], { failWrite: n => n === 'b.jpg' });
     const r = await runBatch(s.src, { ...OPS, upscale: true, upscaleEngine: 'topaz' }, s.out, () => {}, never, ai);
     expect(names(s.written)).toEqual(['a.jpg']);
@@ -132,7 +132,7 @@ describe('batch: errors', () => {
   });
 
   it('an error that every file would meet (the service refusing the key) stops the batch', async () => {
-    const ai: BatchAi = { upscale: async () => { throw Object.assign(new Error('bad key'), { everyFile: true }); }, matte: async c => c };
+    const ai: BatchAi = { enhance: async c => c, upscale: async () => { throw Object.assign(new Error('bad key'), { everyFile: true }); }, matte: async c => c };
     const s = source(['a.jpg', 'b.jpg', 'c.jpg']);
     const r = await runBatch(s.src, { ...OPS, upscale: true, upscaleEngine: 'stability' }, s.out, () => {}, never, ai);
     expect(s.written).toEqual([]);
@@ -157,7 +157,7 @@ describe('batch: cancelling', () => {
 
   it('writes nothing for a file whose AI step gave up, and lists no error for it', async () => {
     let cancelled = false, calls = 0;
-    const ai: BatchAi = { upscale: async c => { if (++calls === 2) { cancelled = true; return null; } return c; }, matte: async c => c };
+    const ai: BatchAi = { enhance: async c => c, upscale: async c => { if (++calls === 2) { cancelled = true; return null; } return c; }, matte: async c => c };
     const s = source(['a.jpg', 'b.jpg', 'c.jpg']);
     const r = await runBatch(s.src, { ...OPS, upscale: true }, s.out, () => {}, () => cancelled, ai);
     expect(names(s.written)).toEqual(['a.jpg']);
@@ -168,7 +168,7 @@ describe('batch: cancelling', () => {
   it('writes nothing for a file whose cloud request came back after Cancel, and sends no more', async () => {
     let cancelled = false, calls = 0;
     // (the request cancelled too late: its answer still comes)
-    const ai: BatchAi = { upscale: async c => c, matte: async c => { calls++; cancelled = true; return c; } };
+    const ai: BatchAi = { enhance: async c => c, upscale: async c => c, matte: async c => { calls++; cancelled = true; return c; } };
     for (const overwrite of [false, true]) {
       cancelled = false; calls = 0;
       const s = source(['a.png', 'b.png']);
@@ -193,7 +193,7 @@ describe('batch: cancelling', () => {
 
   it('an error of the file being made when Cancel is pressed is not listed', async () => {
     let cancelled = false;
-    const ai: BatchAi = { upscale: async () => { cancelled = true; throw new Error('aborted'); }, matte: async c => c };
+    const ai: BatchAi = { enhance: async c => c, upscale: async () => { cancelled = true; throw new Error('aborted'); }, matte: async c => c };
     const s = source(['a.jpg', 'b.jpg']);
     const r = await runBatch(s.src, { ...OPS, upscale: true }, s.out, () => {}, () => cancelled, ai);
     expect(r).toEqual({ done: 0, errors: [], stopped: true });
@@ -219,12 +219,53 @@ describe('batch: one picture', () => {
   it('runs the AI steps in order, upscaling first, and uses their results', async () => {
     const order: string[] = [];
     const ai: BatchAi = {
+      enhance: async c => { order.push(`enhance ${c.width}`); return c; },
       upscale: async c => { order.push(`upscale ${c.width}`); const u = document.createElement('canvas'); u.width = c.width * 2; u.height = c.height * 2; return u; },
       matte: async c => { order.push(`matte ${c.width}`); return c; },
     };
     const r = await processImage(bytes('x'), 'a.png', { ...OPS, upscale: true, removeBg: true }, ai);
     expect(order).toEqual(['upscale 40', 'matte 80']);
     expect(standInSize(r.data)).toEqual({ w: 80, h: 60 });
+  });
+
+  it('enhances the quality first, at the picture\'s own size, and the other steps work on its result', async () => {
+    const order: string[] = [];
+    const enhanced = document.createElement('canvas');
+    enhanced.width = 40; enhanced.height = 30;
+    const ai: BatchAi = {
+      enhance: async c => { order.push(`enhance ${c.width}×${c.height}`); return enhanced; },
+      upscale: async c => { order.push(`upscale ${c === enhanced}`); return c; },
+      matte: async c => { order.push(`matte ${c === enhanced}`); return c; },
+    };
+    const r = await processImage(bytes('x'), 'a.png', { ...OPS, enhance: true, removeBg: true }, ai);
+    expect(order).toEqual(['enhance 40×30', 'matte true']);
+    expect(standInSize(r.data)).toEqual({ w: 40, h: 30 });
+    // (the window offers one of the two; given both, the enhancement goes first)
+    order.length = 0;
+    await processImage(bytes('x'), 'a.png', { ...OPS, enhance: true, upscale: true }, ai);
+    expect(order).toEqual(['enhance 40×30', 'upscale true']);
+    // without the step it is not called
+    order.length = 0;
+    await processImage(bytes('x'), 'a.png', OPS, ai);
+    expect(order).toEqual([]);
+  });
+
+  it('a cancelled enhancement leaves the file, and a cloud one stops the batch at a result it cannot write', async () => {
+    let cancelled = false;
+    const s = source(['a.jpg', 'b.jpg', 'c.jpg']);
+    const stops: BatchAi = { enhance: async () => { cancelled = true; return null; }, upscale: async c => c, matte: async c => c };
+    const r = await runBatch(s.src, { ...OPS, enhance: true }, s.out, () => {}, () => cancelled, stops);
+    expect([r.done, r.errors, r.stopped, s.written]).toEqual([0, [], true, []]);
+
+    const sent: string[] = [];
+    const paid: BatchAi = { enhance: async c => { sent.push('x'); return c; }, upscale: async c => c, matte: async c => c };
+    const f = source(['a.jpg', 'b.jpg', 'c.jpg'], { failWrite: n => n === 'a.jpg' });
+    const cloud = await runBatch(f.src, { ...OPS, enhance: true, enhanceEngine: 'stability' }, f.out, () => {}, never, paid);
+    expect([sent.length, cloud.stopped]).toEqual([1, true]);
+    // (a local model costs nothing: the batch goes on to the other files)
+    const g = source(['a.jpg', 'b.jpg', 'c.jpg'], { failWrite: n => n === 'a.jpg' });
+    const local = await runBatch(g.src, { ...OPS, enhance: true, enhanceEngine: 'localPhoto' }, g.out, () => {}, never, paid);
+    expect([local.done, local.stopped]).toEqual([2, false]);
   });
 
   it('keeps the resolution the file states, 72 when it states none', async () => {
@@ -267,5 +308,12 @@ describe('batch: remembered options', () => {
     expect(['local', 'localFast']).toContain(o.bgEngine);
     expect(o.long).toBe(2000);
     expect(batchOps({ scale: 4 }).scale).toBe(4);
+  });
+
+  it('Enhance quality is off until chosen, with a local model; with Upscale chosen too, Upscale stays', () => {
+    expect(batchOps(undefined)).toMatchObject({ enhance: false, enhanceEngine: 'local' });
+    expect(batchOps({ enhance: true, enhanceEngine: 'topaz' })).toMatchObject({ enhance: true, enhanceEngine: 'topaz', upscale: false });
+    expect(batchOps({ enhance: true, enhanceEngine: 'gone' }).enhanceEngine).toBe('local');
+    expect(batchOps({ enhance: true, upscale: true })).toMatchObject({ enhance: false, upscale: true });
   });
 });

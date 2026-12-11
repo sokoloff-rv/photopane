@@ -1,7 +1,7 @@
 import { t } from '../i18n';
 import { el } from '../core/util';
 import { openDialog } from './dialog';
-import { LOCAL_MODELS, ModelId, allowDownload, isModelCached, modelSizeMb } from '../ai/models';
+import { LOCAL_MODELS, ModelId, allowDownload, isModelDownloaded, modelSizeMb, wasDroppedForRoom } from '../ai/models';
 
 /**
  * Before anything that needs a local model which is not downloaded yet: which model it is and how large, asked
@@ -10,12 +10,13 @@ import { LOCAL_MODELS, ModelId, allowDownload, isModelCached, modelSizeMb } from
  * cache has been looked in.
  */
 export async function confirmModelDownload(id: ModelId, wanted: () => boolean = () => true): Promise<boolean> {
-  const cached = await isModelCached(id);
+  const cached = await isModelDownloaded(id);
   if (!wanted()) return false;
   if (cached) return true;
   const ok = await new Promise<boolean>(res => openDialog({
     title: t('ai.modelDownloadTitle'),
-    body: el('p', { class: 'dlg-text' }, t('ai.modelDownloadText', LOCAL_MODELS[id].title, modelSizeMb(id))),
+    // (a model the browser would not keep, let go from memory since: said as it is, not as a first download)
+    body: el('p', { class: 'dlg-text' }, t(wasDroppedForRoom(id) ? 'ai.modelDownloadAgain' : 'ai.modelDownloadText', LOCAL_MODELS[id].title, modelSizeMb(id))),
     width: 400, okLabel: t('ai.modelDownloadOk'),
     onOk: () => res(true), onCancel: () => res(false),
   }));
@@ -29,7 +30,7 @@ export async function confirmModelDownload(id: ModelId, wanted: () => boolean = 
  */
 export async function confirmModelDownloads(ids: ModelId[]): Promise<boolean> {
   const missing: ModelId[] = [];
-  for (const id of ids) if (!(await isModelCached(id))) missing.push(id);
+  for (const id of ids) if (!(await isModelDownloaded(id))) missing.push(id);
   if (missing.length < 2) return missing.length ? confirmModelDownload(missing[0]) : true;
   // (a name is not broken at its hyphen: IS-Net)
   const list = missing.map(id => `${LOCAL_MODELS[id].title.replace(/-/g, '\u2011')} (${modelSizeMb(id)} ${t('ai.mb')})`).join(', ');

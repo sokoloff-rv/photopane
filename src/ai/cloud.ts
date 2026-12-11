@@ -39,6 +39,8 @@ export interface AiSettings {
   stabilityKey?: string;
   topazKey?: string;
   upscaleEngine?: UpscaleEngine;
+  /** Enhance Quality's engine, remembered apart from Upscale's */
+  enhanceEngine?: UpscaleEngine;
   subjectEngine?: SubjectEngine;
   /** one method for both places the content-aware fill is chosen in */
   fillMethod?: FillMethod;

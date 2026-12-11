@@ -24,6 +24,8 @@ import * as batch from './io/batch';
 import * as psd from './io/psd';
 import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
+import * as models from './ai/models';
+import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
 import { CropTool, PerspCropTool } from './tools/crop';
@@ -187,7 +189,110 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop, models, ortclient },
+
+    /* ---------------- AI models ---------------- */
+    /**
+     * The local AI models stood in for, so that no runtime is started and no model is downloaded: the worker is
+     * replaced by one that answers at once, and a model's file by `bytes` zero bytes "downloaded" without the network.
+     * The stand-in upscalers enlarge by repeating pixels (4×; RealPLKSR 2x: 2×), each first averaged with its eight
+     * neighbours, and move every colour halfway to mid-grey (v → v / 2 + 64 or so), which a test can tell from the
+     * picture as it was; the background removers find
+     * the subject in the left half of the picture. `cacheRefuses`: the browser does not keep the files (its storage
+     * is full). Returns the counts, kept up to date: files downloaded and models loaded, by model; runs; workers
+     * started and terminated.
+     */
+    stubModels(o: { bytes?: number; cacheRefuses?: boolean } = {}) {
+      const size = o.bytes ?? 3 * 1_048_576 + 17;
+      const stats = { downloads: {} as Record<string, number>, loads: [] as string[], runs: 0, workers: 0, terminated: 0 };
+      const byUrl = new Map<string, models.ModelId>();
+      for (const id of models.ALL_MODEL_IDS) { models.LOCAL_MODELS[id].bytes = size; byUrl.set(models.LOCAL_MODELS[id].url, id); }
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const id = byUrl.get(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (!id) return realFetch(input, init);
+        stats.downloads[id] = (stats.downloads[id] ?? 0) + 1;
+        let left = size;
+        const body = new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (!left) { c.close(); return; }
+            const n = Math.min(left, 256 * 1024);
+            c.enqueue(new Uint8Array(n));
+            left -= n;
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) } });
+      }) as typeof fetch;
+      // the models' cache of this page alone, under a name of its own: pages tested side by side may share the
+      // browser's cache storage, and one's files are not to be found, or deleted, by another
+      const own = `${models.MODEL_CACHE}-${Math.random().toString(36).slice(2)}`;
+      // (on the prototype: WebKit makes the `caches` object anew after a garbage collection, and what was put on the
+      // object itself is gone with it)
+      const proto = CacheStorage.prototype, open = proto.open, drop = proto.delete;
+      proto.delete = function (this: CacheStorage, name: string) { return drop.call(this, name === models.MODEL_CACHE ? own : name); };
+      proto.open = async function (this: CacheStorage, name: string) {
+        if (name !== models.MODEL_CACHE) return open.call(this, name);
+        const cache = await open.call(this, own);
+        if (!o.cacheRefuses) return cache;
+        return new Proxy(cache, {
+          get(target, key) {
+            if (key === 'put') return async () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
+            const v = (target as any)[key];
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        });
+      };
+      const upscale = (id: string, inp: { dims: number[]; data: ArrayBuffer }) => {
+        const k = id === 'realplksr2' ? 2 : 4, [, , h, w] = inp.dims, src = new Float32Array(inp.data);
+        const W = w * k, H = h * k, out = new Float32Array(3 * W * H), soft = new Float32Array(w * h);
+        for (let c = 0; c < 3; c++) {
+          // (each pixel with its eight neighbours, as a network looks around a pixel: what lies next to an edge shows in it)
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            let sum = 0;
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += src[c * w * h + Math.min(h - 1, Math.max(0, y + dy)) * w + Math.min(w - 1, Math.max(0, x + dx))];
+            soft[y * w + x] = sum / 9;
+          }
+          for (let y = 0; y < H; y++) {
+            const row = Math.floor(y / k) * w, orow = c * W * H + y * W;
+            for (let x = 0; x < W; x++) out[orow + x] = soft[row + Math.floor(x / k)] * 0.5 + 0.25;
+          }
+        }
+        return { name: 'output', type: 'float32', dims: [1, 3, H, W], data: out.buffer };
+      };
+      const matte = (id: string, inp: { dims: number[] }) => {
+        const [, , h, w] = inp.dims, out = new Float32Array(w * h);
+        // (BiRefNet answers in logits, IS-Net in 0…1)
+        const yes = id === 'birefnet' ? 12 : 1, no = id === 'birefnet' ? -12 : 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = x < w / 2 ? yes : no;
+        return { name: 'output', type: 'float32', dims: [1, 1, h, w], data: out.buffer };
+      };
+      ortclient.setWorkerFactory(() => {
+        stats.workers++;
+        let loaded: string | null = null, dead = false;
+        const w = {
+          onmessage: null as ((e: { data: unknown }) => void) | null,
+          onerror: null as unknown,
+          postMessage(req: { id: number; kind: string; modelId?: string; inputs?: { dims: number[]; data: ArrayBuffer }[] }) {
+            setTimeout(() => {
+              if (dead) return;
+              let res: Record<string, unknown> = { id: req.id, ok: true };
+              if (req.kind === 'load') { loaded = req.modelId!; stats.loads.push(loaded); }
+              else if (req.kind === 'release') loaded = null;
+              else if (loaded !== req.modelId) res = { id: req.id, ok: false, error: `Model ${req.modelId} is not loaded` };
+              else {
+                stats.runs++;
+                const out = req.modelId === 'birefnet' || req.modelId === 'isnet' ? matte(req.modelId, req.inputs![0]) : upscale(req.modelId!, req.inputs![0]);
+                res = { id: req.id, ok: true, outputs: [out] };
+              }
+              w.onmessage?.({ data: res });
+            }, 0);
+          },
+          terminate() { dead = true; stats.terminated++; },
+        };
+        return w as unknown as Worker;
+      });
+      return stats;
+    },
 
     /** Resolves once pending changes are on the screen. */
     settle,

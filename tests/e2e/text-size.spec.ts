@@ -187,7 +187,7 @@ const problems = (page: Page, selector: string) => page.evaluate(selector => {
 /** Each window, opened by its command and closed again before the next one opens; in groups, one test each. */
 const WINDOWS: Record<string, string[]> = {
   'file, edit, image and help': ['new', 'export', 'batch', 'fillDialog', 'settings', 'imageSize', 'canvasSize', 'rotArbitrary', 'metadata', 'colorProfile',
-    'applyImage', 'upscale', 'guide', 'shortcuts', 'about'],
+    'applyImage', 'upscale', 'enhanceQuality', 'guide', 'shortcuts', 'about'],
   corrections: ['enhance', 'levels', 'curves', 'hslMixer', 'toning', 'invert', 'desaturate', 'gradientMap', 'sepia', 'posterize', 'threshold', 'lut'],
   filters: ['gaussian', 'motionBlur', 'radialBlur', 'surfaceBlur', 'unsharp', 'highPass', 'dehaze', 'denoise', 'noise', 'glow', 'chromatic', 'pixelate',
     'halftone', 'emboss', 'findEdges'],

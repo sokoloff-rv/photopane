@@ -23,7 +23,7 @@ import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
 import { versionLabel } from './version';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
-import { upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
+import { upscaleDialog, enhanceQualityDialog, removeBackground, selectSubject } from './ui/aidialogs';
 import { settingsDialog } from './ui/settings';
 import {
   motionBlurDialog, radialBlurDialog, surfaceBlurDialog, highPassDialog, dehazeDialog, denoiseDialog, glowDialog,
@@ -225,6 +225,8 @@ export function registerCommands(app: App) {
   };
   R('enhance', () => enhanceDialog(false), ['Ctrl+U'], editable);
   R('upscale', () => upscaleDialog(), [], hasDoc);
+  // (the current layer's pixels, as a filter: one layer, and nothing for a mask's greys to gain)
+  R('enhanceQuality', colorOnly('enhanceQuality', () => enhanceQualityDialog()), [], editable);
   R('removeBg', () => removeBackground(), [], () => hasPixelLayer() && oneLayer());
   R('selectSubject', () => selectSubject(), [], hasDoc);
   R('motionBlur', () => motionBlurDialog(), [], editable);

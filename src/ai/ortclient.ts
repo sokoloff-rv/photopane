@@ -1,8 +1,9 @@
 /**
  * Main-thread client for `ai/ortworker.ts`: downloads/caches models, keeps one warm worker between
- * operations, and aborts downloads or terminates the worker immediately when the user cancels.
+ * operations, lets it go after a while without use, and aborts downloads or terminates the worker immediately when
+ * the user cancels.
  */
-import { ModelId, fetchModelBytes, deleteCachedModel, clearModelCache } from './models';
+import { ModelId, fetchModelBytes, deleteCachedModel, clearModelCache, keepModels } from './models';
 import { gpuAllowed } from '../core/util';
 import { t } from '../i18n';
 import type { WireTensor, WorkerReq, WorkerRes } from './ortworker';
@@ -11,30 +12,69 @@ import type { WireTensor, WorkerReq, WorkerRes } from './ortworker';
 export interface TensorInput { name?: string; dims: number[]; data: Float32Array | Uint8Array }
 export interface TensorOutput { name: string; dims: number[]; data: Float32Array | Uint8Array }
 
+/**
+ * How long the worker, with the model it has loaded, is kept after its last use. Then it is terminated: releasing
+ * the session alone would give nothing back, as the runtime's WebAssembly memory, grown to hold the model, never
+ * shrinks; only the end of the worker frees it (and the model's buffers on the graphics card). The next use starts a
+ * new worker and loads the model from the cache again, a matter of seconds.
+ */
+export const MODEL_IDLE_MS = 5 * 60_000;
+
+const realWorker = () => new Worker(new URL('./ortworker.ts', import.meta.url), { type: 'module' });
+let createWorker: () => Worker = realWorker;
 let worker: Worker | null = null;
 let loadedModel: ModelId | null = null;
 /** whether the loaded model was let use the graphics card (the settings may have changed since) */
 let loadedGpu = true;
+/**
+ * Models that ended on the processor though the graphics card was allowed (WebGPU failed for them, at loading or in
+ * a run): loaded for the processor from then on. The worker remembers this too, but only for as long as it lives.
+ */
+const cpuOnly = new Set<ModelId>();
 let nextId = 1;
-const pending = new Map<number, { resolve: (r: WorkerRes) => void; reject: (e: Error) => void }>();
+const pending = new Map<number, { model?: ModelId; resolve: (r: WorkerRes) => void; reject: (e: Error) => void }>();
+/** the jobs under way that keep the worker whatever the pauses in them (see modelJob) */
+let jobs = 0;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * The worker's idle time starts anew: counted only while it has nothing to do (no request waiting for its answer, no
+ * job under way), so it never ends in the middle of an operation.
+ */
+function armIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+  if (!worker || pending.size || jobs) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    if (worker && !pending.size && !jobs) killWorker();
+  }, MODEL_IDLE_MS);
+}
 
 function ensureWorker(): Worker {
   if (!worker) {
-    worker = new Worker(new URL('./ortworker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<WorkerRes>) => {
+    const w = worker = createWorker();
+    // (a worker already let go has nothing more to say here: neither a late answer nor an error of its ending)
+    w.onmessage = (e: MessageEvent<WorkerRes>) => {
+      if (worker !== w) return;
       const p = pending.get(e.data.id);
       if (!p) return;
       pending.delete(e.data.id);
-      if (e.data.ok) p.resolve(e.data);
-      else p.reject(new Error(e.data.error));
+      if (e.data.ok) {
+        if (e.data.gpu === false && loadedGpu && p.model) cpuOnly.add(p.model);
+        p.resolve(e.data);
+      } else p.reject(new Error(e.data.error));
+      armIdle();
     };
-    worker.onerror = e => killWorker(new Error(e.message || 'ONNX worker failed'));
+    w.onerror = e => { if (worker === w) killWorker(new Error(e.message || 'ONNX worker failed')); };
   }
   return worker;
 }
 
 function killWorker(reason?: Error) {
-  if (worker) { worker.terminate(); worker = null; }
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+  if (worker) { const w = worker; worker = null; w.terminate(); }
   loadedModel = null;
   const err = reason ?? new DOMException('Aborted', 'AbortError');
   for (const [, p] of pending) p.reject(err as Error);
@@ -49,12 +89,48 @@ function callWorker(req: Omit<WorkerReq, 'id'>, transfer: Transferable[] = [], s
     const onAbort = () => killWorker(new DOMException('Aborted', 'AbortError'));
     signal?.addEventListener('abort', onAbort, { once: true });
     pending.set(id, {
+      model: (req as { modelId?: ModelId }).modelId,
       resolve: r => { signal?.removeEventListener('abort', onAbort); resolve(r); },
       reject: e => { signal?.removeEventListener('abort', onAbort); reject(e); },
     });
+    // (at work: not idle)
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
     w.postMessage({ ...req, id }, transfer);
   });
 }
+
+/**
+ * A long job that uses these models begins (a batch): until the function returned is called, the worker is not let
+ * go for being idle, however long the pauses between its pictures, and those of the models that could not be cached
+ * stay in memory (see `keepModels`).
+ */
+export function modelJob(ids: ModelId[]): () => void {
+  jobs++;
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+  const release = keepModels(ids);
+  let over = false;
+  return () => {
+    if (over) return;
+    over = true;
+    jobs--;
+    release();
+    armIdle();
+  };
+}
+
+/**
+ * For the tests: a stand-in for the worker (no runtime, no model), or the real one again with null. The worker at
+ * work, if any, is let go.
+ */
+export function setWorkerFactory(make: (() => Worker) | null) {
+  killWorker();
+  createWorker = make ?? realWorker;
+}
+
+/** For the tests: the model the worker has loaded (null: none, or no worker). */
+export const loadedModelId = (): ModelId | null => (worker ? loadedModel : null);
 
 export const isAbortError = (e: unknown) =>
   (e instanceof DOMException && e.name === 'AbortError') || (e as any)?.name === 'AbortError';
@@ -70,7 +146,9 @@ export async function ensureModelLoaded(
   // (the worker lets the model it has go before it loads this one: should the load fail, none is loaded)
   loadedModel = null;
   try {
-    await callWorker({ kind: 'load', modelId, bytes, gpu } as any, [bytes], signal);
+    // (set before the answer: it says whether the card was really used, see cpuOnly)
+    loadedGpu = gpu;
+    await callWorker({ kind: 'load', modelId, bytes, gpu: gpu && !cpuOnly.has(modelId) } as any, [bytes], signal);
   } catch (e) {
     // a file the runtime cannot read as a model (a damaged download, a page saved in its place by an earlier
     // version): removed, so that the next run downloads it again instead of failing the same way for good. Other
@@ -107,18 +185,23 @@ export async function runModel(
   return res.outputs.map(o => ({ name: o.name, dims: o.dims, data: o.type === 'uint8' ? new Uint8Array(o.data) : new Float32Array(o.data) }));
 }
 
+/**
+ * The loaded model let go (any model without `id`): with the worker, which is what gives its memory back, unless the
+ * worker is at work; then only the session goes.
+ */
+async function unload(id?: ModelId) {
+  if (!worker || (id && loadedModel !== id)) return;
+  if (!pending.size && !jobs) { killWorker(); return; }
+  loadedModel = null;
+  await callWorker({ kind: 'release', modelId: id } as any).catch(() => {});
+}
+
 export async function removeLocalModel(id: ModelId): Promise<void> {
-  if (worker && loadedModel === id) {
-    loadedModel = null;
-    await callWorker({ kind: 'release', modelId: id } as any).catch(() => {});
-  }
+  await unload(id);
   await deleteCachedModel(id);
 }
 
 export async function purgeLocalModels(): Promise<void> {
-  if (worker) {
-    loadedModel = null;
-    await callWorker({ kind: 'release' } as any).catch(() => {});
-  }
+  await unload();
   await clearModelCache();
 }

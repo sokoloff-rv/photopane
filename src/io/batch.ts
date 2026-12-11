@@ -1,6 +1,7 @@
 /**
- * Batch processing: the same operations on many images (AI upscaling and background removal, the long side made a
- * given size, Auto or a saved Adjust preset, format conversion), saved into a separate folder or over the originals.
+ * Batch processing: the same operations on many images (AI quality enhancement, upscaling and background removal,
+ * the long side made a given size, Auto or a saved Adjust preset, format conversion), saved into a separate folder or
+ * over the originals.
  *
  * Files are read and written through Tauri in the desktop app (paths) and through the File System Access API
  * in the browser (handles).
@@ -17,7 +18,12 @@ import { t } from '../i18n';
 
 export type BatchFormat = 'same' | 'jpeg' | 'png' | 'webp';
 export interface BatchOps {
-  /** AI upscaling `scale` times, the first step */
+  /**
+   * AI quality enhancement (the picture enlarged 2× and scaled back, its size kept), the first step. The window
+   * offers it or the upscaling, not both: the upscaling does the same enlarging and keeps its result
+   */
+  enhance: boolean; enhanceEngine: UpscaleEngine;
+  /** AI upscaling `scale` times, before anything but the enhancement */
   upscale: boolean; scale: 2 | 4; upscaleEngine: UpscaleEngine;
   /** AI background removal (transparent), after the upscaling */
   removeBg: boolean; bgEngine: SubjectEngine;
@@ -32,7 +38,7 @@ export interface BatchOps {
   overwrite: boolean;
 }
 export const BATCH_DEFAULTS: BatchOps = {
-  upscale: false, scale: 2, upscaleEngine: 'local', removeBg: false, bgEngine: 'local',
+  enhance: false, enhanceEngine: 'local', upscale: false, scale: 2, upscaleEngine: 'local', removeBg: false, bgEngine: 'local',
   resize: true, long: 2000, enlarge: false, adjust: '', format: 'same', quality: 90, keepExif: true, overwrite: false,
 };
 
@@ -50,6 +56,9 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
   delete o.maxW; delete o.maxH;
   if (o.scale !== 4) o.scale = 2;
   if (!UPSCALE_ENGINES.includes(o.upscaleEngine)) o.upscaleEngine = 'local';
+  if (!UPSCALE_ENGINES.includes(o.enhanceEngine)) o.enhanceEngine = 'local';
+  // (one of the two, as the window offers them)
+  if (o.enhance && o.upscale) o.enhance = false;
   if (!SUBJECT_ENGINES.includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
   if (!(o.long >= 16)) o.long = BATCH_DEFAULTS.long;
   return o;
@@ -60,6 +69,8 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
  * Errors are thrown, and listed with their file.
  */
 export interface BatchAi {
+  /** the picture enhanced, at its own size */
+  enhance(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
   upscale(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
   /** a canvas of the picture's size whose alpha is the subject */
   matte(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
@@ -218,8 +229,8 @@ const formatOf = (name: string): Exclude<BatchFormat, 'same'> =>
 const aborted = () => new DOMException('Aborted', 'AbortError');
 
 /**
- * Process one image; returns the encoded file and its name. The steps, in this order: AI upscaling, background
- * removal, the long side, the correction, the format.
+ * Process one image; returns the encoded file and its name. The steps, in this order: AI quality enhancement, AI
+ * upscaling, background removal, the long side, the correction, the format.
  */
 export async function processImage(bytes: Uint8Array, name: string, ops: BatchOps, ai?: BatchAi): Promise<{ data: Uint8Array; name: string }> {
   const srcFmt = formatOf(name);
@@ -233,8 +244,14 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
   c.width = bmp.width; c.height = bmp.height;
   c.getContext('2d')!.drawImage(bmp, 0, 0);
   bmp.close();
-  // the upscaling first, from the pixels of the file (with the background already removed, the network would blend
-  // the black left around the subject into its edges)
+  // the enhancement and the upscaling first, from the pixels of the file: the background remover then looks at the
+  // cleaned picture (and with the background already removed, the upscaling network would blend the black left around
+  // the subject into its edges)
+  if (ops.enhance && ai) {
+    const e = await ai.enhance(c);
+    if (!e) throw aborted();
+    c = e;
+  }
   if (ops.upscale && ai) {
     const u = await ai.upscale(c);
     if (!u) throw aborted();
@@ -323,7 +340,8 @@ export async function runBatch(
     return n;
   };
   /** a step sends every file to a cloud service, which charges for it */
-  const paid = (ops.upscale && (ops.upscaleEngine === 'topaz' || ops.upscaleEngine === 'stability')) || (ops.removeBg && ops.bgEngine === 'stability');
+  const cloud = (e: UpscaleEngine) => e === 'topaz' || e === 'stability';
+  const paid = (ops.enhance && cloud(ops.enhanceEngine)) || (ops.upscale && cloud(ops.upscaleEngine)) || (ops.removeBg && ops.bgEngine === 'stability');
   let done = 0, i = 0;
   const total = src.items.length;
   for (; i < total; i++) {

@@ -62,8 +62,11 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
 
 /** Selection tools move the outline in New Selection mode, while the mask itself stays put until release. */
 abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
-  /** `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show */
-  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene: Scene | null } | null = null;
+  /**
+   * `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show;
+   * `moved`: the pointer has left where it was pressed (only then does the outline stick: a click inside it moves nothing)
+   */
+  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene: Scene | null; moved: boolean } | null = null;
 
   private selectionAt(p: PointerPosition): Selection | null {
     const selection = app.doc?.selection;
@@ -75,17 +78,18 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
 
   down(e: PEvent) {
     const selection = this.selectionAt(e);
-    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, scene: snapEnabled() ? snapScene(null).scene : null };
+    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, scene: snapEnabled() ? snapScene(null).scene : null, moved: false };
     else this.beginShape(e);
   }
 
   move(e: PEvent) {
     if (!this.outlineDrag) { this.moveShape(e); return; }
-    const { start, scene, selection } = this.outlineDrag;
+    const drag = this.outlineDrag, { start, scene, selection } = drag;
+    if (e.x !== start.x || e.y !== start.y) drag.moved = true;
     let dx = Math.round(e.x - start.x), dy = Math.round(e.y - start.y);
     clearSmart();
     // the outline sticks as a moved layer does (Ctrl held: moved freely for the moment), and stays on whole pixels
-    if (scene && !e.ctrl) {
+    if (scene && !e.ctrl && drag.moved) {
       const b = selection.bounds;
       const s = snapBox({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, scene, { whole: true });
       dx += Math.round(s.dx); dy += Math.round(s.dy);

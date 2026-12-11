@@ -1139,6 +1139,64 @@ test.describe('Free Transform: a layer whose canvas is larger than what is drawn
     expect(sel.h).toBeLessThanOrEqual(300);
     expect(sel.w).toBeGreaterThan(100);
   });
+
+  // (the mask was cut to the picture and the box when applied: what it holds that lands past the picture's edge was lost)
+  test('perspective keeps what the mask holds that lands past the picture\'s edge', async ({ app }) => {
+    await shapeDoc(app, { full: true });
+    // a mask that shows everything but a hole near the picture's right edge
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.run('maskReveal');
+      const l = a.doc!.active!, m = l.mask!;
+      m.ensureCovers({ x: 0, y: 0, w: 400, h: 300 });
+      m.ctx.globalCompositeOperation = 'destination-out';
+      m.ctx.fillRect(380 - m.x, 200 - m.y, 16, 40);
+      m.ctx.globalCompositeOperation = 'source-over';
+      m.markDirty(); l.touch();
+      a.commit('h.layerProps');
+      a.doc!.editMask = false;
+      a.update('all');
+      await pp.settle();
+    });
+    await startTransform(app);
+    // the bottom side widened about its middle: the box grows wider downwards, so does all below it
+    await drag(app, BR, [262, 180], ['Control', 'Alt', 'Shift']);
+    const q = (await box(app)).quad;
+    near(q[2][0] - q[3][0], 124, 1, 'the bottom side');
+    await apply(app);
+    expect(await app.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text))).toEqual([]);
+    // where the hole's middle (388, 220) lands: the trapezoid's perspective, k the bottom side to the top one
+    const k = (q[2][0] - q[3][0]) / 100, s = (220 - 120) / 60, w = 1 + (1 / k - 1) * s;
+    const hx = 200 + (388 - 200) / w, hy = 120 + 60 * (s / k) / w;
+    expect(hx).toBeGreaterThan(440);
+    const mask = (x: number, y: number) => app.evaluate(([x, y]) => window.__photopane.maskValue(x, y), [x, y] as const);
+    expect(await mask(hx, hy), `the hole at ${hx}, ${hy}`).toBe(0);
+    // around it, and over the picture, the mask shows the layer as before
+    expect(await mask(hx - 30, hy)).toBe(255);
+    expect(await mask(hx, hy - 60)).toBe(255);
+    expect(await mask(300, 150)).toBe(255);
+    expect(await pixel(app, 160, 176)).toEqual(RED);
+  });
+
+  // (a corner pushed in: the preview drew pieces of the picture far below the box, which Enter left out)
+  test('a corner pushed far inwards: Enter makes what the preview shows', async ({ app }) => {
+    await shapeDoc(app, { full: true });
+    const id = await app.evaluate(() => window.__photopane.layer().id);
+    await startTransform(app);
+    await drag(app, BR, [190, 144], ['Control']);
+    const opaqueOf = (p: { width: number; data: number[] }) => { const o: number[] = []; for (let i = 3; i < p.data.length; i += 4) if (p.data[i] > 110) o.push((i - 3) / 4); return o; };
+    const shown = opaqueOf(await pixels(app));
+    // nothing below or beside the box
+    const outside = shown.filter(i => { const x = i % 400, y = Math.floor(i / 400); return x < 148 || x > 252 || y < 118 || y > 182; });
+    expect(outside.length, 'pixels shown outside the box').toBe(0);
+    await apply(app);
+    expect(await app.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text))).toEqual([]);
+    const made = new Set(opaqueOf(await pixels(app, id)));
+    expect(made.size).toBeGreaterThan(500);
+    const only = shown.filter(i => !made.has(i)).length, more = made.size - (shown.length - only);
+    expect(only, `${only} pixels shown and not made, of ${shown.length}`).toBeLessThan(shown.length * 0.03);
+    expect(more, `${more} pixels made and not shown, of ${made.size}`).toBeLessThan(made.size * 0.03);
+  });
 });
 
 // #1149985: while a transform is under way the selection's outline is not drawn (the box is there in its place);

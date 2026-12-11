@@ -454,6 +454,36 @@ test.describe('Equal gaps and lines for whatever is moved', () => {
     await release(app);
   });
 
+  test('a layer whose fill is transparent sticks nothing to it, unless its effects show', async ({ app }) => {
+    await row(app, [400, 200]);
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, l = d.layers.find(x => x.name === 'B')!;
+      l.fillOpacity = 0;
+      l.touch();
+      pp.app.commit('h.layerProps');
+      await pp.settle();
+    });
+    // C's right edge near B's left edge (170), under the row: B shows nothing, so nothing to stick to
+    await press(app, 450, 250);
+    await dragTo(app, 450 - 328, 250 + 2);   // C at 72, 202 … 172, 302
+    expect(await place(app, 'C')).toEqual([72, 202]);
+    expect(await lines(app)).toEqual([]);
+    await release(app);
+    // with a stroke B shows its outline: it is there to stick to
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, l = d.layers.find(x => x.name === 'B')!;
+      l.effects.stroke[0].enabled = true;
+      l.touch();
+      pp.app.commit('h.layerProps');
+      await pp.settle();
+    });
+    await press(app, 122, 252);
+    await dragTo(app, 122 + 1, 252);   // C at 73, 202 … 173, 302
+    expect(await place(app, 'C')).toEqual([70, 202]);
+    expect(await lines(app)).toContainEqual(expect.objectContaining({ x: 170 }));
+    await release(app);
+  });
+
   test('it sticks only where a hint says why: an equal margin that would not hold where it lands is not taken', async ({ app }) => {
     // Big's right margin is 47. C (462 wide) overlapping Big's left edge by 6 at x = 44 would be 3 from a left margin
     // of 47, but there it overlaps Big by 9, and Big is no neighbour whose margin it equals
@@ -703,6 +733,27 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.keyboard.press('Escape');
   });
 
+  // (the drag was told a box or a click by its stuck end: drawn as a box, it made a line of text)
+  test('a short text box drawn between two guides is a box, as it was drawn', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.doc!.guides.v.push(100, 111);
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('text');
+      await pp.settle();
+    });
+    // 12 px from the press; its two ends stick to the guides, 11 px apart, though the end is now 6.3 px from the press
+    await press(app, 105, 100);
+    await dragTo(app, 117, 102);
+    expect(await lines(app)).toContainEqual(expect.objectContaining({ x: 111 }));
+    await release(app);
+    const made = await app.evaluate(() => { const t = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!; return { x: t.ax, y: t.ay, w: t.box?.w }; });
+    expect(made).toEqual({ x: 100, y: 100, w: 11 });
+    await app.keyboard.press('Escape');
+  });
+
   test('a guide pulled out of a ruler sticks to the edges of what the layers show', async ({ app }) => {
     await row(app, [400, 200]);
     await app.evaluate(async () => { const pp = window.__photopane; if (!pp.app.settings.rulers) await pp.run('rulers'); pp.app.viewport.setZoom(1); await pp.settle(); });
@@ -926,5 +977,14 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.mouse.move(b.x, b.y, { steps: 6 });
     await release(app);
     expect(await guides()).toEqual([900]);
+    // now on the edge: dragged 6 px past it, it sticks where it was, on the edge, yet it is let go outside: removed
+    a = await at(app, 900, 150); b = await at(app, 906, 150);
+    await app.mouse.move(a.x, a.y);
+    await app.mouse.down();
+    await app.mouse.move(b.x, b.y, { steps: 6 });
+    await settle(app);
+    expect(await guides()).toEqual([900]);
+    await release(app);
+    expect(await guides()).toEqual([]);
   });
 });

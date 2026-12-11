@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, shapeApplies } from '../../src/tools/transformgeometry';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, landsWhole, shapeApplies } from '../../src/tools/transformgeometry';
 import { Quad, isParallelogram, homography, applyH, rectQuad } from '../../src/core/geom';
 
 // a 100 × 50 box around (100, 100): its corners are (50, 75), (150, 75), (150, 125), (50, 125)
@@ -315,6 +315,22 @@ describe('Free Transform: what of a canvas can land when the box is in perspecti
       expect(p.x).toBeGreaterThan(100 - 1e-6); expect(p.x).toBeLessThan(200 + 1e-6);
       expect(p.y).toBeGreaterThan(75 - 1e-6); expect(p.y).toBeLessThan(125 + 1e-6);
     }
+  });
+
+  it('tells what lands whole from what the line crosses', () => {
+    expect(landsWhole([{ x: 0, y: 0 }, { x: 99.9, y: 0 }, { x: 99.9, y: 50 }, { x: 0, y: 50 }], Hm, { x: 10, y: 10 })).toBe(true);
+    expect(landsWhole(RECT, Hm, { x: 10, y: 10 })).toBe(false);
+    // all beyond the line, seen from a point beyond it too
+    expect(landsWhole([{ x: 120, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 50 }], Hm, { x: 250, y: 10 })).toBe(true);
+    // a box pushed in at a corner: the line crosses its own rectangle; widened in perspective, it does not
+    const B = { x: 100, y: 75, w: 100, h: 50 }, src = rectQuad(B), c = { x: 150, y: 100 };
+    expect(landsWhole(src, homography(src, [{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 135, y: 92 }, { x: 100, y: 125 }]), c)).toBe(false);
+    const wide = homography(src, [{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 212, y: 125 }, { x: 88, y: 125 }]);
+    expect(landsWhole(src, wide, c)).toBe(true);
+    // and so does a canvas the size of a 400 × 300 picture around it, which lands far wider than the picture
+    expect(landsWhole(rectQuad({ x: 0, y: 0, w: 400, h: 300 }), wide, c)).toBe(true);
+    // (no perspective: everything)
+    expect(landsWhole(RECT, [2, 0, 5, 0, 2, 5, 0, 0], { x: 10, y: 10 })).toBe(true);
   });
 });
 

@@ -16,7 +16,7 @@ import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, to
 import { sideTargets, snapHints } from '../core/snapgeometry';
 import type { Doc } from '../core/document';
 import { withLinked } from '../core/links';
-import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, shapeApplies } from './transformgeometry';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, landsWhole, shapeApplies } from './transformgeometry';
 import type { CtxItem } from '../ui/contextmenu';
 
 /** `maskFloat`: the piece of the mask edited that is transformed (see beginMask). */
@@ -350,10 +350,36 @@ export class TransformTool extends Tool {
     } else {
       // (only what is within the box: a layer's canvas may reach far beyond its pixels, past where the perspective
       // turns over, and a mesh over all of it was coarse over the pixels themselves)
-      const part = rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
-      if (part) drawMesh(g, it.src, it.sx, it.sy, this.hom(), 14, { x: part.x - it.sx, y: part.y - it.sy, w: part.w, h: part.h });
+      const part = rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height }), h = this.hom();
+      // (a box no transform makes, see shapeProblem, is not applied: drawn as the mesh makes it, the warp has no numbers)
+      if (part && (landsWhole(rectQuad(part), h, { x: this.B.x + this.B.w / 2, y: this.B.y + this.B.h / 2 }) || this.shapeProblem())) {
+        drawMesh(g, it.src, it.sx, it.sy, h, 14, { x: part.x - it.sx, y: part.y - it.sy, w: part.w, h: part.h });
+      } else if (part) {
+        // a box pushed in or twisted: that line crosses the pixels, and the mesh drew pieces of them far off, which are
+        // not applied. Drawn as it is applied instead (a large one at a reduced size, see warped)
+        const w = this.warped(it);
+        g.imageSmoothingEnabled = true;
+        g.drawImage(w.c, w.r.x, w.r.y, w.r.w, w.r.h);
+      }
     }
     g.restore();
+  }
+
+  /** An item's pixels as read, and the last result of warped(it), for the box's corners then. */
+  private warps = new WeakMap<Item, { px: ImageData; at: string; c: HTMLCanvasElement; r: Rect }>();
+  /**
+   * An item warped as apply warps it, for the preview: where it lands (see landing), at a reduced size when that is
+   * more than about half a million pixels. Worked out again only when the box has changed.
+   */
+  private warped(it: Item) {
+    const at = this.quad.map(p => `${p.x},${p.y}`).join(' '), was = this.warps.get(it);
+    if (was?.at === at) return was;
+    const px = was?.px ?? readPixels(it.src, 0, 0, it.src.width, it.src.height), B = this.B;
+    const r = this.landing(this.doc ?? app.doc!, it.src, it.sx, it.sy, true).r, k = Math.min(1, Math.sqrt(5e5 / (r.w * r.h)));
+    const c = warp(px, it.sx, it.sy, homography(this.quad, rectQuad(B)), r, k, applyH(this.hom(), B.x + B.w / 2, B.y + B.h / 2));
+    const now = { px, at, c, r };
+    this.warps.set(it, now);
+    return now;
   }
 
   private installPreview() {
@@ -608,8 +634,8 @@ export class TransformTool extends Tool {
    * pixels around it (`r`). Distorted or in perspective, only the part of the canvas that can land is taken. `boxed`
    * (a layer's pixels, a piece cut out: all within the box B): the part within B, since a layer's canvas may reach far
    * beyond its pixels, past the line where the perspective turns over, where its corners went nowhere near (the layer
-   * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): the part on the near side of
-   * that line, as far as it lands over the picture or the box.
+   * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): all of it when all of it lands
+   * and a canvas holds that, else the part on the near side of that line, as far as it lands over the picture or the box.
    */
   private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean): { poly: P[]; r: Rect } {
     const whole = { x: sx, y: sy, w: src.width, h: src.height };
@@ -618,12 +644,18 @@ export class TransformTool extends Tool {
       return { poly, r: quadBounds(poly) };
     }
     const h = this.hom(), B = this.B, part = boxed ? rectIntersect(whole, B) : whole, box = quadBounds(this.quad);
+    const ref = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
+    // (what a mask holds that lands past the picture and the box is kept, not cut off there)
+    if (!boxed && landsWhole(rectQuad(whole), h, ref)) {
+      const poly = rectQuad(whole).map(p => applyH(h, p.x, p.y)), r = quadBounds(poly);
+      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) return { poly, r };
+    }
     // How far it may land (see landingOutline): what is within B, within the box around the box's corners (all of it
     // does in a box that bulges out everywhere; in one pushed in or twisted the line crosses B, and what lands is kept
     // to that box, not painted out to the picture's edges); a mask or the selection, over that box and the picture.
     // (A box only skewed takes everything along, as an upright one does: nothing of it goes far off.)
     const reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
-    const poly = part ? landingOutline(rectQuad(part), h, { x: B.x + B.w / 2, y: B.y + B.h / 2 }, reach) : [];
+    const poly = part ? landingOutline(rectQuad(part), h, ref, reach) : [];
     const r = !poly.length ? null : reach ? rectIntersect(quadBounds(poly), reach) : quadBounds(poly);
     // (nothing lands: a pixel's worth of nothing, where the box is)
     return { poly, r: r ?? { x: Math.floor(this.quad[0].x), y: Math.floor(this.quad[0].y), w: 1, h: 1 } };

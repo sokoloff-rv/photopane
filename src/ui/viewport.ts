@@ -65,8 +65,11 @@ export class Viewport {
    * double click below.
    */
   private presses: [Tool | null, Tool | null] = [null, null];
-  /** The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler). */
-  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; scene?: Scene | null } | null = null;
+  /**
+   * The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler); `press`: where the pointer
+   * was pressed on it, across it (screen coordinates).
+   */
+  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; press?: number; scene?: Scene | null } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
@@ -825,7 +828,7 @@ export class Viewport {
     }
     if (app.tool.id === 'move') {
       const gh = this.guideAt(pe);
-      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index] }; this.dragging = 'guide'; return; }
+      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index], press: gh.axis === 'h' ? pe.sy : pe.sx }; this.dragging = 'guide'; return; }
     }
     this.dragging = 'tool';
     this.presses[1] = app.tool;
@@ -886,10 +889,12 @@ export class Viewport {
       const pos = d.guides[g.axis][g.index];
       // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
       // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go,
-      // not where the guide stuck: dragged just past an edge, it sticks to that edge, yet it is being taken away.
+      // not where the guide stuck: dragged just past an edge, it sticks to that edge, yet it is being taken away (one
+      // on the edge too: it stays where it was, but the pointer has moved).
       const ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
       const outside = g.axis === 'h' ? pe.sy < RB || ptr < 0 || ptr > d.height : pe.sx < RB || ptr < 0 || ptr > d.width;
-      if (outside && pos !== g.from) d.guides[g.axis].splice(g.index, 1);
+      const moved = pos !== g.from || (g.press !== undefined && (g.axis === 'h' ? pe.sy : pe.sx) !== g.press);
+      if (outside && moved) d.guides[g.axis].splice(g.index, 1);
       app.guidesEdited(d);
       this.guideDrag = null;
       clearSmart();

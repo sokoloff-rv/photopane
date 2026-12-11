@@ -5,7 +5,8 @@ import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
-import { snapPoint, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol } from '../core/snap';
+import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
+import { contentTargets, snapEdges } from '../core/contentbounds';
 import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
 import { span, spacer, endGroup, textButton } from './transform';
 import { css } from '../core/color';
@@ -139,6 +140,9 @@ export class CropTool extends Tool<CropOpts> {
   /** Is there a document; resets the frame when the document changed. `rect` may be null after Esc. */
   private ensure() { if (!app.doc) return false; if (this.docId !== app.doc.id) this.reset(); return true; }
 
+  /** The frame as it is now (document pixels), or null when there is none. */
+  frame(): Rect | null { return this.rect ? { ...this.rect } : null; }
+
   /** Remove the crop frame (Esc / Cancel); a new one can be drawn by dragging. */
   private clear() { this.rect = null; this.drag = null; this.swapped = null; app.update('overlay', 'options'); }
 
@@ -248,25 +252,50 @@ export class CropTool extends Tool<CropOpts> {
     if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
   }
 
+  /**
+   * What the frame's edges stick to: the picture's edges, its middle and the guides, and where the picture's content
+   * ends when it has transparent margins (the outermost pixels of all the visible layers together that are not
+   * transparent), so that the margins can be cut off exactly.
+   */
+  private targets(): Targets {
+    const tg = collectTargets(null, false);
+    if (!snapEnabled()) return tg;
+    const c = contentTargets(app.doc!);
+    return { xs: [...tg.xs, ...c.xs], ys: [...tg.ys, ...c.ys] };
+  }
+
   down(e: PEvent) {
     if (!this.ensure()) return;
     const h = this.handleAt(e);
     const r = this.rect;
     const inside = !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
-    const start = h || inside ? { x: e.x, y: e.y } : snapPoint(e.x, e.y);
+    const start = h || inside ? { x: e.x, y: e.y } : snapPointTo(e.x, e.y, this.targets());
     this.drag = { mode: h ? 'handle' : inside ? 'move' : 'new', h: h || undefined, start, r: r ? { ...r } : { x: start.x, y: start.y, w: 0, h: 0 } };
   }
 
   move(e: PEvent) {
     const dr = this.drag;
-    if (!dr) return;
-    const p = snapPoint(e.x, e.y);
+    if (!dr || !app.doc) return;
+    const tg = this.targets();
+    const p = snapPointTo(e.x, e.y, tg);
     const ratio = this.ratio() || (e.shift ? (dr.mode === 'new' ? 1 : dr.r.w / dr.r.h) : 0);
     if (dr.mode === 'move') {
       // moved whole, the frame's edges (and middle) stick to the picture's edges, middle and guides within a few
       // screen pixels, so a frame as wide or as high as the picture is easy to place exactly; it can go past them
       const r0 = { ...dr.r, x: dr.r.x + e.x - dr.start.x, y: dr.r.y + e.y - dr.start.y };
       const s = snapRect(r0, collectTargets(null, false));
+      // its edges (not its middle) stick to where the picture's content ends as well, each way to whichever is nearer
+      if (snapEnabled()) {
+        const c = snapEdges(r0, contentTargets(app.doc), tol());
+        for (const axis of ['x', 'y'] as const) {
+          const near = c[axis], key = axis === 'x' ? 'dx' : 'dy';
+          const i = smartLines.findIndex(l => l[axis] !== undefined);
+          if (!near || (i >= 0 && Math.abs(s[key]) <= Math.abs(near.d))) continue;
+          s[key] = near.d;
+          if (i >= 0) smartLines.splice(i, 1);
+          smartLines.push({ [axis]: near.t });
+        }
+      }
       this.rect = { ...dr.r, x: Math.round(r0.x + s.dx), y: Math.round(r0.y + s.dy) };
     } else if (dr.mode === 'new') {
       let w = p.x - dr.start.x, h = p.y - dr.start.y;
@@ -276,7 +305,7 @@ export class CropTool extends Tool<CropOpts> {
         // the edge the ratio sets sticks to the picture's edges, middle and guides too, as with a corner handle
         // (unless the pointer's own edge has stuck to something)
         if (snapEnabled() && !smartLines.some(s => s[byW ? 'x' : 'y'] !== undefined)) {
-          const T = tol(), tg = collectTargets(null, false);
+          const T = tol();
           const o = byW ? dr.start.y : dr.start.x, cur = byW ? h : w;
           let best: { d: number; t: number } | null = null;
           for (const t of byW ? tg.ys : tg.xs) {
@@ -318,7 +347,7 @@ export class CropTool extends Tool<CropOpts> {
         // lands on its target
         const dragAxis = byW ? 'x' : 'y';
         if (snapEnabled() && !smartLines.some(s => s[dragAxis] !== undefined)) {
-          const T = tol(), tg = collectTargets(null, false);
+          const T = tol();
           let best: { d: number; size: number; line: { x?: number; y?: number } } | null = null;
           const tryEdge = (edge: number, targets: number[], toSize: (t: number) => number, axis: 'x' | 'y', cur: number) => {
             for (const t of targets) {
@@ -768,6 +797,8 @@ export class PerspCropTool extends Tool {
   private drag: { i: number; start: P; quad: Quad } | null = null;
   /** Esc / Cancel removed the frame: no frame until a new one is dragged out (like the crop tool). */
   private cleared = false;
+  /** Where the press under way began on the screen, and whether it and the press before it were drags, not clicks. */
+  private press = { sx: 0, sy: 0, dragged: false, draggedBefore: false };
 
   constructor() { super({}); }
 
@@ -787,10 +818,19 @@ export class PerspCropTool extends Tool {
     else if (!this.quad && !this.cleared) this.reset();
     return !!this.quad;
   }
+  /** The frame's four corners as they are now (document pixels, clockwise from the top left), or null when there is none. */
+  corners(): P[] | null { return this.quad ? this.quad.map(p => ({ ...p })) : null; }
   private clear() { this.quad = null; this.drag = null; this.cleared = true; this.docId = app.doc?.id ?? -1; app.update('overlay', 'options'); }
+
+  /** The corner of the frame under the pointer (its number), or -1. */
+  private cornerAt(e: PEvent): number {
+    const v = app.viewport;
+    return this.quad ? this.quad.findIndex(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; }) : -1;
+  }
 
   down(e: PEvent) {
     if (!app.doc) return;
+    this.press = { sx: e.sx, sy: e.sy, dragged: false, draggedBefore: this.press.dragged };
     if (!this.ensure()) {
       // no frame: drag out a new rectangle, its corners can then be moved
       this.quad = rectQuad({ x: e.x, y: e.y, w: 0, h: 0 });
@@ -798,15 +838,16 @@ export class PerspCropTool extends Tool {
       this.drag = { i: -1, start: { x: e.x, y: e.y }, quad: this.quad };
       return;
     }
-    const v = app.viewport;
     const q = this.quad!;
-    let idx = q.findIndex(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; });
+    let idx = this.cornerAt(e);
     if (idx < 0 && pointInPoly({ x: e.x, y: e.y }, q)) idx = 4;
     if (idx < 0) return;
     this.drag = { i: idx, start: { x: e.x, y: e.y }, quad: q.map(p => ({ ...p })) as Quad };
   }
 
   move(e: PEvent) {
+    // (further than a hand shakes during a click: a drag)
+    if (Math.hypot(e.sx - this.press.sx, e.sy - this.press.sy) > 3) this.press.dragged = true;
     const dr = this.drag;
     if (!dr) return;
     const dx = e.x - dr.start.x, dy = e.y - dr.start.y;
@@ -829,10 +870,23 @@ export class PerspCropTool extends Tool {
     this.drag = null;
   }
 
+  /**
+   * A double click inside the frame applies the crop, as Enter and the Apply button do. Nothing happens on a corner
+   * (corners are for moving), outside the frame, with no frame (the first click of the two never puts one), and when
+   * either press of the two was a drag: a frame just dragged out, moved or reshaped is not applied by the click
+   * that follows it at once.
+   */
+  dblclick(e: PEvent) {
+    const d = app.doc;
+    if (!d || this.docId !== d.id || !this.quad || this.drag) return;
+    if (this.press.dragged || this.press.draggedBefore) return;
+    if (this.cornerAt(e) >= 0 || !pointInPoly({ x: e.x, y: e.y }, this.quad)) return;
+    this.apply();
+  }
+
   hover(e: PEvent) {
     if (!this.ensure()) { const c = arrowBadgeCursor('perspCrop'); if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); } return; }
-    const v = app.viewport;
-    const onCorner = this.quad!.some(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; });
+    const onCorner = this.cornerAt(e) >= 0;
     const c = onCorner ? 'pointer' : pointInPoly({ x: e.x, y: e.y }, this.quad!) ? 'move' : arrowBadgeCursor('perspCrop');
     if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
   }

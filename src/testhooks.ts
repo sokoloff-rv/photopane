@@ -26,6 +26,8 @@ import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
+import { CropTool, PerspCropTool } from './tools/crop';
+import { smartLines } from './core/snap';
 import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
@@ -375,6 +377,12 @@ export function installTestHooks(app: App) {
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),
     /** Free Transform under way: its mode ('free', 'distort', 'perspective'), its box as scale and turn (null once distorted), its four corners; null when it is not the tool. */
     transform: () => (app.tool instanceof TransformTool ? app.tool.state() : null),
+    /** The Crop tool's frame (null: none, or another tool is chosen). */
+    cropFrame: (): { x: number; y: number; w: number; h: number } | null => (app.tool instanceof CropTool ? app.tool.frame() : null),
+    /** The Perspective Crop tool's frame: its four corners, clockwise from the top left (null: none, or another tool is chosen). */
+    perspCropCorners: (): { x: number; y: number }[] | null => (app.tool instanceof PerspCropTool ? app.tool.corners() : null),
+    /** The lines shown across the picture while something dragged sticks to them: `x` of an upright one, `y` of a level one. */
+    snapLines: (): { x?: number; y?: number }[] => smartLines.map(l => ({ ...l })),
     tools: () => app.tools.map(t => ({ id: t.id, options: { ...t.o } })),
     /** Chooses a toolbar tool, and sets some of its options. */
     async setTool(id: string, options?: Record<string, unknown>) {

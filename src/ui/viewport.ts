@@ -3,7 +3,7 @@ import { sideDialogOpen, nudgeSideDialog } from './dialog';
 import { app } from '../app';
 import { el, clamp } from '../core/util';
 import { t } from '../i18n';
-import { PEvent } from '../tools/tool';
+import { PEvent, Tool } from '../tools/tool';
 import { icon } from './icons';
 import { smartLines } from '../core/snap';
 import { openCanvasContextMenu } from './contextmenu';
@@ -56,6 +56,13 @@ export class Viewport {
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
+  /**
+   * The last two presses of a pointer anywhere in the window, the latest last: the tool each was given to by this
+   * pane (the Hand, when it began a pan), or null when it went elsewhere (a button, a menu, a window, the other
+   * pane, a pane only made active, a pan with Space or the wheel, a guide, a ruler, the colour picker). See the
+   * double click below.
+   */
+  private presses: [Tool | null, Tool | null] = [null, null];
   /** The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler). */
   private guideDrag: { axis: 'h' | 'v'; index: number; from?: number } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
@@ -101,7 +108,17 @@ export class Viewport {
     ov.addEventListener('pointermove', e => this.onMove(e));
     ov.addEventListener('pointerup', e => this.onUp(e));
     ov.addEventListener('pointercancel', e => this.onUp(e));
-    ov.addEventListener('dblclick', e => { if (this.doc && this.active && !app.spaceDown && !this.locked()) (this.isPanTool() ? this.fit(false) : app.tool.dblclick(this.ev(e))); });
+    // (before any press reaches what it is aimed at: it is no press of a tool until onDown gives it to one)
+    window.addEventListener('pointerdown', () => { this.presses = [this.presses[1], null]; }, true);
+    ov.addEventListener('dblclick', e => {
+      if (!this.doc || !this.active || app.spaceDown || this.locked()) return;
+      // A double click is the tool's only when both of its clicks were. The browser sends one to the canvas when just
+      // the second click landed on it: after the first one closed a window or a menu lying over the picture (OK
+      // clicked twice), or made this pane the active one in Compare. Such a double click applied the crop frame or
+      // the transform under it.
+      if (this.presses[0] !== app.tool || this.presses[1] !== app.tool) return;
+      if (this.isPanTool()) this.fit(false); else app.tool.dblclick(this.ev(e));
+    });
     ov.addEventListener('pointerenter', () => { this.pointer.inside = true; });
     ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
@@ -769,6 +786,8 @@ export class Viewport {
     (document.activeElement as HTMLElement)?.blur?.();
     this.overlay.setPointerCapture(e.pointerId);
     if (this.isPanTool() || e.button === 1) {
+      // (the Hand's own press: two of them are its double click, which fits the picture to the window)
+      if (e.button === 0 && !app.spaceDown) this.presses[1] = app.tool;
       this.dragging = 'pan';
       const d = this.doc;
       this.panStart = { x: e.clientX, y: e.clientY, px: d.panX, py: d.panY };
@@ -796,6 +815,7 @@ export class Viewport {
       if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index] }; this.dragging = 'guide'; return; }
     }
     this.dragging = 'tool';
+    this.presses[1] = app.tool;
     app.tool.down(pe);
     if (app.tool.cursorAt) this.updateCursorStyle();
   }

@@ -59,7 +59,7 @@ export class TransformTool extends Tool {
    * counts by the frame, not by its own hidden edges. Null: the same as B.
    */
   private V: Rect | null = null;
-  /** The layers V is still to be found for: View → Snap was off when the transform began (see findV). */
+  /** The layers V is still to be found for, on the first press that sticks (see findV): the transform begins reading no other layer. */
   private vDue: ReadonlySet<Layer> | null = null;
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
@@ -183,9 +183,9 @@ export class TransformTool extends Tool {
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
-      // (found now, as the masks are turned off below for the preview; with View → Snap off, once it is turned on: findV)
-      if (snapEnabled()) this.V = snapScene(new Set(tops), d).moved;
-      else this.vDue = new Set(tops);
+      // (found on the first press that drags with View → Snap on, with the masks, off for the preview, on again for
+      // the moment: findV; the box shown, typed sizes, flips and arrow keys need no other layer)
+      this.vDue = new Set(tops);
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
       for (const x of tops) this.addWhole(x);
     }
@@ -873,7 +873,7 @@ export class TransformTool extends Tool {
   }
 
   /**
-   * V, when View → Snap was turned on after the transform began: found with the layers' masks on again for the moment
+   * V, on the first press that sticks (View → Snap on, not a turn): found with the layers' masks on again for the moment
    * (they are off for the preview), as they were when it began.
    */
   private findV() {

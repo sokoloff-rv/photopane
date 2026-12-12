@@ -153,8 +153,8 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   private modsAtStart = { shift: false, alt: false };
   private live = { shift: false, alt: false };
   /**
-   * what the frame's edges stick to while it is drawn (View → Snap); found, and the press stuck to it, once the pointer
-   * moves (a click reads no layer): undefined till then
+   * what the frame's edges stick to while it is drawn (View → Snap); found, and the press stuck to it, once the frame
+   * is a pixel or more each way (less is a click, which reads no layer, though the pointer wobbled): undefined till then
    */
   private scene: Scene | null | undefined = null;
   /** Ctrl was held at the press: where it was pressed does not stick */
@@ -175,14 +175,18 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
 
   protected moveShape(e: PEvent) {
     if (!this.start) return;
-    if (this.scene === undefined && (e.x !== this.start.x || e.y !== this.start.y)) {
-      this.scene = snapEnabled() ? snapScene(null).scene : null;
-      if (this.scene && !this.ctrlAtStart) this.start = snapPointIn(this.start.x, this.start.y, this.scene);
+    this.live = { shift: e.shift && !this.modsAtStart.shift, alt: e.alt && !this.modsAtStart.alt };
+    if (this.scene === undefined) {
+      this.cur = { x: e.x, y: e.y };
+      const r = this.rect();
+      if (r.w >= 1 && r.h >= 1) {
+        this.scene = snapEnabled() ? snapScene(null).scene : null;
+        if (this.scene && !this.ctrlAtStart) this.start = snapPointIn(this.start.x, this.start.y, this.scene);
+      }
     }
     // (Ctrl held: drawn freely for the moment)
     const snap = this.scene && !e.ctrl ? this.scene : null;
     this.cur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
-    this.live = { shift: e.shift && !this.modsAtStart.shift, alt: e.alt && !this.modsAtStart.alt };
     clearSmart();
     // the lines its edges lie on, as the frame comes out (held square or drawn from its centre, not every edge is where the pointer is)
     if (snap) showHints(this.rect(), snap, { whole: this.o.shape === 'rect', gaps: false, x: EDGES, y: EDGES });

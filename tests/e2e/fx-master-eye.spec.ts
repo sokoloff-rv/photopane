@@ -80,6 +80,8 @@ test.describe('the eye of a layer\'s Effects row', () => {
     await expect.poll(() => shut(app, masterEye(app))).toBe(false);
     await expect.poll(() => offRows(app)).toEqual(['Color Overlay']);
     await expect(app.locator('.layers-list .lrow-fx')).not.toHaveClass(/\boff\b/);
+    // (its state said to screen readers too: pressed while the effects are shown)
+    await expect(masterEye(app)).toHaveAttribute('aria-pressed', 'true');
     const steps = (await history(app)).index;
 
     await masterEye(app).click();
@@ -92,6 +94,7 @@ test.describe('the eye of a layer\'s Effects row', () => {
     await expect.poll(() => offRows(app)).toEqual(['Stroke', 'Color Overlay', 'Drop Shadow']);
     expect(await shut(app, fxEye(app, 'Stroke'))).toBe(false);
     await expect(app.locator('.layers-list .lrow-fx')).toHaveClass(/\boff\b/);
+    await expect(masterEye(app)).toHaveAttribute('aria-pressed', 'false');
 
     await masterEye(app).click();
     await drawn(app);
@@ -318,6 +321,8 @@ test.describe('the effects nested under a layer\'s Effects row', () => {
     expect(await fold(app).locator('.ico').innerHTML()).toBe(await badge.innerHTML());
     const open = await fold(app).innerHTML();
     await expect(fold(app)).toHaveAttribute('aria-label', 'Fold or unfold the list of effects');
+    // (its state said to screen readers too)
+    await expect(fold(app)).toHaveAttribute('aria-expanded', 'true');
 
     await fold(app).click();
     await expect(effectRows(app)).toHaveCount(0);
@@ -325,6 +330,7 @@ test.describe('the effects nested under a layer\'s Effects row', () => {
     await expect(masterEye(app)).toBeVisible();
     await expect(head(app)).toHaveClass(/\bend\b/);
     expect(await fold(app).innerHTML()).not.toBe(open);
+    await expect(fold(app)).toHaveAttribute('aria-expanded', 'false');
     expect(await history(app)).toEqual(steps);
     await drawn(app);
 

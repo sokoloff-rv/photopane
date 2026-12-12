@@ -1,11 +1,15 @@
 import { test, expect, drag } from './helpers';
 import type { Locator, Page } from '@playwright/test';
 
-// Enter and Space on a button reached with the keyboard (Tab) press that button, as the browser does, rather than run
-// the editor's shortcuts (app.ts onKeyDown): Enter there does not apply a crop under way, Space does not take the Hand.
-// A button clicked with the mouse takes no keys (Chromium leaves it focused): Enter after it still applies the crop,
-// Space still takes the Hand. Nor does one the user has left for the pointer (a press anywhere, the pointer moved over
-// the canvas), though it keeps the focus; and Space with the pointer over the canvas always takes the Hand.
+// Enter and Space on a button of the layers list (an effect's cross or eye, the «Effects» eye, the fold arrow) reached
+// with the keyboard (Tab) press that button, as the browser does, rather than run the editor's shortcuts (app.ts
+// onKeyDown): Enter there does not apply a crop under way, Space does not take the Hand. A button clicked with the mouse
+// takes no keys (Chromium leaves it focused): Enter after it still applies the crop, Space still takes the Hand. Nor
+// does one the user has left for the pointer (a press anywhere, the pointer moved over the canvas) or for the editor's
+// keys (a tool's key, a command, an arrow nudging), though it keeps the focus; and Space with the pointer over the
+// canvas always takes the Hand. Every other button (the toolbar, the Navigator, History) leaves Enter and Space to the
+// editor even when reached with Tab: Enter applies a crop or a transform under way and presses the button only when
+// nothing else takes it; Space takes the Hand.
 
 const frame = (app: Page) => app.evaluate(() => window.__photopane.cropFrame());
 const size = (app: Page) => app.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; });
@@ -63,6 +67,20 @@ test.describe('Enter and Space on a button', () => {
     expect(await size(app)).toEqual([300, 200]);
   });
 
+  test('reached with the keyboard, then left for the editor\'s keys (an arrow nudging the frame): Enter applies the crop, the effect stays', async ({ app }) => {
+    await cropping(app);
+    await effectRow(app, 'Stroke').locator('.lrow-eye').focus();
+    await app.keyboard.press('Tab');
+    const cross = effectRow(app, 'Stroke').locator('.lfx-del');
+    await expect(cross).toBeFocused();
+    await app.keyboard.press('ArrowRight');
+    const f = (await frame(app))!;
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([Math.round(f.w), Math.round(f.h)]);
+    expect((await box(app)).effects.stroke[0].enabled).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.history().steps.at(-1))).not.toBe('h.deleteFx');
+  });
+
   test('clicked with the mouse, it takes no keys: Space still takes the Hand, Enter still applies the crop', async ({ app }) => {
     const f = await cropping(app);
     await app.locator('.tools > .tool-btn[aria-label="Crop"]').click();
@@ -109,7 +127,8 @@ async function picture(app: Page, tool: string) {
 }
 
 // A button pressed with Tab and Enter that keeps the focus afterwards (a tool's button, the Navigator's zoom buttons,
-// History's Undo): once the user is back on the pointer, Space and Enter are the editor's again.
+// History's Undo): Space is the editor's (the Hand) and so is Enter whenever the editor takes it, the pointer over the
+// canvas or not.
 test.describe('a button pressed with the keyboard, the pointer then over the canvas', () => {
   test('a tool\'s button: Space + drag moves the picture (no stroke), a Space tap presses nothing', async ({ app }) => {
     await picture(app, 'brush');
@@ -134,7 +153,7 @@ test.describe('a button pressed with the keyboard, the pointer then over the can
     expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
   });
 
-  test('with the pointer resting over the canvas, Space takes the Hand rather than press the button again; Enter still presses it', async ({ app }) => {
+  test('with the pointer resting over the canvas, Space takes the Hand rather than press the button again; Enter, which no tool takes here, presses it', async ({ app }) => {
     await picture(app, 'brush');
     await overCanvas(app);
     const zoomIn = app.locator('.panel.nav button[aria-label="Zoom In"]');
@@ -185,5 +204,73 @@ test.describe('a button pressed with the keyboard, the pointer then over the can
     await expect.poll(() => app.evaluate(() => window.__photopane.transform()?.active ?? false)).toBe(false);
     expect(await box(app)).toMatchObject({ x: 85, y: 60 });
     expect(await zoom(app)).toBe(z1);
+  });
+});
+
+// Keyboard only, the pointer left resting where it was: a button of the toolbar or the Navigator reached with Tab
+// does not keep Enter from the Crop tool and Free Transform.
+test.describe('a button outside the layers list reached with Tab, the pointer not moved', () => {
+  const transforming = (app: Page) => app.evaluate(() => window.__photopane.transform()?.active ?? false);
+
+  test('the Navigator\'s Zoom Out pressed with Enter, then Ctrl+T and arrows: Enter applies the transform, not zoom out again', async ({ app }) => {
+    await picture(app, 'move');
+    const zoomOut = app.locator('.panel.nav button[aria-label="Zoom Out"]');
+    const z = await zoom(app);
+    await keyPress(app, zoomOut);
+    await expect.poll(() => zoom(app)).toBeLessThan(z);
+    const z1 = await zoom(app);
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => transforming(app)).toBe(true);
+    for (let i = 0; i < 5; i++) await app.keyboard.press('ArrowRight');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => transforming(app)).toBe(false);
+    expect(await box(app)).toMatchObject({ x: 85, y: 60 });
+    expect(await zoom(app)).toBe(z1);
+  });
+
+  test('a stray Tab while a crop is under way: Enter still applies the crop', async ({ app }) => {
+    const f = await cropping(app);
+    const z = await zoom(app);
+    // (Tab onto the Navigator's Zoom Out, from the button before it)
+    const zoomOut = app.locator('.panel.nav button[aria-label="Zoom Out"]');
+    await zoomOut.focus();
+    await app.keyboard.press('Shift+Tab');
+    await app.keyboard.press('Tab');
+    await expect(zoomOut).toBeFocused();
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([Math.round(f.w), Math.round(f.h)]);
+    expect(await zoom(app)).toBe(z);
+  });
+
+  test('a stray Tab during Free Transform: Enter still applies the transform', async ({ app }) => {
+    await picture(app, 'move');
+    const z = await zoom(app);
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => transforming(app)).toBe(true);
+    for (let i = 0; i < 5; i++) await app.keyboard.press('ArrowRight');
+    const zoomOut = app.locator('.panel.nav button[aria-label="Zoom Out"]');
+    await zoomOut.focus();
+    await app.keyboard.press('Shift+Tab');
+    await app.keyboard.press('Tab');
+    await expect(zoomOut).toBeFocused();
+    await app.keyboard.press('Enter');
+    await expect.poll(() => transforming(app)).toBe(false);
+    expect(await box(app)).toMatchObject({ x: 85, y: 60 });
+    expect(await zoom(app)).toBe(z);
+  });
+
+  test('a tool\'s button reached with Tab: Space takes the Hand rather than press it', async ({ app }) => {
+    await picture(app, 'brush');
+    const marquee = app.locator('.tools > .tool-btn[aria-label="Marquee"]');
+    await marquee.focus();
+    await app.keyboard.press('Shift+Tab');
+    await app.keyboard.press('Tab');
+    await expect(marquee).toBeFocused();
+    // (the pointer away from the canvas)
+    await app.keyboard.down('Space');
+    expect(await spaceDown(app)).toBe(true);
+    await app.keyboard.up('Space');
+    await app.waitForTimeout(100);
+    expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
   });
 });

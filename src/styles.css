@@ -828,7 +828,8 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .font-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: calc(32px + var(--line-d)); padding: 0 10px; border-radius: 6px; }
 .font-row:hover { background: var(--fill-hover); }
 .font-row.on { background: var(--accent-soft); }
-.font-row.busy { opacity: 0.7; }
+/* (not .busy: that is the class of the busy window's full-window layer) */
+.font-row.loading { opacity: 0.7; }
 .font-row-name { font-size: calc(16px + var(--text-d)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the name of a Google family as a picture of it in that family (the outline of its letters), in the row's text colour
    and size: its baseline where the row's text has its own, the name itself kept as text out of sight */
@@ -838,7 +839,7 @@ body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
 .font-row-state { flex: none; color: var(--text2); font-size: calc(11px + var(--text-d)); display: flex; align-items: center; }
 .font-empty { padding: 20px; text-align: center; color: var(--text2); }
 .font-foot { display: flex; justify-content: center; align-items: center; gap: 8px; text-align: center; }
-.font-pick.busy { opacity: 0.7; }
+.font-pick.loading { opacity: 0.7; }
 .font-foot:empty { display: none; }
 /* batch processing: steps under group headings, as in Settings; each row its label (or check box) and options */
 .batch { display: flex; flex-direction: column; gap: 14px; }

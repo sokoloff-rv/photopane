@@ -212,7 +212,6 @@ export interface ImportedSettings {
 }
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const positive = (v: unknown): v is number => num(v) && v > 0;
 const prim = (v: unknown) => typeof v === 'string' || typeof v === 'boolean' || num(v);
 const isRgb = (v: unknown): v is { r: number; g: number; b: number } => isObj(v) && ['r', 'g', 'b'].every(k => num(v[k]) && v[k] >= 0 && v[k] <= 255);
 
@@ -259,6 +258,9 @@ const FMTS = ['psd', 'png', 'jpeg', 'webp', 'pdf'];
 const QUALITY = within(1, 100, true);
 /** a picture's side in pixels, as New Document and Image Size take it */
 const SIZE = within(1, 30000, true);
+/** a crop ratio's number, as the options bar takes it (and a size in pixels, which must be whole besides) */
+const CROP_NUM = [0.01, 30000] as const;
+const CROP_RATIO = within(...CROP_NUM);
 /** New Document's backgrounds (ui/docdialogs.ts): another leaves its list with nothing chosen */
 const NEW_DOC_BG = oneOf('white', 'black', 'transparent', 'bgcolor');
 const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
@@ -309,7 +311,7 @@ export const TOOL_RANGES: Record<string, Record<string, readonly [number, number
   text: { size: [1, MAX_BRUSH_SIZE], leading: [0.5, 20], tracking: [-200, 1000], weight: [100, 900] },
   shape: { strokeWidth: [0, 500], radius: [0, 2000] },
   // (a ratio to two decimals, or a size in pixels up to 30000, as Image Size takes)
-  crop: { customW: [0.01, 30000], customH: [0.01, 30000] },
+  crop: { customW: CROP_NUM, customH: CROP_NUM },
 };
 
 /**
@@ -324,6 +326,11 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
       const o = likeEach(defs, v[id]);
       if (!o) continue;
       for (const [k, vs] of Object.entries(TOOL_CHOICES[id] ?? {})) if (has(o, k) && !vs.includes(o[k] as string)) delete o[k];
+      // (a crop size in pixels is whole, as the options bar rounds it: 640.5 × 0.5 px gave the picture a size it could
+      // not be saved with as PSD; with one side wrong the size is left out, and the tool keeps its 3 : 2)
+      if (id === 'crop' && o.customKind === 'px' && [o.customW, o.customH].some(x => x !== undefined && SIZE(x) === undefined)) {
+        delete o.customKind; delete o.customW; delete o.customH;
+      }
       for (const [k, [min, max]] of Object.entries(TOOL_RANGES[id] ?? {})) if (has(o, k) && within(min, max)(o[k]) === undefined) delete o[k];
       out[id] = o;
     }
@@ -353,7 +360,10 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
       .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined)) } }))
     : undefined,
   cropPresets: v => Array.isArray(v)
-    ? v.filter(p => isObj(p) && (p.kind === 'ratio' || p.kind === 'px') && positive(p.w) && positive(p.h) && (p.name === undefined || typeof p.name === 'string'))
+    // (a size in whole pixels up to 30000, a ratio's numbers as the options bar takes them: a preset of 0.4 × 0.4 px
+    // or 0.0001 : 1000 cut the picture to a size it could not be saved with, or to a strip)
+    ? v.filter(p => isObj(p) && (p.kind === 'ratio' || p.kind === 'px') && [p.w, p.h].every(x => (p.kind === 'px' ? SIZE(x) : CROP_RATIO(x)) !== undefined)
+      && (p.name === undefined || typeof p.name === 'string'))
       .map(p => (p.name === undefined ? { kind: p.kind, w: p.w, h: p.h } : { kind: p.kind, w: p.w, h: p.h, name: p.name }))
     : undefined,
   batch: (v, c) => {

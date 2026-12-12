@@ -193,11 +193,13 @@ export class App {
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
-    // a button reached with the keyboard (Tab) takes Enter and Space itself (onKeyDown); one clicked does not (a click
-    // leaves the button focused in Chromium, and Space after it still pans, Enter still applies a crop)
+    // a button of the layers list (an effect's cross or eye, the fold arrow) reached with the keyboard (Tab) takes
+    // Enter and Space itself (onKeyDown); one clicked does not (a click leaves the button focused in Chromium, and Space
+    // after it still pans, Enter still applies a crop). Other buttons leave the keys to the editor: Enter applies a crop
+    // or a transform, and presses the button only when nothing takes it
     window.addEventListener('focusin', e => {
       const tgt = e.target as HTMLElement;
-      this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') ? tgt : null;
+      this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') && !!tgt.closest('.layers-list') ? tgt : null;
     });
     // back on the pointer (a press anywhere, the pointer moved over the canvas), the user has left that button, though
     // it keeps the focus: Enter and Space are the editor's again (Space pans, Enter applies a transform)
@@ -870,8 +872,8 @@ export class App {
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
-    // (Enter and Space on a button reached with the keyboard press it, as the browser does: not a shortcut. Space with
-    // the pointer over the canvas pans all the same)
+    // (Enter and Space on a button of the layers list reached with the keyboard press it, as the browser does: not a
+    // shortcut. Space with the pointer over the canvas pans all the same)
     const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;
     if ((e.key === 'Enter' || (e.key === ' ' && !overCanvas)) && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) return;
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
@@ -880,14 +882,17 @@ export class App {
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }
       return;
     }
-    if (this.tool.keydown(e)) { e.preventDefault(); return; }
+    // (a key the editor takes: the user is back at editing, and the button focused with the keyboard is left)
+    if (this.tool.keydown(e)) { this.keyFocused = null; e.preventDefault(); return; }
     const combo = App.comboFromEvent(e);
     for (const c of this.commands.values()) {
       if (c.keys?.includes(combo)) {
         if (combo === 'Ctrl+V') return; // handled by the paste event
         e.preventDefault();
-        // (Delete held down takes one layer, not one after another; erasing a selection again changes nothing)
-        if (e.repeat && c.id === 'clear' && !this.doc?.selection) return;
+        this.keyFocused = null;
+        // (Delete held down takes one layer, not one after another, and erases a selection once; held on an effect's
+        // cross, it deletes that effect and nothing more)
+        if (e.repeat && c.id === 'clear') return;
         // an open popup menu goes, as the menu bar's does: its items were made for what was there before
         closeContextMenu();
         this.run(c.id);
@@ -900,9 +905,11 @@ export class App {
     const keyed = this.tools.find(x => x.key === key);
     if (keyed) {
       e.preventDefault();
+      this.keyFocused = null;
       this.setTool(keyed.id);
       return;
     }
+    if (/^[XD[\]0-9]$/.test(key)) this.keyFocused = null;
     if (key === 'X') this.swapColors();
     else if (key === 'D') this.resetColors();
     else if (key === '[' || key === ']') {

@@ -63,8 +63,8 @@ describe('interface texts', () => {
     expect(type[1]).toContain('Before downloading, PhotoPane asks for your permission: when downloading, you send Google your IP address and the name of the font.');
     // (the buttons named as the question names them: only "Allow" is kept, the question comes again after the other)
     const [yes, no] = [both('gf.consent.yes'), both('gf.consent.no')];
-    expect(type[0]).toContain(`После «${yes[0]}» шрифты скачиваются без вопросов; после «${no[0]}» ничего не скачивается, а при следующей попытке вопрос появится снова.`);
-    expect(type[1]).toContain(`After ${yes[1]}, fonts download without asking; after ${no[1]}, nothing is downloaded, and you'll be asked again next time.`);
+    expect(type[0]).toContain(`После «${yes[0]}» этот вопрос больше не задаётся; после «${no[0]}» ничего не скачивается, а при следующей попытке вопрос появится снова.`);
+    expect(type[1]).toContain(`After ${yes[1]}, this question isn't asked again; after ${no[1]}, nothing is downloaded, and you'll be asked again next time.`);
     expect(prefs[0]).toContain(`когда в окне вопроса нажимают «${yes[0]}»; пока он выключен, этот вопрос появляется перед каждым скачиванием`);
     expect(prefs[1]).toContain(`when you click ${yes[1]} in the question; while it's off, that question appears before every download`);
     // (all three ways a font is downloaded are named)

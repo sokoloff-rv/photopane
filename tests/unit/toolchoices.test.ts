@@ -74,10 +74,24 @@ describe('tool options that are numbers in a settings file', () => {
     expect(read({ crop: { ratio: 'custom', customKind: 'ratio', customW: -3, customH: 2 } }).crop)
       .toEqual({ ratio: 'custom', customKind: 'ratio', customH: 2 });
     expect(read({ crop: { customW: 0, customH: 0 } }).crop).toEqual({});
-    expect(read({ crop: { customKind: 'px', customW: 100000, customH: 30000 } }).crop).toEqual({ customKind: 'px', customH: 30000 });
+    // (a size in pixels with one side out of range is left out whole, unit too: the tool keeps its 3 : 2)
+    expect(read({ crop: { customKind: 'px', customW: 100000, customH: 30000 } }).crop).toEqual({});
     const crop = createTools().find(tl => tl.id === 'crop')!;
     crop.loadOptions(read({ crop: { ratio: 'custom', customW: -3, customH: 2 } }).crop);
     expect(crop.o).toMatchObject({ ratio: 'custom', customW: 3, customH: 2 });
+  });
+
+  it('a crop size in pixels that is not a whole number is left out with its unit, the tool keeping its 3 : 2', () => {
+    // (640.5 × 0.5 px gave the picture a fractional size that could not be saved as PSD until Undo)
+    expect(read({ crop: { ratio: 'custom', customKind: 'px', customW: 640.5, customH: 0.5 } }).crop).toEqual({ ratio: 'custom' });
+    expect(read({ crop: { customKind: 'px', customW: 640, customH: 0.4 } }).crop).toEqual({});
+    expect(read({ crop: { customKind: 'px', customW: 0.5 } }).crop).toEqual({});
+    const crop = createTools().find(tl => tl.id === 'crop')!;
+    crop.loadOptions(read({ crop: { ratio: 'custom', customKind: 'px', customW: 640.5, customH: 0.5 } }).crop);
+    expect(crop.o).toMatchObject({ ratio: 'custom', customKind: 'ratio', customW: 3, customH: 2 });
+    // whole sizes are taken, and a ratio's numbers may have decimals
+    expect(read({ crop: { customKind: 'px', customW: 640, customH: 1 } }).crop).toEqual({ customKind: 'px', customW: 640, customH: 1 });
+    expect(read({ crop: { customKind: 'ratio', customW: 2.39, customH: 1 } }).crop).toEqual({ customKind: 'ratio', customW: 2.39, customH: 1 });
   });
 
   it('sizes, percentages and the text\'s numbers out of range are left out', () => {

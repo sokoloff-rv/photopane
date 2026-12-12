@@ -842,7 +842,7 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     await textLayer(app, 'HHHH');
     await pick(app, 'Roboto');
     await expect.poll(() => asked.length).toBe(1);
-    await expect(app.locator('.font-row[data-family="Roboto"]')).not.toHaveClass(/busy/);
+    await expect(app.locator('.font-row[data-family="Roboto"]')).not.toHaveClass(/loading/);
     // (the user turned it off: neither a message about it nor one putting it down to the network)
     await app.waitForTimeout(300);
     await expect(app.locator('.toast')).toHaveCount(0);
@@ -940,8 +940,43 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     gates.Lobster();
     await expect.poll(() => errors(app)).toHaveLength(2);
     await expect(label).toHaveText('Arial');
-    await expect(app.locator('.optionsbar .font-pick')).not.toHaveClass(/busy/);
+    await expect(app.locator('.optionsbar .font-pick')).not.toHaveClass(/loading/);
     expect(await layerFont(app)).toBe('Arial');
+  });
+
+  test('a font still downloading when another is picked for the same text: the later pick stands, the first is only downloaded', async ({ app }) => {
+    await answer(app, true);
+    // (Lobster's stylesheet answered when the test says so: a slow connection)
+    let release!: () => void;
+    const slow = new Promise<void>(r => { release = r; });
+    await families(app, () => false, async url => { if (/family=Lobster/.test(url)) await slow; });
+    await textLayer(app, 'HHHH');
+    const label = app.locator('.optionsbar .font-pick-name');
+    const button = app.locator('.optionsbar .font-pick');
+    const menu = await openMenu(app, 'Lobster');
+    const lobster = menu.locator('.font-row[data-family="Lobster"]');
+    const [buttonAt, rowAt] = [await button.boundingBox(), await lobster.boundingBox()];
+    await lobster.click();
+    await expect(label).toHaveText('Loading…');
+    // (the button and the row stay where they are while the font is on its way: neither is laid over the window's
+    // corner or the menu's tabs)
+    expect(await button.boundingBox()).toMatchObject({ x: buttonAt!.x, y: buttonAt!.y });
+    expect(await lobster.boundingBox()).toMatchObject({ x: rowAt!.x, y: rowAt!.y });
+    // the user changes their mind in the menu still open: a font of this computer
+    await menu.locator('.font-tabs .seg-btn').nth(1).click();
+    await menu.locator('.font-q').fill('Verdana');
+    await menu.locator('.font-row', { hasText: /^Verdana/ }).first().click();
+    await expect.poll(() => layerFont(app)).toBe('Verdana');
+    const steps = await app.evaluate(() => window.__photopane.history().index);
+    // Lobster arrives: kept downloaded, put on nothing
+    release();
+    await expect.poll(() => registered(app, 'Lobster')).toBe(true);
+    await expect(label).toHaveText('Verdana');
+    await app.waitForTimeout(300);
+    expect(await layerFont(app)).toBe('Verdana');
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+    await expect(label).toHaveText('Verdana');
+    expect(await errors(app)).toEqual([]);
   });
 
   test('the consent taken back in one tab of the app holds in another open tab, and is not given back by it', async ({ app }) => {

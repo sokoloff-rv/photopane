@@ -17,6 +17,12 @@ describe('Show Help of a toolbar tool', () => {
     expect(both('tools.return')).toEqual(['Вернуть на панель инструментов', 'Return to Toolbar']);
   });
 
+  it('the guide\'s Tools intro names the items of the hidden tool\'s button menu as the menu does', () => {
+    const intro = GUIDE.find(s => s.id === 'tools')!.intro!;
+    expect(intro[0]).toContain('правый клик по ней открывает меню с пунктами «Вернуть на панель инструментов» и «Показать справку»');
+    expect(intro[1]).toContain('right-click it for a menu with Return to Toolbar and Show Help');
+  });
+
   it('every toolbar tool has an entry, and only they', () => {
     expect(Object.keys(TOOL_GUIDE).sort()).toEqual(tools.map(tl => tl.id).sort());
   });

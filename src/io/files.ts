@@ -440,10 +440,6 @@ const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'imag
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
 const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
 /**
- * The quality last used for each format (JPEG at 80 %, WebP at 75 % … as the user likes them); a format
- * not used yet starts from the one quality kept before (or 92 %).
- */
-/**
  * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 1 to 100, which the
  * Save window's field cannot give, from a damaged or hand-made settings file, is not used: Ctrl+S writes over the file
  * with it.)

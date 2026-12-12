@@ -446,7 +446,9 @@ export class CropTool extends Tool<CropOpts> {
     if (!r || r.w < 1 || r.h < 1) return;
     // pixel preset: the result is scaled to the exact size (portrait swaps width and height)
     const px = this.preset()?.px;
-    const W = px ? (this.o.portrait ? px.h : px.w) : d.width, H = px ? (this.o.portrait ? px.w : px.h) : d.height;
+    // (in whole pixels, at least one: a stored size of 640.5 × 0.5 gave the picture a size it could not be saved with)
+    const whole1 = (v: number) => Math.max(1, Math.round(v));
+    const W = px ? whole1(this.o.portrait ? px.h : px.w) : d.width, H = px ? whole1(this.o.portrait ? px.w : px.h) : d.height;
     // the frame is the whole image: nothing to cut, but a pixel preset still changes the size (4K → Full HD)
     const whole = r.x === 0 && r.y === 0 && r.w === d.width && r.h === d.height;
     // With Delete Cropped Pixels a whole frame still cuts away what layers have beyond the canvas (kept by

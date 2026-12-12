@@ -364,6 +364,30 @@ test.describe('Transfer Settings', () => {
     expect(await app.evaluate(() => window.__photopane.app.docs.length)).toBe(1);
   });
 
+  test('a crop size below nothing in a file is left out: Crop keeps its 3 : 2 and does not cut the picture to a strip', async ({ app }) => {
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: { tools: { crop: { ratio: 'custom', customKind: 'ratio', customW: -3, customH: 2 }, brush: { size: 1e6 } } },
+    };
+    await openSettings(app);
+    await pickForImport(app, JSON.stringify(file));
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    await app.keyboard.press('Escape');
+    await expect(settings(app)).toHaveCount(0);
+    await app.evaluate(async () => { await window.__photopane.newDocument({ width: 900, height: 400 }); });
+    await app.evaluate(() => window.__photopane.setTool('crop'));
+    expect((await app.evaluate(() => window.__photopane.tool().options))).toMatchObject({ ratio: 'custom', customW: 3, customH: 2 });
+    // the largest 3 : 2 frame in the middle of the picture, not a line below it
+    expect(await app.evaluate(() => window.__photopane.cropFrame())).toEqual({ x: 150, y: 0, w: 600, h: 400 });
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('tool.crop');
+    const d = await app.evaluate(() => window.__photopane.document());
+    expect([d.width, d.height]).toEqual([600, 400]);
+    // (a brush of a million pixels is left out too)
+    expect((await appSettings(app)).tools.brush.size).toBe(30);
+  });
+
   test('a filter\'s parameters damaged in a file fall back to the filter\'s own: Pixelate still pixelates and erases nothing', async ({ app }) => {
     const file = {
       app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],

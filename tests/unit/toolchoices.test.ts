@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import { createTools } from '../../src/tools/index';
-import { readSettingsFile, TOOL_CHOICES, type ImportContext, type SettingsFile } from '../../src/io/settingsfile';
+import { readSettingsFile, TOOL_CHOICES, TOOL_RANGES, type ImportContext, type SettingsFile } from '../../src/io/settingsfile';
+import { MAX_BRUSH_SIZE } from '../../src/ui/sizecurve';
 
 /**
  * Settings import: a tool option that takes one of a few values (a shape's kind, where it is drawn, a selection's
@@ -59,6 +60,69 @@ describe('tool options with a few values in a settings file', () => {
       for (const [k, vs] of Object.entries(opts)) {
         expect(tl!.o, `${id}.${k}`).toHaveProperty(k);
         expect(vs, `${id}.${k}`).toContain(tl!.o[k]);
+      }
+    }
+  });
+});
+
+/**
+ * Settings import: a tool option that is a number is taken only within the range its options bar takes. A hand-made
+ * crop of -3 : 2 cut the picture to a transparent strip 1 px high; a brush of 1000000 px filled the layer at one click.
+ */
+describe('tool options that are numbers in a settings file', () => {
+  it('a crop size of nothing or less is left out, the tool keeping its default', () => {
+    expect(read({ crop: { ratio: 'custom', customKind: 'ratio', customW: -3, customH: 2 } }).crop)
+      .toEqual({ ratio: 'custom', customKind: 'ratio', customH: 2 });
+    expect(read({ crop: { customW: 0, customH: 0 } }).crop).toEqual({});
+    expect(read({ crop: { customKind: 'px', customW: 100000, customH: 30000 } }).crop).toEqual({ customKind: 'px', customH: 30000 });
+    const crop = createTools().find(tl => tl.id === 'crop')!;
+    crop.loadOptions(read({ crop: { ratio: 'custom', customW: -3, customH: 2 } }).crop);
+    expect(crop.o).toMatchObject({ ratio: 'custom', customW: 3, customH: 2 });
+  });
+
+  it('sizes, percentages and the text\'s numbers out of range are left out', () => {
+    const got = read({
+      brush: { size: 1e6, hardness: 101, opacity: 0, flow: 50 }, eraser: { size: 0 }, stamp: { flow: -1 },
+      heal: { size: MAX_BRUSH_SIZE + 1 }, blur: { strength: 1000 }, dodge: { strength: 0 },
+      replace: { tolerance: 500 }, marquee: { feather: 1e6 }, lasso: { feather: -2 }, wand: { tolerance: 256 },
+      bucket: { opacity: 200 }, gradient: { opacity: -5 }, eyedropper: { sample: 101 },
+      text: { size: 1e7, leading: 100, tracking: -5000, weight: 1000 }, shape: { strokeWidth: 1e5, radius: -1 },
+    });
+    expect(got).toEqual({
+      brush: { flow: 50 }, eraser: {}, stamp: {}, heal: {}, blur: {}, dodge: {}, replace: {}, marquee: {}, lasso: {},
+      wand: {}, bucket: {}, gradient: {}, eyedropper: {}, text: {}, shape: {},
+    });
+  });
+
+  it('numbers within range, the ends included, are taken', () => {
+    const got = read({
+      brush: { size: MAX_BRUSH_SIZE, hardness: 0, opacity: 1, flow: 100 }, marquee: { feather: 250 },
+      text: { size: 1, leading: 0.5, tracking: 1000, weight: 900 }, shape: { strokeWidth: 0, radius: 2000 },
+      crop: { customKind: 'px', customW: 30000, customH: 1 },
+    });
+    expect(got).toEqual({
+      brush: { size: MAX_BRUSH_SIZE, hardness: 0, opacity: 1, flow: 100 }, marquee: { feather: 250 },
+      text: { size: 1, leading: 0.5, tracking: 1000, weight: 900 }, shape: { strokeWidth: 0, radius: 2000 },
+      crop: { customKind: 'px', customW: 30000, customH: 1 },
+    });
+  });
+
+  it('each range is of a tool\'s number option, and the tool\'s default is within it', () => {
+    for (const [id, opts] of Object.entries(TOOL_RANGES)) {
+      const tl = tools.find(x => x.id === id);
+      expect(tl, id).toBeDefined();
+      for (const [k, [min, max]] of Object.entries(opts)) {
+        expect(typeof tl!.o[k], `${id}.${k}`).toBe('number');
+        expect(tl!.o[k], `${id}.${k}`).toBeGreaterThanOrEqual(min);
+        expect(tl!.o[k], `${id}.${k}`).toBeLessThanOrEqual(max);
+      }
+    }
+  });
+
+  it('every number option of every tool has a range', () => {
+    for (const tl of tools) {
+      for (const [k, v] of Object.entries(tl.o as Record<string, unknown>)) {
+        if (typeof v === 'number') expect(TOOL_RANGES[tl.id], `${tl.id}.${k}`).toHaveProperty(k);
       }
     }
   });

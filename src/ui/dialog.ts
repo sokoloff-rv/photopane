@@ -352,9 +352,10 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     window.addEventListener('pointerup', up);
   });
   // (not when a field of the window has the focus by then: clicked into at once, or late on a busy machine; taking it
-  // away would send the typing to another field and scroll the window back to it)
+  // away would send the typing to another field and scroll the window back to it. Nor once the window is closed: Esc
+  // pressed at once left the focus in the window going away, not where its closing had put it)
   if (o.autoFocus !== false) setTimeout(() => {
-    if (card.contains(document.activeElement)) return;
+    if (closed || card.contains(document.activeElement)) return;
     (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.();
   }, 30);
   return { close, root: card };

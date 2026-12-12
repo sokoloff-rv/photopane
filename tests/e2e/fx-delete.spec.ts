@@ -338,7 +338,7 @@ test.describe('the cross of an effect\'s row', () => {
     expect(await history(app)).toMatchObject({ index: steps + 2 });
   });
 
-  test('a touch on a laptop that has a pointer too: the unseen cross of another layer\'s effect deletes nothing, the selected layer\'s deletes', async ({ app }) => {
+  test('a touch on a laptop that has a pointer too: the unseen cross of another layer\'s effect deletes nothing, the selected layer\'s deletes; a pen deletes on any layer\'s row', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 300, height: 200 });
@@ -359,27 +359,67 @@ test.describe('the cross of an effect\'s row', () => {
     const steps = (await history(app)).index;
     const under = () => app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Under')!.effects);
 
-    // (Box, the selected layer, on top: its rows first) Under's stroke tapped with a finger, its drop shadow with a pen:
-    // nothing goes (a tap of the row: no window opens, the layer selected stays)
-    for (const [i, kind] of [[2, 'touch'], [3, 'pen']] as const) {
-      await press(i, kind);
-      await app.waitForTimeout(300);
-      await expect(effectRows(app)).toHaveCount(4);
-      expect((await history(app)).index, kind).toBe(steps);
-      expect(await under()).toMatchObject({ stroke: [{ enabled: true }], dropShadow: [{ enabled: true }] });
-      expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
-      expect(await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Box')!.active)).toBe(true);
-    }
+    // (Box, the selected layer, on top: its rows first) Under's stroke tapped with a finger: nothing goes (a tap of the
+    // row: no window opens, the layer selected stays)
+    await press(2, 'touch');
+    await app.waitForTimeout(300);
+    await expect(effectRows(app)).toHaveCount(4);
+    expect((await history(app)).index).toBe(steps);
+    expect(await under()).toMatchObject({ stroke: [{ enabled: true }], dropShadow: [{ enabled: true }] });
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    expect(await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Box')!.active)).toBe(true);
     // the selected layer's: a finger deletes
     await press(0, 'touch');
     await expect(effectRows(app)).toHaveCount(3);
     expect((await box(app)).effects.stroke[0].enabled).toBe(false);
     expect((await history(app)).index).toBe(steps + 1);
-    // the mouse (it points at the row first, showing the cross) deletes on any layer's row
-    await press(1, 'mouse');
+    // a pen (it hovers over the row first, showing the cross, as the mouse does) deletes on another layer's row: Under's
+    // drop shadow
+    await press(2, 'pen');
     await expect(effectRows(app)).toHaveCount(2);
-    expect((await under()).stroke[0].enabled).toBe(false);
+    expect((await under()).dropShadow[0].enabled).toBe(false);
     expect((await history(app)).index).toBe(steps + 2);
+    // and so does the mouse: Under's stroke
+    await press(1, 'mouse');
+    await expect(effectRows(app)).toHaveCount(1);
+    expect((await under()).stroke[0].enabled).toBe(false);
+    expect((await history(app)).index).toBe(steps + 3);
+    expect(await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Box')!.active)).toBe(true);
+  });
+
+  test('with a touch screen beside a mouse or a touchpad, the selected layer\'s crosses are shown', async ({ app }) => {
+    // (no browser here emulates a pointer that hovers together with a coarse one: the rules for any coarse pointer
+    // are applied as they would be on such a laptop, on a screen that hovers)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200 });
+      for (const name of ['Under', 'Box']) {
+        const l = await pp.addLayer({ name, x: 80, y: 60, width: 140, height: 80, fill: '#3366cc' });
+        await pp.setLayer(l.id, { effects: { stroke: [{ enabled: true }], dropShadow: [{ enabled: true }] } });
+      }
+      await pp.settle();
+    });
+    await expect(effectRows(app)).toHaveCount(4);
+    await app.mouse.move(0, 0);
+    const seen = () => effectRows(app).evaluateAll(rs => rs.map(r => { const s = getComputedStyle(r.querySelector('.lfx-del')!); return s.visibility === 'visible' && s.opacity === '1'; }));
+    expect(await seen()).toEqual([false, false, false, false]);
+    const coarse = await app.evaluate(() => {
+      const rules: string[] = [];
+      const walk = (list: CSSRuleList) => {
+        for (const r of list) {
+          if (r instanceof CSSMediaRule && /any-pointer:\s*coarse/.test(r.conditionText)) rules.push(...[...r.cssRules].map(x => x.cssText));
+          else if (r instanceof CSSGroupingRule) walk(r.cssRules);
+        }
+      };
+      for (const sh of document.styleSheets) { try { walk(sh.cssRules); } catch { /* another origin's */ } }
+      const st = document.createElement('style');
+      st.textContent = rules.join('\n');
+      document.head.append(st);
+      return rules.length;
+    });
+    expect(coarse).toBeGreaterThan(0);
+    // (Box, the selected layer, on top: its rows first)
+    await expect.poll(seen).toEqual([true, true, false, false]);
   });
 });
 

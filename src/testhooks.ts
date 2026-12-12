@@ -30,7 +30,7 @@ import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
 import { CropTool, PerspCropTool } from './tools/crop';
-import { smartLines, smartGaps } from './core/snap';
+import { smartLines, smartGaps, snapCounts } from './core/snap';
 import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
@@ -494,6 +494,8 @@ export function installTestHooks(app: App) {
      * `at` across (document coordinates); `size` is the width its label shows.
      */
     snapGaps: (): { axis: 'x' | 'y'; from: number; to: number; at: number; size: number }[] => smartGaps.map(g => ({ ...g, size: g.to - g.from })),
+    /** How many times what things stick to (View → Snap) has been found so far: each time every layer is asked for its box. */
+    snapScenes: () => snapCounts.scenes,
     tools: () => app.tools.map(t => ({ id: t.id, options: { ...t.o } })),
     /** Chooses a toolbar tool, and sets some of its options. */
     async setTool(id: string, options?: Record<string, unknown>) {

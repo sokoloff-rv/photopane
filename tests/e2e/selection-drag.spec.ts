@@ -214,3 +214,46 @@ test('a selection reaching past the picture\'s edge sticks by the whole of it', 
   await app.mouse.up();
   await expect.poll(bounds).toEqual({ x: 300, y: 150, w: 200, h: 100 });
 });
+
+// (Free Transform left a turned selection the box around its turned square, larger than itself: past the edge it
+// stuck by that box, and moved back in it was cropped to it)
+test('a round selection turned near the picture\'s edge sticks and is cropped by itself, not by the box it was turned in', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 800, height: 400, background: '#ffffff' });
+    await pp.addLayer({ name: 'Grey', fill: '#888888' });
+    pp.app.viewport.setZoom(1);
+    pp.app.settings.snap = true;
+    // a circle 200 across, 40 px from the right edge
+    await pp.select({ ellipse: [560, 100, 200, 200] });
+    pp.app.commit('h.select');
+    await pp.setTool('move');
+  });
+  await app.keyboard.press('Control+t');
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('transform');
+  await app.evaluate(() => window.__photopane.settle());
+  const angle = app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: 'Angle' }) }).locator('input.num-input');
+  await angle.fill('45');
+  await angle.press('Enter');
+  await app.keyboard.press('Enter');
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+  const bounds = () => app.evaluate(() => window.__photopane.document().selection!);
+  const turned = await bounds();
+  expect(Math.abs(turned.w - 204)).toBeLessThanOrEqual(2);
+  // a guide at 200; the outline dragged 316 px left: its own left edge (about 242) is far from it, it does not stick
+  // (the box it was turned in, 284 px across, has its left edge 2 px from the guide there)
+  await app.evaluate(async () => { const pp = window.__photopane; pp.app.doc!.guides.v.push(200); await pp.setTool('marquee'); });
+  const [a, b] = await app.evaluate(() => [window.__photopane.toScreen(660, 200), window.__photopane.toScreen(660 - 316, 200)]);
+  await app.mouse.move(a.x, a.y);
+  await app.mouse.down();
+  await app.mouse.move(b.x, b.y, { steps: 8 });
+  expect((await app.evaluate(() => window.__photopane.app.selOffset)).x).toBe(-316);
+  expect(await app.evaluate(() => window.__photopane.snapLines())).not.toContainEqual(expect.objectContaining({ x: 200 }));
+  await app.mouse.up();
+  const moved = await bounds();
+  expect(moved.x).toBe(turned.x - 316);
+  expect([moved.w, moved.h]).toEqual([turned.w, turned.h]);
+  // all inside the picture now: Crop to Selection crops to the circle
+  await app.evaluate(() => window.__photopane.run('cropToSel'));
+  expect(await app.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; })).toEqual([turned.w, turned.h]);
+});

@@ -62,10 +62,17 @@ export class TextTool extends Tool<TextOpts> {
   private dragCur: { x: number; y: number } | null = null;
   /** the drag has gone far enough from the press to draw a box (by where the pointer is, not where it sticks) */
   private dragFar = false;
-  /** what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show */
-  private scene: Scene | null = null;
-  /** where a text box drawn begins: the press, stuck to that (a click puts a line of text exactly where it is made) */
+  /**
+   * what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show;
+   * found once the pointer moves (a click reads no layer): undefined till then
+   */
+  private scene: Scene | null | undefined = null;
+  /**
+   * where a text box drawn begins: the press, stuck to that (a click puts a line of text exactly where it is made);
+   * found with the scene. Ctrl held at the press: not stuck
+   */
   private boxStart: { x: number; y: number } | null = null;
+  private ctrlAtStart = false;
   private selecting: number | null = null;
   private blinkOn = true;
   private blinkTimer = 0;
@@ -105,8 +112,9 @@ export class TextTool extends Tool<TextOpts> {
     this.dragStart = { x: e.x, y: e.y };
     this.dragCur = { x: e.x, y: e.y };
     this.dragFar = false;
-    this.scene = snapEnabled() ? snapScene(null).scene : null;
-    this.boxStart = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
+    this.scene = undefined;
+    this.boxStart = null;
+    this.ctrlAtStart = e.ctrl;
   }
 
   /**
@@ -174,6 +182,10 @@ export class TextTool extends Tool<TextOpts> {
     if (this.dragStart) {
       // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
       const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
+      if (this.scene === undefined && (e.x !== s.x || e.y !== s.y)) {
+        this.scene = snapEnabled() ? snapScene(null).scene : null;
+        this.boxStart = this.scene && !this.ctrlAtStart ? snapPointIn(s.x, s.y, this.scene) : { ...s };
+      }
       this.dragFar = far;
       const snap = far && this.scene && !e.ctrl ? this.scene : null;
       this.dragCur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
@@ -286,6 +298,8 @@ export class TextTool extends Tool<TextOpts> {
     else if (!fg && this.editing) this.focusSoon();
     app.update('options');
   }
+  /** (the picker took the keyboard from the text: it gets it back with no colour picked too, so the next key is typed) */
+  override colorPickerCancelled() { if (this.editing) this.focusSoon(); }
 
   /**
    * Whether `c` would change the text being edited: some letter it goes to (those selected, or all of them) is of

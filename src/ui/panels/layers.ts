@@ -421,10 +421,11 @@ export class LayersPanel extends Panel {
         // the effect deleted, as unchecked in Layer Style (one of several of its kind goes from the list); with all of
         // them turned off, the others stay off
         const del = el('button', { class: 'lfx-del', title: t('layers.fxDelete') }, icon('x', 12));
-        // a finger or a pen: the cross is not shown on another layer's rows (no pointer hovered over it first, on a
-        // laptop with a touch screen too), so a tap there is a tap of the row
+        // a finger: the cross is not shown on another layer's rows (nothing hovered over it first, on a laptop with a
+        // touch screen too), so a tap there is a tap of the row (it deletes nothing). A pen hovers before it touches,
+        // as the mouse does: the cross it clicks was shown
         let tapped = false;
-        del.addEventListener('pointerdown', e => { tapped = e.pointerType === 'touch' || e.pointerType === 'pen'; });
+        del.addEventListener('pointerdown', e => { tapped = e.pointerType === 'touch'; });
         del.addEventListener('click', e => {
           const tap = tapped;
           tapped = false;

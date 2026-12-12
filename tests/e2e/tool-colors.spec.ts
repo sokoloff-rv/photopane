@@ -231,6 +231,30 @@ test.describe('Type: the text colour is the foreground colour', () => {
     expect(await letterColors(app)).toEqual([RED, RED, RED, RED, RED, RED]);
   });
 
+  test('the colour picker closed with no colour picked (Cancel, Esc, its ×) while a text is edited gives the text the keyboard back: X typed next is a letter', async ({ app }) => {
+    await typed(app, 'Hello', RED);
+    await editAtStart(app);
+    await app.keyboard.press('End');
+    const picker = app.locator('.dlg', { has: app.locator('.cp') });
+    // the toolbar's foreground square closed with Cancel, its background square with Esc (pressed at once, before the
+    // picker's field takes the focus, and a moment later), the Type options' swatch with the window's ×; an X typed
+    // after each
+    for (const [swatch, close] of [['.swatch.fg', 'cancel'], ['.swatch.bg', 'esc'], ['.swatch.bg', 'esc later'], ['.opt-swatch', 'x']] as const) {
+      await app.locator(swatch).first().click();
+      await expect(picker).toHaveCount(1);
+      if (close === 'esc later') await expect(picker.locator('input').first()).toBeFocused();
+      if (close.startsWith('esc')) await app.keyboard.press('Escape');
+      else await picker.locator(close === 'cancel' ? '.dlg-foot .btn:not(.primary)' : '.dlg-x').click();
+      await expect(picker).toHaveCount(0);
+      // (a moment for the keyboard to come back)
+      await app.waitForTimeout(150);
+      await app.keyboard.type('x');
+    }
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toBe('Helloxxxx');
+    expect(await colors(app)).toEqual({ fg: RED, bg: [255, 255, 255] });
+    expect(await letterColors(app)).toEqual(Array(9).fill(RED));
+  });
+
   test('clicking into a text of another colour, or moving the caret, makes the colour there the foreground colour', async ({ app }) => {
     await typed(app, 'abcd', RED);
     await editAtStart(app);

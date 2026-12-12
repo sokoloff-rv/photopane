@@ -1140,3 +1140,85 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.keyboard.press('Escape');
   });
 });
+
+// (every layer is asked for its box when what things stick to is found: on a big picture with masked layers that took
+// seconds, and it was done on every press of these tools, and on Ctrl+T with View → Snap off)
+test.describe('What things stick to is found only when something is dragged', () => {
+  const scenes = (app: Page) => app.evaluate(() => window.__photopane.snapScenes());
+
+  test('a click with the selection tools, the Shape and the Type tools reads no layer; a drag reads them once, and sticks', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 100, y: 100, width: 100, height: 60, fill: '#cc3333' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.select({ rect: [20, 20, 60, 60] });
+      pp.app.commit('h.select');
+      await pp.settle();
+    });
+    const click = async (tool: string, x: number, y: number) => {
+      await app.evaluate(t => window.__photopane.setTool(t), tool);
+      const p = await at(app, x, y);
+      await app.mouse.move(p.x, p.y);
+      await app.mouse.down();
+      await settle(app);
+      await app.mouse.up();
+      await settle(app);
+    };
+    const n = await scenes(app);
+    // inside the selection with the Lasso and the Marquee (the outline is not moved), then the Shape tool
+    await click('lasso', 50, 50);
+    await click('marquee', 50, 50);
+    await click('shape', 300, 250);
+    expect(await scenes(app)).toBe(n);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 20, y: 20, w: 60, h: 60 });
+    // the Marquee outside the selection: deselects
+    await click('marquee', 300, 250);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toBeNull();
+    // the Type tool: a line of text begun where it is clicked
+    await click('text', 300, 250);
+    await app.keyboard.press('Escape');
+    expect(await scenes(app)).toBe(n);
+    // a frame drawn from 2 px off A's corner: found once, and the frame's corner sticks to A's
+    await app.evaluate(() => window.__photopane.setTool('marquee'));
+    await press(app, 102, 98);
+    await dragTo(app, 150, 140);
+    await release(app);
+    expect(await scenes(app)).toBe(n + 1);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 100, y: 100, w: 50, h: 40 });
+  });
+
+  test('Free Transform with View → Snap off reads no layer; Snap turned on meanwhile, the box sticks by what the layer shows', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1000, height: 400, background: '#ffffff' });
+      // A: 100 … 300, its left half (100 … 200) hidden by its mask
+      await pp.addLayer({ name: 'A', x: 100, y: 120, width: 200, height: 100, fill: '#cc3333' });
+      const d = pp.app.doc!, l = d.layers.find(x => x.name === 'A')!;
+      const m = l.addMask(d.width, d.height);
+      m.ctx.clearRect(100 - m.x, 120 - m.y, 100, 100);
+      l.touch();
+      pp.app.commit('cmd.addMask');
+      d.guides.v.push(403);
+      pp.app.settings.snap = false;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+    });
+    const n = await scenes(app);
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await settle(app);
+    expect(await scenes(app)).toBe(n);
+    await app.evaluate(() => { window.__photopane.app.settings.snap = true; });
+    // dragged 150 px right: what A shows (350 … 450) has its middle 3 px from the guide; the box around all of A's
+    // pixels (250 … 450) has nothing near it
+    await press(app, 250, 170);
+    await dragTo(app, 400, 170);
+    expect(await lines(app)).toContainEqual(expect.objectContaining({ x: 403 }));
+    await release(app);
+    expect((await app.evaluate(() => window.__photopane.transform()!)).quad[0]).toEqual([253, 120]);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+  });
+});

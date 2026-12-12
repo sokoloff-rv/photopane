@@ -63,11 +63,12 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
 /** Selection tools move the outline in New Selection mode, while the mask itself stays put until release. */
 abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
   /**
-   * `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show;
+   * `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show
+   * (found once the pointer moves: a click reads no layer; undefined till then);
    * `moved`: the pointer has left where it was pressed (only then does the outline stick: a click inside it moves nothing);
    * `box`: the bounds of the whole selection, its part past the picture's edges included (all of it moves)
    */
-  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene: Scene | null; moved: boolean; box: Rect } | null = null;
+  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene?: Scene | null; moved: boolean; box: Rect } | null = null;
 
   private selectionAt(p: PointerPosition): Selection | null {
     const selection = app.doc?.selection;
@@ -79,14 +80,16 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
 
   down(e: PEvent) {
     const selection = this.selectionAt(e);
-    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, scene: snapEnabled() ? snapScene(null).scene : null, moved: false, box: selection.extent() };
+    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, moved: false, box: selection.extent() };
     else this.beginShape(e);
   }
 
   move(e: PEvent) {
     if (!this.outlineDrag) { this.moveShape(e); return; }
-    const drag = this.outlineDrag, { start, scene, box: b } = drag;
+    const drag = this.outlineDrag, { start, box: b } = drag;
     if (e.x !== start.x || e.y !== start.y) drag.moved = true;
+    if (drag.moved && drag.scene === undefined) drag.scene = snapEnabled() ? snapScene(null, drag.doc).scene : null;
+    const scene = drag.scene;
     let dx = Math.round(e.x - start.x), dy = Math.round(e.y - start.y);
     clearSmart();
     // the outline sticks as a moved layer does (Ctrl held: moved freely for the moment), and stays on whole pixels
@@ -149,8 +152,13 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   private mode: SelMode = 'new';
   private modsAtStart = { shift: false, alt: false };
   private live = { shift: false, alt: false };
-  /** what the frame's edges stick to while it is drawn (View → Snap) */
-  private scene: Scene | null = null;
+  /**
+   * what the frame's edges stick to while it is drawn (View → Snap); found, and the press stuck to it, once the pointer
+   * moves (a click reads no layer): undefined till then
+   */
+  private scene: Scene | null | undefined = null;
+  /** Ctrl was held at the press: where it was pressed does not stick */
+  private ctrlAtStart = false;
 
   constructor() { super({ shape: 'rect', mode: 'new', feather: 0, antialias: true }); }
 
@@ -159,13 +167,18 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   protected beginShape(e: PEvent) {
     this.mode = modeFromEvent(e, this.o.mode);
     this.modsAtStart = { shift: e.shift, alt: e.alt };
-    this.scene = snapEnabled() ? snapScene(null).scene : null;
-    this.start = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
+    this.ctrlAtStart = e.ctrl;
+    this.scene = undefined;
+    this.start = { x: e.x, y: e.y };
     this.cur = { ...this.start };
   }
 
   protected moveShape(e: PEvent) {
     if (!this.start) return;
+    if (this.scene === undefined && (e.x !== this.start.x || e.y !== this.start.y)) {
+      this.scene = snapEnabled() ? snapScene(null).scene : null;
+      if (this.scene && !this.ctrlAtStart) this.start = snapPointIn(this.start.x, this.start.y, this.scene);
+    }
     // (Ctrl held: drawn freely for the moment)
     const snap = this.scene && !e.ctrl ? this.scene : null;
     this.cur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };

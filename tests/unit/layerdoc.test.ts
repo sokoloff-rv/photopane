@@ -74,6 +74,20 @@ describe('a document\'s name made of a layer\'s', () => {
     expect(docNameOfLayer('. hidden .')).toBe('hidden');
   });
 
+  it('drops a picture file\'s extension at its end, so that it is not saved as «logo.png.psd»', () => {
+    expect(docNameOfLayer('logo.png')).toBe('logo');
+    expect(docNameOfLayer('Photo 1.JPG')).toBe('Photo 1');
+    for (const ext of ['jpeg', 'jpe', 'jfif', 'webp', 'gif', 'bmp', 'avif', 'psd', 'tif', 'tiff', 'heic', 'svg']) expect(docNameOfLayer('a.' + ext), ext).toBe('a');
+    // (only the last one, and with what is left trimmed and checked as any name)
+    expect(docNameOfLayer('scan.psd.png')).toBe('scan.psd');
+    expect(docNameOfLayer('logo .png ')).toBe('logo');
+    expect(docNameOfLayer('con.png')).toBe('con_');
+    // (another dot is no extension)
+    expect(docNameOfLayer('notes.txt')).toBe('notes.txt');
+    expect(docNameOfLayer('v1.png2')).toBe('v1.png2');
+    expect(docNameOfLayer('.png')).toBe('png');
+  });
+
   it('is empty when nothing is left', () => {
     for (const n of ['', '   ', '///', '?*:', '...', ' . / . ']) expect(docNameOfLayer(n), JSON.stringify(n)).toBe('');
   });

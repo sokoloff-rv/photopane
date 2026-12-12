@@ -64,6 +64,10 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
   const btn = el('button', { class: 'font-pick', title: t('opt.font') }, name, icon('chevronDown', 14));
   btn.addEventListener('mousedown', e => e.preventDefault());   // keep the text selection of the editor
   btn.addEventListener('click', () => open());
+  // the fonts on their way, and the name the button shows when none is (put back when the last is done: with two at
+  // once, the second took the first one's "Loading…" for the name, and kept showing it after both failed)
+  let loading = 0;
+  let shown = current;
 
   function open() {
     let tab: Tab = 'google';
@@ -87,9 +91,10 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
     /** The picker's own button says the font is on its way (the menu is closed by then, or about to be). */
     const fetching = async (fam: string) => {
       btn.classList.add('busy');
-      const shown = name.textContent;
+      loading++;
       name.textContent = t('gf.loading');
-      try { return await ensureGoogleFont(fam, true); } finally { btn.classList.remove('busy'); name.textContent = shown; }
+      try { return await ensureGoogleFont(fam, true); }
+      finally { if (!--loading) { btn.classList.remove('busy'); name.textContent = shown; } }
     };
 
     const pick = async (fam: string, row: HTMLElement, google: boolean) => {
@@ -121,7 +126,8 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
       }
       closeContextMenu();
       if (!apply(fam)) return;
-      name.textContent = fam;
+      shown = fam;
+      if (!loading) name.textContent = fam;
       name.style.fontFamily = `"${fam}", sans-serif`;
     };
 

@@ -30,6 +30,9 @@ export const tol = () => 7 / (app.doc?.zoom || 1);
 
 export type { Scene } from './snapgeometry';
 
+/** How many scenes have been found (each asks every layer for its box): for the tests. */
+export const snapCounts = { scenes: 0 };
+
 /**
  * What a drag sticks to in document d, and what is dragged. `moving`: the layers moved (a group stands for its
  * layers); they are not among the objects. `moved`: the box around what they show (see visibleBoxes), null when
@@ -38,6 +41,7 @@ export type { Scene } from './snapgeometry';
  * moves is clipped to layers that stay) sticks to its frame only, besides the canvas and the guides.
  */
 export function snapScene(moving: ReadonlySet<Layer> | null, d: Doc = app.doc!): { scene: Scene; moved: Rect | null } {
+  snapCounts.scenes++;
   const r = visibleBoxes<Layer>(d.root.children, {
     own: l => pixelBounds(l, d),
     groupCut: (g, u) => groupReveal(g, u, d),

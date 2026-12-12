@@ -199,6 +199,11 @@ export class App {
       const tgt = e.target as HTMLElement;
       this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') ? tgt : null;
     });
+    // back on the pointer (a press anywhere, the pointer moved over the canvas), the user has left that button, though
+    // it keeps the focus: Enter and Space are the editor's again (Space pans, Enter applies a transform)
+    const pointerBack = () => { this.keyFocused = null; };
+    window.addEventListener('pointerdown', pointerBack, true);
+    for (const vp of [this.viewportA, this.viewportB]) vp.overlay.addEventListener('pointermove', pointerBack);
     // Linux: letting go of the middle button pastes the text last selected anywhere in the system, as a paste event.
     // Outside a text field (where it still pastes) it is no paste: the wheel pressed to move the picture pasted
     // PhotoPane's clipboard as a new layer, and finished what the tool had under way (a lasso's points were gone).
@@ -865,8 +870,10 @@ export class App {
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
-    // (Enter and Space on a button reached with the keyboard press it, as the browser does: not a shortcut)
-    if ((e.key === 'Enter' || e.key === ' ') && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+    // (Enter and Space on a button reached with the keyboard press it, as the browser does: not a shortcut. Space with
+    // the pointer over the canvas pans all the same)
+    const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;
+    if ((e.key === 'Enter' || (e.key === ' ' && !overCanvas)) && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) return;
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();

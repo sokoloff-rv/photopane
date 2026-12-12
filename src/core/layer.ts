@@ -89,6 +89,12 @@ export interface LayerEffects {
   bevel: BevelFx;
   colorOverlay: ColorOverlayFx[];
   gradientOverlay: GradientOverlayFx[];
+  /**
+   * All the effects turned off together, with the eye of the «Effects» row in the Layers panel: the layer is drawn as
+   * one without effects, and each effect keeps its own state (enabled, or hidden with its own eye) for when they are
+   * turned on again. Only set while the layer has effects listed (see listedEffects).
+   */
+  disabled?: boolean;
 }
 
 /** The effects in the order they are listed (the Layer Style window, the Layers panel): from the top one down. */
@@ -138,11 +144,15 @@ export function defaultEffects(): LayerEffects {
   };
 }
 
+/** Has effects that are drawn: one enabled, and the effects not all turned off together (LayerEffects.disabled). */
 export function hasEffects(e: LayerEffects): boolean {
-  return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled));
+  return !e.disabled && FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled));
 }
 
-/** Has effects to list in the Layers panel (enabled or temporarily hidden with the eye). */
+/**
+ * Has effects to list in the Layers panel (enabled or temporarily hidden with the eye), whether or not they are all
+ * turned off together.
+ */
 export function listedEffects(e: LayerEffects): boolean {
   return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled || f._hidden));
 }

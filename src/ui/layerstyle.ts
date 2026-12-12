@@ -23,6 +23,9 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
   if (!d || !l) return;
   const before = { fx: JSON.stringify(l.effects), blend: l.blend, opacity: l.opacity, fill: l.fillOpacity };
   const fx: LayerEffects = l.effects;
+  // effects all turned off with the eye of their «Effects» row in the Layers panel are turned on, so that what is set
+  // here is seen; Cancel turns them off again (with the rest of the style as it was), OK keeps them on
+  if (fx.disabled) { delete fx.disabled; l.touch(); app.update('canvas', 'layers'); }
   let current: Section = start;
   let at = start === 'blending' ? 0 : Math.min(index, fxOf(fx, start).length - 1);
   const changed = () => { l.touch(); app.update('canvas'); };

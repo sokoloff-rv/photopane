@@ -4,7 +4,7 @@ import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, C
 import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
 import { largeAdditionalInfoKeys } from 'ag-psd/dist/helpers.js';
 import { Doc, PsdGuides } from '../core/document';
-import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, KeptGradient, keptGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
+import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, KeptGradient, keptGradient, MAX_OF_KIND, listedEffects, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
 import { createCanvas, ctx2d, uid } from '../core/util';
@@ -160,9 +160,9 @@ function listFrom<T extends FxState, F>(v: T | T[] | undefined, from: (x: T) => 
 
 function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   const fx = defaultEffects();
-  // (effects turned off all together, a pattern overlay or a stroke of a pattern in use are not kept)
-  if (e && (e.disabled || used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
-  if (!e || e.disabled) return fx;
+  // (a pattern overlay or a stroke of a pattern in use are not kept)
+  if (e && (used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
+  if (!e) return fx;
   fx.dropShadow = listFrom(e.dropShadow, ds => ({
     ...defaultEffect('dropShadow'),
     ...onOf(ds), color: colorFrom(ds.color, BLACK), opacity: ds.opacity ?? 0.75, angle: ds.useGlobalLight ? globalLight.angle : (ds.angle ?? 120),
@@ -220,6 +220,8 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     ...defaultEffect('gradientOverlay'), ...onOf(go), opacity: go.opacity ?? 1, blend: blendFrom(go.blendMode),
     ...gradientFrom(go.gradient, go.type, go.angle, go.scale, go.reverse),
   }), () => defaultEffect('gradientOverlay'));
+  // effects turned off all together are read so, each with its own state (see LayerEffects.disabled)
+  if (e.disabled && listedEffects(fx)) fx.disabled = true;
   return fx;
 }
 
@@ -279,7 +281,10 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
     ...shown(g), opacity: g.opacity, angle: g.angle, type: g.type, reverse: g.reverse, scale: g.scale / 100,
     blendMode: TO_PSD[g.blend], align: true, gradient: gradientTo(g),
   }));
-  return Object.keys(e).length ? e : undefined;
+  if (!Object.keys(e).length) return undefined;
+  // (all turned off together: the file's switch for all of a layer's effects)
+  if (fx.disabled) e.disabled = true;
+  return e;
 }
 
 /* ---------------- text ---------------- */

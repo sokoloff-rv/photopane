@@ -565,7 +565,7 @@ export function installTestHooks(app: App) {
     /** The windows open now, the top one last: their titles. */
     dialogs: (): string[] => [...document.querySelectorAll('.dlg-overlay .dlg-title')].map(e => e.textContent || ''),
     /** The messages shown at the bottom of the window now. */
-    toasts: (): { text: string; error: boolean }[] => [...document.querySelectorAll('.toast')].map(e => ({ text: (e.querySelector('.toast-text') ?? e).textContent || '', error: e.classList.contains('error') })),
+    toasts: (): { text: string; error: boolean }[] => [...document.querySelectorAll('.toast')].map(e => ({ text: e.textContent || '', error: e.classList.contains('error') })),
   };
 
   function applyProps(l: Layer, p: LayerProps) {

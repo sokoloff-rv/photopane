@@ -178,12 +178,16 @@ export class Toolbar {
     }
     this.more.dataset.tip = t('tools.hidden');
     this.more.setAttribute('aria-label', t('tools.hidden'));
-    // a hidden tool that is on: a button of its own right after «•••», as long as it is on
-    const cur = this.builtFor && this.hiddenTools().includes(app.tool.id) ? app.tool : null;
+    // a hidden tool that is on: a button of its own right after «•••», as long as it is on (and while a temporary tool,
+    // free transform or the like, is used in its place: the toolbar keeps its columns, the canvas does not jump)
+    const base = app.baseTool;
+    const cur = this.builtFor && this.hiddenTools().includes(base.id) ? base : null;
     const b = this.temp, was = b.isConnected;
     if (cur) {
       const own = this.buttons.get(cur.id)!;
       b.dataset.tool = cur.id;
+      // (lit as the other tools' buttons: not while the temporary tool is in hand)
+      b.classList.toggle('on', cur === app.tool);
       if (b.dataset.icon !== cur.iconName) { b.dataset.icon = cur.iconName; b.replaceChildren(icon(cur.iconName, 19)); }
       b.dataset.tip = own.dataset.tip!;
       b.setAttribute('aria-label', own.getAttribute('aria-label')!);

@@ -1108,12 +1108,15 @@ export class TransformTool extends Tool {
       els.push(span(t('opt.boxDistorted')));
     }
     const modeButton = (m: 'distort' | 'perspective'): HTMLElement => {
-      const b = iconButton(m, t(m === 'distort' ? 'opt.distortTip' : 'opt.perspectiveTip'), () => this.setMode(m), 'toggle' + (this.mode === m ? ' on' : ''));
+      const tip = t(m === 'distort' ? 'opt.distortTip' : 'opt.perspectiveTip');
+      const b = iconButton(m, tip, () => this.setMode(m), 'toggle' + (this.mode === m ? ' on' : ''));
       b.dataset.mode = m;
       if (this.canDistort()) return b;
-      // unavailable: the tooltip says why (a disabled button takes no pointer, so what holds it shows the tooltip)
+      // unavailable: the tooltip says why (a disabled button takes no pointer, so what holds it shows the tooltip);
+      // the button keeps its name for screen readers
       b.disabled = true;
       b.removeAttribute('title');
+      b.setAttribute('aria-label', tip);
       return el('span', { class: 'opt-off', title: t('opt.noDistortType') }, b);
     };
     els.push(

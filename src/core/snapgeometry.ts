@@ -263,6 +263,12 @@ export interface MoveOptions {
 const lastResort = (rels: Relation[], others: number[], tol: number) =>
   rels.filter(r => r.cls === MARGIN && !others.some(d => Math.abs(d - r.d) <= tol + EPS));
 
+/**
+ * A shift along one way where the box stuck by a gap or a margin that did not hold where it ended up: no gap holds
+ * there, and with `margins` (a margin had stuck it, so margins were looked at too) no margin either.
+ */
+interface Banned { d: number; margins: boolean }
+
 /** How far off a place may be and still count as held: half a pixel for what is kept on whole pixels. */
 const heldEps = (whole?: boolean) => (whole ? 0.5 : 0.01);
 
@@ -280,15 +286,18 @@ export function snapMove(m: Rect, scene: Scene, o: MoveOptions): { dx: number; d
    * The nearest place for box b along ax: `d`, its shift (0: none); `line`, the nearest line's (0: none); `found`,
    * there is a place; `byGap`, it is a gap or a margin.
    */
-  const one = (b: Rect, ax: Axis, banned: readonly number[]): { d: number; line: number; found: boolean; byGap: boolean; margin: boolean } => {
+  const one = (b: Rect, ax: Axis, banned: readonly Banned[]): { d: number; line: number; found: boolean; byGap: boolean; margin: boolean } => {
     const P = p[ax], M = iv(b, ax);
     let best = 0, abs = Infinity, cls = Infinity;
     // (on whole pixels a place is as near as the whole pixel the box would be put at: of two lines half a pixel to
-    // either side of it, the one it is put nearer to; `banned`: gaps already found not to hold where the box lands)
+    // either side of it, the one it is put nearer to; `refused`: a gap, or a margin, at a shift where such places were
+    // already found not to hold where the box lands, see Banned)
+    const put = (d: number) => (o.whole ? Math.round(M.a0 + d) - M.a0 : d);
+    const refused = (d: number, c: number) => c >= GAP && banned.some(v => Math.abs(v.d - put(d)) < EPS && (c === GAP || v.margins));
     const take = (d: number, c: number) => {
       if (Math.abs(d) > o.tol + EPS) return;
-      if (o.whole) d = Math.round(M.a0 + d) - M.a0;
-      if (c >= GAP && banned.some(v => Math.abs(v - d) < EPS)) return;
+      d = put(d);
+      if (refused(d, c)) return;
       const a = Math.abs(d);
       if (!(a < abs - EPS || (a < abs + EPS && c < cls))) return;
       best = d; abs = a; cls = c;
@@ -307,7 +316,8 @@ export function snapMove(m: Rect, scene: Scene, o: MoveOptions): { dx: number; d
       // one of the former can hide one of the latter, and a box put at a place would not stay there when moved again)
       const both = { min: true, max: true };
       const rels = [...gapRelations(b, p, ax, o.tol, both, o.whole), ...gapRelations(b, p, ax, heldEps(o.whole), both, o.whole)];
-      for (const r of rels) if (r.cls === GAP) { take(r.d, GAP); near.push(r.d); }
+      // (a gap refused is no place, and leaves a margin beside it free to be one)
+      for (const r of rels) if (r.cls === GAP && !refused(r.d, GAP)) { take(r.d, GAP); near.push(r.d); }
       for (const r of lastResort(rels, near, o.tol)) take(r.d, MARGIN);
     }
     return { d: best, line: lineD, found: abs < Infinity, byGap: abs < Infinity && cls >= GAP, margin: abs < Infinity && cls === MARGIN };
@@ -315,7 +325,7 @@ export function snapMove(m: Rect, scene: Scene, o: MoveOptions): { dx: number; d
   const axes = (['x', 'y'] as const).filter(ax => o[ax] !== false);
   const d = { x: 0, y: 0 }, line = { x: 0, y: 0 };
   const stuck = { x: false, y: false }, byGap = { x: false, y: false }, byMargin = { x: false, y: false };
-  const banned: Record<Axis, number[]> = { x: [], y: [] };
+  const banned: Record<Axis, Banned[]> = { x: [], y: [] };
   const eps = heldEps(o.whole), at = (v: number) => (o.whole ? Math.round(v) : v);
   /** an equal gap (or, for a margin, an equal gap or margin) holds along ax where the box now ends up */
   const holds = (ax: Axis) => {
@@ -339,7 +349,7 @@ export function snapMove(m: Rect, scene: Scene, o: MoveOptions): { dx: number; d
       d[ax] = c.d; stuck[ax] = true; byGap[ax] = c.byGap; byMargin[ax] = c.margin; changed = true;
     }
     const broken = axes.filter(ax => byGap[ax] && !holds(ax));
-    for (const ax of broken) { banned[ax].push(d[ax]); d[ax] = 0; byGap[ax] = false; stuck[ax] = false; changed = true; }
+    for (const ax of broken) { banned[ax].push({ d: d[ax], margins: byMargin[ax] }); d[ax] = 0; byGap[ax] = false; stuck[ax] = false; changed = true; }
     if (!changed) break;
   }
   for (let check = 0; check < 2; check++) {

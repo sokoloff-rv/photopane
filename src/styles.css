@@ -609,9 +609,6 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }
 .toast { background: var(--toast-bg); backdrop-filter: blur(20px); color: var(--text); padding: 7px 14px; border-radius: 8px; box-shadow: var(--shadow); transition: opacity 0.25s, transform 0.25s; }
 .toast.error { color: var(--error-text); }
-/* a message with a button (where to change what it speaks of): the only kind that takes clicks */
-.toast.with-action { display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 32px)); pointer-events: auto; }
-.toast.with-action .btn { flex: none; }
 /* what keeps a window's action from working, said in it (the same colour as an error toast) */
 .warn-text { color: var(--error-text); line-height: 1.4; }
 .toast.out { opacity: 0; transform: translateY(4px); }

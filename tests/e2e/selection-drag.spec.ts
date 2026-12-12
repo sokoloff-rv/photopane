@@ -184,3 +184,33 @@ test('a click inside a selection with Snap on leaves it where it is; dragged, it
   await expect.poll(bounds).toEqual({ x: 0, y: 60, w: 80, h: 60 });
   expect((await history()).steps).toEqual([...before.steps, 'h.moveSel']);
 });
+
+// (a selection reaching past the picture's edge stuck by its part inside the picture, though the whole of it moves:
+// the line through its "middle" crossed it elsewhere, and its real middle and edges never stuck)
+test('a selection reaching past the picture\'s edge sticks by the whole of it', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 800, height: 400 });
+    pp.app.viewport.setZoom(1);
+    await pp.select({ rect: [20, 150, 200, 100] });
+    // moved 80 px left: 60 px of it lie past the left edge (the whole selection runs from -60 to 140)
+    const d = pp.app.doc!;
+    d.selection = d.selection!.translate(-80, 0);
+    pp.app.commit('h.select');
+    pp.app.settings.snap = true;
+    await pp.setTool('marquee');
+    await pp.settle();
+  });
+  const bounds = () => app.evaluate(() => window.__photopane.document().selection);
+  expect(await bounds()).toEqual({ x: 0, y: 150, w: 140, h: 100 });
+  // dragged 357 px right: the whole selection's middle (40) comes 3 px short of the canvas middle (400), while the part
+  // that was inside (0…140) would lie at 357…497, with nothing near to stick to
+  const [a, b] = await app.evaluate(() => [window.__photopane.toScreen(70, 200), window.__photopane.toScreen(70 + 357, 200)]);
+  await app.mouse.move(a.x, a.y);
+  await app.mouse.down();
+  await app.mouse.move(b.x, b.y, { steps: 8 });
+  expect(await app.evaluate(() => window.__photopane.app.selOffset)).toEqual({ x: 360, y: 0 });
+  expect(await app.evaluate(() => window.__photopane.snapLines())).toContainEqual(expect.objectContaining({ x: 400 }));
+  await app.mouse.up();
+  await expect.poll(bounds).toEqual({ x: 300, y: 150, w: 200, h: 100 });
+});

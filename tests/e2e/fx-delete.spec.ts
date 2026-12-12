@@ -313,6 +313,74 @@ test.describe('the cross of an effect\'s row', () => {
     }
     await expect(cross(app, 'Внутреннее свечение')).toHaveAttribute('aria-label', 'Удалить эффект');
   });
+
+  test('Delete or Backspace on a cross reached with the keyboard deletes its effect, not the layer', async ({ app }) => {
+    await styled(app);
+    const layerCount = () => app.evaluate(() => window.__photopane.layers().length);
+    const n = await layerCount();
+    const steps = (await history(app)).index;
+    // (Tab from the row's eye: its cross)
+    await fxRow(app, 'Drop Shadow').locator('.lrow-eye').focus();
+    await app.keyboard.press('Tab');
+    await expect(cross(app, 'Drop Shadow')).toBeFocused();
+    await app.keyboard.press('Delete');
+    await expect.poll(() => labels(app)).toEqual(['Stroke', 'Color Overlay']);
+    expect(await layerCount()).toBe(n);
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect((await history(app)).steps.at(-1)).toBe('h.deleteFx');
+
+    await fxRow(app, 'Stroke').locator('.lrow-eye').focus();
+    await app.keyboard.press('Tab');
+    await expect(cross(app, 'Stroke')).toBeFocused();
+    await app.keyboard.press('Backspace');
+    await expect.poll(() => labels(app)).toEqual(['Color Overlay']);
+    expect(await layerCount()).toBe(n);
+    expect(await history(app)).toMatchObject({ index: steps + 2 });
+  });
+
+  test('a touch on a laptop that has a pointer too: the unseen cross of another layer\'s effect deletes nothing, the selected layer\'s deletes', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200 });
+      for (const name of ['Under', 'Box']) {
+        const l = await pp.addLayer({ name, x: 80, y: 60, width: 140, height: 80, fill: '#3366cc' });
+        await pp.setLayer(l.id, { effects: { stroke: [{ enabled: true }], dropShadow: [{ enabled: true }] } });
+      }
+      await pp.settle();
+    });
+    await expect(effectRows(app)).toHaveCount(4);
+    /** A press and a click on the cross of the `i`-th effect row, from a finger, a pen or the mouse. */
+    const press = (i: number, pointerType: string) => effectRows(app).nth(i).locator('.lfx-del').evaluate((b, pointerType) => {
+      const o = { pointerType, bubbles: true, cancelable: true, isPrimary: true, pointerId: 7 };
+      b.dispatchEvent(new PointerEvent('pointerdown', o));
+      b.dispatchEvent(new PointerEvent('pointerup', o));
+      (b as HTMLElement).click();
+    }, pointerType);
+    const steps = (await history(app)).index;
+    const under = () => app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Under')!.effects);
+
+    // (Box, the selected layer, on top: its rows first) Under's stroke tapped with a finger, its drop shadow with a pen:
+    // nothing goes (a tap of the row: no window opens, the layer selected stays)
+    for (const [i, kind] of [[2, 'touch'], [3, 'pen']] as const) {
+      await press(i, kind);
+      await app.waitForTimeout(300);
+      await expect(effectRows(app)).toHaveCount(4);
+      expect((await history(app)).index, kind).toBe(steps);
+      expect(await under()).toMatchObject({ stroke: [{ enabled: true }], dropShadow: [{ enabled: true }] });
+      expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+      expect(await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Box')!.active)).toBe(true);
+    }
+    // the selected layer's: a finger deletes
+    await press(0, 'touch');
+    await expect(effectRows(app)).toHaveCount(3);
+    expect((await box(app)).effects.stroke[0].enabled).toBe(false);
+    expect((await history(app)).index).toBe(steps + 1);
+    // the mouse (it points at the row first, showing the cross) deletes on any layer's row
+    await press(1, 'mouse');
+    await expect(effectRows(app)).toHaveCount(2);
+    expect((await under()).stroke[0].enabled).toBe(false);
+    expect((await history(app)).index).toBe(steps + 2);
+  });
 });
 
 // A screen without a pointer to hover (a phone or a tablet): the crosses are shown on the selected layer's effect rows

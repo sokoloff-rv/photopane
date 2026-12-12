@@ -583,7 +583,7 @@ test.describe('Google Fonts only with the user\'s consent', () => {
       expect(await missing(app)).toEqual(['Rubik Wet Paint']);
     }
     expect(await registered(app, 'Rubik Wet Paint')).toBe(false);
-    await expect(app.locator('.toast.with-action')).toHaveCount(0);
+    await expect(app.locator('.toast button')).toHaveCount(0);
     expect(out).toEqual([]);
   });
 
@@ -604,7 +604,7 @@ test.describe('Google Fonts only with the user\'s consent', () => {
       await expect.poll(() => missing(app), `with the answer ${kept}`).toEqual([]);
       expect(await registered(app, 'Rubik Wet Paint')).toBe(true);
       await expect(app.locator('.dlg')).toHaveCount(0);
-      await expect(app.locator('.toast.with-action')).toHaveCount(0);
+      await expect(app.locator('.toast button')).toHaveCount(0);
       expect(out).toEqual([]);
     }
   });
@@ -639,7 +639,7 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     await expect(question(app)).toHaveCount(0);
     expect(await missing(app)).toEqual(['Rubik Wet Paint']);
     expect(await consent(app)).toBe(false);
-    await expect(app.locator('.toast.with-action')).toHaveCount(0);
+    await expect(app.locator('.toast button')).toHaveCount(0);
     expect(out).toEqual([]);
   });
 
@@ -706,7 +706,7 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     await expect.poll(() => layerFont(app)).toBe('PT Sans Caption');
     await expect.poll(() => fill(app)).toBeGreaterThan(0.8);
     await expect(question(app)).toHaveCount(0);
-    await expect(app.locator('.toast.with-action')).toHaveCount(0);
+    await expect(app.locator('.toast button')).toHaveCount(0);
     await expect(app.locator('.toast', { hasText: 'Couldn\'t download' })).toHaveCount(0);
     expect(out).toEqual([]);
   });
@@ -1048,6 +1048,6 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     await app.evaluate(() => { (window as any).queryLocalFonts = undefined; });
     await app.evaluate(b => window.__photopane.openFile(b, 'other.psd'), b64(textPsdFile({ font: 'QzxTestFace-Regular' })));
     await expect(app.locator('.toast', { hasText: 'QzxTestFace-Regular' })).toHaveCount(1);
-    await expect(app.locator('.toast.with-action')).toHaveCount(0);
+    await expect(app.locator('.toast button')).toHaveCount(0);
   });
 });

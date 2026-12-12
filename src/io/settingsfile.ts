@@ -258,6 +258,24 @@ const QUALITY = within(1, 100, true);
 /** a picture's side in pixels, as New Document and Image Size take it */
 const SIZE = within(1, 30000, true);
 const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
+const SEL_MODES = ['new', 'add', 'subtract', 'intersect'];
+const TONE_RANGES = ['shadows', 'midtones', 'highlights'];
+/**
+ * Tool options that take one of a few values (the options bar's buttons and lists); another value is left out, and the
+ * tool keeps its default (a shape of an unknown kind drew nothing).
+ */
+export const TOOL_CHOICES: Record<string, Record<string, readonly string[]>> = {
+  shape: { kind: ['rect', 'ellipse', 'triangle', 'line'], layer: ['current', 'new'] },
+  marquee: { shape: ['rect', 'ellipse'], mode: SEL_MODES },
+  lasso: { type: ['free', 'poly', 'magnetic'], mode: SEL_MODES },
+  wand: { mode: SEL_MODES },
+  gradient: { type: ['linear', 'radial'], colors: ['fgbg', 'fgtr'] },
+  text: { align: ['left', 'center', 'right'] },
+  dodge: { range: TONE_RANGES },
+  burn: { range: TONE_RANGES },
+  replace: { sampling: ['once', 'continuous'] },
+  crop: { fill: ['transparent', 'bg', 'content', 'ai'], customKind: ['ratio', 'px'] },
+};
 
 /**
  * The settings this version reads, each with its check: the value as taken, or undefined (left out: the app then
@@ -269,7 +287,9 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     const out: Record<string, unknown> = {};
     for (const [id, defs] of Object.entries(c.toolDefaults)) {
       const o = likeEach(defs, v[id]);
-      if (o) out[id] = o;
+      if (!o) continue;
+      for (const [k, vs] of Object.entries(TOOL_CHOICES[id] ?? {})) if (has(o, k) && !vs.includes(o[k] as string)) delete o[k];
+      out[id] = o;
     }
     return out;
   },

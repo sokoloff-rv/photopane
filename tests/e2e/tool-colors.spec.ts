@@ -218,6 +218,19 @@ test.describe('Type: the text colour is the foreground colour', () => {
     expect(fx).toEqual({ r: 200, g: 0, b: 200 });
   });
 
+  test('a background colour picked while a text is edited gives the text the keyboard back: X typed next is a letter', async ({ app }) => {
+    await typed(app, 'Hello', RED);
+    await editAtStart(app);
+    await app.keyboard.press('End');
+    await pick(app, app.locator('.swatch.bg'), BLUE);
+    // (a moment for the keyboard to come back)
+    await app.waitForTimeout(150);
+    await app.keyboard.type('x');
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toBe('Hellox');
+    expect(await colors(app)).toEqual({ fg: RED, bg: BLUE });
+    expect(await letterColors(app)).toEqual([RED, RED, RED, RED, RED, RED]);
+  });
+
   test('clicking into a text of another colour, or moving the caret, makes the colour there the foreground colour', async ({ app }) => {
     await typed(app, 'abcd', RED);
     await editAtStart(app);

@@ -142,6 +142,12 @@ export class Selection {
     return this;
   }
 
+  /** The bounds of the whole selection, the part beyond the document's edges included (see piece). */
+  extent(): Rect {
+    const o = this.outside;
+    return o ? { x: o.x, y: o.y, w: o.mask.width, h: o.mask.height } : { ...this.bounds };
+  }
+
   /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */
   piece(): { mask: HTMLCanvasElement; x: number; y: number } {
     if (this.outside) return this.outside;

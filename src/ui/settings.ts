@@ -28,9 +28,9 @@ let isOpen = false;
 
 /**
  * `key`: opened for that service's missing API key (scrolled to the cloud services, its field focused);
- * `show`: opened for that group (scrolled to it); `onClose`: once it closes.
+ * `onClose`: once it closes.
  */
-export function settingsDialog(o: { key?: Service; show?: 'fonts'; onClose?: () => void } = {}) {
+export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) {
   if (isOpen) return;
   isOpen = true;
   // (made once: it may be downloading while the rest is drawn anew)
@@ -188,8 +188,6 @@ export function settingsDialog(o: { key?: Service; show?: 'fonts'; onClose?: () 
     keys: swatchKey, onOk: closed, onCancel: closed,
   });
   if (o.key) ai.loadBalances();
-  // (the list is the offset parent of what is in it)
-  if (o.show === 'fonts') body.scrollTop = body.querySelector<HTMLElement>('.prefs-fonts')!.offsetTop;
   // (the cloud services are in their place once the list of models is drawn above them)
   void ai.ready.catch(e => console.error(e)).then(() => {
     if (shut) return;

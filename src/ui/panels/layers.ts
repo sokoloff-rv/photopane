@@ -421,7 +421,14 @@ export class LayersPanel extends Panel {
         // the effect deleted, as unchecked in Layer Style (one of several of its kind goes from the list); with all of
         // them turned off, the others stay off
         const del = el('button', { class: 'lfx-del', title: t('layers.fxDelete') }, icon('x', 12));
+        // a finger or a pen: the cross is not shown on another layer's rows (no pointer hovered over it first, on a
+        // laptop with a touch screen too), so a tap there is a tap of the row
+        let tapped = false;
+        del.addEventListener('pointerdown', e => { tapped = e.pointerType === 'touch' || e.pointerType === 'pen'; });
         del.addEventListener('click', e => {
+          const tap = tapped;
+          tapped = false;
+          if (tap && !own) return;
           // (not a click of the row: two quick clicks on crosses are not a double click opening Layer Style)
           e.stopPropagation();
           // (a double click counts once)
@@ -434,6 +441,13 @@ export class LayersPanel extends Panel {
           l.touch();
           this.fxDeleted = performance.now();
           app.commit('h.deleteFx');
+        });
+        // Delete or Backspace on the cross reached with the keyboard deletes its effect, not the layer
+        del.addEventListener('keydown', e => {
+          if ((e.key !== 'Delete' && e.key !== 'Backspace') || e.ctrlKey || e.metaKey || e.altKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          del.click();
         });
         // (dimmed when hidden with its own eye, or with all of them)
         const row = el('div', { class: 'lfx-row' + own + (hidden || allOff ? ' off' : '') }, pad(nested - 26), eye, label(t('fx.' + k)), del);

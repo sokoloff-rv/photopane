@@ -23,7 +23,7 @@ const D: Record<string, [string, string]> = {
   'tabs.duplicate': ['Дублировать', 'Duplicate'],
   'tabs.reveal.explorer': ['Открыть в проводнике', 'Show in Explorer'],
   'tabs.reveal.finder': ['Показать в Finder', 'Reveal in Finder'],
-  'tabs.reveal.folder': ['Открыть в папке', 'Show in Folder'],
+  'tabs.reveal.folder': ['Показать в папке', 'Show in Folder'],
   'tabs.copyPath': ['Скопировать путь', 'Copy Path'],
   'tabs.pathCopied': ['Путь скопирован', 'Path copied'],
   'tabs.copyFailed': ['Не удалось скопировать путь', 'Could not copy the path'],
@@ -370,7 +370,7 @@ const D: Record<string, [string, string]> = {
 
   'nav.zoomHint': ['Введите масштаб и нажмите Enter', 'Type a zoom level and press Enter'],
   'nav.zoom': ['Масштаб', 'Zoom'],
-  'nav.sliderHint': ['Двойной клик сбрасывает масштаб: как при открытии файла', 'Double-click to reset the zoom, as when a file is opened'],
+  'nav.sliderHint': ['Двойной клик возвращает масштаб, как при открытии файла', 'Double-click to reset the zoom, as when a file is opened'],
   'status.profile': ['Цветовой профиль документа: {0}', 'Document color profile: {0}'],
 
   'opt.layerGroup': ['Слой:', 'Layer:'],
@@ -527,7 +527,7 @@ const D: Record<string, [string, string]> = {
   'prefs.googleFonts': ['Разрешить скачивание шрифтов Google Fonts', 'Allow downloading Google Fonts'],
   'prefs.googleFontsNote': ['Шрифты из раздела «Google Fonts» скачиваются с серверов Google. При скачивании вы передаёте Google свой IP-адрес и название шрифта, который собираетесь скачать. Каждый шрифт скачивается один раз, после чего сохраняется в памяти вашего устройства.', 'Fonts from the Google Fonts list are downloaded from Google\'s servers. When downloading, you send Google your IP address and the name of the font you are downloading. Each font is downloaded once and then kept on your device.'],
   'prefs.reset': ['Сбросить все настройки', 'Reset All Settings'],
-  'prefs.resetAsk': ['Вернуть все настройки к исходным? Сбросятся параметры инструментов, основной и фоновый цвета, язык, тема, размер текста, расположение окон и панелей и значения, которые запоминают окна. Загруженные модели ИИ, ключи облачных сервисов и сохранённые пресеты останутся.', 'Reset all settings to their defaults? Tool options, foreground and background colors, the language, the theme, the text size, the window and panel layout, and the values dialogs remember are reset. Downloaded AI models, cloud service API keys, and saved presets are kept.'],
+  'prefs.resetAsk': ['Вернуть все настройки к исходным? Сбросятся параметры инструментов, основной и фоновый цвета, язык, тема, размер текста, расположение окон и панелей и значения, которые запоминают окна. Скрытые инструменты вернутся на панель, а разрешение скачивать шрифты Google Fonts будет отозвано. Загруженные модели ИИ, ключи облачных сервисов и сохранённые пресеты останутся.', 'Reset all settings to their defaults? Tool options, foreground and background colors, the language, the theme, the text size, the window and panel layout, and the values dialogs remember are reset. Hidden tools return to the toolbar, and the permission to download Google Fonts is withdrawn. Downloaded AI models, cloud service API keys, and saved presets are kept.'],
   'prefs.resetDone': ['Настройки сброшены', 'Settings have been reset'],
   // Settings → Transfer Settings (ui/settingstransfer.ts)
   'xfer.title': ['Перенос настроек', 'Transfer Settings'],
@@ -974,7 +974,7 @@ const D: Record<string, [string, string]> = {
   'tools.showAll': ['Показать все инструменты', 'Show All Tools'],
   'tools.hidden': ['Скрытые инструменты', 'Hidden tools'],
 
-  'hint.move': ['Перетаскивайте слой. Нажатие с Ctrl выбирает слой под курсором, Ctrl при перетаскивании отключает привязку. Стрелки сдвигают на 1 px (с Shift — на 10)', 'Drag to move the layer. Press with Ctrl to pick the layer under the cursor; hold Ctrl while dragging to turn snapping off. Arrow keys nudge 1 px (Shift: 10)'],
+  'hint.move': ['Перетаскивайте слой. Щелчок с Ctrl выбирает слой под курсором, Ctrl при перетаскивании отключает привязку. Стрелки сдвигают на 1 px (с Shift — на 10)', 'Drag to move the layer. Click with Ctrl to pick the layer under the cursor; hold Ctrl while dragging to turn snapping off. Arrow keys nudge 1 px (Shift: 10)'],
   'hint.marquee': ['Shift добавляет, Alt вычитает, Shift+Alt пересекает. При рисовании Shift держит пропорции, Alt рисует от центра', 'Shift adds, Alt subtracts, Shift+Alt intersects. While dragging, hold Shift for a square/circle or Alt to draw from the center'],
   'hint.lasso': ['Обычное — обведите от руки, прямолинейное — по кликам, магнитное — ведите вдоль края. Ctrl правит точку, Enter или двойной клик замыкают, Backspace или Ctrl+Z убирает точку, Esc отменяет', 'Freehand: drag around; polygonal: click corners; magnetic: guide along an edge. Hold Ctrl to adjust a point, press Enter or double-click to close, Backspace or Ctrl+Z to undo a point, Esc to cancel'],
   'hint.lassoReopen': ['Ctrl+Z — снова открыть только что замкнутый контур и продолжить его, клик — начать новый', 'Press Ctrl+Z to reopen the outline you just closed and continue it, or click to start a new one'],

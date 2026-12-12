@@ -44,17 +44,35 @@ export function isOwnFile(d: Pick<Doc, 'fileHandle' | 'fileName'>, fmt: Fmt, nam
 }
 
 /**
+ * A desktop path as one file has it however it is written: a Windows path in lower case with backslashes; "." and
+ * empty parts left out, ".." taking the part before it away (never the drive, the share or the root).
+ */
+function normPath(p: string): string {
+  const win = /^[a-z]:[\\/]|^\\\\/i.test(p);
+  const sep = win ? '\\' : '/';
+  const parts = (win ? p.replace(/\//g, '\\').toLowerCase() : p).split(sep);
+  // (what ".." stops at: the drive ["c:"], a share ["", "", server, share], the root [""])
+  const root = !win ? (parts[0] === '' ? 1 : 0) : parts[0] === '' ? 4 : 1;
+  const out = parts.slice(0, root);
+  for (const s of parts.slice(root)) {
+    if (s === '' || s === '.') continue;
+    if (s === '..' && out.length > root && out[out.length - 1] !== '..') out.pop();
+    else if (s !== '..' || !root) out.push(s);
+  }
+  return out.join(sep);
+}
+
+/**
  * Whether two files the app writes to (what saveTarget gives: a browser's file handle, or the desktop app's
- * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash), or two
- * handles a browser says are of one entry (the same file opened twice).
+ * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash, any path
+ * with "." or ".." in it: see normPath), or two handles a browser says are of one entry (the same file opened twice).
  */
 export async function sameFile(a: any, b: any): Promise<boolean> {
   if (!a || !b || a === 'download' || b === 'download') return false;
   if (a === b) return true;
   if (typeof a.tauriPath === 'string' || typeof b.tauriPath === 'string') {
     if (typeof a.tauriPath !== 'string' || typeof b.tauriPath !== 'string') return false;
-    const norm = (p: string) => (/^[a-z]:[\\/]|^\\\\/i.test(p) ? p.replace(/\//g, '\\').toLowerCase() : p);
-    return norm(a.tauriPath) === norm(b.tauriPath);
+    return normPath(a.tauriPath) === normPath(b.tauriPath);
   }
   try { return typeof a.isSameEntry === 'function' && !!(await a.isSameEntry(b)); }
   catch { return false; }

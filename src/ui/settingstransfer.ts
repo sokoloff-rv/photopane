@@ -12,7 +12,7 @@ import { app } from '../app';
 import { el, setGpuAllowed } from '../core/util';
 import { BLACK, WHITE } from '../core/color';
 import { HISTORY_STEPS, setHistoryLimit } from '../core/history';
-import { ENHANCE_DEFAULTS } from '../core/adjust';
+import { ENHANCE_DEFAULTS, ENHANCE_RANGES } from '../core/adjust';
 import { BATCH_DEFAULTS, BATCH_RANGES } from '../io/batch';
 import { inTauri } from '../io/desktop';
 import { t, getLang, setLang, Lang } from '../i18n';
@@ -25,7 +25,7 @@ import { RECENT_KEY } from './colorpicker';
 import {
   SETTINGS_FILE_NAME, SECRET_KEYS, Secrets, SettingsFile, ImportedSettings,
   makeSettingsFile, settingsFileText, secretsOf, parseSettingsFile, readSettingsFile, decryptKeys,
-  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, readAtMost,
+  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, readAtMost, MAX_SETTINGS_FILE, settingsFileFits,
 } from '../io/settingsfile';
 
 /** Shorter passwords are refused at export: the keys may be worth money, and the file may travel. */
@@ -33,11 +33,6 @@ export const MIN_PASSWORD = 8;
 const LANGS: Lang[] = ['ru', 'en'];
 /** Where App keeps its settings (app.ts). */
 const SETTINGS_KEY = 'pp.settings';
-/**
- * (a settings file is a few kilobytes, a few hundred presets included: a much larger one is not one, and would not fit
- * the browser's storage of the settings, a few megabytes)
- */
-export const MAX_FILE = 1024 * 1024;
 
 const passwordInput = () =>
   el('input', { class: 'text-input', type: 'password', autocomplete: 'new-password', spellcheck: 'false' }) as HTMLInputElement;
@@ -48,6 +43,15 @@ const passwordInput = () =>
 export async function exportSettings(): Promise<void> {
   // (the tools' options, the colours: as they are now)
   app.saveSettings();
+  const now = () => ({ settings: app.settings, theme: getTheme(), textSize: getTextSize(), language: getLang(), recentColors: readRecentColors() });
+  // a file the import would refuse is not written (presets merged from two files could make one): said before
+  // anything is asked, and again with the keys in it
+  const fits = (text: string) => {
+    if (settingsFileFits(text)) return true;
+    toast(t('xfer.errTooLarge', MAX_SETTINGS_FILE / 1048576), 'error', 9000);
+    return false;
+  };
+  if (!fits(settingsFileText(await makeSettingsFile(now(), { appVersion: __APP_VERSION__ })))) return;
   let password: string | undefined;
   if (Object.keys(secretsOf(app.settings)).length) {
     const asked = await askKeyPassword();
@@ -57,11 +61,10 @@ export async function exportSettings(): Promise<void> {
   const target = await saveTarget();
   if (!target) return;
   try {
-    const recent = readRecentColors();
-    const file = await makeSettingsFile(
-      { settings: app.settings, theme: getTheme(), textSize: getTextSize(), language: getLang(), recentColors: recent },
-      { appVersion: __APP_VERSION__, password });
-    await writeTarget(target, settingsFileText(file));
+    const file = await makeSettingsFile(now(), { appVersion: __APP_VERSION__, password });
+    const text = settingsFileText(file);
+    if (!fits(text)) return;
+    await writeTarget(target, text);
     toast(t(file.apiKeys ? 'xfer.exportedKeys' : 'xfer.exported'), 'info', 3500);
   } catch (e: any) {
     console.error(e);
@@ -175,6 +178,7 @@ export async function importSettings(applied?: () => void): Promise<void> {
   const imported = readSettingsFile(file, {
     toolDefaults: Object.fromEntries(createTools().map(tl => [tl.id, tl.o as Record<string, unknown>])),
     enhanceDefaults: ENHANCE_DEFAULTS as unknown as Record<string, unknown>,
+    enhanceRanges: ENHANCE_RANGES,
     batchDefaults: BATCH_DEFAULTS as unknown as Record<string, unknown>,
     batchRanges: BATCH_RANGES,
     themes: THEMES, textSizes: TEXT_SIZES, languages: LANGS,
@@ -199,8 +203,8 @@ async function openFile(): Promise<{ name: string; text: string | null } | null>
     const name = p.split(/[\\/]/).pop() || p;
     try {
       // (no more than one byte over the limit is read: a huge file is refused without being read into memory)
-      const bytes = await readAtMost(await fs.open(p, { read: true }), MAX_FILE + 1);
-      return { name, text: bytes.length > MAX_FILE ? null : new TextDecoder().decode(bytes) };
+      const bytes = await readAtMost(await fs.open(p, { read: true }), MAX_SETTINGS_FILE + 1);
+      return { name, text: bytes.length > MAX_SETTINGS_FILE ? null : new TextDecoder().decode(bytes) };
     } catch (e: any) {
       toast(`${t('app.error')}: ${e?.message || e}`, 'error', 5000);
       return null;
@@ -214,7 +218,7 @@ async function openFile(): Promise<{ name: string; text: string | null } | null>
       done();
       const f = input.files?.[0];
       if (!f) { res(null); return; }
-      res({ name: f.name, text: f.size > MAX_FILE ? null : await f.text().catch(() => null) });
+      res({ name: f.name, text: f.size > MAX_SETTINGS_FILE ? null : await f.text().catch(() => null) });
     });
     input.addEventListener('cancel', () => { done(); res(null); });
     document.body.append(input);

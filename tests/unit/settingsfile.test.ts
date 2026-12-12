@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   makeSettingsFile, settingsFileText, parseSettingsFile, readSettingsFile, encryptKeys, decryptKeys, secretsOf,
   encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, checkedParams, readAtMost, type ReadableFile,
+  MAX_SETTINGS_FILE, settingsFileFits,
   SETTINGS_FILE_VERSION, type ImportContext, type SettingsFile,
 } from '../../src/io/settingsfile';
 import { APPLY_DEFAULTS, APPLY_RANGES } from '../../src/core/applyimage';
@@ -89,6 +90,17 @@ describe('the settings file', () => {
     now.settings.ai = { upscaleEngine: 'local' } as any;
     const f = await makeSettingsFile(now, { appVersion: '0.9.2', password: 'whatever1', iterations: FAST });
     expect(f.apiKeys).toBeUndefined();
+  });
+});
+
+describe('the size of a file', () => {
+  it('what is exported is what is imported: up to 1 MiB, counted in bytes, not letters', () => {
+    expect(MAX_SETTINGS_FILE).toBe(1024 * 1024);
+    expect(settingsFileFits('x'.repeat(MAX_SETTINGS_FILE))).toBe(true);
+    expect(settingsFileFits('x'.repeat(MAX_SETTINGS_FILE + 1))).toBe(false);
+    // (a Russian preset name: two bytes a letter in UTF-8)
+    expect(settingsFileFits('ж'.repeat(MAX_SETTINGS_FILE / 2))).toBe(true);
+    expect(settingsFileFits('ж'.repeat(MAX_SETTINGS_FILE / 2 + 1))).toBe(false);
   });
 });
 

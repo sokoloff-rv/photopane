@@ -508,7 +508,8 @@ export class TextTool extends Tool<TextOpts> {
     else applyStyleAll(l.text, patch);
     renderTextLayer(l);
     if (!this.editing) app.commit('h.text'); else app.update('canvas', 'overlay');
-    if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b), 0); }
+    // (the selection put back as it was, its direction too: a Shift-click extends it from where it was begun)
+    if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd, dir = ta.selectionDirection; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b, dir), 0); }
     app.update('options');
     return true;
   }

@@ -133,9 +133,10 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     const into = el('button', { class: 'btn sm', type: 'button' }, t('xfer.importBtn'));
     into.addEventListener('click', () => void importSettings(() => {
       build();
-      ai.refresh(true);
-      // (the key fields show the keys the settings have now: imported, or the ones kept)
+      // (the key fields show the keys the settings have now: imported, or the ones kept; filled first, the balances
+      // are asked for with them)
       for (const s of ['stability', 'topaz'] as Service[]) ai.keyField(s).value = keyOf(s) || '';
+      ai.refresh(true);
     }));
     const g = group(t('xfer.title'), el('div', { class: 'prefs-buttons' }, out, into),
       el('div', { class: 'prefs-note muted sm' }, t('xfer.note')));

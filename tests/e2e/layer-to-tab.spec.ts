@@ -764,6 +764,29 @@ test.describe('layers copied into another document: what they look like there', 
     expectColor(await pixel(app, 20, 40), BLUE);
   });
 
+  test('a layer whose style alone shows (its fill at 0 %), its shadow cast far to a side, lands with that shadow on the canvas', async ({ app }) => {
+    const { target } = await twoDocs(app);
+    // a 20 × 20 square at (20, 100) with a transparent fill and a hard black shadow 80 px to its right: what shows is
+    // the shadow alone, at (100, 100)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      const l = await pp.addLayer({ name: 'Ghost', x: 20, y: 100, width: 20, height: 20, fill: 'rgb(40,180,40)' });
+      await pp.setLayer(l.id, { fillOpacity: 0, effects: { dropShadow: [{ enabled: true, angle: 180, distance: 80, size: 0, spread: 0, opacity: 1, blend: 'normal', color: { r: 0, g: 0, b: 0 } }] } });
+    });
+    expectColor(await pixel(app, 110, 110), [0, 0, 0, 255], 2, 'the shadow in the source');
+    expectColor(await pixel(app, 30, 110), WHITE, 2, 'the transparent square in the source');
+    await row(app, 'Ghost').dragTo(tab(app, 'Target'));
+    await settle(app);
+    // the square and its shadow, 100 × 20 together, in the middle of 120 × 80: the square at (10, 30), on the canvas
+    // (what lies past its edge casts no shadow), the shadow at (90, 30)
+    expect((await layers(app, target))[1]).toEqual(['Ghost', 'raster', 10, 30, 20, 20]);
+    expectColor(await pixel(app, 100, 40), [0, 0, 0, 255], 2, 'the shadow');
+    expectColor(await pixel(app, 91, 31), [0, 0, 0, 255], 2, 'the shadow\'s corner');
+    expectColor(await pixel(app, 20, 40), BLUE, 2, 'the transparent square');
+    expectColor(await pixel(app, 85, 40), BLUE, 2, 'left of the shadow');
+    expectColor(await pixel(app, 115, 40), BLUE, 2, 'right of the shadow');
+  });
+
   test('layers taken with a layer of a clipped group, but not the group, look as they did: clipped to what the group was clipped to', async ({ app }) => {
     const RED_ = [220, 40, 40, 255], NONE = [0, 0, 0, 0];
     // a blue square at the left; a group clipped to it holding a green square at the right; a red layer over the

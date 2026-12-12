@@ -1,4 +1,4 @@
-import { test, expect, dialog, quartersFile, memoryFile, pixel, pixels, difference, expectColor, toastText, decode } from './helpers';
+import { test, expect, dialog, quartersFile, memoryFile, pixel, pixels, difference, expectColor, toastText, decode, drag } from './helpers';
 import type { Page } from '@playwright/test';
 
 /*
@@ -169,6 +169,58 @@ test.describe('Close Others', () => {
     // (and Esc still cancels it)
     await app.keyboard.press('Escape');
     await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+  });
+
+  test('with a Free Transform under way in the tab asked on, another tab\'s question leaves it so: Cancel keeps it, Save writes that tab', async ({ app }) => {
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      await pp.openFile(b, 'Other.png');
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
+      await pp.newDocument({ width: 80, height: 60, name: 'Kept', background: '#ff0000' });
+      await pp.addLayer({ name: 'Box', x: 10, y: 10, width: 30, height: 20, fill: '#ffffff' });
+      await pp.settle();
+    }, await quartersFile(app, 64, 48));
+    const steps = await app.evaluate(() => window.__photopane.history().index);
+    const transforming = () => app.evaluate(() => window.__photopane.tool().id === 'transform' && window.__photopane.tool().busy);
+    await app.keyboard.press('Control+t');
+    await expect.poll(transforming).toBe(true);
+    await app.keyboard.press('ArrowRight');
+    await app.keyboard.press('ArrowRight');
+    // asked about the other tab, the one asked on stays shown, its transform under way; Cancel leaves it so
+    await openMenu(app, 'Kept');
+    await item(app, 'Close Others').click();
+    await expect(question(app, 'Other')).toBeVisible();
+    await expect(active(app)).toHaveText('Kept •');
+    expect(await transforming()).toBe(true);
+    await question(app, 'Other').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog(app, 'PhotoPane')).toHaveCount(0);
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await tabNames(app)).toEqual(['Other •', 'Kept •']);
+    await expect(active(app)).toHaveText('Kept •');
+    expect(await transforming()).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+    // Save writes the other tab's picture and closes it; the transform is still under way
+    await openMenu(app, 'Kept');
+    await item(app, 'Close Others').click();
+    await question(app, 'Other').getByRole('button', { name: 'Save', exact: true }).click();
+    const save = dialog(app, 'Save As');
+    await expect(save).toBeVisible();
+    await save.getByRole('button', { name: 'PNG', exact: true }).click();
+    await save.locator('input.text-input').fill('Other saved');
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => tabNames(app)).toEqual(['Kept •']);
+    const written = (await memoryFile(app, 'Other saved.png'))!;
+    expect(written.writes).toBe(1);
+    const got = await decode(app, written.bytes, [[12, 12], [40, 30]]);
+    expect([got.width, got.height]).toEqual([64, 48]);
+    expectColor(got.colors[0], [192, 42, 220, 255]);
+    expect(await transforming()).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+    // (and Esc still cancels it)
+    await app.keyboard.press('Escape');
+    await expect.poll(transforming).toBe(false);
     expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
   });
 
@@ -474,6 +526,31 @@ test.describe('Duplicate', () => {
     await expect(question(app, 'Third (copy)')).toBeVisible();
     await question(app, 'Third (copy)').getByRole('button', { name: "Don't Save", exact: true }).click();
     await expect.poll(() => tabNames(app)).toEqual(['First', 'First (copy) •', 'First (copy) (copy) •', 'Second', 'Third']);
+  });
+
+  test('selected pixels moved before, moved again in the copy, leave what they had covered as in the original', async ({ app }) => {
+    // a red square on blue, selected and moved with the Move tool: it covers blue at 120…160
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 150, name: 'Moved', background: '#0000ff' });
+      pp.app.settings.snap = false;
+      await pp.fillRect(undefined, { x: 20, y: 20, w: 40, h: 40 }, '#ff0000');
+      await pp.select({ rect: [20, 20, 40, 40] });
+      await pp.setTool('move');
+    });
+    await drag(app, [40, 40], [140, 40]);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('h.move');
+    await openMenu(app, 'Moved');
+    await item(app, 'Duplicate').click();
+    await expect(active(app)).toHaveText('Moved (copy) •');
+    // moved on in the copy, the square leaves the blue it covered, as in the original (not a hole)
+    await drag(app, [140, 40], [140, 110]);
+    await app.evaluate(() => window.__photopane.settle());
+    expectColor(await pixel(app, 130, 30), [0, 0, 255, 255]);
+    expectColor(await pixel(app, 130, 100), [255, 0, 0, 255]);
+    // (where it was first taken from stays a hole, one only)
+    expectColor(await pixel(app, 30, 30), [0, 0, 0, 0]);
+    expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.duplicateDoc', 'h.move']);
   });
 });
 

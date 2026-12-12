@@ -639,17 +639,17 @@ function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> 
  * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
  * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
  * PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window, which offers a
- * copy, until it is saved there. Resolves true once saved, false if not.
+ * copy, until it is saved there. Resolves true once saved, false if not. `d`: the document saved, the one shown unless
+ * another is given (a tab closing while the one shown has a tool's work under way, see App.saveBeforeClosing).
  */
-export async function saveDoc(asNew: boolean): Promise<boolean> {
-  const d = app.doc;
+export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<boolean> {
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
   if (!asNew && d.fileHandle && d.fileName && fmt && !d.psdLosses.length) {
     if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
-      if (a === 'saveAs') return fileDialog(true);
+      if (a === 'saveAs') return fileDialog(true, d);
       flattenAgreed.add(d);
     }
     const handle = d.fileHandle, name = d.fileName;
@@ -669,7 +669,7 @@ export async function saveDoc(asNew: boolean): Promise<boolean> {
     app.update('tabs');
     return true;
   }
-  return fileDialog(true);
+  return fileDialog(true, d);
 }
 
 export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
@@ -680,8 +680,7 @@ export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
  */
-function fileDialog(saveAs: boolean): Promise<boolean> {
-  const d = app.doc;
+function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> {
   if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered

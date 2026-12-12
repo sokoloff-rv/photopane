@@ -32,6 +32,16 @@ interface DocSnap {
   guides?: { h: number[]; v: number[] };
 }
 
+/**
+ * What a tool keeps with a step, for a copy of the document whose layers are `id`'s: the Move tool's pieces (see
+ * FloatSnap in tools/basic.ts) name their layers by `layerId`, and the copy's layers have ids of their own. (The pieces'
+ * canvases are shared: they are not drawn into once kept.)
+ */
+function floatFor(f: unknown, id: (n: number) => number): unknown {
+  const puts = (f as { puts?: { layerId: number }[] } | undefined)?.puts;
+  return puts ? { ...(f as object), puts: puts.map(u => ({ ...u, layerId: id(u.layerId) })) } : undefined;
+}
+
 /** (copied both ways: the guides of the document are changed in place as they are dragged) */
 const copyGuides = (g: { h: number[]; v: number[] }) => ({ h: [...g.h], v: [...g.v] });
 
@@ -50,6 +60,8 @@ export class History {
   /** The version of its layer each surface had when its tiles in `cache` were taken or put back (see kept). */
   private vers = new WeakMap<Surface, number>();
   private newBytes = 0;
+  /** what a tool kept with the step forget() left the document at: the next step made takes it (see forget) */
+  private keptFloat: unknown;
 
   constructor(private doc: Doc) {}
 
@@ -60,6 +72,9 @@ export class History {
     this.newBytes = 0;
     const snap = this.snapshot();
     this.entries.splice(this.index + 1);
+    // (the first step after forget(): the pieces a move put down still float on it)
+    if (this.keptFloat !== undefined && !this.entries.length) snap.float = this.keptFloat;
+    this.keptFloat = undefined;
     this.entries.push({ label, snap, bytes: this.newBytes });
     this.index = this.entries.length - 1;
     // keep live selection objects only for recent steps (they hold document-sized canvases)
@@ -99,7 +114,8 @@ export class History {
 
   /**
    * Take over a copy of another document's history (Compare): the steps share their immutable tiles,
-   * layer ids are remapped so both documents stay independent, and the current step is restored here.
+   * layer ids are remapped so both documents stay independent, and the current step is restored here. The pieces a
+   * move put down float on in the copy too (moved again there, they are lifted off what they covered, see floatFor).
    */
   adopt(src: History) {
     const ids = new Map<number, number>();
@@ -109,7 +125,7 @@ export class History {
       label: e.label, bytes: e.bytes,
       snap: {
         ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
-        selObj: null, float: undefined,
+        selObj: null, float: floatFor(e.snap.float, id),
       },
     }));
     this.index = src.index;
@@ -118,9 +134,11 @@ export class History {
 
   /**
    * The steps are forgotten, the document left as it is now (a copy that starts its own history: the tab menu's
-   * Duplicate). What the steps knew of its layers' pixels stays, so that the first step made after shares them.
+   * Duplicate). What the steps knew of its layers' pixels stays, so that the first step made after shares them, and so
+   * do the pieces the move of the current step put down: they float on with that first step.
    */
   forget() {
+    this.keptFloat = this.entries[this.index]?.snap.float;
     this.entries = [];
     this.index = -1;
   }

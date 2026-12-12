@@ -80,6 +80,23 @@ function shownBoundsOfCopies(d: Doc, copies: Layer[]): Rect | null {
   return unionBoxes(r.moved) ?? boundsOfLayers(copies);
 }
 
+/**
+ * The box around what copies with a layer style show, as drawn (the style with them: a shadow cast to a side, the fill
+ * at 0 %), in the document they came from; null when nothing of them shows. They are drawn alone, with room around
+ * their pixels for what their styles reach (as docOfLayers does), and stay as they were.
+ */
+function drawnBoundsOfCopies(copies: Layer[]): Rect | null {
+  const b = boundsOfLayers(copies);
+  if (!b) return null;
+  const r = reachOfLayers(copies), ox = b.x - r, oy = b.y - r;
+  const t = new Doc('', b.w + 2 * r, b.h + 2 * r);
+  const parents = copies.map(c => c.parent);
+  for (const c of copies) { offsetLayer(c, -ox, -oy); t.root.children.push(c); c.parent = t.root; }
+  const seen = alphaBounds(t.composite());
+  copies.forEach((c, i) => { c.parent = parents[i]; offsetLayer(c, ox, oy); });
+  return seen && { x: seen.x + ox, y: seen.y + oy, w: seen.w, h: seen.h };
+}
+
 /** The same colour profile: none in either (sRGB), or the same bytes. */
 function sameProfile(a: Doc, b: Doc): boolean {
   const x = a.iccProfile, y = b.iccProfile;
@@ -118,7 +135,11 @@ export function placeCopies(d: Doc, copies: Layer[], samePlace: boolean, from: D
   if (!copies.length) return;
   if (from) convertCopies(from, d, copies);
   if (!samePlace) {
-    const b = shownBoundsOfCopies(d, copies);
+    // With a layer style, what it draws counts too: a shadow cast far to a side may be all that shows of a layer with
+    // no fill. (Together with the pixels it is drawn from, which must stay on the canvas: what lies past its edge casts
+    // nothing.)
+    const shown = shownBoundsOfCopies(d, copies), drawn = reachOfLayers(copies) > 0 ? drawnBoundsOfCopies(copies) : null;
+    const b = shown && drawn ? unionBoxes([shown, drawn]) : shown ?? drawn;
     const dx = b ? Math.round((d.width - b.w) / 2 - b.x) : 0, dy = b ? Math.round((d.height - b.h) / 2 - b.y) : 0;
     if (dx || dy) for (const c of copies) offsetLayer(c, dx, dy);
   }

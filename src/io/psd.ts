@@ -885,7 +885,15 @@ function guidesTo(d: Doc): PsdGuides | undefined {
   const now = [...of(d.guides.v, 'vertical'), ...of(d.guides.h, 'horizontal')];
   const file = d.psdGuides;
   if (!file && !now.length) return undefined;
-  const left = [...(file?.guides ?? [])];
+  // the file's guides by direction and place, each list in the file's order: a guide takes the first one left there
+  // (looked for through a list, tens of thousands of guides kept Ctrl+S waiting for seconds)
+  const left = new Map<string, NonNullable<typeof file>['guides']>();
+  const at = (g: { direction: string; location: number }) => `${g.direction}:${g.location}`;
+  for (const f of file?.guides ?? []) {
+    const list = left.get(at(f));
+    if (list) list.push(f); else left.set(at(f), [f]);
+  }
+  const next = new Map<string, number>();
   const withIds = !!file?.guides.length && file.guides.every(g => g.id);
   const taken = new Set(file?.guides.map(g => g.id));
   const upper = withIds && file!.guides.every(g => g.id === g.id!.toUpperCase());
@@ -897,8 +905,8 @@ function guidesTo(d: Doc): PsdGuides | undefined {
   };
   let fresh = false;
   const guides = now.map(g => {
-    const i = left.findIndex(f => f.direction === g.direction && f.location === g.location);
-    if (i >= 0) return left.splice(i, 1)[0];
+    const k = at(g), list = left.get(k), i = next.get(k) ?? 0;
+    if (list && i < list.length) { next.set(k, i + 1); return list[i]; }
     if (!withIds) return g;
     fresh = true;
     return { ...g, id: freshId() };

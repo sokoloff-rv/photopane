@@ -1,4 +1,4 @@
-import { test, expect, dialog, memoryFile, waitForWrites } from './helpers';
+import { test, expect, dialog, memoryFile, waitForWrites, quartersFile, decode, unb64 } from './helpers';
 import type { Page } from '@playwright/test';
 
 /**
@@ -236,6 +236,46 @@ test.describe('Transfer Settings', () => {
     expect((await html(app)).theme).toBe('dark');
   });
 
+  test('a key imported from a file shows its own account\'s balance, not the one of the key it replaced', async ({ app }) => {
+    // (the balance was asked for with the old key still in the field, and the new key put there afterwards)
+    const OTHER = 'topaz-e2e-other-account';
+    const credits: Record<string, number> = { [TOPAZ]: 111, [OTHER]: 222 };
+    const asked: string[] = [];
+    await app.route('https://api.topazlabs.com/**', route => {
+      const key = route.request().headers()['x-api-key'] ?? '';
+      asked.push(key);
+      return route.fulfill({ json: { available_credits: credits[key] ?? 0, reserved_credits: 0 }, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+    });
+    // a file with the other account's key, encrypted
+    await setKeys(app, [undefined, OTHER]);
+    await openSettings(app);
+    await startExport(app);
+    const ask = dialog(app, 'Export Settings');
+    await ask.locator('label.check').click();
+    await ask.locator('input[type=password]').nth(0).fill('correct horse');
+    await ask.locator('input[type=password]').nth(1).fill('correct horse');
+    await ask.getByRole('button', { name: 'Export' }).click();
+    const { text } = await exported(app);
+    await app.keyboard.press('Escape');
+    await expect(settings(app)).toHaveCount(0);
+
+    // this computer's key, its balance shown
+    await setKeys(app, [undefined, TOPAZ]);
+    await app.evaluate(() => window.__photopane.run('settings'));
+    const balance = settings(app).locator('.ai-balance').nth(1);
+    await balance.scrollIntoViewIfNeeded();
+    await expect(balance).toContainText('111');
+    await pickForImport(app, text);
+    await importAsk(app).locator('input[type=password]').fill('correct horse');
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported, including the API keys');
+    await expect(settings(app).locator('.ai-key input').nth(1)).toHaveValue(OTHER);
+    await expect(balance).toContainText('222');
+    await app.waitForTimeout(300);
+    await expect(balance).toContainText('222');
+    expect(asked.at(-1)).toBe(OTHER);
+  });
+
   test('a browser without a save window gets the file as a download', async ({ app }) => {
     await app.evaluate(() => { const a = window.__photopane.app; a.settings.cropPresets = [{ kind: 'ratio', w: 7, h: 5 }]; a.saveSettings(); });
     await openSettings(app);
@@ -283,6 +323,35 @@ test.describe('Transfer Settings', () => {
     await expect(importAsk(app)).toHaveCount(0);
     expect(await app.evaluate(() => ({ ...localStorage }))).toEqual(before);
     expect((await appSettings(app)).historySteps).toBeUndefined();
+  });
+
+  test('settings that would make a file over 1 MB are not exported: said, nothing written, and nothing asked first', async ({ app }) => {
+    // (presets merged from two files could make one the import refuses: the backup could not be restored)
+    const many = (n: number) => app.evaluate(n => {
+      const a = window.__photopane.app;
+      a.settings.adjustPresets = Array.from({ length: n }, (_, i) => ({ name: `Preset ${i} ${'x'.repeat(400)}`, p: { exposure: 0.25, contrast: 10 } }));
+      a.saveSettings();
+    }, n);
+    await many(2500);
+    await setKeys(app, [STABILITY, undefined]);
+    await openSettings(app);
+    await startExport(app);
+    await expect(toasts(app).last()).toHaveText('The settings file would be larger than 1 MB and couldn\'t be imported later. Delete the adjustment presets or crop presets you don\'t need and try again.');
+    await expect(toasts(app).last()).toHaveClass(/error/);
+    // (not asked about the keys, nor where to save)
+    await expect(dialog(app, 'Export Settings')).toHaveCount(0);
+    expect(await app.evaluate(f => window.__photopane.file(f), FILE)).toBeNull();
+
+    // fewer presets: written, and the file imports back
+    await many(1000);
+    await startExport(app);
+    await dialog(app, 'Export Settings').getByRole('button', { name: 'Export' }).click();
+    const { text } = await exported(app);
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(1024 * 1024);
+    await pickForImport(app, text);
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    expect((await appSettings(app)).adjustPresets).toHaveLength(1000);
   });
 
   test('settings the storage refuses are not applied, and the import says so instead of reporting success', async ({ app }) => {
@@ -382,6 +451,27 @@ test.describe('Transfer Settings', () => {
     // still working: a picture made and drawn on
     await app.evaluate(async () => { await window.__photopane.newDocument({ width: 100, height: 80 }); });
     expect(await app.evaluate(() => window.__photopane.app.docs.length)).toBe(1);
+  });
+
+  test('an Adjust preset value beyond its slider in a file is left out: the batch does not write black pictures', async ({ app }) => {
+    // (exposure −1000 is accepted as a number, and Batch Processing, which shows no preview, turned every picture
+    // black, over the originals with "Replace originals")
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: { adjustPresets: [{ name: 'Dark', p: { exposure: -1000, contrast: 20, saturation: 1e9 } }, { name: 'Ok', p: { exposure: -5, hue: 180 } }] },
+    };
+    await importFile(app, file);
+    const presets = (await appSettings(app)).adjustPresets;
+    expect(presets.map((p: any) => [p.name, p.p.exposure, p.p.contrast, p.p.saturation, p.p.hue])).toEqual([['Dark', 0, 20, 0, 0], ['Ok', -5, 0, 0, 180]]);
+    const src = await quartersFile(app, 80, 60);
+    const out = await app.evaluate(async b => {
+      const pp = window.__photopane, { processImage, BATCH_DEFAULTS } = pp.internals.batch;
+      const r = await processImage(pp.bytes(b), 'photo.png', { ...BATCH_DEFAULTS, resize: false, adjust: 'Dark' });
+      return pp.base64(r.data);
+    }, src);
+    // the preset's own contrast only: the red quarter stays red
+    const d = await decode(app, unb64(out), [[10, 10]]);
+    expect(d.colors[0][0] > 180 && d.colors[0][1] < 60, `red quarter: ${d.colors[0]}`).toBe(true);
   });
 
   test('a crop size below nothing in a file is left out: Crop keeps its 3 : 2 and does not cut the picture to a strip', async ({ app }) => {

@@ -230,6 +230,16 @@ export const ENHANCE_DEFAULTS: EnhanceParams = {
   saturation: 0, vibrance: 0, warmth: 0, tint: 0, skin: 0, hue: 0, sharpness: 0, clarity: 0, grain: 0,
   vignette: 0, vigMidpoint: 50, vigRoundness: 0, vigFeather: 50,
 };
+/**
+ * What each Adjust slider takes (the window's sliders are made with these). A preset's value outside, from a settings
+ * file, is left out: exposure −1000 turned every picture of a batch black.
+ */
+export const ENHANCE_RANGES: Record<keyof EnhanceParams, readonly [number, number]> = {
+  exposure: [-5, 5], brightness: [-100, 100], contrast: [-100, 100], highlights: [-100, 100], shadows: [-100, 100],
+  whites: [-100, 100], blacks: [-100, 100], saturation: [-100, 100], vibrance: [-100, 100], warmth: [-100, 100],
+  tint: [-100, 100], skin: [-100, 100], hue: [-180, 180], sharpness: [0, 100], clarity: [-100, 100], grain: [0, 100],
+  vignette: [-100, 100], vigMidpoint: [0, 100], vigRoundness: [-100, 100], vigFeather: [0, 100],
+};
 
 /**
  * Automatic settings for the Adjust sliders, like Auto in Camera Raw: tone only (white balance, hue and the

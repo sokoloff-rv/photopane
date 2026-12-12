@@ -304,12 +304,17 @@ export function edgesOf(
  * The box around what a group's mask reveals, as far as it cuts the box `u` (around what the group's layers show, or
  * around what one of them shows): null when it reveals nothing of it, undefined when the group has no mask turned on.
  * A mask that reveals all beyond its canvas reveals the part of `u` past it, besides what it reveals within it.
+ * `exact`: what it reveals within `u` is read from its pixels there (a hole inside the mask, over all of `u`, leaves
+ * the box around everything it reveals as it is); otherwise that box is taken.
  */
-export function groupReveal(l: Layer, u: Rect, doc: Changes, mode: EdgeMode = 'normal'): Rect | null | undefined {
+export function groupReveal(l: Layer, u: Rect, doc: Changes, mode: EdgeMode = 'normal', exact = false): Rect | null | undefined {
   const m = l.mask;
   if (!m?.enabled) return undefined;
   const r = revealedBounds(l, m, doc, mode);
-  return m.fill === 255 ? rectUnion(r && rectIntersect(u, r), beyond(u, m.bounds())) : r;
+  if (!exact) return m.fill === 255 ? rectUnion(r && rectIntersect(u, r), beyond(u, m.bounds())) : r;
+  const part = r && rectIntersect(u, r);
+  const shown = part && scanBounds((x, y, w, h) => readPixels(m.canvas, x - m.x, y - m.y, w, h).data, part);
+  return m.fill === 255 ? rectUnion(shown, beyond(u, m.bounds())) : shown;
 }
 
 /** The box around the part of `u` that is not within `c`; null when all of it is. */

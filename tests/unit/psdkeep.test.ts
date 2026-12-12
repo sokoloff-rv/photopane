@@ -149,6 +149,46 @@ describe('guides in a PSD', () => {
     expect(psdGuides(bytes)!.guides!.map(g => g.id)).toEqual([undefined, undefined]);
   });
 
+  it('guides at the same place keep their own colours and ids, in the file\'s order', () => {
+    const red = { r: 255, g: 0, b: 0 }, green = { r: 0, g: 200, b: 0 }, blue = { r: 0, g: 0, b: 255 };
+    const id = (n: number) => `aaaaaaaa-0000-0000-0000-00000000000${n}`;
+    const d = open(psdFile({
+      guides: {
+        guides: [
+          { location: 10, direction: 'vertical', color: red, id: id(1) }, { location: 10, direction: 'horizontal', color: blue, id: id(2) },
+          { location: 10, direction: 'vertical', color: green, id: id(3) },
+        ],
+      },
+    }));
+    expect(d.guides).toEqual({ v: [10, 10], h: [10] });
+    const of = () => psdGuides(save(d))!.guides!.map(g => [g.direction, g.location, g.color, g.id]);
+    expect(of()).toEqual([['vertical', 10, red, id(1)], ['vertical', 10, green, id(3)], ['horizontal', 10, blue, id(2)]]);
+    // one of the two removed: the first one stays as it was
+    d.guides = { v: [10], h: [10] };
+    expect(of()).toEqual([['vertical', 10, red, id(1)], ['horizontal', 10, blue, id(2)]]);
+  });
+
+  it('tens of thousands of guides are matched with the file\'s at once (Ctrl+S kept the editor waiting for seconds)', () => {
+    // (the document's guides in the order opposite to the file's, alternately down and across: each one looked for
+    // through what was left of the file's guides, 6.7 s for 120 000)
+    const n = 60_000;
+    const id = (i: number) => `aaaaaaaa-0000-0000-0000-${String(i).padStart(12, '0')}`;
+    const file = Array.from({ length: n }, (_, i) => ({
+      location: Math.floor(i / 2), direction: (i % 2 ? 'horizontal' : 'vertical') as 'horizontal' | 'vertical', color: { r: i % 256, g: 0, b: 0 }, id: id(i),
+    }));
+    const d = open(psdFile());
+    d.psdGuides = { guides: file };
+    d.guides = { v: file.filter(g => g.direction === 'vertical').map(g => g.location).reverse(), h: file.filter(g => g.direction === 'horizontal').map(g => g.location).reverse() };
+    const t0 = performance.now();
+    const out = psdGuides(save(d))!.guides!;
+    const ms = performance.now() - t0;
+    expect(out).toHaveLength(n);
+    // each guide with its own colour and id: the vertical ones first, then the horizontal, as the document has them
+    const want = [...file.filter(g => g.direction === 'vertical').reverse(), ...file.filter(g => g.direction === 'horizontal').reverse()];
+    expect(out.every((g, i) => g.id === want[i].id && g.color!.r === want[i].color.r && g.location === want[i].location && g.direction === want[i].direction)).toBe(true);
+    expect(ms, `${ms.toFixed(0)} ms`).toBeLessThan(3000);
+  });
+
   it('go with a copy of the document (Compare), the file\'s grid too', () => {
     const d = open(psdFile({ guides: { grid: { horizontal: 320, vertical: 320 }, guides: [{ location: 10, direction: 'vertical' }] } }));
     const copy = cloneDoc(d, 'copy');

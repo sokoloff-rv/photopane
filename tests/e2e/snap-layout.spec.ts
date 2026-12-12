@@ -279,6 +279,38 @@ test.describe('The collage: a photo clipped to a frame is placed by what is seen
     expect(start).toEqual([5, 17]);
   });
 
+  // (the group stays: what moved inside it was not looked for, and the layer stuck to nothing)
+  test('a layer moved inside a group clipped to a frame sticks to a guide', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      await pp.addLayer({ name: 'Frame', x: 20, y: 20, width: 360, height: 260, fill: '#000000' });
+      await pp.addLayer({ name: 'Kid', x: 80, y: 100, width: 50, height: 40, fill: 'rgb(200,160,90)' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+    await choose(app, 'Kid');
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.run('groupLayers');
+      const g = pp.layers().find(l => l.kind === 'group')!;
+      await pp.setLayer(g.id, { clipped: true });
+      pp.app.doc!.guides.v = [180];
+      await pp.setTool('move');
+      await pp.settle();
+    });
+    await choose(app, 'Kid');
+    expect((await layer(app, 'Kid')).parent).not.toBeNull();
+    // its right edge (130) taken 47 px right, 3 px short of the guide
+    await press(app, 105, 120);
+    await dragTo(app, 105 + 47, 120);
+    expect(await place(app, 'Kid')).toEqual([130, 100]);
+    expect((await lines(app)).some(l => l.x === 180)).toBe(true);
+    await release(app);
+    expect(await place(app, 'Kid')).toEqual([130, 100]);
+  });
+
   test('with margins a pixel apart from a line it ends in line, never at the margin beside it', async ({ app }) => {
     // Big one pixel wider: its right margin is 23, the left margins 24 (the owner's own file has 47 and 48). In line
     // with Bottom, Top's left margin is 24; at 23 it would equal Big's right one.
@@ -1192,6 +1224,50 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     // 2 px right of B's left edge (370), which is seen: it sticks there
     await pull(372);
     expect(await guides()).toEqual([104, 370]);
+  });
+
+  // (the mask revealed all around the hole, and the box around all it revealed took A in)
+  test('a guide does not stick to a layer of a group hidden by a hole inside the group\'s mask', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 100, y: 80, width: 60, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.addLayer({ name: 'B', x: 250, y: 80, width: 40, height: 40, fill: 'rgb(40,160,40)' });
+      pp.app.settings.snap = true;
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+    await choose(app, 'A', 'B');
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.run('groupLayers');
+      // a hole in the group's mask over all of A; around it the mask shows the group
+      await pp.select({ rect: [90, 70, 80, 60] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      pp.app.doc!.editMask = false;
+      await pp.setTool('move');
+      pp.app.update('all');
+      await pp.settle();
+    });
+    expect(await app.evaluate(() => window.__photopane.maskValue(130, 100))).toBe(0);
+    expect(await app.evaluate(() => window.__photopane.maskValue(200, 100))).toBe(255);
+    const guides = async () => (await app.evaluate(() => window.__photopane.document())).guides.v;
+    const v = await app.evaluate(() => { const r = window.__photopane.app.viewport.el.getBoundingClientRect(); return { left: r.left, top: r.top }; });
+    const pull = async (x: number) => {
+      const to = await at(app, x, 200);
+      await app.mouse.move(v.left + 8, to.y);
+      await app.mouse.down();
+      await app.mouse.move(to.x, to.y, { steps: 6 });
+      await release(app);
+    };
+    // 4 px right of A's hidden left edge (100): it stays where it is let go
+    await pull(104);
+    expect(await guides()).toEqual([104]);
+    // 2 px right of B's left edge (250), which is seen: it sticks there
+    await pull(252);
+    expect(await guides()).toEqual([104, 250]);
   });
 
   // (the box was shown and stuck 4 px wide, and made 10 px wide)

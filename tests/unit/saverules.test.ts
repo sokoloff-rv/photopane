@@ -96,6 +96,20 @@ describe('whether two files written to are one', () => {
     expect(await sameFile({ tauriPath: 'C:\\Photos\\a.png' }, { tauriPath: 'C:\\Photos\\b.png' })).toBe(false);
   });
 
+  it('is one path written with "." and ".." in it, or a doubled slash (a file opened as C:\\work\\.\\Shot.psd)', async () => {
+    expect(await sameFile({ tauriPath: 'C:\\work\\.\\Shot.psd' }, { tauriPath: 'C:\\work\\Shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\work\\old\\..\\Shot.psd' }, { tauriPath: 'c:/WORK/shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\work\\\\Shot.psd' }, { tauriPath: 'C:\\work\\Shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: '\\\\server\\share\\.\\a.png' }, { tauriPath: '\\\\server\\share\\a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/./x/../a.png' }, { tauriPath: '/home/me/a.png' })).toBe(true);
+    // (".." never climbs above the drive or the share)
+    expect(await sameFile({ tauriPath: 'C:\\..\\a.png' }, { tauriPath: 'C:\\a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '\\\\server\\share\\..\\a.png' }, { tauriPath: '\\\\server\\a.png' })).toBe(false);
+    // (other files stay other files)
+    expect(await sameFile({ tauriPath: 'C:\\work\\x\\..\\Shot.psd' }, { tauriPath: 'C:\\work\\x\\Shot.psd' })).toBe(false);
+    expect(await sameFile({ tauriPath: '/home/me/../a.png' }, { tauriPath: '/home/me/a.png' })).toBe(false);
+  });
+
   it('asks a browser\'s handles whether they are of one file (the same file opened twice)', async () => {
     const handle = (path: string) => ({ path, isSameEntry: async (o: any) => o?.path === path });
     expect(await sameFile(handle('x'), handle('x'))).toBe(true);

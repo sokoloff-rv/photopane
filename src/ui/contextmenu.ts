@@ -55,13 +55,14 @@ function onOutside(e: Event) {
  * Esc closes what is open. A list of items also keeps Enter and the arrow keys to itself: Enter closes it, as Esc
  * does, and the arrows do nothing, rather than reach the tool behind it (Free Transform was applied or its box
  * nudged with its menu still open). Any other key goes on to the editor; a shortcut that runs a command closes it.
+ * The key that closed it, held down, keeps its auto-repeats from the editor until it is let go (App.holdKey).
  */
 function onKey(e: KeyboardEvent) {
   const mine = itemList && (e.key === 'Enter' || e.key.startsWith('Arrow'));
   if (e.key !== 'Escape' && !mine) return;
   e.stopPropagation();
   if (mine) e.preventDefault();
-  if (!e.key.startsWith('Arrow')) closeContextMenu();
+  if (!e.key.startsWith('Arrow')) { closeContextMenu(); app.holdKey(e.key); }
 }
 
 function place(node: HTMLElement, x: number, y: number) {

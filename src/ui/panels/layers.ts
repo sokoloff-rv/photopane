@@ -380,7 +380,7 @@ export class LayersPanel extends Panel {
     master.addEventListener('click', e => {
       // (not a click of the row: two quick clicks on the eye are not a double click opening Layer Style)
       e.stopPropagation();
-      if (!this.finishTool(l)) return;
+      if (!this.finishTool(l, true)) return;
       // (the state now, not as drawn: two clicks before the list is drawn again turn them off and on)
       if (l.effects.disabled) delete l.effects.disabled; else l.effects.disabled = true;
       l.touch();
@@ -408,7 +408,7 @@ export class LayersPanel extends Panel {
         const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
         eye.addEventListener('click', e => {
           e.stopPropagation();
-          if (!this.finishTool(l)) return;
+          if (!this.finishTool(l, true)) return;
           // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
           if (l.effects.disabled) {
             // with them all turned off, this one's eye turns them on with this one alone shown (the others hidden with
@@ -438,7 +438,7 @@ export class LayersPanel extends Panel {
           e.stopPropagation();
           // (a double click counts once)
           if (e.detail > 1) return;
-          if (!this.finishTool(l)) return;
+          if (!this.finishTool(l, true)) return;
           // (where it is now, not as drawn: a second click before the list is drawn again deletes nothing more)
           const at = fxOf(l.effects, k).indexOf(fxo);
           if (at < 0 || !(fxo.enabled || fxo._hidden)) return;
@@ -465,11 +465,13 @@ export class LayersPanel extends Panel {
   /**
    * Before a change made here to layer l: a transform under way is applied first, as before a command (it turns the
    * layer masks off while it is shown, and a step made in the middle of it kept them off). What other tools have
-   * under way (a lasso's outline, typed text) stays. False: the transform is still under way, or l is gone.
+   * under way (a lasso's outline, typed text) stays, unless `all`: then it is finished too, as before a command (the
+   * effects' eyes and crosses: their step holds the whole picture, and text still being typed in it came back with
+   * Redo after it was erased). False: the tool's work is still under way, or l is gone.
    */
-  private finishTool(l: Layer): boolean {
+  private finishTool(l: Layer, all = false): boolean {
     const t = app.tool;
-    if (t.id === 'transform' && t.busy()) { t.finish(); if (t.busy()) return false; }
+    if ((all || t.id === 'transform') && t.busy()) { t.finish(); if (t.busy()) return false; }
     return !!app.doc?.find(l.id);
   }
 

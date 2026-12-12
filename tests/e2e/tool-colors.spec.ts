@@ -189,6 +189,29 @@ test.describe('Type: the text colour is the foreground colour', () => {
     expect(await countNear(app, GREEN)).toBe(0);
   });
 
+  // (the selection came back the other way round: a Shift-click then kept its far end, not where it was begun)
+  test('letters selected from right to left keep their direction when a foreground colour is picked: a Shift-click extends from where it began', async ({ app }) => {
+    await typed(app, 'ABCDEF', RED);
+    await editAtStart(app);
+    // «CDE» selected from after E back to before C
+    await app.keyboard.press('End');
+    await app.keyboard.press('ArrowLeft');
+    for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowLeft');
+    const sel = () => app.evaluate(() => { const ta = document.activeElement as HTMLTextAreaElement; return [ta.selectionStart, ta.selectionEnd, ta.selectionDirection]; });
+    expect(await sel()).toEqual([2, 5, 'backward']);
+    await pick(app, app.locator('.swatch.fg'), GREEN);
+    expect(await letterColors(app)).toEqual([RED, RED, GREEN, GREEN, GREEN, RED]);
+    await textBack(app);
+    expect(await sel()).toEqual([2, 5, 'backward']);
+    // a Shift-click before B: from after E, «BCDE»
+    await app.keyboard.down('Shift');
+    await clickAt(app, 93, 135);
+    await app.keyboard.up('Shift');
+    await expect.poll(sel).toEqual([1, 5, 'backward']);
+    await pick(app, app.locator('.swatch.fg'), BLUE);
+    expect(await letterColors(app)).toEqual([RED, BLUE, BLUE, BLUE, BLUE, RED]);
+  });
+
   test('the toolbar\'s arrows and D recolour the text being edited; the background colour and the layer\'s stroke stay apart', async ({ app }) => {
     await typed(app, 'Hey', RED);
     await app.evaluate(async () => {

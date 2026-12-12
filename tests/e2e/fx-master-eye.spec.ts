@@ -476,3 +476,33 @@ test.describe('the effects nested under a layer\'s Effects row', () => {
     }
   });
 });
+
+test.describe('the effects\' eyes and crosses, clicked while new text is typed', () => {
+  const controls: [string, (app: Page) => ReturnType<Page['locator']>, string][] = [
+    ['the eye of the Effects row', app => masterEye(app), 'h.layerProps'],
+    ['an effect\'s eye', app => fxEye(app, 'Stroke'), 'h.layerProps'],
+    ['an effect\'s cross', app => fxRow(app, 'Stroke').locator('.lfx-del'), 'h.deleteFx'],
+  ];
+  for (const [what, control, step] of controls) {
+    test(`${what}: the text is finished first, so no undone and redone step brings back text erased after it`, async ({ app }) => {
+      await styled(app);
+      await app.evaluate(() => window.__photopane.setTool('text'));
+      const at = await app.evaluate(() => window.__photopane.toScreen(30, 30));
+      await app.mouse.click(at.x, at.y);
+      await app.waitForFunction(() => window.__photopane.tool().busy && document.activeElement?.tagName === 'TEXTAREA');
+      await app.keyboard.type('draft');
+      const texts = () => app.evaluate(() => window.__photopane.layers().filter(l => l.kind === 'text').map(l => l.text));
+      await expect.poll(texts).toEqual(['draft']);
+      await control(app).click();
+      // the text is a step of its own before the effects' one, and no longer being typed
+      await expect.poll(async () => (await history(app)).steps.slice(-2)).toEqual(['h.text', step]);
+      expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+      // (the effects' step undone and redone: the text as it was finished, which stays)
+      await app.keyboard.press('Control+z');
+      await expect.poll(async () => (await history(app)).steps[(await history(app)).index]).toBe('h.text');
+      await app.keyboard.press('Control+Shift+z');
+      await expect.poll(async () => (await history(app)).canRedo).toBe(false);
+      expect(await texts()).toEqual(['draft']);
+    });
+  }
+});

@@ -5,6 +5,7 @@
  * letters, data/gfontpreviews.ts), and a family is downloaded only when it is picked or with "Download all", after
  * the user's consent to downloading from Google (fontconsent.ts).
  */
+import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { icon } from './icons';
@@ -109,13 +110,18 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
       st.textContent = t('gf.loading');
       // a Google family: from the cache with no request; one not downloaded yet, after the user's consent
       let ok = google ? await ensureGoogleFont(fam) : (await sys.register(fam), true);
+      /** The question was put (its window took the keyboard, the menu is closed). */
+      let asked = false;
       if (!ok) {
         if (googleConsent() !== 'yes') {
+          asked = true;
           // (the question is a window: the menu goes first, so that its keys are the window's)
           row.classList.remove('loading');
           st.replaceChildren(...state);
           closeContextMenu();
-          if (!(await allowGoogleDownload(t('gf.consent.pick', fam)))) return;
+          // (declined: the keyboard goes back to the text being edited, if any, as from the menu closed with nothing
+          // picked; the menu gave it back already, but the question's window had it then)
+          if (!(await allowGoogleDownload(t('gf.consent.pick', fam)))) { app.tool.keyboardBack(); return; }
         }
         ok = await fetching(fam);
       }
@@ -125,6 +131,8 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
         // (the consent taken back while the font was on its way, in Settings or in another tab of the app: that is
         // the reason then, not the network, and the user knows it)
         if (!google || googleConsent() === 'yes') toast(t('gf.failed', fam), 'error', 5000);
+        // (allowed, and not to be had: the keyboard goes back to the text too)
+        if (asked) app.tool.keyboardBack();
         return;
       }
       // (picked again meanwhile: the later choice stands, this family is only kept downloaded; the menu, open for it
@@ -139,9 +147,14 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
 
     let footSeq = 0;
     const downloadAll = async (families: string[]) => {
-      if (googleConsent() !== 'yes') closeContextMenu();
-      if (!(await allowGoogleDownload())) return;
-      if (!(await confirmDialog(t('gf.downloadAllAsk', families.length), t('gf.downloadAllOk')))) return;
+      // (the question closes the menu: declined, or the download not confirmed, the keyboard goes back to the text
+      // being edited, if any)
+      const asking = googleConsent() !== 'yes';
+      if (asking) closeContextMenu();
+      if (!(await allowGoogleDownload()) || !(await confirmDialog(t('gf.downloadAllAsk', families.length), t('gf.downloadAllOk')))) {
+        if (asking) app.tool.keyboardBack();
+        return;
+      }
       let stop = false;
       const ui = busy(t('gf.downloadingAll', 0, families.length), () => { stop = true; });
       try {

@@ -545,6 +545,7 @@ const D: Record<string, [string, string]> = {
   'xfer.export': ['Экспортировать', 'Export'],
   'xfer.exported': ['Настройки экспортированы', 'Settings exported'],
   'xfer.exportedKeys': ['Настройки экспортированы, API-ключи зашифрованы паролем', 'Settings exported, with the API keys encrypted'],
+  'xfer.errTooLarge': ['Файл настроек получился бы больше {0} МБ, и импортировать его потом было бы нельзя. Удалите ненужные пресеты коррекции или наборы кадрирования и попробуйте ещё раз.', 'The settings file would be larger than {0} MB and couldn\'t be imported later. Delete the adjustment presets or crop presets you don\'t need and try again.'],
   'xfer.errWrite': ['Не удалось сохранить файл настроек: {0}', 'Couldn\'t save the settings file: {0}'],
   'xfer.importTitle': ['Импорт настроек', 'Import Settings'],
   'xfer.importAsk': ['Настройки из файла «{0}» заменят нынешние: параметры программы и инструментов, параметры пакетной обработки, тему, размер текста, язык и недавние цвета.', 'The settings in "{0}" will replace your current ones: app and tool options, batch processing options, the theme, the text size, the language, and recent colors.'],

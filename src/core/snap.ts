@@ -44,7 +44,7 @@ export function snapScene(moving: ReadonlySet<Layer> | null, d: Doc = app.doc!):
   snapCounts.scenes++;
   const r = visibleBoxes<Layer>(d.root.children, {
     own: l => pixelBounds(l, d),
-    groupCut: (g, u) => groupReveal(g, u, d),
+    groupCut: (g, u) => groupReveal(g, u, d, 'normal', true),
     moving: moving ? l => moving.has(l) : undefined,
     styled: l => hasEffects(l.effects),
   });

@@ -516,14 +516,17 @@ export function unionBoxes(boxes: readonly Rect[]): Rect | null {
  * to them, which that fill hides too); a group is its layers.
  *
  * A clipped layer moved without the layer it is clipped to counts by its own whole box, hidden parts too (they are
- * what is slid about within the frame, and its edges are what is set against the frame's). A layer moved inside a
- * group whose mask stays in place is not cut by that mask either. `frames`: the boxes of the layers such clipped
- * layers are clipped to; `clipsOnly`: nothing else moves (then those frames are all a photo slid within its frame is
- * set against: its hidden edges put on other objects would line up nothing that is seen).
+ * what is slid about within the frame, and its edges are what is set against the frame's); so does a layer moved
+ * inside a clipped group that stays. A layer moved inside a group whose mask stays in place is not cut by that mask
+ * either. `frames`: the boxes of the layers such clipped layers are clipped to; `clipsOnly`: nothing else moves (then
+ * those frames are all a photo slid within its frame is set against: its hidden edges put on other objects would line
+ * up nothing that is seen).
  */
 export function visibleBoxes<N extends SnapNode<N>>(top: readonly N[], src: BoxSources<N>): { fixed: Rect[]; moved: Rect[]; frames: Rect[]; clipsOnly: boolean } {
   const shown = (l: N) => l.visible && l.opacity > 0 && (l.isGroup || (l.fillOpacity ?? 1) > 0 || !!src.styled?.(l));
   const isMoving = (l: N) => !!src.moving?.(l);
+  /** something in group g is being moved */
+  const holdsMoving = (g: N): boolean => g.children.some(k => isMoving(k) || (k.isGroup && holdsMoving(k)));
   /** `other`: something moved that is not a clipped layer moved alone */
   type Boxes = { fixed: Rect[]; moved: Rect[]; frames: Rect[]; other: boolean };
   /**
@@ -562,9 +565,10 @@ export function visibleBoxes<N extends SnapNode<N>>(top: readonly N[], src: BoxS
       if (moving) continue;
       let slid = false;
       for (const c of clips) {
-        if (!shown(c) || !isMoving(c)) continue;
-        if (c.isGroup) { const r = group(c, true).moved; moved.push(...r); slid ||= r.length > 0; }
-        else { const b = src.own(c); if (b) { moved.push(b); slid = true; } }
+        if (!shown(c)) continue;
+        // (a clipped group moved, or layers moved inside one that stays: slid within the frame alike)
+        if (c.isGroup && (isMoving(c) || holdsMoving(c))) { const r = group(c, isMoving(c)).moved; moved.push(...r); slid ||= r.length > 0; }
+        else if (isMoving(c)) { const b = src.own(c); if (b) { moved.push(b); slid = true; } }
       }
       if (slid) frames.push(...own);
     }

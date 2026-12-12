@@ -416,6 +416,55 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     expect(out).toEqual([]);
   });
 
+  test('"Don\'t Allow" while a text is edited gives the keyboard back to the text: the next D is typed, not a colour reset', async ({ app }) => {
+    await families(app);
+    await textLayer(app, 'HHHH');
+    // (a background colour D would reset; the foreground colour is the text's while it is edited)
+    await app.evaluate(() => window.__photopane.setColors({ bg: [10, 120, 20] }));
+    await clickAt(app, 40, 40);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    const colors = await app.evaluate(() => window.__photopane.colors());
+    expect(colors.bg).toEqual([10, 120, 20]);
+    await pick(app, 'Roboto');
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
+    await expect(question(app)).toHaveCount(0);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.press('d');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toMatch(/^H*dH*$/);
+    expect(await app.evaluate(() => window.__photopane.colors())).toEqual(colors);
+    expect(await layerFont(app)).toBe('Arial');
+  });
+
+  test('"Allow" and the font not to be had, or "Download all" declined, while a text is edited: the keyboard goes back to the text', async ({ app }) => {
+    // (no network: the font's files are not to be had)
+    await families(app, () => true);
+    await textLayer(app, 'HHHH');
+    await app.evaluate(() => window.__photopane.setColors({ bg: [10, 120, 20] }));
+    await clickAt(app, 40, 40);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    const colors = await app.evaluate(() => window.__photopane.colors());
+    await pick(app, 'Roboto');
+    await question(app).getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect(app.locator('.toast.error')).toHaveText('Couldn\'t download "Roboto". An internet connection is needed the first time you pick a Google Font.');
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.press('d');
+    // "Download all" from the menu, the question declined (asked again: the switch turned off)
+    await answer(app, false);
+    const menu = await openMenu(app, 'PT S');
+    await menu.locator('.font-foot button').click();
+    await question(app).getByRole('button', { name: 'Don\'t Allow', exact: true }).click();
+    await expect(question(app)).toHaveCount(0);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.press('e');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toMatch(/^H*deH*$/);
+    expect(await app.evaluate(() => window.__photopane.colors())).toEqual(colors);
+    expect(await layerFont(app)).toBe('Arial');
+  });
+
   test('the switch in Settings: "Allow" turns it on; off is no consent, and the question is put before each download again', async ({ app }) => {
     const asked = await families(app);
     await textLayer(app, 'HHHH');

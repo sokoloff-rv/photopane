@@ -482,16 +482,18 @@ export class App {
   /**
    * A document with unsaved changes, before it closes: shown, and asked about, Save being the
    * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
-   * may close: saved, or not to be saved.
+   * may close: saved, or not to be saved. While the tool has work under way in the picture shown (a Free Transform in
+   * the tab Close Others was asked on), that one stays shown: the question names the document, and Save writes it
+   * from where it is, so that Cancel leaves the work under way as it was (showing the other tab would finish it).
    */
   async saveBeforeClosing(doc: Doc): Promise<boolean> {
-    if (this.doc !== doc) this.setDoc(doc);
+    if (this.doc !== doc && !this.tool.busy()) this.setDoc(doc);
     const a = await askSaveChanges(doc.name);
     if (a === 'cancel') return false;
     if (a === 'discard') return true;
     // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
     // name and format write over its file)
-    try { return (await saveDoc(true)) && !doc.dirty; }
+    try { return (await saveDoc(true, doc)) && !doc.dirty; }
     catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
   }
 
@@ -936,6 +938,12 @@ export class App {
       if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options', 'overlay'); }
     }
   }
+
+  /**
+   * A key that closed a popup (Enter or Esc on a list, see ui/contextmenu.ts) is held: its auto-repeats, until it is
+   * let go, are not the editor's (they applied, or cancelled, the Free Transform behind the list).
+   */
+  holdKey(key: string) { this.pressedKey = key; }
 
   private onKeyUp(e: KeyboardEvent) {
     this.viewport.updateCursorModifiers(e);

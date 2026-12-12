@@ -99,6 +99,15 @@ export async function makeSettingsFile(now: SettingsNow, o: { appVersion: string
 
 export const settingsFileText = (f: SettingsFile) => JSON.stringify(f, null, 2) + '\n';
 
+/**
+ * The largest settings file, in bytes, that is imported, and so that is exported: a few hundred presets make a few
+ * hundred kilobytes; a much larger file is not one of settings, and would not fit the browser's storage of them (a few
+ * megabytes).
+ */
+export const MAX_SETTINGS_FILE = 1024 * 1024;
+/** Whether the file's text is small enough to be imported (MAX_SETTINGS_FILE). */
+export const settingsFileFits = (text: string) => new TextEncoder().encode(text).length <= MAX_SETTINGS_FILE;
+
 /* ---------------- the API keys, encrypted ---------------- */
 
 /**
@@ -193,6 +202,8 @@ export interface ImportContext {
   toolDefaults: Record<string, Record<string, unknown>>;
   /** an Adjust preset's parameters with their defaults */
   enhanceDefaults: Record<string, unknown>;
+  /** what each of them may be, as the Adjust sliders take it (core/adjust.ts ENHANCE_RANGES) */
+  enhanceRanges?: Record<string, readonly [number, number]>;
   /** the batch options with their defaults */
   batchDefaults: Record<string, unknown>;
   /** the batch's numbers that must be whole and within a range (io/batch.ts BATCH_RANGES) */
@@ -355,9 +366,12 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     return out;
   },
   newDoc: v => (isObj(v) && SIZE(v.w) !== undefined && SIZE(v.h) !== undefined && NEW_DOC_BG(v.bg) !== undefined ? { w: v.w, h: v.h, bg: v.bg } : undefined),
+  // (a value its slider cannot give is left out, as one of the wrong type: the preset then has the default there.
+  // Exposure −1000 turned the pictures of a batch, which shows no preview, black, over the originals perhaps)
   adjustPresets: (v, c) => Array.isArray(v)
     ? v.filter(p => isObj(p) && typeof p.name === 'string' && p.name && isObj(p.p))
-      .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined)) } }))
+      .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined
+        && (!c.enhanceRanges || !has(c.enhanceRanges, k) || within(...c.enhanceRanges[k])(x) !== undefined))) } }))
     : undefined,
   cropPresets: v => Array.isArray(v)
     // (a size in whole pixels up to 30000, a ratio's numbers as the options bar takes them: a preset of 0.4 × 0.4 px

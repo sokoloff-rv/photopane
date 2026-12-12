@@ -206,6 +206,35 @@ test.describe('hiding tools from the toolbar', () => {
     await expect.poll(() => tool(app)).toBe('move');
   });
 
+  test('Enter held down to close the list: its auto-repeats do not apply Free Transform behind it, a new press does', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120, background: null });
+      await pp.addLayer({ name: 'Box', x: 50, y: 30, width: 60, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.setTool('move');
+    });
+    await hide(app, 'Brush');
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => tool(app)).toBe('transform');
+    await app.keyboard.press('ArrowRight');
+    const steps = () => app.evaluate(() => window.__photopane.history().steps);
+    const before = await steps();
+    await more(app).click();
+    await expect(popup(app)).toBeVisible();
+    // the first press closes the list; the key held, its repeats (keydown again, `repeat` set) come after it
+    await app.keyboard.down('Enter');
+    await expect(popup(app)).toHaveCount(0);
+    for (let i = 0; i < 4; i++) await app.keyboard.down('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await tool(app)).toBe('transform');
+    expect(await steps()).toEqual(before);
+    // let go, then pressed again: Enter is the tool's
+    await app.keyboard.up('Enter');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => tool(app)).toBe('move');
+    expect(await steps()).toEqual([...before, 'cmd.freeTransform']);
+  });
+
   test('remembered after a restart (unknown tools ignored); Reset All Settings shows every tool again', async ({ app }) => {
     const all = await wholeToolbar(app);
     await hide(app, 'Sharpen');

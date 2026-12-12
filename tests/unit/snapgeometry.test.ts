@@ -572,6 +572,18 @@ describe('visibleBoxes', () => {
     expect(visibleBoxes<N>([g], sources(['photo']))).toMatchObject({ frames: [box(48, 48, 252, 252)], clipsOnly: true });
   });
 
+  // (the clipped group stays: what moved inside it was not looked for, and a Move drag stuck to nothing)
+  it('a layer moved inside a clipped group that stays is slid within the frame the group is clipped to', () => {
+    const kid = box(80, 60, 50, 40), still = box(300, 300, 10, 10);
+    const top = [layer('frame', frame), group('g', [layer('kid', kid), layer('still', still)], { clipped: true })];
+    expect(visibleBoxes<N>(top, sources(['kid']))).toEqual({ fixed: [frame], moved: [kid], frames: [frame], clipsOnly: true });
+    // nothing moved: as before, the frame is the one object
+    expect(visibleBoxes<N>(top, sources([]))).toEqual({ fixed: [frame], moved: [], frames: [], clipsOnly: false });
+    // the group's mask stays in place: the layer is not cut by it
+    const masked = [layer('frame', frame), group('g', [layer('kid', kid)], { clipped: true, mask: box(0, 0, 100, 100) })];
+    expect(visibleBoxes<N>(masked, sources(['kid'])).moved).toEqual([kid]);
+  });
+
   it('hidden layers, layers at zero opacity and empty ones are no objects; a hidden layer hides what is clipped to it', () => {
     const top = [
       layer('hidden', box(0, 0, 10, 10), { visible: false }), layer('on hidden', box(0, 0, 5, 5), { clipped: true }),

@@ -487,14 +487,21 @@ export class App {
    * from where it is, so that Cancel leaves the work under way as it was (showing the other tab would finish it).
    */
   async saveBeforeClosing(doc: Doc): Promise<boolean> {
+    const shown = this.doc;
     if (this.doc !== doc && !this.tool.busy()) this.setDoc(doc);
-    const a = await askSaveChanges(doc.name);
-    if (a === 'cancel') return false;
-    if (a === 'discard') return true;
-    // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
-    // name and format write over its file)
-    try { return (await saveDoc(true, doc)) && !doc.dirty; }
-    catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+    try {
+      const a = await askSaveChanges(doc.name);
+      if (a === 'cancel') return false;
+      if (a === 'discard') return true;
+      // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
+      // name and format write over its file)
+      try { return (await saveDoc(true, doc)) && !doc.dirty; }
+      catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+    } finally {
+      // (the question, and the save window after it, took the keyboard from a text being typed in the picture that
+      // stayed shown: it gets it back, so that the next key is typed, D and X among them, not taken for a shortcut)
+      if (shown !== doc && this.doc === shown) this.tool.keyboardBack();
+    }
   }
 
   /** True once the document is closed (false: its question was cancelled, or its tool's work is still under way). */
@@ -509,7 +516,8 @@ export class App {
     forgetLayerRead();
     forgetSharp();
     emptyPool();
-    if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
+    // (the other pane of Compare closing: the one shown stays, and what the tool has under way there goes on)
+    if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare(doc === this.doc);
     if (doc === this.doc) this.tool.cancel();
     const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
@@ -594,10 +602,13 @@ export class App {
     this.update('all');
   }
 
-  /** Back to one view; both documents stay open as tabs. */
-  endCompare() {
+  /**
+   * Back to one view; both documents stay open as tabs. `finish` false: what the tool has under way in the active
+   * pane's picture goes on (the other pane's document is closing, the active one stays shown).
+   */
+  endCompare(finish = true) {
     if (!this.split) return;
-    this.tool.finish();
+    if (finish) this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const keep = this.viewport.bound;
     this.split = null;

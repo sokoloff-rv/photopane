@@ -11,6 +11,15 @@ export const RECENT_KEY = 'pp.recentColors';
 /** Cancels the picker that is open (there is one at a time). */
 let cancelOpen: (() => void) | null = null;
 
+/** The colour picked being handed on (onPick): what the tool was doing as the picker opened (see pickTarget). */
+let handing: { target: unknown } | null = null;
+/**
+ * While a colour picked is handed on: the tool's work under way when the picker opened (Tool.colorTarget), null
+ * otherwise. The picker lets clicks through to the tabs and panels: the text being edited then may be finished, and
+ * another one (in another picture) edited, by the time OK is clicked; the pick is not put there.
+ */
+export const pickTarget = () => handing;
+
 /**
  * `from`: what was clicked to open it. A picker opened from a window (Layer Style, Fill) is cancelled when that window
  * closes: its colour would otherwise land in a layer the window no longer edits, with no step in the history.
@@ -107,6 +116,8 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   drawHue();
   sync();
 
+  // (what the tool is doing now: see pickTarget)
+  const target = app.tool.colorTarget();
   // while the picker is open, clicking the image samples a color
   const pick = (c: RGB) => setRgb(c);
   app.colorPick = pick;
@@ -127,7 +138,8 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
       const hx = rgbToHex(c);
       recent = [hx, ...recent.filter(x => x !== hx)].slice(0, 14);
       try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch {}
-      onPick(c);
+      handing = { target };
+      try { onPick(c); } finally { handing = null; }
     },
   });
   const cancel = () => { stopPick(); dlg.close(); };

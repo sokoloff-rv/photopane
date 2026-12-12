@@ -224,6 +224,75 @@ test.describe('Close Others', () => {
     expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
   });
 
+  for (const pane of ['left', 'right'] as const) {
+    test(`in Compare, asked on the ${pane} pane's tab with a Free Transform under way there, closing the other pane leaves the transform going`, async ({ app }) => {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 80, height: 60, name: 'Kept', background: '#ff0000' });
+        await pp.addLayer({ name: 'Box', x: 10, y: 10, width: 30, height: 20, fill: '#ffffff' });
+        await pp.run('compare');
+        await pp.settle();
+      });
+      expect(await tabNames(app)).toEqual(['Kept •', 'Kept (copy) •']);
+      const name = pane === 'left' ? 'Kept' : 'Kept (copy)', other = pane === 'left' ? 'Kept (copy)' : 'Kept';
+      // the pane of `name` made the active one with a click into it
+      await app.evaluate(right => {
+        const a = window.__photopane.app;
+        if ((a.viewport === a.viewportB) !== right) a.activatePane(right ? a.viewportB : a.viewportA);
+      }, pane === 'right');
+      await expect(active(app)).toHaveText(`${name} •`);
+      const steps = await app.evaluate(() => window.__photopane.history().index);
+      const transforming = () => app.evaluate(() => window.__photopane.tool().id === 'transform' && window.__photopane.tool().busy);
+      await app.keyboard.press('Control+t');
+      await expect.poll(transforming).toBe(true);
+      await app.keyboard.press('ArrowRight');
+      await app.keyboard.press('ArrowRight');
+      await openMenu(app, name);
+      await item(app, 'Close Others').click();
+      await question(app, other).getByRole('button', { name: 'Don\'t Save', exact: true }).click();
+      await expect.poll(() => tabNames(app)).toEqual([`${name} •`]);
+      expect(await app.evaluate(() => !!window.__photopane.app.split)).toBe(false);
+      await app.waitForTimeout(200);
+      expect(await transforming()).toBe(true);
+      expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+      // (Esc still cancels it: the box where it was)
+      await app.keyboard.press('Escape');
+      await expect.poll(transforming).toBe(false);
+      expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+      expect(await app.evaluate(() => { const l = window.__photopane.layer(); return [l.x, l.y]; })).toEqual([10, 10]);
+    });
+  }
+
+  for (const how of ['Close Others', 'the other tab\'s ×'] as const) {
+    test(`Cancel on another tab's question (${how}) while a text is typed in the tab shown gives the text the keyboard back: D typed next is a letter`, async ({ app }) => {
+      await app.evaluate(async b => {
+        const pp = window.__photopane;
+        await pp.openFile(b, 'Other.png');
+        await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
+        await pp.newDocument({ width: 400, height: 240, name: 'Kept', background: '#ffffff' });
+        await pp.setColors({ fg: [220, 20, 20], bg: [20, 40, 220] });
+        await pp.setTool('text', { font: 'Arial', size: 48 });
+      }, await quartersFile(app, 64, 48));
+      const editing = () => app.evaluate(() => document.activeElement?.classList.contains('text-input-proxy') ?? false);
+      const at = await app.evaluate(() => window.__photopane.toScreen(60, 150));
+      await app.mouse.click(at.x, at.y);
+      await expect.poll(editing).toBe(true);
+      await app.keyboard.type('Ab');
+      if (how === 'Close Others') {
+        await openMenu(app, 'Kept');
+        await item(app, 'Close Others').click();
+      } else await tab(app, 'Other').locator('.tab-x').click();
+      await question(app, 'Other').getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog(app, 'PhotoPane')).toHaveCount(0);
+      expect(await tabNames(app)).toEqual(['Other •', 'Kept']);
+      await expect(active(app)).toHaveText('Kept');
+      await expect.poll(editing).toBe(true);
+      await app.keyboard.press('d');
+      await expect.poll(() => app.evaluate(() => window.__photopane.layer().text)).toBe('Abd');
+      expect(await app.evaluate(() => window.__photopane.colors())).toEqual({ fg: [220, 20, 20], bg: [20, 40, 220] });
+    });
+  }
+
   test('is unavailable with a single tab', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 80, height: 60, name: 'Only' }));
     await openMenu(app, 'Only');

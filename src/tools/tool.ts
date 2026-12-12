@@ -62,6 +62,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
    */
   colorsChanged(_fg: boolean) {}
   /**
+   * What a colour picked in the colour picker opened now is for, taken as the picker opens (ui/colorpicker.ts
+   * pickTarget): the tool's work under way then (the text being edited); null when there is none.
+   */
+  colorTarget(): unknown { return null; }
+  /**
    * What had taken the keyboard from the tool has closed with nothing picked: the colour picker (Cancel, Esc, its ×),
    * a popup or a menu (ui/contextmenu.ts: the font menu, a tool button's menu, the hidden tools' list…).
    */

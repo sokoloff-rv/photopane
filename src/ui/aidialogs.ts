@@ -542,11 +542,13 @@ function engineWindow(w: EngineWindow) {
     } else {
       note.textContent = w.cloudNote(engine);
     }
-    // Topaz: the model it picks for this picture, and why
-    // (from the same pixels as are sent: as displayed, for a document in another colour profile)
-    model.textContent = engine === 'topaz' ? t('ai.topazModel.' + (topazPick ??= topazModelFor(w.sent(engine))).why) : '';
-    model.style.display = engine === 'topaz' ? '' : 'none';
     const why = w.problem(engine, scale);
+    // Topaz: the model it picks for this picture, and why
+    // (from the same pixels as are sent: as displayed, for a document in another colour profile; not prepared for a
+    // picture the service cannot take, which may be too large to read at once)
+    const picking = engine === 'topaz' && !why;
+    model.textContent = picking ? t('ai.topazModel.' + (topazPick ??= topazModelFor(w.sent(engine))).why) : '';
+    model.style.display = picking ? '' : 'none';
     problem.textContent = why ?? '';
     problem.style.display = why ? '' : 'none';
     blocked = !!why; pricing = false; updateOk();
@@ -576,14 +578,15 @@ function engineWindow(w: EngineWindow) {
       }
       // (Enter reaches here even while OK is off)
       if (pricing) return false;
+      // (checked before the picture is prepared for Topaz: one it cannot take may be too large to read at once)
+      const why = w.problem(engine, scale);
+      if (why) { toast(why, 'error', 6000); return false; }
       // the picture changed since the price was said (a paste still being decoded, a step undone): the model
       // and the price are said anew first
       if (engine === 'topaz') {
         const pick = topazModelFor(w.sent(engine));
         if (quoted !== quote(pick.model)) { topazPick = pick; refresh(); return false; }
       }
-      const why = w.problem(engine, scale);
-      if (why) { toast(why, 'error', 6000); return false; }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
       // choice changed meanwhile, behind the question, it is asked anew)
       const asked = engine, askedScale = scale;

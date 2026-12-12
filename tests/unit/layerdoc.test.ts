@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc, duplicateDoc } from '../../src/core/document';
 import { Layer, Surface, newRasterLayer, defaultText, defaultEffect } from '../../src/core/layer';
@@ -247,6 +247,29 @@ describe('copies put into another document', () => {
     expect([a.x, a.y, b.x, b.y]).toEqual([30, 30, 50, 30]);
     expect(boundsOfLayers([a, b])).toEqual({ x: 30, y: 30, w: 40, h: 20 });
     expect(target.active).toBe(b);
+  });
+
+  it('with a style, lying too far apart to be drawn together, are centred on their pixels with the room their styles reach, not drawn', () => {
+    // two 32 × 32 layers in opposite corners of a 16000 × 16000 picture, one with a shadow 300 px away: drawn together
+    // with room for the shadow they would need a 16 600 × 16 600 canvas, more than a browser draws
+    const a = layer('A', [0, 0, 32, 32], [0, 0, 32, 32]), b = layer('B', [15968, 15968, 32, 32], [0, 0, 32, 32], '#0f0');
+    a.effects.dropShadow = [{ ...defaultEffect('dropShadow'), enabled: true, distance: 300, size: 0, spread: 0 }];
+    const r = reachOfLayers([a]);
+    expect(r).toBeGreaterThanOrEqual(300);
+    const target = doc(layer('Background', [0, 0, 100, 80], [0, 0, 100, 80], '#00f'));
+    // (the pictures drawn on the way, by their sizes; a huge one not drawn at all)
+    const drawn: [number, number][] = [];
+    const real = Doc.prototype.composite;
+    const spy = vi.spyOn(Doc.prototype, 'composite').mockImplementation(function (this: Doc) {
+      drawn.push([this.width, this.height]);
+      return this.width * this.height > 16384 * 16384 ? document.createElement('canvas') : real.call(this);
+    });
+    try { placeCopies(target, [a, b], false); }
+    finally { spy.mockRestore(); }
+    expect(drawn.filter(([w, h]) => w * h > 16384 * 16384)).toEqual([]);
+    // centred on the box from (-r, -r) to (16000, 16000): A's pixels with the room around them, and B's
+    const w = 16000 + r, x = Math.round((100 - w) / 2 + r), y = Math.round((80 - w) / 2 + r);
+    expect([a.x, a.y, b.x, b.y]).toEqual([x, y, x + 15968, y + 15968]);
   });
 
   it('stay where they were with `samePlace`', () => {

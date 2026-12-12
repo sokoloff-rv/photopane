@@ -507,18 +507,40 @@ export function checkedParams<T extends object>(def: T, stored: unknown, ranges:
 /**
  * The user's own lists merged, not replaced: the file's items are added, one with the same name (or, unnamed, the same
  * value) taking the place of this device's, and this device's other items kept (an import never deletes a preset).
+ * `same`: what makes two items one and the same (by default their key): items of the file that differ by it are all
+ * kept, though their keys match; each takes the place of one of this device's items with its key, or is added.
  */
-export function mergeLists<T>(local: unknown, incoming: T[] | undefined, key: (x: T) => string): T[] | undefined {
+export function mergeLists<T>(local: unknown, incoming: T[] | undefined, key: (x: T) => string, same: (x: T) => string = key): T[] | undefined {
   const mine = Array.isArray(local) ? (local as T[]) : [];
   if (!incoming) return mine.length ? [...mine] : undefined;
   const out = [...mine];
-  // (where each key is first in the list: a hand-made file may hold tens of thousands of items)
-  const at = new Map<string, number>();
-  out.forEach((y, i) => { const k = key(y); if (!at.has(k)) at.set(k, i); });
+  // (looked up in maps: a hand-made file may hold tens of thousands of items)
+  // where each item is in the list, by what makes it the same; this device's items by key, not taken yet
+  const at = new Map<string, number>(), mineAt = new Map<string, number[]>();
+  out.forEach((y, i) => {
+    const s = same(y), k = key(y);
+    if (!at.has(s)) at.set(s, i);
+    const list = mineAt.get(k);
+    if (list) list.push(i); else mineAt.set(k, [i]);
+  });
+  // (one of this device's items the file has as it is stays its own: not replaced by another of its key)
+  const taken = new Set<number>();
+  for (const x of incoming) { const i = at.get(same(x)); if (i !== undefined) taken.add(i); }
+  const put = (x: T, i: number) => {
+    const was = same(out[i]);
+    if (at.get(was) === i) at.delete(was);
+    out[i] = x;
+    at.set(same(x), i);
+    taken.add(i);
+  };
   for (const x of incoming) {
-    const k = key(x), i = at.get(k);
-    if (i !== undefined) out[i] = x;
-    else { at.set(k, out.length); out.push(x); }
+    const s = same(x), i = at.get(s);
+    if (i !== undefined) { put(x, i); continue; }
+    const free = mineAt.get(key(x));
+    while (free?.length && taken.has(free[0])) free.shift();
+    const j = free?.shift();
+    if (j !== undefined) put(x, j);
+    else { at.set(s, out.length); out.push(x); }
   }
   return out;
 }
@@ -527,6 +549,13 @@ export function mergeLists<T>(local: unknown, incoming: T[] | undefined, key: (x
 export const MERGED_LISTS: Record<string, (x: any) => string> = {
   adjustPresets: (p: { name: string }) => p?.name,
   cropPresets: (p: { kind: string; w: number; h: number; name?: string }) => (p?.name ? 'n:' + p.name : `v:${p?.kind}:${p?.w}:${p?.h}`),
+};
+/**
+ * What makes two items of a merged list the same one, where it is more than the key: two crop presets of one name
+ * and different sizes are two presets (as the Crop tool tells them apart).
+ */
+export const MERGED_SAME: Record<string, (x: any) => string> = {
+  cropPresets: (p: { kind: string; w: number; h: number; name?: string }) => `${p?.kind}:${p?.w}:${p?.h}:${p?.name || ''}`,
 };
 
 /**

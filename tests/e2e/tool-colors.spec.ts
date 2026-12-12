@@ -528,4 +528,52 @@ test.describe('Type: the text colour is the foreground colour', () => {
     await app.keyboard.press('Escape');
     await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.length)).toBe(steps + 1);
   });
+
+  // (the picker lets clicks through to the tabs and the Layers panel: OK recoloured the text edited by then, in another
+  // picture, and finishing that edit left a step there)
+  for (const swatch of ['.swatch.fg', '.opt-swatch']) {
+    test(`a colour picker opened (${swatch === '.opt-swatch' ? 'the Type options\' swatch' : 'the toolbar\'s square'}) while a text is edited does not recolour a text edited in another picture by the time of OK`, async ({ app }) => {
+      const tab = (n: string) => app.locator('.tab', { has: app.locator('.tab-name', { hasText: new RegExp(`^${n}( •)?$`) }) }).locator('.tab-name');
+      const textColors = () => app.evaluate(() => Object.fromEntries(window.__photopane.app.docs.map(d => {
+        const td = d.layers.find(l => l.kind === 'text')!.text!, runs = td.runs?.length ? td.runs : [{ len: td.text.length, s: { color: td.color } }];
+        return [d.name, runs.flatMap(r => Array.from({ length: r.len }, () => [Math.round(r.s.color.r), Math.round(r.s.color.g), Math.round(r.s.color.b)]))];
+      })));
+      for (const [name, text] of [['A', 'Hello'], ['B', 'Hi']]) {
+        await typed(app, text, RED);
+        await app.evaluate(n => { window.__photopane.app.doc!.name = n; window.__photopane.app.update('all'); }, name);
+      }
+      await expect(tab('A')).toHaveCount(1);
+      await tab('A').click();
+      await expect.poll(() => app.evaluate(() => window.__photopane.document().name)).toBe('A');
+      // «el» of A selected, the picker opened
+      await editAtStart(app);
+      await app.keyboard.press('Home');
+      await app.keyboard.press('ArrowRight');
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.locator(swatch).first().click();
+      const picker = app.locator('.dlg', { has: app.locator('.cp') });
+      await expect(picker).toHaveCount(1);
+      // B shown, its text edited (a double click on its thumbnail), the picker still open
+      await tab('B').click();
+      await expect.poll(() => app.evaluate(() => window.__photopane.document().name)).toBe('B');
+      const thumb = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^Hi$/ }) }).locator('.lthumb');
+      await thumb.click();
+      await thumb.click();
+      await expect.poll(() => app.evaluate(() => window.__photopane.app.tool.busy())).toBe(true);
+      const steps = await app.evaluate(() => window.__photopane.history().steps.length);
+      const field = picker.locator('input[maxlength="7"]');
+      await field.fill(hex(GREEN));
+      await field.press('Tab');
+      await picker.locator('.btn.primary').click();
+      await expect(picker).toHaveCount(0);
+      // neither text recoloured; finishing B's edit makes no step
+      expect(await textColors()).toEqual({ A: Array(5).fill(RED), B: Array(2).fill(RED) });
+      await textBack(app);
+      await app.keyboard.press('Escape');
+      await expect.poll(() => app.evaluate(() => window.__photopane.app.tool.busy())).toBe(false);
+      expect(await app.evaluate(() => window.__photopane.history().steps.length)).toBe(steps);
+      expect(await countNear(app, GREEN)).toBe(0);
+    });
+  }
 });

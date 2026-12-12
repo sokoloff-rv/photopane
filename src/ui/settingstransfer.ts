@@ -25,7 +25,7 @@ import { RECENT_KEY } from './colorpicker';
 import {
   SETTINGS_FILE_NAME, SECRET_KEYS, Secrets, SettingsFile, ImportedSettings,
   makeSettingsFile, settingsFileText, secretsOf, parseSettingsFile, readSettingsFile, decryptKeys,
-  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, readAtMost, MAX_SETTINGS_FILE, settingsFileFits,
+  encryptionAvailable, mergeLists, MERGED_LISTS, MERGED_SAME, storeSettings, readAtMost, MAX_SETTINGS_FILE, settingsFileFits,
 } from '../io/settingsfile';
 
 /** Shorter passwords are refused at export: the keys may be worth money, and the file may travel. */
@@ -283,7 +283,7 @@ function applySettings(imp: ImportedSettings, keys: Secrets | null | 'wrong'): '
   const next: Record<string, any> = imp.settings;
   for (const k of ['googleFonts', 'guideSection']) if (cur[k] !== undefined) next[k] = cur[k];
   for (const [k, key] of Object.entries(MERGED_LISTS)) {
-    const merged = mergeLists(cur[k], next[k], key);
+    const merged = mergeLists(cur[k], next[k], key, MERGED_SAME[k]);
     if (merged) next[k] = merged; else delete next[k];
   }
   const ai: Record<string, unknown> = { ...(next.ai || {}) };

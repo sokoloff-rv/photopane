@@ -5,6 +5,7 @@
  */
 import type { Doc } from '../core/document';
 import { listedEffects } from '../core/layer';
+import { isMac } from '../i18n';
 
 export type Fmt = 'psd' | 'png' | 'jpeg' | 'webp' | 'pdf';
 
@@ -44,13 +45,16 @@ export function isOwnFile(d: Pick<Doc, 'fileHandle' | 'fileName'>, fmt: Fmt, nam
 }
 
 /**
- * A desktop path as one file has it however it is written: a Windows path in lower case with backslashes; "." and
- * empty parts left out, ".." taking the part before it away (never the drive, the share or the root).
+ * A desktop path as one file has it however it is written: a Windows path in lower case with backslashes, any path in
+ * lower case with `caseless` (a Mac's disks tell no case apart either, unless made to); "." and empty parts left out,
+ * ".." taking the part before it away (never the drive, the share or the root).
  */
-function normPath(p: string): string {
+function normPath(p: string, caseless: boolean): string {
   const win = /^[a-z]:[\\/]|^\\\\/i.test(p);
   const sep = win ? '\\' : '/';
-  const parts = (win ? p.replace(/\//g, '\\').toLowerCase() : p).split(sep);
+  const s = win ? p.replace(/\//g, '\\') : p;
+  // (a Mac's disks take a letter written as one character or as two, with its accent apart, for the same)
+  const parts = (win ? s.toLowerCase() : caseless ? s.normalize('NFC').toLowerCase() : s).split(sep);
   // (what ".." stops at: the drive ["c:"], a share ["", "", server, share], the root [""])
   const root = !win ? (parts[0] === '' ? 1 : 0) : parts[0] === '' ? 4 : 1;
   const out = parts.slice(0, root);
@@ -64,15 +68,16 @@ function normPath(p: string): string {
 
 /**
  * Whether two files the app writes to (what saveTarget gives: a browser's file handle, or the desktop app's
- * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash, any path
- * with "." or ".." in it: see normPath), or two handles a browser says are of one entry (the same file opened twice).
+ * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash, on a Mac
+ * (`caseless`) any path in any case, any path with "." or ".." in it: see normPath), or two handles a browser says are
+ * of one entry (the same file opened twice). (Two paths to one file through a link or a junction are not seen as one.)
  */
-export async function sameFile(a: any, b: any): Promise<boolean> {
+export async function sameFile(a: any, b: any, caseless = isMac): Promise<boolean> {
   if (!a || !b || a === 'download' || b === 'download') return false;
   if (a === b) return true;
   if (typeof a.tauriPath === 'string' || typeof b.tauriPath === 'string') {
     if (typeof a.tauriPath !== 'string' || typeof b.tauriPath !== 'string') return false;
-    return normPath(a.tauriPath) === normPath(b.tauriPath);
+    return normPath(a.tauriPath, caseless) === normPath(b.tauriPath, caseless);
   }
   try { return typeof a.isSameEntry === 'function' && !!(await a.isSameEntry(b)); }
   catch { return false; }

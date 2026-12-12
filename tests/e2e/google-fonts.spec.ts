@@ -1082,6 +1082,37 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     await other.close();
   });
 
+  test('a family downloaded in another tab after this one saw it missing is taken from the cache when picked: no question, no request', async ({ app }) => {
+    // this tab: Lobster seen in the menu, not downloaded
+    const out = outside(app);
+    await textLayer(app, 'HHHH');
+    let menu = await openMenu(app, 'Lobster');
+    await expect(menu.locator('.font-row[data-family="Lobster"] .font-row-state')).toHaveAttribute('data-tip', 'Downloads when selected');
+    await app.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    // another tab: downloads it with the consent, then the consent is taken back
+    const other = await app.context().newPage();
+    await other.goto('/');
+    await other.waitForFunction(() => !!window.__photopane);
+    await families(other);
+    await answer(other, true);
+    await textLayer(other, 'HHHH');
+    await pick(other, 'Lobster');
+    await expect.poll(() => layerFont(other)).toBe('Lobster');
+    await answer(other, false);
+    await other.close();
+
+    // picked here: from the cache, as downloaded
+    await app.bringToFront();
+    menu = await openMenu(app, 'Lobster');
+    await menu.locator('.font-row[data-family="Lobster"]').click();
+    await expect.poll(() => layerFont(app)).toBe('Lobster');
+    await expect(question(app)).toHaveCount(0);
+    expect(await registered(app, 'Lobster')).toBe(true);
+    expect(out).toEqual([]);
+    expect(await consent(app)).toBe(false);
+  });
+
   test('a tab that did not hear the consent was taken back (asleep in the background) takes it when it next looks or saves', async ({ app }) => {
     await answer(app, true);
     const out = outside(app);

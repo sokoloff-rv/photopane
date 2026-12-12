@@ -105,6 +105,47 @@ test.describe('opening and saving', () => {
     expect((await app.evaluate(() => window.__photopane.fileNames())).sort()).toEqual(['copy.jpg', 'photo.jpg']);
   });
 
+  test('a JPEG\'s own file picked in the system\'s save window keeps its metadata, also after Close Others asks about it', async ({ app }) => {
+    const src = withSegment(unb64(await quartersFile(app, 64, 48, 'image/jpeg')), exifSegment({ orientation: 1 }));
+    // photo.jpg opened twice (one file, two tabs), a different change in each, Keep after them; the box unticked
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      const one = await pp.openFile(b, 'photo.jpg');
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
+      await pp.openFile(b, 'photo.jpg', { file: false });
+      const d1 = pp.app.docs.find(d => d.id === one.id)!, d2 = pp.app.doc!;
+      d2.fileHandle = d1.fileHandle; d2.fileName = d1.fileName; d2.exif = d1.exif;
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#10e0a0');
+      await pp.newDocument({ width: 80, height: 60, name: 'Keep' });
+      // (the system's save window: the user picks photo.jpg itself in it)
+      (window as any).showSaveFilePicker = async () => d1.fileHandle;
+    }, b64(src));
+    const tabName = (name: string) => app.locator('.tab-name', { hasText: new RegExp(`^${name}( •)?$`) });
+    await tabName('Keep').click({ button: 'right' });
+    await app.locator('.ctx-menu .menu-item', { hasText: 'Close Others' }).click();
+    const question = () => dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "photo" before closing?' });
+    const saveOver = async () => {
+      await question().getByRole('button', { name: 'Save', exact: true }).click();
+      const save = dialog(app, 'Save As');
+      await save.getByRole('button', { name: 'JPEG', exact: true }).click();
+      await expect(save.locator('input.text-input')).toHaveValue('photo');
+      await save.getByRole('button', { name: 'Save', exact: true }).click();
+    };
+    await saveOver();
+    await waitForWrites(app, 'photo.jpg');
+    await saveOver();
+    // the same-file question, then Save As…: the file picked in the system's window is photo.jpg again
+    const warn = dialog(app, 'PhotoPane').filter({ hasText: '"photo.jpg" has just been saved from another tab.' });
+    await warn.getByRole('button', { name: 'Save As…', exact: true }).click();
+    await waitForWrites(app, 'photo.jpg', 2);
+    const saved = (await memoryFile(app, 'photo.jpg'))!.bytes;
+    expect(findExif(saved), 'written over its own file, the JPEG keeps its EXIF').not.toBeNull();
+    expect(readExifSegment(findExif(saved)!).make).toBe('PhotoPane Test Camera');
+    expectColor((await decode(app, saved, [[12, 12]])).colors[0], [16, 224, 160, 255], 24);
+    await expect.poll(() => app.evaluate(() => window.__photopane.documents().map(d => d.name))).toEqual(['Keep']);
+  });
+
   test('a stored save quality out of range or not a whole number is not used: the format\'s default is', async ({ app }) => {
     const got = await app.evaluate(() => {
       const pp = window.__photopane, files = pp.internals.files as unknown as { qualityFor(f: string): number };

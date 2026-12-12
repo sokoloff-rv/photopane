@@ -176,6 +176,17 @@ describe('effects all turned off together in a PSD', () => {
     expect(d.layers[1].effects.disabled).toBe(true);
   });
 
+  it('a scale of all of a layer\'s effects other than 100 % is noted as lost, with the switch on or off', () => {
+    for (const disabled of [true, false]) {
+      const d = psdToDoc(buf(file({ disabled, scale: 2 })), 'x');
+      expect(d.psdLosses).toEqual(['fx']);
+      expect(!!d.layers[1].effects.disabled).toBe(disabled);
+      expect(psdToDoc(buf(file({ disabled, scale: 1 })), 'x').psdLosses).toEqual([]);
+    }
+    // (a style with no effect in use loses nothing by its scale)
+    expect(psdToDoc(buf(file({ disabled: true, scale: 2, stroke: [], dropShadow: [] })), 'x').psdLosses).toEqual([]);
+  });
+
   it('a file with all of a layer\'s effects on, or with the switch off and no effect in use, reads none turned off', () => {
     expect(psdToDoc(buf(file({})), 'x').layers[1].effects.disabled).toBeUndefined();
     const none = psdToDoc(buf(file({ disabled: true, stroke: [], dropShadow: [] })), 'x');

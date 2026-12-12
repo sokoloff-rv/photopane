@@ -314,6 +314,32 @@ test.describe('Transfer Settings', () => {
     expect(JSON.parse(await app.evaluate(() => localStorage.getItem('pp.settings') || '{}')).adjustPresets).toHaveLength(3);
   });
 
+  test('two crop presets of one name and different sizes in a file are both imported, the one chosen in Crop still chosen', async ({ app }) => {
+    const BANNERS = [{ kind: 'px', w: 1200, h: 600, name: 'Banner' }, { kind: 'px', w: 1080, h: 720, name: 'Banner' }];
+    await app.evaluate(async b => {
+      const pp = window.__photopane, a = pp.app;
+      a.settings.cropPresets = b; a.saveSettings();
+      await pp.setTool('crop', { ratio: 'cpx:1200x600:Banner' });
+    }, BANNERS);
+    await openSettings(app);
+    await startExport(app);
+    const { json } = await exported(app);
+    expect(json.settings.cropPresets).toEqual(BANNERS);
+    await app.keyboard.press('Escape');
+    // a fresh profile: no presets of its own, Crop at its usual choice
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      a.settings.cropPresets = []; a.saveSettings();
+      await pp.setTool('crop', { ratio: '3:2' });
+    });
+    await importFile(app, json);
+    expect((await appSettings(app)).cropPresets).toEqual(BANNERS);
+    expect((await app.evaluate(() => window.__photopane.tools().find(t => t.id === 'crop')!.options)).ratio).toBe('cpx:1200x600:Banner');
+    // imported again: nothing doubled
+    await importFile(app, json);
+    expect((await appSettings(app)).cropPresets).toEqual(BANNERS);
+  });
+
   test('a file over 1 MB is refused as not a settings file, and changes nothing', async ({ app }) => {
     await openSettings(app);
     const before = await app.evaluate(() => ({ ...localStorage }));

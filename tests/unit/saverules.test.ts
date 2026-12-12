@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName, sameFile } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
@@ -108,6 +108,29 @@ describe('whether two files written to are one', () => {
     // (other files stay other files)
     expect(await sameFile({ tauriPath: 'C:\\work\\x\\..\\Shot.psd' }, { tauriPath: 'C:\\work\\x\\Shot.psd' })).toBe(false);
     expect(await sameFile({ tauriPath: '/home/me/../a.png' }, { tauriPath: '/home/me/a.png' })).toBe(false);
+  });
+
+  it('on a Mac is one path in any case (its disks tell no case apart), a letter with its accent apart too; elsewhere not', async () => {
+    const shot = { tauriPath: '/Users/me/Shots/Shot.png' }, lower = { tauriPath: '/users/me/shots/shot.png' };
+    expect(await sameFile(shot, lower, true)).toBe(true);
+    expect(await sameFile({ tauriPath: '/Users/me/Shots/./Old/../SHOT.PNG' }, lower, true)).toBe(true);
+    // («й» as one character, and as «и» with its mark apart)
+    expect(await sameFile({ tauriPath: '/Users/me/\u0419.png' }, { tauriPath: '/Users/me/\u0438\u0306.png' }, true)).toBe(true);
+    expect(await sameFile(shot, { tauriPath: '/Users/me/Shots/Shot2.png' }, true)).toBe(false);
+    // (Linux tells case apart)
+    expect(await sameFile(shot, lower, false)).toBe(false);
+  });
+
+  it('by default follows the system it runs on: case does not count on a Mac, it does elsewhere', async () => {
+    const shot = { tauriPath: '/Users/me/Shot.png' }, lower = { tauriPath: '/Users/me/shot.png' };
+    const onSystem = async (platform: string) => {
+      vi.resetModules();
+      const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+      try { return (await import('../../src/io/saverules')).sameFile(shot, lower); }
+      finally { spy.mockRestore(); }
+    };
+    expect(await onSystem('MacIntel')).toBe(true);
+    expect(await onSystem('Linux x86_64')).toBe(false);
   });
 
   it('asks a browser\'s handles whether they are of one file (the same file opened twice)', async () => {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   makeSettingsFile, settingsFileText, parseSettingsFile, readSettingsFile, encryptKeys, decryptKeys, secretsOf,
-  encryptionAvailable, mergeLists, MERGED_LISTS, storeSettings, checkedParams, readAtMost, type ReadableFile,
+  encryptionAvailable, mergeLists, MERGED_LISTS, MERGED_SAME, storeSettings, checkedParams, readAtMost, type ReadableFile,
   MAX_SETTINGS_FILE, settingsFileFits,
   SETTINGS_FILE_VERSION, type ImportContext, type SettingsFile,
 } from '../../src/io/settingsfile';
@@ -409,6 +409,21 @@ describe('applying a file', () => {
     // (the same name twice in the file: the later one wins, in the first one's place)
     expect(mergeLists([{ name: 'A', p: 1 }], [{ name: 'B', p: 2 }, { name: 'A', p: 3 }, { name: 'B', p: 4 }], adj))
       .toEqual([{ name: 'A', p: 3 }, { name: 'B', p: 4 }]);
+  });
+
+  it('crop presets of one name and different sizes are all kept from a file, each replacing one of this device\'s of that name', () => {
+    const merge = (mine: unknown, theirs: object[]) => mergeLists(mine, theirs, MERGED_LISTS.cropPresets, MERGED_SAME.cropPresets);
+    const wide = { kind: 'px', w: 1200, h: 600, name: 'Banner' }, tall = { kind: 'px', w: 1080, h: 720, name: 'Banner' };
+    // a fresh device: both
+    expect(merge([], [wide, tall])).toEqual([wide, tall]);
+    // imported again, or into a device that has one of them: nothing doubled
+    expect(merge([wide, tall], [wide, tall])).toEqual([wide, tall]);
+    expect(merge([tall], [wide, tall])).toEqual([tall, wide]);
+    // this device's own Banner of another size is replaced by the first, the second added
+    const mine = { kind: 'px', w: 10, h: 10, name: 'Banner' }, other = { kind: 'ratio', w: 4, h: 3 };
+    expect(merge([mine, other], [wide, tall])).toEqual([wide, other, tall]);
+    // (the same preset twice in the file is one)
+    expect(merge([], [wide, wide, { ...tall }])).toEqual([wide, tall]);
   });
 
   it('tens of thousands of presets are merged at once', () => {

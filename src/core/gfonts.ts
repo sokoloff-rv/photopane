@@ -167,15 +167,16 @@ async function keep(cache: Cache | null, url: string, r: Response, strict: boole
 
 /**
  * Has this family been downloaded before (usable offline)? Its stylesheet and every file it names are kept. The
- * cache is looked into once a session per family (the font menu asks for the whole list on every key press).
+ * cache is looked into once a session per family (the font menu asks for the whole list on every key press);
+ * `fresh`: looked into anew (the family picked: another tab of the app may have downloaded it since).
  */
-export function isGoogleCached(family: string): Promise<boolean> {
+export function isGoogleCached(family: string, fresh = false): Promise<boolean> {
   const g = googleFamily(family);
   if (!g) return Promise.resolve(false);
   const key = g.family.toLowerCase();
   // (a family registered in this session is not kept by that alone: the cache may have refused its files, full)
   if (kept.has(key)) return Promise.resolve(true);
-  let p = checks.get(key);
+  let p = fresh ? undefined : checks.get(key);
   if (!p) {
     p = (async () => {
       const cache = await openCache();
@@ -220,9 +221,10 @@ async function loadFace(family: string, f: Face, net: boolean, strict = false): 
  * Register a Google family for use. By default only from the cache, with no request to the network (a text layer
  * being drawn, a document being opened): false when the family is not downloaded, or not whole. `net`: the user asked
  * for this family, so what the cache lacks is downloaded (with the user's consent, see `download`). Resolves false
- * when it cannot be loaded.
+ * when it cannot be loaded. `fresh`: the cache is looked into anew, not as found earlier in the session (see
+ * isGoogleCached).
  */
-export function ensureGoogleFont(family: string, net = false): Promise<boolean> {
+export function ensureGoogleFont(family: string, net = false, fresh = false): Promise<boolean> {
   const g = googleFamily(family);
   if (!g) return Promise.resolve(false);
   const key = g.family.toLowerCase();
@@ -234,7 +236,7 @@ export function ensureGoogleFont(family: string, net = false): Promise<boolean> 
     try {
       // (what the cache holds is looked into once a session: a family that is not there costs a layer drawn many
       // times nothing more)
-      if (!net && !(await isGoogleCached(g.family))) return false;
+      if (!net && !(await isGoogleCached(g.family, fresh))) return false;
       const css = await familyFaces(g, net);
       const loadedFaces = await Promise.all(css.faces.map(f => loadFace(g.family, f, net)));
       for (const { face } of loadedFaces) document.fonts.add(face);
@@ -271,7 +273,7 @@ async function cacheGoogleFont(g: GFamily): Promise<number> {
 
 /** Of these families, the ones not downloaded yet, or not whole: what "Download all" still has to fetch. */
 export async function googleNotCached(families: string[]): Promise<string[]> {
-  const cached = await Promise.all(families.map(isGoogleCached));
+  const cached = await Promise.all(families.map(f => isGoogleCached(f)));
   return families.filter((_, i) => !cached[i]);
 }
 

@@ -808,6 +808,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         // the file is picked at once, the picture read and written in its turn (see inTurn)
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
+        // (the picture's own JPEG picked in the system's window keeps its metadata too, as Ctrl+S over it does)
+        if (f === 'jpeg' && !withExif && (await sameFile(h, d.fileHandle))) withExif = true;
         await askToWrite(h);
         await inTurn(async () => {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)

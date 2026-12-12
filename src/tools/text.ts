@@ -17,6 +17,7 @@ import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
 import { toast } from '../ui/dialog';
+import { pickTarget } from '../ui/colorpicker';
 import { loadLocalFontList, localFamilies, registerFamily, localFontsSupported } from '../core/fonts';
 import { clearFontCaches } from '../core/text';
 import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
@@ -303,13 +304,22 @@ export class TextTool extends Tool<TextOpts> {
    */
   override colorsChanged(fg: boolean) {
     if (fg && !this.followingCaret && this.editing) {
-      if (this.recolours(app.fg)) this.setStyle({ color: { ...app.fg } });
-      // (the same colour: nothing changes, and the text gets the keyboard back all the same, as after a change)
+      // (picked in a colour picker opened for other work than this edit: with no text edited, or while another one, in
+      // this picture or another, or other letters of it, were; it only sets the foreground colour, see pickTarget)
+      const p = pickTarget(), was = p?.target as ReturnType<TextTool['colorTarget']> | undefined, now = this.colorTarget();
+      const mine = !p || (!!was && !!now && was.doc === now.doc && was.layer === now.layer && was.ta === now.ta && was.range === now.range);
+      if (mine && this.recolours(app.fg)) this.setStyle({ color: { ...app.fg } });
+      // (the same colour, or a pick for other work: nothing changes, and the text gets the keyboard back all the same, as
+      // after a change)
       else this.focusSoon();
     }
     // (a background colour picked meanwhile: the text gets the keyboard back too, so the next key is typed in it)
     else if (!fg && this.editing) this.focusSoon();
     app.update('options');
+  }
+  /** The text being edited (this edit of it) and the letters selected: what a colour picked now recolours. */
+  override colorTarget() {
+    return this.editing ? { doc: app.doc, layer: this.editing, ta: this.ta, range: String(this.range()) } : null;
   }
   /**
    * (the colour picker, a menu or the font list took the keyboard from the text: it gets it back with nothing picked

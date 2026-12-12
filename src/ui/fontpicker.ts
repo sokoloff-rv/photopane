@@ -108,8 +108,9 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
       const st = row.querySelector('.font-row-state') as HTMLElement;
       const state = [...st.childNodes];
       st.textContent = t('gf.loading');
-      // a Google family: from the cache with no request; one not downloaded yet, after the user's consent
-      let ok = google ? await ensureGoogleFont(fam) : (await sys.register(fam), true);
+      // a Google family: from the cache with no request (looked into anew: another tab of the app may have
+      // downloaded it meanwhile); one not downloaded yet, after the user's consent
+      let ok = google ? await ensureGoogleFont(fam, false, true) : (await sys.register(fam), true);
       /** The question was put (its window took the keyboard, the menu is closed). */
       let asked = false;
       if (!ok) {

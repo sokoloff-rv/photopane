@@ -222,6 +222,8 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   }), () => defaultEffect('gradientOverlay'));
   // effects turned off all together are read so, each with its own state (see LayerEffects.disabled)
   if (e.disabled && listedEffects(fx)) fx.disabled = true;
+  // (a scale of all of a layer's effects other than 100 % is not kept: they are drawn and written at their own sizes)
+  if (e.scale !== undefined && Math.abs(e.scale - 1) > 1e-6 && listedEffects(fx)) lose('fx');
   return fx;
 }
 

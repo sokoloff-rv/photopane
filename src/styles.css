@@ -728,6 +728,16 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .lfx-fold { border: 0; background: none; padding: 3px 2px; margin-left: -1px; border-radius: 4px; display: flex; align-items: center; flex: none; }
 .lfx-row.off .lfx-label { opacity: 0.45; }
 .lrow-eye.sm { width: 22px; height: 20px; }
+/* the cross deleting an effect: its place at the end of the row is kept (the name is cut short before it), it shows on
+   the row pointed at and when reached with the keyboard; on a screen without a pointer to hover, on the selected
+   layer's rows only (elsewhere it cannot be tapped unseen) */
+.lfx-del { border: 0; background: none; color: var(--text2); width: 18px; height: 18px; margin: 0 -4px 0 auto; padding: 0; border-radius: 4px; display: flex; align-items: center; justify-content: center; flex: none; opacity: 0; }
+.lfx-row:hover .lfx-del, .lfx-del:focus-visible { opacity: 1; }
+.lfx-del:hover { background: var(--fill-hover); color: var(--text); }
+@media (hover: none) {
+  .lfx-row .lfx-del { visibility: hidden; }
+  .lfx-row.act .lfx-del { visibility: visible; opacity: 1; }
+}
 
 /* compare: two panes side by side */
 .viewports { flex: 1; min-height: 0; display: flex; gap: 1px; background: var(--sep-strong); }

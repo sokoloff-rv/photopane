@@ -1,7 +1,7 @@
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
-import { Layer, LayerEffects, BLEND_MODES, BlendMode, FX_KINDS, FxKind, FxBase, FxGradient, GradientStyle, OuterGlowFx, InnerGlowFx, MULTI_KINDS, MAX_OF_KIND, fxOf, defaultEffects, keptGradient } from '../core/layer';
+import { Layer, LayerEffects, BLEND_MODES, BlendMode, FX_KINDS, FxKind, FxBase, FxGradient, GradientStyle, OuterGlowFx, InnerGlowFx, MULTI_KINDS, MAX_OF_KIND, fxOf, defaultEffects, keptGradient, removeEffect } from '../core/layer';
 import { RGB } from '../core/color';
 import { openDialog } from './dialog';
 import { select, checkbox, colorSwatch, iconButton } from './controls';
@@ -63,7 +63,8 @@ export function layerStyleDialog(start: Section = 'blending', index = 0) {
           if (own.length > 1) {
             row.append(iconButton('trash', t('fx.remove'), e => {
               e.stopPropagation();
-              own.splice(i, 1);
+              // (as the cross of its row in the Layers panel)
+              removeEffect(fx, s as FxKind, i);
               changed(); show(s, Math.min(i, own.length - 1));
             }, 'ls-act'));
           }

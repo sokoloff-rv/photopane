@@ -64,7 +64,7 @@ export class TextTool extends Tool<TextOpts> {
   private dragFar = false;
   /**
    * what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show;
-   * found once the pointer moves (a click reads no layer): undefined till then
+   * found once the pointer is far enough for a box (a click, or a wobble, reads no layer): undefined till then
    */
   private scene: Scene | null | undefined = null;
   /**
@@ -182,7 +182,7 @@ export class TextTool extends Tool<TextOpts> {
     if (this.dragStart) {
       // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
       const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
-      if (this.scene === undefined && (e.x !== s.x || e.y !== s.y)) {
+      if (this.scene === undefined && far) {
         this.scene = snapEnabled() ? snapScene(null).scene : null;
         this.boxStart = this.scene && !this.ctrlAtStart ? snapPointIn(s.x, s.y, this.scene) : { ...s };
       }

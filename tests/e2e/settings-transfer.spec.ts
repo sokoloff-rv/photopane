@@ -49,6 +49,26 @@ const setKeys = (page: Page, k: [string | undefined, string | undefined]) => pag
 const html = (page: Page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? 'dark', textSize: document.documentElement.dataset.textSize ?? 'normal', lang: document.documentElement.lang }));
 const toasts = (page: Page) => page.locator('.toast');
 
+/** A settings file imported through Settings → Transfer Settings, the Settings window closed after it. */
+async function importFile(page: Page, file: object) {
+  await openSettings(page);
+  await pickForImport(page, JSON.stringify(file));
+  await importAsk(page).getByRole('button', { name: 'Import' }).click();
+  await expect(toasts(page).last()).toHaveText('Settings imported');
+  await page.keyboard.press('Escape');
+  await expect(settings(page)).toHaveCount(0);
+}
+/** The picture saved with Save As as `<name>.psd` (in memory): written, with no error. */
+async function savePsd(page: Page, name: string) {
+  await page.evaluate(() => window.__photopane.savePicker('memory'));
+  await page.keyboard.press('Control+Shift+s');
+  const save = dialog(page, 'Save As');
+  await save.locator('.seg-btn', { hasText: 'PSD' }).click();
+  await save.locator('.btn.primary').click();
+  await expect.poll(() => page.evaluate(n => window.__photopane.file(n)?.writes ?? 0, `${name}.psd`)).toBe(1);
+  expect(await page.locator('.toast.error').count()).toBe(0);
+}
+
 test.describe('Transfer Settings', () => {
   test('exported settings come back as they were after they are changed', async ({ app }) => {
     // the settings to carry: a theme and a text size (chosen in the window), a tool's option, an Adjust preset, a crop
@@ -386,6 +406,55 @@ test.describe('Transfer Settings', () => {
     expect([d.width, d.height]).toEqual([600, 400]);
     // (a brush of a million pixels is left out too)
     expect((await appSettings(app)).tools.brush.size).toBe(30);
+  });
+
+  test('a crop size in pixels that is not whole in a file is left out: Crop keeps its 3 : 2 and the picture saves as PSD', async ({ app }) => {
+    // (640.5 × 0.5 px made the picture 640.5 × 0.5, and Save As PSD failed until Undo)
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: {
+        tools: { crop: { ratio: 'custom', customKind: 'px', customW: 640.5, customH: 0.5 } },
+        cropPresets: [
+          { kind: 'px', w: 640.5, h: 480.5, name: 'typo' }, { kind: 'px', w: 0.4, h: 0.4 }, { kind: 'ratio', w: 0.0001, h: 1000 },
+          { kind: 'px', w: 640, h: 480, name: 'VGA' },
+        ],
+      },
+    };
+    await importFile(app, file);
+    expect((await appSettings(app)).cropPresets).toEqual([{ kind: 'px', w: 640, h: 480, name: 'VGA' }]);
+    await app.evaluate(async () => { await window.__photopane.newDocument({ width: 900, height: 400, name: 'Cut' }); });
+    await app.evaluate(() => window.__photopane.setTool('crop'));
+    expect((await app.evaluate(() => window.__photopane.tool().options))).toMatchObject({ ratio: 'custom', customKind: 'ratio', customW: 3, customH: 2 });
+    expect(await app.evaluate(() => window.__photopane.cropFrame())).toEqual({ x: 150, y: 0, w: 600, h: 400 });
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('tool.crop');
+    const d = await app.evaluate(() => window.__photopane.document());
+    expect([d.width, d.height]).toEqual([600, 400]);
+    await savePsd(app, 'Cut');
+  });
+
+  test('a ratio preset beyond what the options bar takes in a file is left out: Crop does not start with a 1 px strip', async ({ app }) => {
+    const file = {
+      app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [],
+      settings: { tools: { crop: { ratio: 'cr:0.0001:1000:' } }, cropPresets: [{ kind: 'ratio', w: 0.0001, h: 1000 }] },
+    };
+    await importFile(app, file);
+    expect((await appSettings(app)).cropPresets ?? []).toEqual([]);
+    await app.evaluate(async () => { await window.__photopane.newDocument({ width: 900, height: 400 }); });
+    await app.evaluate(() => window.__photopane.setTool('crop'));
+    // (no such preset: the frame is the whole picture, not 1 × 400 in its middle)
+    expect(await app.evaluate(() => window.__photopane.cropFrame())).toEqual({ x: 0, y: 0, w: 900, h: 400 });
+  });
+
+  test('a crop size in pixels that is not whole, already stored, still crops to whole pixels that save as PSD', async ({ app }) => {
+    // (kept from before the import checked it: the crop rounds the size, at least 1 px)
+    await app.evaluate(async () => { await window.__photopane.newDocument({ width: 900, height: 400, name: 'Strip' }); });
+    await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'custom', customKind: 'px', customW: 640.5, customH: 0.4 }));
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('tool.crop');
+    const d = await app.evaluate(() => window.__photopane.document());
+    expect([d.width, d.height]).toEqual([641, 1]);
+    await savePsd(app, 'Strip');
   });
 
   test('a filter\'s parameters damaged in a file fall back to the filter\'s own: Pixelate still pixelates and erases nothing', async ({ app }) => {

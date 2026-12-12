@@ -18,6 +18,9 @@ const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circl
  */
 interface ShapeOpts { kind: ShapeKind; fill: boolean; strokeWidth: number; radius: number; layer: 'current' | 'new' }
 
+/** A shape this big is drawn (2 pixels or more either way); a smaller one is a click, which draws nothing. */
+const big = (k: { x0: number; y0: number; x1: number; y1: number }) => Math.abs(k.x1 - k.x0) >= 2 || Math.abs(k.y1 - k.y0) >= 2;
+
 export class ShapeTool extends Tool<ShapeOpts> {
   readonly id = 'shape';
   readonly key = 'U';
@@ -28,7 +31,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private live = { shift: false, alt: false };
   /**
    * what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show;
-   * found, and the press stuck to it, once the pointer moves (a click reads no layer): undefined till then
+   * found, and the press stuck to it, once the shape is big enough to be drawn (see big; a click, though the pointer
+   * wobbled, reads no layer): undefined till then
    */
   private scene: Scene | null | undefined = null;
   /** Ctrl was held at the press: where it was pressed does not stick */
@@ -59,12 +63,15 @@ export class ShapeTool extends Tool<ShapeOpts> {
 
   move(e: PEvent) {
     if (!this.a) return;
-    if (this.scene === undefined && (e.x !== this.a.x || e.y !== this.a.y)) {
-      this.scene = snapEnabled() ? snapScene(null).scene : null;
-      if (this.scene && !this.ctrlAtStart) this.a = snapPointIn(this.a.x, this.a.y, this.scene);
-    }
     this.live = { shift: e.shift, alt: e.alt };
     this.free = e.ctrl;
+    if (this.scene === undefined) {
+      this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : { x: e.x, y: e.y };
+      if (big(this.geom())) {
+        this.scene = snapEnabled() ? snapScene(null).scene : null;
+        if (this.scene && !this.ctrlAtStart) this.a = snapPointIn(this.a.x, this.a.y, this.scene);
+      }
+    }
     const snap = this.scene && !e.ctrl ? this.scene : null;
     this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
     this.hints();
@@ -139,8 +146,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
     this.a = null;
     clearSmart();
     const d = app.doc!;
-    const big = Math.abs(k.x1 - k.x0) >= 2 || Math.abs(k.y1 - k.y0) >= 2;
-    if (!big) { app.update('overlay'); return; }
+    if (!big(k)) { app.update('overlay'); return; }
     const pad = Math.ceil((this.o.kind === 'line' ? Math.max(1, this.o.strokeWidth || 2) : this.o.strokeWidth) / 2) + 2;
     const x = Math.floor(Math.min(k.x0, k.x1)) - pad, y = Math.floor(Math.min(k.y0, k.y1)) - pad;
     const w = Math.ceil(Math.abs(k.x1 - k.x0)) + pad * 2 + 1, h = Math.ceil(Math.abs(k.y1 - k.y0)) + pad * 2 + 1;

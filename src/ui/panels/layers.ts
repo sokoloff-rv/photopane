@@ -372,7 +372,8 @@ export class LayersPanel extends Panel {
     const allOff = !!l.effects.disabled;
     // (the layer's own: on a screen without a pointer to hover, its effects' crosses are shown, styles.css)
     const own = l.id === d.activeId || d.picked.has(l.id) ? ' act' : '';
-    const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll') }, icon(allOff ? 'eyeOff' : 'eye', 13));
+    // (their state for screen readers too: pressed while the effects are shown, expanded while the list is unfolded)
+    const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll'), 'aria-pressed': String(!allOff) }, icon(allOff ? 'eyeOff' : 'eye', 13));
     master.addEventListener('click', e => {
       // (not a click of the row: two quick clicks on the eye are not a double click opening Layer Style)
       e.stopPropagation();
@@ -384,7 +385,7 @@ export class LayersPanel extends Panel {
     });
     // (UI state only: no step, the picture is not drawn again; not a click of the row, so two quick clicks on it are no
     // double click opening Layer Style)
-    const fold = el('button', { class: 'lfx-fold', title: t('layers.fxFold') }, icon(folded ? 'chevronRight' : 'chevronDown', 11));
+    const fold = el('button', { class: 'lfx-fold', title: t('layers.fxFold'), 'aria-expanded': String(!folded) }, icon(folded ? 'chevronRight' : 'chevronDown', 11));
     fold.addEventListener('click', e => {
       e.stopPropagation();
       if (this.fxFolded.has(l.id)) this.fxFolded.delete(l.id); else this.fxFolded.add(l.id);

@@ -1221,4 +1221,124 @@ test.describe('What things stick to is found only when something is dragged', ()
     await app.keyboard.press('Escape');
     await expect.poll(() => toolId(app)).not.toBe('transform');
   });
+
+  test('a click that wobbles a little is a click: it reads no layer, and does what a click does', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 100, y: 100, width: 100, height: 60, fill: '#cc3333' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.select({ rect: [20, 20, 60, 60] });
+      pp.app.commit('h.select');
+      await pp.settle();
+    });
+    // pressed, nudged by (dx, dy) screen pixels, back to 1 px right of the press, let go: each time within what the tool
+    // still takes for a click (a frame under a pixel one way, a shape under 2 pixels, a text box under 8 pixels)
+    const wobble = async (tool: string, x: number, y: number, dx: number, dy: number) => {
+      await app.evaluate(t => window.__photopane.setTool(t), tool);
+      const p = await at(app, x, y);
+      await app.mouse.move(p.x, p.y);
+      await app.mouse.down();
+      await app.mouse.move(p.x + dx, p.y + dy);
+      await app.mouse.move(p.x + 1, p.y);
+      await settle(app);
+      await app.mouse.up();
+      await settle(app);
+    };
+    const steps = () => app.evaluate(() => window.__photopane.history().index);
+    const n = await scenes(app);
+    // the Marquee outside the selection: deselects
+    await wobble('marquee', 300, 250, 2, 0);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toBeNull();
+    // the Shape tool: draws nothing
+    const h = await steps();
+    await wobble('shape', 300, 250, 1, 1);
+    expect(await steps()).toBe(h);
+    // the Type tool: a line of text begun where it was pressed, not a box
+    await wobble('text', 300, 250, 5, 3);
+    const made = await app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return { box: t.box ?? null, ax: t.ax }; });
+    expect(made.box).toBeNull();
+    // (where it was pressed, give or take the half pixel a pointer's place can be off by on a Mac's screen)
+    expect(Math.abs(made.ax - 300)).toBeLessThanOrEqual(0.5);
+    await app.keyboard.press('Escape');
+    expect(await scenes(app)).toBe(n);
+  });
+
+  test('Free Transform with View → Snap on reads no layer until a drag; the box then sticks by what the layer shows', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1000, height: 400, background: '#ffffff' });
+      // A: 100 … 300, its left half (100 … 200) hidden by its mask
+      await pp.addLayer({ name: 'A', x: 100, y: 120, width: 200, height: 100, fill: '#cc3333' });
+      const d = pp.app.doc!, l = d.layers.find(x => x.name === 'A')!;
+      const m = l.addMask(d.width, d.height);
+      m.ctx.clearRect(100 - m.x, 120 - m.y, 100, 100);
+      l.touch();
+      pp.app.commit('cmd.addMask');
+      d.guides.v.push(403);
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+    });
+    const n = await scenes(app);
+    // begun, nudged with the arrow keys and given up; begun again and applied unchanged: nothing read
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await settle(app);
+    await app.keyboard.press('ArrowRight');
+    await app.keyboard.press('ArrowLeft');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await settle(app);
+    expect(await scenes(app)).toBe(n);
+    // dragged 150 px right: what A shows (350 … 450) has its middle 3 px from the guide; the box around all of A's
+    // pixels (250 … 450) has nothing near it
+    await press(app, 250, 170);
+    await dragTo(app, 400, 170);
+    expect(await scenes(app)).toBeGreaterThan(n);
+    expect(await lines(app)).toContainEqual(expect.objectContaining({ x: 403 }));
+    await release(app);
+    expect((await app.evaluate(() => window.__photopane.transform()!)).quad[0]).toEqual([253, 120]);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+  });
+
+  test('the Move tool with View → Snap off reads no layer for selected pixels moved with a type layer', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 20, y: 20, width: 80, height: 60, fill: '#cc3333' });
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('text');
+    });
+    const t = await at(app, 150, 120);
+    await app.mouse.click(t.x, t.y);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type('Hi');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    const text = await app.evaluate(() => window.__photopane.layers().find(l => l.kind === 'text')!.name);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.app.settings.snap = false;
+      await pp.setTool('move');
+      await pp.select({ rect: [10, 10, 250, 170] });
+    });
+    await choose(app, 'A', text);
+    const n = await scenes(app);
+    const x0 = (await layer(app, text)).x;
+    await press(app, 50, 50);
+    await dragTo(app, 80, 50);
+    await release(app);
+    expect(await scenes(app)).toBe(n);
+    // (the type layer moved whole, as before)
+    await expect.poll(async () => (await layer(app, text)).x - x0).toBe(30);
+  });
 });

@@ -230,6 +230,22 @@ describe('reading a file', () => {
       .toEqual({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 });
   });
 
+  it('a crop preset in pixels is whole, from 1 to 30000, and a ratio preset\'s numbers are from 0.01 to 30000', () => {
+    // (640.5 × 480.5 or 0.4 × 0.4 px gave the picture a size it could not be saved with as PSD; 0.0001 : 1000 cut it
+    // to a strip 1 px wide as soon as Crop was taken)
+    const read = (cropPresets: unknown[]) => readSettingsFile(fileWith({ cropPresets }), ctx).settings.cropPresets;
+    expect(read([
+      { kind: 'px', w: 640.5, h: 480.5, name: 'typo' }, { kind: 'px', w: 0.4, h: 0.4 }, { kind: 'px', w: 30001, h: 10 },
+      { kind: 'px', w: 0, h: 10 }, { kind: 'ratio', w: 0.0001, h: 1000 }, { kind: 'ratio', w: 1, h: 30001 },
+      { kind: 'ratio', w: 0.009, h: 1 }, { kind: 'px', w: '640', h: 480 },
+    ])).toEqual([]);
+    const fine = [
+      { kind: 'px', w: 1, h: 30000 }, { kind: 'px', w: 640, h: 480, name: 'VGA' },
+      { kind: 'ratio', w: 2.39, h: 1 }, { kind: 'ratio', w: 0.01, h: 30000 },
+    ];
+    expect(read(fine)).toEqual(fine);
+  });
+
   it('API keys and this device\'s choices in the settings part of a file are never taken', () => {
     const imp = readSettingsFile(fileWith({
       googleFonts: true, tool: 'crop', guideSection: 'x', ai: { stabilityKey: 'sk-planted', topazKey: 'planted', upscaleEngine: 'local' },

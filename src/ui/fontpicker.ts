@@ -29,6 +29,8 @@ export interface SystemFonts {
 type Tab = 'google' | 'system';
 const CATS: GFamily['cat'][] = ['s', 'r', 'd', 'h', 'm'];
 let lastCat: GFamily['cat'] | '' = '';
+/** Families picked so far: one still downloading is not put on the text once another has been picked after it. */
+let picks = 0;
 
 /** The drawn names, once their data has arrived (the first time the menu opens). */
 let drawn: Map<string, NamePreview> | null = null;
@@ -90,17 +92,18 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
 
     /** The picker's own button says the font is on its way (the menu is closed by then, or about to be). */
     const fetching = async (fam: string) => {
-      btn.classList.add('busy');
+      btn.classList.add('loading');
       loading++;
       name.textContent = t('gf.loading');
       try { return await ensureGoogleFont(fam, true); }
-      finally { if (!--loading) { btn.classList.remove('busy'); name.textContent = shown; } }
+      finally { if (!--loading) { btn.classList.remove('loading'); name.textContent = shown; } }
     };
 
     const pick = async (fam: string, row: HTMLElement, google: boolean) => {
-      if (row.classList.contains('busy')) return;
+      if (row.classList.contains('loading')) return;
+      const my = ++picks;
       const apply = onPick();
-      row.classList.add('busy');
+      row.classList.add('loading');
       const st = row.querySelector('.font-row-state') as HTMLElement;
       const state = [...st.childNodes];
       st.textContent = t('gf.loading');
@@ -109,14 +112,14 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
       if (!ok) {
         if (googleConsent() !== 'yes') {
           // (the question is a window: the menu goes first, so that its keys are the window's)
-          row.classList.remove('busy');
+          row.classList.remove('loading');
           st.replaceChildren(...state);
           closeContextMenu();
           if (!(await allowGoogleDownload(t('gf.consent.pick', fam)))) return;
         }
         ok = await fetching(fam);
       }
-      row.classList.remove('busy');
+      row.classList.remove('loading');
       if (!ok) {
         st.replaceChildren(...state);
         // (the consent taken back while the font was on its way, in Settings or in another tab of the app: that is
@@ -124,6 +127,9 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
         if (!google || googleConsent() === 'yes') toast(t('gf.failed', fam), 'error', 5000);
         return;
       }
+      // (picked again meanwhile: the later choice stands, this family is only kept downloaded; the menu, open for it
+      // perhaps, stays)
+      if (my !== picks) return;
       closeContextMenu();
       if (!apply(fam)) return;
       shown = fam;

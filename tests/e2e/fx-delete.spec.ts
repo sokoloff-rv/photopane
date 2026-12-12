@@ -338,6 +338,28 @@ test.describe('the cross of an effect\'s row', () => {
     expect(await history(app)).toMatchObject({ index: steps + 2 });
   });
 
+  test('Delete held down on a cross reached with the keyboard, with a selection: the effect goes, the selected pixels stay', async ({ app }) => {
+    await styled(app);
+    await app.evaluate(() => window.__photopane.app.run('selectAll'));
+    await expect.poll(() => app.evaluate(() => !!window.__photopane.app.doc!.selection)).toBe(true);
+    const steps = (await history(app)).index;
+    // (again if the list is drawn anew under the focus after Select All)
+    await expect(async () => {
+      await fxRow(app, 'Stroke').locator('.lrow-eye').focus();
+      await app.keyboard.press('Tab');
+      await expect(cross(app, 'Stroke')).toBeFocused({ timeout: 1000 });
+    }).toPass();
+    // the first press, then the key's own repeats (the list is drawn again in between, and the cross is gone)
+    await app.keyboard.down('Delete');
+    await expect.poll(() => labels(app)).toEqual(['Color Overlay', 'Drop Shadow']);
+    for (let i = 0; i < 3; i++) await app.keyboard.down('Delete');
+    await app.keyboard.up('Delete');
+    await app.waitForTimeout(200);
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect((await history(app)).steps.at(-1)).toBe('h.deleteFx');
+    expect(await from(app, INSIDE, BLUE)).toBeLessThanOrEqual(2);
+  });
+
   test('a touch on a laptop that has a pointer too: the unseen cross of another layer\'s effect deletes nothing, the selected layer\'s deletes; a pen deletes on any layer\'s row', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;

@@ -224,7 +224,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
         const ab = b.w * b.h <= 4e6 ? alphaBounds(f.canvas) : { x: 0, y: 0, w: b.w, h: b.h };
         if (ab) sb = unionRect(sb, { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h });
       }
-      const tb = texts.length ? shownBounds(texts) : null;
+      const tb = texts.length && e.button >= 0 && snapEnabled() ? shownBounds(texts) : null;
       if (tb) sb = unionRect(sb, tb);
       this.startBounds = sb;
     } else {

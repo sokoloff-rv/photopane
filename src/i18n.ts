@@ -453,6 +453,7 @@ const D: Record<string, [string, string]> = {
   'layers.effects': ['Эффекты', 'Effects'],
   'layers.fxAll': ['Скрыть или показать все эффекты слоя', 'Hide or show all the layer\'s effects'],
   'layers.fxFold': ['Свернуть или развернуть список эффектов', 'Fold or unfold the list of effects'],
+  'layers.fxDelete': ['Удалить эффект', 'Delete Effect'],
   'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],
 
   // menus
@@ -1067,6 +1068,7 @@ const D: Record<string, [string, string]> = {
   'h.select': ['Выделение', 'Selection'],
   'h.deselect': ['Отменить выделение', 'Deselect'],
   'h.layerProps': ['Свойства слоя', 'Layer Properties'],
+  'h.deleteFx': ['Удалить эффект', 'Delete Effect'],
   'h.rename': ['Переименовать слой', 'Rename Layer'],
   'h.reorder': ['Порядок слоёв', 'Layer Order'],
   'h.visibility': ['Видимость слоя', 'Layer Visibility'],

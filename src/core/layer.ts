@@ -157,6 +157,18 @@ export function listedEffects(e: LayerEffects): boolean {
   return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled || f._hidden));
 }
 
+/**
+ * Takes an effect out of a style: the `i`-th of kind `k` (0: the top one). Of a kind there are several of, that one
+ * goes from the list; the only one of its kind is turned off, as unchecked in Layer Style, keeping its settings for
+ * when it is checked again. With no effect left to list, the switch turning them all off together goes too.
+ */
+export function removeEffect(e: LayerEffects, k: FxKind, i: number) {
+  const v = e[k];
+  if (Array.isArray(v) && v.length > 1) v.splice(i, 1);
+  else { const f = fxOf(e, k)[i]; if (f) { f.enabled = false; delete f._hidden; } }
+  if (!listedEffects(e)) delete e.disabled;
+}
+
 /* ---------------- Text ---------------- */
 /** Style of a run of characters. Leading is a multiplier of the run's own size. */
 export interface CharStyle {

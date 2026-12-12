@@ -1,7 +1,7 @@
 import { app } from '../../app';
 import { el } from '../../core/util';
 import { t } from '../../i18n';
-import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, LayerColor, LABEL_COLORS } from '../../core/layer';
+import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, removeEffect, LayerColor, LABEL_COLORS } from '../../core/layer';
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
@@ -40,6 +40,8 @@ export class LayersPanel extends Panel {
   private renaming: { id: number; input: HTMLInputElement } | null = null;
   /** (the list is being drawn again: its field taken out of the page for that is not done with) */
   private redrawing = false;
+  /** When an effect was last deleted with the cross of its row (0: the click after it has been let through). */
+  private fxDeleted = 0;
 
   constructor() {
     super('panel.layers', 'layers');
@@ -50,6 +52,13 @@ export class LayersPanel extends Panel {
     this.list.addEventListener('dragover', e => this.onDragOver(e));
     this.list.addEventListener('drop', e => this.onDrop(e));
     this.list.addEventListener('dragleave', () => this.clearDrop());
+    // the second click of a double click on an effect's cross does nothing: it would land on what moved under the
+    // pointer after the deletion (the next effect's cross, or the next layer's row, selecting it)
+    this.list.addEventListener('click', e => {
+      if (!this.fxDeleted) return;
+      if (e.detail > 1 && performance.now() - this.fxDeleted < 500) e.stopPropagation();
+      this.fxDeleted = 0;
+    }, true);
   }
 
   /** Layers selected in the panel (always includes the active one), in stack order. */
@@ -342,9 +351,10 @@ export class LayersPanel extends Panel {
 
   /**
    * Effects listed under a layer: the eye of the «Effects» row turns them all off and on again together (each keeps its
-   * own state: one hidden with its own eye stays hidden), an effect's eye toggles that effect; a double click opens
-   * Layer Style on it. The effects' rows stand one step in from the «Effects» row, nested in it; the arrow after its
-   * label folds them and unfolds them again (the «Effects» row stays).
+   * own state: one hidden with its own eye stays hidden), an effect's eye toggles that effect, the cross at the end of
+   * its row (shown on the row pointed at) deletes it; a double click opens Layer Style on it. The effects' rows stand
+   * one step in from the «Effects» row, nested in it; the arrow after its label folds them and unfolds them again (the
+   * «Effects» row stays).
    */
   private fxRows(d: Doc, l: Layer, depth: number) {
     const indent = depth * 14 + 34;
@@ -360,6 +370,8 @@ export class LayersPanel extends Panel {
       return s;
     };
     const allOff = !!l.effects.disabled;
+    // (the layer's own: on a screen without a pointer to hover, its effects' crosses are shown, styles.css)
+    const own = l.id === d.activeId || d.picked.has(l.id) ? ' act' : '';
     const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll') }, icon(allOff ? 'eyeOff' : 'eye', 13));
     master.addEventListener('click', e => {
       // (not a click of the row: two quick clicks on the eye are not a double click opening Layer Style)
@@ -406,8 +418,25 @@ export class LayersPanel extends Panel {
           l.touch();
           app.commit('h.layerProps');
         });
+        // the effect deleted, as unchecked in Layer Style (one of several of its kind goes from the list); with all of
+        // them turned off, the others stay off
+        const del = el('button', { class: 'lfx-del', title: t('layers.fxDelete') }, icon('x', 12));
+        del.addEventListener('click', e => {
+          // (not a click of the row: two quick clicks on crosses are not a double click opening Layer Style)
+          e.stopPropagation();
+          // (a double click counts once)
+          if (e.detail > 1) return;
+          if (!this.finishTool(l)) return;
+          // (where it is now, not as drawn: a second click before the list is drawn again deletes nothing more)
+          const at = fxOf(l.effects, k).indexOf(fxo);
+          if (at < 0 || !(fxo.enabled || fxo._hidden)) return;
+          removeEffect(l.effects, k, at);
+          l.touch();
+          this.fxDeleted = performance.now();
+          app.commit('h.deleteFx');
+        });
         // (dimmed when hidden with its own eye, or with all of them)
-        const row = el('div', { class: 'lfx-row' + (hidden || allOff ? ' off' : '') }, pad(nested - 26), eye, label(t('fx.' + k)));
+        const row = el('div', { class: 'lfx-row' + own + (hidden || allOff ? ' off' : '') }, pad(nested - 26), eye, label(t('fx.' + k)), del);
         row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
         this.list.append(row);
       });

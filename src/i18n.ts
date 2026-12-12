@@ -452,6 +452,7 @@ const D: Record<string, [string, string]> = {
 
   'layers.effects': ['Эффекты', 'Effects'],
   'layers.fxAll': ['Скрыть или показать все эффекты слоя', 'Hide or show all the layer\'s effects'],
+  'layers.fxFold': ['Свернуть или развернуть список эффектов', 'Fold or unfold the list of effects'],
   'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],
 
   // menus

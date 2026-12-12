@@ -144,8 +144,9 @@ function dropThumbnail(seg: Uint8Array): Uint8Array {
     const tag = u16(e);
     if (tag === 0x0201) jpeg = u32(e + 8);              // JPEGInterchangeFormat
     else if (tag === 0x0202) jpegSize = u32(e + 8);     // JPEGInterchangeFormatLength
-    // StripOffsets, StripByteCounts, TileOffsets, TileByteCounts
-    else if (tag === 0x0111 || tag === 0x0117 || tag === 0x0144 || tag === 0x0145) tags.set(tag, values(e));
+    // StripOffsets, StripByteCounts, TileOffsets, TileByteCounts; a tag said again is not read again (a crafted IFD1
+    // of thousands of them, each over the whole segment, took seconds)
+    else if ((tag === 0x0111 || tag === 0x0117 || tag === 0x0144 || tag === 0x0145) && !tags.has(tag)) tags.set(tag, values(e));
   }
   // the thumbnail's bytes, within the segment
   const parts: [number, number][] = [];

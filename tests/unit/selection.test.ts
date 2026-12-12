@@ -39,3 +39,24 @@ it('made from a piece reaching past the edges, selects its part inside and keeps
   expect(inside.outsideRle()).toBeNull();
   expect(Selection.fromPiece({ mask, x: 120, y: 5 }, 100, 40)).toBeNull();
 });
+
+it('made from a piece with empty margins (a turned shape), keeps only what it holds: the extent and a move back in are tight', () => {
+  // a 40 × 40 piece at x 80 of a 100 × 40 picture holding a 10 × 10 square at 25, 15: the piece crosses the right edge,
+  // the square does not reach it
+  const mask = document.createElement('canvas');
+  mask.width = 40; mask.height = 40;
+  const g = mask.getContext('2d')!;
+  g.fillStyle = '#fff'; g.fillRect(5, 15, 10, 10);
+  const s = Selection.fromPiece({ mask, x: 70, y: 0 }, 100, 40)!;
+  expect(s.bounds).toEqual({ x: 75, y: 15, w: 10, h: 10 });
+  expect(s.extent()).toEqual({ x: 75, y: 15, w: 10, h: 10 });
+  // moved left, whole inside: its bounds are the square's (what Crop to Selection crops to)
+  expect(s.translate(-50, 0)!.bounds).toEqual({ x: 25, y: 15, w: 10, h: 10 });
+  // the same piece reaching past the edge with the square: what is outside is the square's part only
+  const past = Selection.fromPiece({ mask, x: 90, y: 0 }, 100, 40)!;
+  expect(past.bounds).toEqual({ x: 95, y: 15, w: 5, h: 10 });
+  expect(past.extent()).toEqual({ x: 95, y: 15, w: 10, h: 10 });
+  expect(past.translate(-50, 0)!.bounds).toEqual({ x: 45, y: 15, w: 10, h: 10 });
+  // an empty piece is no selection
+  expect(Selection.fromPiece({ mask: document.createElement('canvas'), x: 0, y: 0 }, 100, 40)).toBeNull();
+});

@@ -26,8 +26,13 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private a: { x: number; y: number } | null = null;
   private b: { x: number; y: number } | null = null;
   private live = { shift: false, alt: false };
-  /** what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show */
-  private scene: Scene | null = null;
+  /**
+   * what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show;
+   * found, and the press stuck to it, once the pointer moves (a click reads no layer): undefined till then
+   */
+  private scene: Scene | null | undefined = null;
+  /** Ctrl was held at the press: where it was pressed does not stick */
+  private ctrlAtStart = false;
   /** Ctrl is held: drawn freely for the moment */
   private free = false;
 
@@ -47,14 +52,17 @@ export class ShapeTool extends Tool<ShapeOpts> {
   override colorsChanged(_fg: boolean) { app.update('options'); }
 
   down(e: PEvent) {
-    this.scene = snapEnabled() ? snapScene(null).scene : null;
-    this.free = e.ctrl;
-    const p = this.scene && !e.ctrl ? snapPointIn(e.x, e.y, this.scene) : { x: e.x, y: e.y };
-    this.a = p; this.b = { ...p };
+    this.scene = undefined;
+    this.free = this.ctrlAtStart = e.ctrl;
+    this.a = { x: e.x, y: e.y }; this.b = { ...this.a };
   }
 
   move(e: PEvent) {
     if (!this.a) return;
+    if (this.scene === undefined && (e.x !== this.a.x || e.y !== this.a.y)) {
+      this.scene = snapEnabled() ? snapScene(null).scene : null;
+      if (this.scene && !this.ctrlAtStart) this.a = snapPointIn(this.a.x, this.a.y, this.scene);
+    }
     this.live = { shift: e.shift, alt: e.alt };
     this.free = e.ctrl;
     const snap = this.scene && !e.ctrl ? this.scene : null;

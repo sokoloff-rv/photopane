@@ -61,6 +61,8 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
    * set (perhaps to the colour it had).
    */
   colorsChanged(_fg: boolean) {}
+  /** The colour picker was closed with no colour picked (Cancel, Esc, its ×). */
+  colorPickerCancelled() {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}
   deactivate() { this.cancel(); }

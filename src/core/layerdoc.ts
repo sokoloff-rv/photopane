@@ -140,16 +140,19 @@ export function placeCopies(d: Doc, copies: Layer[], samePlace: boolean, from: D
 
 /** The longest name a document made of a layer gets (it is offered as the file's name when it is saved). */
 const NAME_MAX = 100;
+/** A picture file's extension at the end of a layer's name («logo.png», from a file placed or dropped). */
+const PICTURE_EXT = /\.(psd|png|jpe?g|jpe|jfif|webp|gif|bmp|avif|tiff?|heic|heif|svg)$/i;
 
 /**
  * A document's name made of a layer's: without the characters a file's name cannot have (the name is offered when the
- * document is saved), the spaces and dots at its ends; no longer than NAME_MAX characters, cut at a space when there is
- * one in its second half; a name Windows keeps for a device (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with any extension
+ * document is saved), a picture file's extension at its end («logo.png» would be saved as «logo.png.psd»), the spaces
+ * and dots at its ends; no longer than NAME_MAX characters, cut at a space when there is one in its second half; a name Windows keeps for a device (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with any extension
  * after it) gets "_" after it. Empty when nothing is left of it.
  */
 export function docNameOfLayer(name: string): string {
   const trim = (s: string) => s.replace(/^[\s.]+|[\s.]+$/g, '');
   let n = trim(name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' '));
+  n = trim(n.replace(PICTURE_EXT, ''));
   // (by whole characters: a letter made of two UTF-16 units, an emoji, is not cut in half)
   const chars = [...n];
   if (chars.length > NAME_MAX) {

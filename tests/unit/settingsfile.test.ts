@@ -220,6 +220,11 @@ describe('reading a file', () => {
     expect(read({ newDoc: { w: 4294967297, h: 100, bg: 'white' } })).toEqual({});
     expect(read({ newDoc: { w: 640.5, h: 100, bg: 'white' } })).toEqual({});
     expect(read({ newDoc: { w: 30000, h: 1, bg: 'white' } })).toEqual({ newDoc: { w: 30000, h: 1, bg: 'white' } });
+    // (a background New Document does not offer is left out: its list showed nothing chosen, and the picture came out
+    // transparent)
+    expect(read({ newDoc: { w: 800, h: 600, bg: 'purple' } })).toEqual({});
+    expect(read({ newDoc: { w: 800, h: 600, bg: 7 } })).toEqual({});
+    for (const bg of ['white', 'black', 'transparent', 'bgcolor']) expect(read({ newDoc: { w: 800, h: 600, bg } }), bg).toEqual({ newDoc: { w: 800, h: 600, bg } });
     expect(read({ historySteps: 1e9, gaussR: 1e9, rotAngle: -5, strokeW: 0, sel_feather: 1e6 })).toEqual({});
     expect(read({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 }))
       .toEqual({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 });

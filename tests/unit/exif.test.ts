@@ -207,6 +207,46 @@ describe('an uncompressed thumbnail', () => {
     }
   });
 
+  it('a crafted thumbnail of thousands of strip lists, each over the whole segment, is read once: the first list', () => {
+    // (IFD1: the thumbnail's own StripOffsets and StripByteCounts, then thousands more of them, each a SHORT list said
+    // to run from the start of the structure to its end. Reading every one of them again took 0.5–1.6 s)
+    const L = 65000, N = 600, X = L - N;
+    const n = Math.floor((X - 14 - 2 - 4) / 12);
+    const tiff = new Uint8Array(L);
+    const dv = new DataView(tiff.buffer);
+    tiff.set([0x49, 0x49, 42, 0]); dv.setUint32(4, 8, true);
+    dv.setUint16(8, 0, true); dv.setUint32(10, 14, true);
+    dv.setUint16(14, n, true);
+    for (let i = 0; i < n; i++) {
+      const e = 16 + i * 12;
+      dv.setUint16(e, i % 2 ? 0x0117 : 0x0111, true);
+      if (i < 2) { dv.setUint16(e + 2, 4, true); dv.setUint32(e + 4, 1, true); dv.setUint32(e + 8, i ? N : X, true); }
+      else { dv.setUint16(e + 2, 3, true); dv.setUint32(e + 4, 0xffffffff, true); dv.setUint32(e + 8, 0, true); }
+    }
+    tiff.fill(0xcd, X);
+    expect(10 + tiff.length).toBeLessThan(0xffff);
+    // (the work counted, not timed: values are gathered with push, and reading the lists again took about
+    // n × L / 2 of them; once, it is a few times L)
+    const push = Array.prototype.push;
+    let pushes = 0;
+    Array.prototype.push = function (this: unknown[], ...items: unknown[]) {
+      if (++pushes > 4 * L) throw new Error('the strip lists were read again');
+      return push.apply(this, items);
+    };
+    let segs: Uint8Array[];
+    try {
+      segs = [exifFromTiff(tiff)!, extractExif(buf(jpegOf(segmentOf(tiff))))!];
+    } finally {
+      Array.prototype.push = push;
+    }
+    for (const seg of segs) {
+      // (the first lists are the thumbnail's: it is wiped and cut off, as before)
+      expect(seg.length).toBe(10 + X);
+      expect(has(seg, 0xcd, 1)).toBe(false);
+      expect(readExifSegment(seg).nextIfd).toBe(0);
+    }
+  });
+
   it('keeps the bytes a strip shares with another value, and wipes the rest of it', () => {
     // (the first strip said to start at the camera's name, which comes right before it, and to take both)
     const tiff = stripThumbTiff({ type: 4, strips: [40, 30], counts: [60, 30], place: (at, make) => [make, at[1]] });

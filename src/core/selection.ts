@@ -115,9 +115,18 @@ export class Selection {
   /**
    * A selection from a piece (a mask over its own bounds, at x, y in a document of w × h) that may reach past the
    * document's edges: its part inside is selected, the rest kept to come back when moved back (see translate); null
-   * when nothing of it is inside. The piece's canvas must not be modified afterwards.
+   * when nothing of it is inside. The piece's canvas must not be modified afterwards. The piece is first cut to what it
+   * holds (a turned shape's has empty corners): the part kept outside is the selection's extent, what its outline
+   * sticks by and what it is cropped to once moved back in.
    */
   static fromPiece(p: { mask: HTMLCanvasElement; x: number; y: number }, w: number, h: number): Selection | null {
+    const t = alphaBounds(p.mask, 0);
+    if (!t) return null;
+    if (t.x || t.y || t.w !== p.mask.width || t.h !== p.mask.height) {
+      const m = createCanvas(t.w, t.h);
+      ctx2d(m).drawImage(p.mask, -t.x, -t.y);
+      p = { mask: m, x: p.x + t.x, y: p.y + t.y };
+    }
     const c = createCanvas(w, h);
     ctx2d(c).drawImage(p.mask, p.x, p.y);
     const s = Selection.fromMask(c);

@@ -917,6 +917,33 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(await app.evaluate(() => JSON.stringify(window.__photopane.app.doc!.active!.text))).not.toContain('Lobster');
   });
 
+  test('two fonts picked one after another and neither to be had (no network): the menu\'s button shows the font of the text again', async ({ app }) => {
+    await answer(app, true);
+    // (each family's stylesheet answered when the test says so; its files are not to be had)
+    const gates: Record<string, () => void> = {};
+    const held = (f: string) => new Promise<void>(r => { gates[f] = r; });
+    const roboto = held('Roboto'), lobster = held('Lobster');
+    await families(app, () => true, async url => { await (/family=Roboto/.test(url) ? roboto : lobster); });
+    await textLayer(app, 'HHHH');
+    const label = app.locator('.optionsbar .font-pick-name');
+    const menu = await openMenu(app, 'Roboto');
+    await menu.locator('.font-row[data-family="Roboto"]').click();
+    await expect(label).toHaveText('Loading…');
+    // the second picked from the menu still open, while the first is on its way
+    await menu.locator('.font-q').fill('Lobster');
+    await menu.locator('.font-row[data-family="Lobster"]').click();
+    await expect(label).toHaveText('Loading…');
+    // the first fails, then the second
+    gates.Roboto();
+    await expect.poll(() => errors(app)).toHaveLength(1);
+    await expect(label).toHaveText('Loading…');
+    gates.Lobster();
+    await expect.poll(() => errors(app)).toHaveLength(2);
+    await expect(label).toHaveText('Arial');
+    await expect(app.locator('.optionsbar .font-pick')).not.toHaveClass(/busy/);
+    expect(await layerFont(app)).toBe('Arial');
+  });
+
   test('the consent taken back in one tab of the app holds in another open tab, and is not given back by it', async ({ app }) => {
     await answer(app, true);
     // a second tab, opened while the answer is "download"

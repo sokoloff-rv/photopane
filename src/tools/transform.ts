@@ -59,6 +59,8 @@ export class TransformTool extends Tool {
    * counts by the frame, not by its own hidden edges. Null: the same as B.
    */
   private V: Rect | null = null;
+  /** The layers V is still to be found for: View → Snap was off when the transform began (see findV). */
+  private vDue: ReadonlySet<Layer> | null = null;
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
   /** see Mode; chosen for one transform: the next one begins as the ordinary one */
@@ -90,8 +92,11 @@ export class TransformTool extends Tool {
   private asking = false;
   private drag: {
     kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean;
-    /** the last pointer event of the drag: a key pressed or let go applies to it at once (see keyChanged) */
-    last: PEvent;
+    /**
+     * the last pointer event of the drag: a key pressed or let go applies to it at once (see keyChanged); null till the
+     * pointer moves (a key pressed while a handle is only held changes nothing)
+     */
+    last: PEvent | null;
     /** what the box sticks to while moved or scaled (View → Snap): null while turned, or with snapping off */
     scene: Scene | null;
   } | null = null;
@@ -114,6 +119,7 @@ export class TransformTool extends Tool {
     this.mode = 'free';
     this.drag = null;
     this.V = null;
+    this.vDue = null;
     if (selOnly) {
       if (!d.selection) return false;
       this.items.push({ layer: d.root, surface: null, src: d.selection.mask, sx: 0, sy: 0, kind: 'sel' });
@@ -177,8 +183,9 @@ export class TransformTool extends Tool {
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
-      // (found now: the masks are turned off below, for the preview)
-      this.V = snapScene(new Set(tops), d).moved;
+      // (found now, as the masks are turned off below for the preview; with View → Snap off, once it is turned on: findV)
+      if (snapEnabled()) this.V = snapScene(new Set(tops), d).moved;
+      else this.vDue = new Set(tops);
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
       for (const x of tops) this.addWhole(x);
     }
@@ -779,11 +786,12 @@ export class TransformTool extends Tool {
   down(e: PEvent) {
     if (!this.active) return;
     const h = this.hit(e);
+    if (h.kind !== 'rotate' && snapEnabled()) this.findV();
     const act = h.kind === 'handle' ? this.handleAction(h.h, e) : 'scale';
     this.drag = {
       kind: h.kind, h: h.kind === 'handle' ? h.h : undefined, start: { x: e.x, y: e.y },
       quad: this.quad.map(p => ({ ...p })) as Quad, aff: this.aff ? { ...this.aff } : null,
-      ctrl: act !== 'scale', perspective: act === 'perspective', last: e,
+      ctrl: act !== 'scale', perspective: act === 'perspective', last: null,
       // the edges and centres of what the other layers show, the picture's and the guides (the layers being
       // transformed are not among them; a selection being transformed sticks to every layer)
       scene: h.kind !== 'rotate' && snapEnabled() ? snapScene(this.selOnly ? null : new Set(this.items.map(it => it.layer)), this.doc ?? app.doc!).scene : null,
@@ -862,6 +870,18 @@ export class TransformTool extends Tool {
       }
     }
     this.redraw('options');
+  }
+
+  /**
+   * V, when View → Snap was turned on after the transform began: found with the layers' masks on again for the moment
+   * (they are off for the preview), as they were when it began.
+   */
+  private findV() {
+    const due = this.vDue;
+    if (!due) return;
+    this.vDue = null;
+    for (const m of this.maskStates) m.s.mask!.enabled = m.enabled;
+    try { this.V = snapScene(due, this.doc ?? app.doc!).moved; } finally { for (const m of this.maskStates) m.s.mask!.enabled = false; }
   }
 
   /**
@@ -956,7 +976,7 @@ export class TransformTool extends Tool {
    */
   private keyChanged(e: KeyboardEvent) {
     const dr = this.drag;
-    if (!this.active || !dr || e.repeat || !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
+    if (!this.active || !dr?.last || e.repeat || !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
     this.move({ ...dr.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
     app.update('overlay');
   }
@@ -1054,7 +1074,7 @@ export class TransformTool extends Tool {
   contextMenu(): CtxItem[] | null {
     if (!this.active || app.doc !== this.doc) return null;
     const dr = this.drag;
-    if (dr && (dr.last.x !== dr.start.x || dr.last.y !== dr.start.y)) return null;
+    if (dr?.last && (dr.last.x !== dr.start.x || dr.last.y !== dr.start.y)) return null;
     this.drag = null;
     const off = !this.canDistort();
     return [

@@ -14,6 +14,8 @@
  * (PBKDF2-SHA-256 from the password and a random salt, then AES-GCM), and nothing that would open them is stored.
  */
 
+import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
+
 export const SETTINGS_FILE_VERSION = 1;
 export const SETTINGS_FILE_NAME = 'photopane-settings.json';
 
@@ -257,6 +259,8 @@ const FMTS = ['psd', 'png', 'jpeg', 'webp', 'pdf'];
 const QUALITY = within(1, 100, true);
 /** a picture's side in pixels, as New Document and Image Size take it */
 const SIZE = within(1, 30000, true);
+/** New Document's backgrounds (ui/docdialogs.ts): another leaves its list with nothing chosen */
+const NEW_DOC_BG = oneOf('white', 'black', 'transparent', 'bgcolor');
 const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
 const SEL_MODES = ['new', 'add', 'subtract', 'intersect'];
 const TONE_RANGES = ['shadows', 'midtones', 'highlights'];
@@ -276,6 +280,37 @@ export const TOOL_CHOICES: Record<string, Record<string, readonly string[]>> = {
   replace: { sampling: ['once', 'continuous'] },
   crop: { fill: ['transparent', 'bg', 'content', 'ai'], customKind: ['ratio', 'px'] },
 };
+/** a brush's size: 1 to the largest, as in the options bar */
+const BRUSH = { size: [1, MAX_BRUSH_SIZE], hardness: [0, 100] } as const;
+const PERCENT = [1, 100] as const;
+/**
+ * Tool options that are numbers, each with the range its options bar takes; a number outside is left out, and the tool
+ * keeps its default (a crop of -3 : 2 cut the picture to a transparent strip 1 px high, a brush of 1000000 px filled
+ * the layer at one click).
+ */
+export const TOOL_RANGES: Record<string, Record<string, readonly [number, number]>> = {
+  marquee: { feather: [0, 250] },
+  lasso: { feather: [0, 250] },
+  wand: { tolerance: [0, 255] },
+  bucket: { tolerance: [0, 255], opacity: PERCENT },
+  gradient: { opacity: PERCENT },
+  eyedropper: { sample: [1, 5] },
+  brush: { ...BRUSH, opacity: PERCENT, flow: PERCENT },
+  eraser: { ...BRUSH, opacity: PERCENT, flow: PERCENT },
+  stamp: { ...BRUSH, opacity: PERCENT, flow: PERCENT },
+  heal: BRUSH,
+  replace: { ...BRUSH, strength: PERCENT, tolerance: PERCENT },
+  blur: { ...BRUSH, strength: PERCENT },
+  sharpen: { ...BRUSH, strength: PERCENT },
+  smudge: { ...BRUSH, strength: PERCENT },
+  dodge: { ...BRUSH, strength: PERCENT },
+  burn: { ...BRUSH, strength: PERCENT },
+  // (leading as a fraction: the field's 50–2000 %)
+  text: { size: [1, MAX_BRUSH_SIZE], leading: [0.5, 20], tracking: [-200, 1000], weight: [100, 900] },
+  shape: { strokeWidth: [0, 500], radius: [0, 2000] },
+  // (a ratio to two decimals, or a size in pixels up to 30000, as Image Size takes)
+  crop: { customW: [0.01, 30000], customH: [0.01, 30000] },
+};
 
 /**
  * The settings this version reads, each with its check: the value as taken, or undefined (left out: the app then
@@ -289,6 +324,7 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
       const o = likeEach(defs, v[id]);
       if (!o) continue;
       for (const [k, vs] of Object.entries(TOOL_CHOICES[id] ?? {})) if (has(o, k) && !vs.includes(o[k] as string)) delete o[k];
+      for (const [k, [min, max]] of Object.entries(TOOL_RANGES[id] ?? {})) if (has(o, k) && within(min, max)(o[k]) === undefined) delete o[k];
       out[id] = o;
     }
     return out;
@@ -311,7 +347,7 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     for (const f of FMTS) if (QUALITY(v[f]) !== undefined) out[f] = v[f];
     return out;
   },
-  newDoc: v => (isObj(v) && SIZE(v.w) !== undefined && SIZE(v.h) !== undefined && typeof v.bg === 'string' ? { w: v.w, h: v.h, bg: v.bg } : undefined),
+  newDoc: v => (isObj(v) && SIZE(v.w) !== undefined && SIZE(v.h) !== undefined && NEW_DOC_BG(v.bg) !== undefined ? { w: v.w, h: v.h, bg: v.bg } : undefined),
   adjustPresets: (v, c) => Array.isArray(v)
     ? v.filter(p => isObj(p) && typeof p.name === 'string' && p.name && isObj(p.p))
       .map(p => ({ name: p.name, p: { ...c.enhanceDefaults, ...Object.fromEntries(fields(p.p).filter(([k, x]) => has(c.enhanceDefaults, k) && like(c.enhanceDefaults[k], x) !== undefined)) } }))

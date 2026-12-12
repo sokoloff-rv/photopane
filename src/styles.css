@@ -735,6 +735,10 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
   .lfx-row .lfx-del { visibility: hidden; }
   .lfx-row.act .lfx-del { visibility: visible; opacity: 1; }
 }
+/* (a touch screen beside a mouse or a touchpad: a finger can tap the selected layer's crosses, so they are shown too) */
+@media (any-pointer: coarse) {
+  .lfx-row.act .lfx-del { opacity: 1; }
+}
 
 /* compare: two panes side by side */
 .viewports { flex: 1; min-height: 0; display: flex; gap: 1px; background: var(--sep-strong); }

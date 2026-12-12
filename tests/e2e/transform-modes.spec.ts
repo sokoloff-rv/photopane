@@ -190,6 +190,31 @@ test.describe('Free Transform: Shift+Alt on a handle', () => {
     await cancel(app);
   });
 
+  // (a key pressed worked the drag out again at the press, up to 8 screen pixels off the handle: the side jumped there)
+  test('a key pressed and let go while a handle is only held, the mouse not moved, leaves the box as it was', async ({ app }) => {
+    await shapeDoc(app);
+    await startTransform(app);
+    const before = await box(app);
+    // 2 px inside the right side's handle
+    const a = await at(app, [248, 150]);
+    await app.mouse.move(a.x, a.y);
+    await app.mouse.down();
+    for (const k of ['Shift', 'Alt']) {
+      await app.keyboard.down(k);
+      await settle(app);
+      expect((await box(app)).quad, `${k} held`).toEqual(before.quad);
+      await app.keyboard.up(k);
+      await settle(app);
+    }
+    await app.mouse.up();
+    await settle(app);
+    expect(await box(app)).toEqual(before);
+    // moved afterwards, the drag goes on as usual, from the press
+    await drag(app, [248, 150], [273, 150]);
+    near((await box(app)).aff!.sx, 1.25, 0.03, 'a side dragged');
+    await cancel(app);
+  });
+
   test('the other keys do what they did: a corner in proportion from the opposite corner, Shift freely, Alt about the centre', async ({ app }) => {
     await shapeDoc(app);
     await startTransform(app);

@@ -1,7 +1,7 @@
 import { app, PaintTarget } from '../app';
 import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { RGB, css } from '../core/color';
+import { css } from '../core/color';
 import { newRasterLayer, numberedName } from '../core/layer';
 import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
@@ -11,8 +11,12 @@ import { createCanvas, ctx2d } from '../core/util';
 
 type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circle', triangle: 'shapeTriangle', line: 'line' };
-/** `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one */
-interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number; layer: 'current' | 'new' }
+/**
+ * `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one. The colours
+ * are not the tool's own: a shape is filled with the foreground colour and stroked with the background colour (a line
+ * is drawn in the foreground colour), so the options and the toolbar's squares are the same two colours.
+ */
+interface ShapeOpts { kind: ShapeKind; fill: boolean; strokeWidth: number; radius: number; layer: 'current' | 'new' }
 
 export class ShapeTool extends Tool<ShapeOpts> {
   readonly id = 'shape';
@@ -28,8 +32,19 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private free = false;
 
   constructor() {
-    super({ kind: 'rect', fill: true, fillColor: { r: 10, g: 132, b: 255 }, strokeWidth: 0, strokeColor: { r: 0, g: 0, b: 0 }, radius: 0, layer: 'current' });
+    super({ kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'current' });
   }
+
+  /** (the tool's own fill and stroke colours of earlier versions are dropped: the shape takes the toolbar's two) */
+  override loadOptions(saved: any) {
+    if (!saved) return;
+    const rest = { ...saved };
+    delete rest.fillColor; delete rest.strokeColor;
+    super.loadOptions(rest);
+  }
+
+  /** The options show the two colours. */
+  override colorsChanged(_fg: boolean) { app.update('options'); }
 
   down(e: PEvent) {
     this.scene = snapEnabled() ? snapScene(null).scene : null;
@@ -102,12 +117,12 @@ export class ShapeTool extends Tool<ShapeOpts> {
     if (o.kind === 'line') {
       g.lineWidth = Math.max(1, o.strokeWidth || 2);
       g.lineCap = 'round';
-      g.strokeStyle = css(o.strokeWidth ? o.strokeColor : o.fillColor);
+      g.strokeStyle = css(app.fg);
       g.stroke();
       return;
     }
-    if (o.fill) { g.fillStyle = css(o.fillColor); g.fill(); }
-    if (o.strokeWidth > 0) { g.lineWidth = o.strokeWidth; g.lineJoin = 'round'; g.strokeStyle = css(o.strokeColor); g.stroke(); }
+    if (o.fill) { g.fillStyle = css(app.fg); g.fill(); }
+    if (o.strokeWidth > 0) { g.lineWidth = o.strokeWidth; g.lineJoin = 'round'; g.strokeStyle = css(app.bg); g.stroke(); }
   }
 
   up() {
@@ -134,9 +149,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
       const buf = createCanvas(w, h), bg = ctx2d(buf);
       bg.translate(-x, -y);
       this.paint(bg, k);
-      // (on a mask the shape's colour stands for its grey: the fill's, or the stroke's for a line or an outline)
-      const o = this.o;
-      const color = kind === 'line' ? (o.strokeWidth ? o.strokeColor : o.fillColor) : (o.fill ? o.fillColor : o.strokeColor);
+      // (on a mask the shape's colour stands for its grey: the fill's, a line's, or the stroke's for an outline)
+      const color = kind === 'line' || this.o.fill ? app.fg : app.bg;
       applyBuffer(target, buf, x, y, 1, color);
       // (the changed part, for History: unmarked, its step kept the layer as it was before)
       target.surface.markDirtyDoc({ x, y, w, h });
@@ -179,12 +193,13 @@ export class ShapeTool extends Tool<ShapeOpts> {
         { value: 'current', label: t('opt.shapeCurrent') }, { value: 'new', label: t('opt.shapeNew') },
       ], o.layer, v => this.set('layer', v), 'fit'),
       sep(),
+      // (the swatches are the toolbar's squares: a colour picked here is the foreground or background colour)
       o.kind !== 'line' ? checkbox(t('opt.fill'), o.fill, v => this.set('fill', v)) : null,
-      colorSwatch(o.fillColor, t('opt.fill'), c => this.set('fillColor', c)),
+      colorSwatch(app.fg, t(o.kind === 'line' ? 'opt.lineColor' : 'opt.fillColor'), c => app.setColor('fg', c)),
       sep(),
       // (on the brush size's scale too: on an even one, 1–3 px lines could not be set with the slider)
       numberField({ label: o.kind === 'line' ? t('opt.lineWidth') : t('opt.stroke'), value: o.strokeWidth, min: 0, max: 500, unit: 'px', log: true, onChange: v => this.set('strokeWidth', v) }),
-      colorSwatch(o.strokeColor, t('opt.stroke'), c => this.set('strokeColor', c)),
+      o.kind !== 'line' ? colorSwatch(app.bg, t('opt.strokeColor'), c => app.setColor('bg', c)) : null,
       o.kind === 'rect' ? sep() : null,
       // (the corner radius on the brush size's scale: on an even one, each pixel of the slider was 13 px of radius)
       o.kind === 'rect' ? numberField({ label: t('opt.radius'), value: o.radius, min: 0, max: 2000, unit: 'px', log: true, onChange: v => this.set('radius', v) }) : null,

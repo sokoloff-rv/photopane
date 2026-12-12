@@ -5,7 +5,7 @@ import { Layer, TextData, defaultText, CharStyle, numberedName } from '../core/l
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
   caretPos, hitIndex, selectionRects, baseStyle, toLocalPoint, toDocPoint, textQuad, textMatrix, fontWeight,
-  onFontNotDownloaded,
+  onFontNotDownloaded, getRuns,
 } from '../core/text';
 import { icon } from '../ui/icons';
 import { fontPicker } from '../ui/fontpicker';
@@ -39,6 +39,9 @@ onGoogleFontLoaded(family => {
 onFontNotDownloaded(family => toast(t('gf.standIn', family), 'info', 7000));
 
 let systemFonts: string[] | null = null;
+
+/** The same colour as far as the foreground colour can tell (it is kept in whole numbers). */
+const sameColor = (a: RGB, b: RGB) => Math.round(a.r) === Math.round(b.r) && Math.round(a.g) === Math.round(b.g) && Math.round(a.b) === Math.round(b.b);
 
 /**
  * Type tool. Text input goes through a hidden textarea (keyboard, IME, clipboard, selection offsets);
@@ -246,10 +249,57 @@ export class TextTool extends Tool<TextOpts> {
   private focusSoon() { setTimeout(() => this.ta?.focus({ preventScroll: true }), 0); }
 
   private restartBlink() {
+    // (the caret has moved or the text has changed)
+    this.followCaret();
     this.blinkOn = true;
     clearInterval(this.blinkTimer);
     this.blinkTimer = window.setInterval(() => { this.blinkOn = !this.blinkOn; app.update('overlay'); }, 530);
     this.placeProxy();
+  }
+
+  /**
+   * The text being edited is in the foreground colour: the foreground colour becomes the colour at the caret, the one
+   * typing there gives (of the first letter selected), so the toolbar's square and the options show the same colour.
+   * Not a History step: the foreground colour is not part of the picture.
+   */
+  private followCaret() {
+    const st = this.editing ? this.shownStyle() : null;
+    if (!st || sameColor(st.color, app.fg)) return;
+    this.followingCaret = true;
+    try { app.setColor('fg', st.color); } finally { this.followingCaret = false; }
+  }
+  /** The foreground colour is being set by followCaret (taken from the text, not picked for it). */
+  private followingCaret = false;
+
+  /**
+   * A new foreground colour (the toolbar's square, X, D, the Eyedropper…) recolours the text being edited, the letters
+   * selected or all of it, as a colour picked in the options does (one History step with the rest of the editing).
+   * A pick of the colour the caret already shows counts too: letters of other colours selected with it take it.
+   */
+  override colorsChanged(fg: boolean) {
+    if (fg && !this.followingCaret && this.editing) {
+      if (this.recolours(app.fg)) this.setStyle({ color: { ...app.fg } });
+      // (the same colour: nothing changes, and the text gets the keyboard back all the same, as after a change)
+      else this.focusSoon();
+    }
+    app.update('options');
+  }
+
+  /**
+   * Whether `c` would change the text being edited: some letter it goes to (those selected, or all of them) is of
+   * another colour. (Not otherwise: the same colour picked again leaves no History step.)
+   */
+  private recolours(c: RGB) {
+    const tx = this.editing?.text;
+    if (!tx) return false;
+    if (!tx.text.length) return !sameColor(tx.color, c);
+    const [a, b] = this.range() ?? [0, tx.text.length];
+    let at = 0;
+    for (const r of getRuns(tx)) {
+      if (at < b && at + r.len > a && !sameColor(r.s.color, c)) return true;
+      at += r.len;
+    }
+    return false;
   }
 
   /** Keep the hidden textarea at the caret so IME candidate windows appear in the right place. */
@@ -463,7 +513,13 @@ export class TextTool extends Tool<TextOpts> {
       fontSel,
       weightSel,
       numberField({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => { if (fin) this.setStyle({ size: v }); } }),
-      colorSwatch(td.color as RGB, t('opt.textColor'), c => { if (this.targetLayer()) this.setStyle({ color: c }); else app.setColor('fg', c); }),
+      // the colour is the foreground colour: picked here, it is that too, and recolours the text only while it is
+      // edited (the letters selected, or all of it); with no text edited it is the colour of the next text, and a text
+      // layer merely chosen keeps its colour (its letters are recoloured by clicking into it)
+      colorSwatch(this.editing ? td.color as RGB : app.fg, t('opt.textColor'), c => {
+        // (while a text is edited, the new foreground colour recolours it: see colorsChanged)
+        app.setColor('fg', c);
+      }),
       sep(),
       el('div', { class: 'seg' }, toggle('italic', 'italic'), toggle('underline', 'underline'), toggle('strike', 'strike')),
       sep(),

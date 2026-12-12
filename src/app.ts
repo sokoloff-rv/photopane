@@ -728,8 +728,32 @@ export class App {
 
   setColor(which: 'fg' | 'bg', c: RGB) {
     this[which] = { r: Math.round(c.r), g: Math.round(c.g), b: Math.round(c.b) };
+    this.colorsChanged(which === 'fg');
+  }
+
+  /** The foreground and background colours change places (X, the toolbar's arrows). */
+  swapColors() {
+    const f = this.fg;
+    this.fg = this.bg; this.bg = f;
+    this.colorsChanged(true);
+  }
+
+  /** Black foreground, white background (D, the toolbar's button). */
+  resetColors() {
+    this.fg = { ...BLACK }; this.bg = { ...WHITE };
+    this.colorsChanged(true);
+  }
+
+  /**
+   * The user has changed the foreground or background colour (every such change comes here): kept, the toolbar's
+   * squares redrawn, and the tool told, as it may work in them (Shape fills with the one and strokes with the other,
+   * the text being edited is in the foreground colour). `fg`: the foreground colour was set, perhaps to the colour it
+   * had (a pick of the same colour is still a pick).
+   */
+  private colorsChanged(fg: boolean) {
     this.saveSettings();
     this.update('colors');
+    this.tool.colorsChanged(fg);
   }
 
   /** Where painting tools draw: active layer pixels or its mask. */
@@ -860,8 +884,8 @@ export class App {
       this.setTool(keyed.id);
       return;
     }
-    if (key === 'X') { const f = this.fg; this.fg = this.bg; this.bg = f; this.saveSettings(); this.update('colors'); }
-    else if (key === 'D') { this.fg = { ...BLACK }; this.bg = { ...WHITE }; this.saveSettings(); this.update('colors'); }
+    if (key === 'X') this.swapColors();
+    else if (key === 'D') this.resetColors();
     else if (key === '[' || key === ']') {
       const o = this.tool.o as any;
       if (e.shiftKey && typeof o.hardness === 'number') { o.hardness = Math.max(0, Math.min(100, o.hardness + (key === ']' ? 25 : -25))); }

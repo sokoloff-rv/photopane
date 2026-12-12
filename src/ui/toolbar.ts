@@ -202,8 +202,8 @@ export class Toolbar {
     const reset = el('button', { class: 'mini-btn reset' }, el('span', { class: 'reset-ico' }, el('i'), el('i')));
     fg.addEventListener('click', () => openColorPicker(app.fg, t('dlg.color.fg'), c => app.setColor('fg', c)));
     bg.addEventListener('click', () => openColorPicker(app.bg, t('dlg.color.bg'), c => app.setColor('bg', c)));
-    swap.addEventListener('click', () => { const f = app.fg; app.fg = app.bg; app.bg = f; app.saveSettings(); app.update('colors'); });
-    reset.addEventListener('click', () => { app.setColor('fg', { r: 0, g: 0, b: 0 }); app.setColor('bg', { r: 255, g: 255, b: 255 }); });
+    swap.addEventListener('click', () => app.swapColors());
+    reset.addEventListener('click', () => app.resetColors());
     this.colors.append(el('div', { class: 'swatches' }, bg, fg, swap, reset));
   }
 

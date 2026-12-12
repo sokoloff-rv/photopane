@@ -1,11 +1,19 @@
 import { test, expect, dialog } from './helpers';
 import type { Page } from '@playwright/test';
 
-/** The toolbar as shown: each button's name, '-' for a group's separator, '•••' for the hidden tools' button. */
+/**
+ * The toolbar as shown: each button's name, '-' for a group's separator, '•••' for the hidden tools' button,
+ * '[name]' for the button of a hidden tool that is on.
+ */
 const toolbar = (page: Page) => page.locator('.tools > *').evaluateAll(ns => ns.map(n =>
-  n.classList.contains('tool-sep') ? '-' : n.classList.contains('tool-more') ? '•••' : n.getAttribute('aria-label')!));
-const button = (page: Page, name: string) => page.locator(`.tools > .tool-btn[aria-label="${name}"]`);
+  n.classList.contains('tool-sep') ? '-' : n.classList.contains('tool-more') ? '•••'
+    : n.classList.contains('tool-temp') ? `[${n.getAttribute('aria-label')}]` : n.getAttribute('aria-label')!));
+/** A tool's own button in the toolbar (not the one a hidden tool that is on gets under •••). */
+const button = (page: Page, name: string) => page.locator(`.tools > .tool-btn:not(.tool-temp)[aria-label="${name}"]`);
 const more = (page: Page) => page.locator('.tools > .tool-more');
+/** The button of a hidden tool that is on, right after •••. */
+const temp = (page: Page) => page.locator('.tools > .tool-temp');
+const menuItems = (page: Page) => page.locator('.ctx-menu .menu-item');
 const popup = (page: Page) => page.locator('.hidden-tools');
 const tool = (page: Page) => page.evaluate(() => window.__photopane.tool().id);
 const remembered = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('pp.settings') || '{}').hiddenTools);
@@ -13,7 +21,7 @@ const remembered = (page: Page) => page.evaluate(() => JSON.parse(localStorage.g
 /** A right click on a tool's button, then the item of its menu. */
 async function hide(page: Page, name: string) {
   await button(page, name).click({ button: 'right' });
-  await page.locator('.ctx-menu .menu-item', { hasText: 'Hide Tool' }).click();
+  await page.locator('.ctx-menu .menu-item', { hasText: 'Hide from Toolbar' }).click();
   await expect(button(page, name)).toHaveCount(0);
 }
 
@@ -48,43 +56,67 @@ test.describe('hiding tools from the toolbar', () => {
     await more(app).click();
     await expect(popup(app)).toHaveCount(0);
 
-    // a click on one chooses it, and it stays hidden; ••• shows it is on
+    // a click on one chooses it, and it stays hidden; it gets a button of its own right after •••, lit, while ••• stays
+    // as it is (this replaced ••• showing the tool's icon itself)
+    await expect(temp(app)).toHaveCount(0);
     await more(app).click();
     await popup(app).locator('.ht-item', { hasText: 'Paint Bucket' }).click();
     await expect(popup(app)).toHaveCount(0);
     expect(await tool(app)).toBe('bucket');
     await expect(button(app, 'Paint Bucket')).toHaveCount(0);
-    await expect(more(app)).toHaveClass(/\bon\b/);
-    await expect(more(app)).toHaveAttribute('aria-label', 'Hidden tools — Paint Bucket');
-    expect(await more(app).getAttribute('data-icon')).toBe('bucket');
-    await expect(app.locator('.tools > .tool-btn.on')).toHaveCount(1);
-
-    // a shown tool chosen: ••• goes back to its dots
-    await button(app, 'Brush').click();
+    expect((await toolbar(app)).slice(-2)).toEqual(['•••', '[Paint Bucket]']);
+    await expect(temp(app)).toHaveClass(/\bon\b/);
+    await expect(temp(app)).toHaveAttribute('data-icon', 'bucket');
+    await expect(temp(app)).toHaveAttribute('data-tip', 'Paint Bucket');
     await expect(more(app)).not.toHaveClass(/\bon\b/);
-    expect(await more(app).getAttribute('data-icon')).toBe('more');
-    // a hidden tool's key still chooses it
+    await expect(more(app)).toHaveAttribute('aria-label', 'Hidden tools');
+    await expect(more(app)).toHaveAttribute('data-icon', 'more');
+    await expect(app.locator('.tools > .tool-btn.on')).toHaveCount(1);
+    // under •••, in the same column
+    const [mb, tb] = [(await more(app).boundingBox())!, (await temp(app).boundingBox())!];
+    expect(tb.x).toBe(mb.x);
+    expect(tb.y).toBeGreaterThanOrEqual(mb.y + mb.height);
+    // lit as any tool that is on: the same background as Brush's button when Brush is on
+    const bg = (l: ReturnType<typeof temp>) => l.evaluate(n => getComputedStyle(n).backgroundColor);
+    const litTemp = await bg(temp(app));
+    // a click on it, as on the button of the tool that is on: nothing changes
+    await temp(app).click();
+    expect(await tool(app)).toBe('bucket');
+    await expect(temp(app)).toHaveClass(/\bon\b/);
+
+    // a shown tool chosen: the button goes
+    await button(app, 'Brush').click();
+    await expect(temp(app)).toHaveCount(0);
+    expect((await toolbar(app)).slice(-1)).toEqual(['•••']);
+    await app.mouse.move(600, 300);
+    expect(await bg(button(app, 'Brush'))).toBe(litTemp);
+    // a hidden tool's key still chooses it, and it gets the button, with its key in the tooltip
     await app.keyboard.press('s');
     expect(await tool(app)).toBe('stamp');
-    await expect(more(app)).toHaveClass(/\bon\b/);
-    await expect(more(app)).toHaveAttribute('aria-label', 'Hidden tools — Clone Stamp (S)');
+    await expect(temp(app)).toHaveAttribute('aria-label', 'Clone Stamp');
+    await expect(temp(app)).toHaveAttribute('data-tip', 'Clone Stamp (S)');
+    await expect(more(app)).not.toHaveClass(/\bon\b/);
     await more(app).click();
     await expect(popup(app).locator('.ht-item.on .mi-label')).toHaveText('Clone Stamp');
     await app.keyboard.press('Escape');
     await expect(popup(app)).toHaveCount(0);
 
-    // the eye in a row shows that tool again (the list stays open with the others)
+    // the eye in a row returns that tool to the toolbar (the list stays open with the others)
     await more(app).click();
+    await expect(popup(app).locator('.ht-show').first()).toHaveAttribute('data-tip', 'Return to Toolbar');
+    await expect(popup(app).locator('.ht-show').first()).toHaveAttribute('aria-label', 'Return to Toolbar: Clone Stamp');
     await popup(app).locator('.ht-item', { hasText: 'Gradient' }).locator('.ht-show').click();
     await expect(button(app, 'Gradient')).toBeVisible();
     await expect(popup(app).locator('.ht-item .mi-label')).toHaveText(['Clone Stamp', 'Paint Bucket']);
     expect(await tool(app), 'showing a tool does not choose it').toBe('stamp');
-    // a right click on a row: Show Tool
+    // a right click on a row: the same menu as the button of a hidden tool that is on, and Show All Tools
     await popup(app).locator('.ht-item', { hasText: 'Clone Stamp' }).click({ button: 'right' });
-    await app.locator('.ctx-menu .menu-item', { hasText: 'Show Tool' }).click();
+    await expect(menuItems(app)).toHaveText(['Return to Toolbar', 'Show Help', 'Show All Tools']);
+    await menuItems(app).filter({ hasText: 'Return to Toolbar' }).click();
     await expect(button(app, 'Clone Stamp')).toBeVisible();
-    // the chosen tool shown again is lit on its own button, ••• is not
+    // the chosen tool shown again is lit on its own button; the button under ••• goes
     await expect(button(app, 'Clone Stamp')).toHaveClass(/\bon\b/);
+    await expect(temp(app)).toHaveCount(0);
     await expect(more(app)).not.toHaveClass(/\bon\b/);
     expect(await remembered(app)).toEqual(['bucket']);
 
@@ -100,11 +132,12 @@ test.describe('hiding tools from the toolbar', () => {
   test('Show All Tools, from the list and from a button\'s menu; Move cannot be hidden', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
     const all = await toolbar(app);
-    // the tool that is on, hidden: it stays on, shown by •••
+    // the tool that is on, hidden: it stays on, its button now under •••
     await button(app, 'Eraser').click();
     await hide(app, 'Eraser');
     expect(await tool(app)).toBe('eraser');
-    await expect(more(app)).toHaveClass(/\bon\b/);
+    await expect(temp(app)).toHaveAttribute('aria-label', 'Eraser');
+    await expect(more(app)).not.toHaveClass(/\bon\b/);
     // Enter on ••• opens its list and closes it again
     await more(app).focus();
     await app.keyboard.press('Enter');
@@ -112,8 +145,8 @@ test.describe('hiding tools from the toolbar', () => {
     await app.keyboard.press('Enter');
     await expect(popup(app)).toHaveCount(0);
     for (const name of ['Hand', 'Type', 'Shape', 'Marquee']) await hide(app, name);
-    // the last group gone: no separator after Burn, ••• right after it
-    expect((await toolbar(app)).slice(-3)).toEqual(['Dodge', 'Burn', '•••']);
+    // the last group gone: no separator after Burn, ••• right after it (and the Eraser that is on after •••)
+    expect((await toolbar(app)).slice(-4)).toEqual(['Dodge', 'Burn', '•••', '[Eraser]']);
     expect((await toolbar(app)).slice(0, 3)).toEqual(['Move', '-', 'Lasso']);
     await more(app).click();
     await popup(app).locator('.menu-item', { hasText: 'Show All Tools' }).click();
@@ -128,8 +161,8 @@ test.describe('hiding tools from the toolbar', () => {
 
     // Move: its item is there, but not available
     await button(app, 'Move').click({ button: 'right' });
-    const item = app.locator('.ctx-menu .menu-item').first();
-    await expect(item).toHaveText(/Move cannot be hidden/);
+    await expect(menuItems(app)).toHaveText([/Move cannot be hidden/, 'Show Help']);
+    const item = menuItems(app).first();
     await expect(item).toHaveClass(/disabled/);
     await item.click();
     await app.keyboard.press('Escape');
@@ -220,5 +253,200 @@ test.describe('hiding tools from the toolbar', () => {
     expect(p.y + p.height).toBeLessThanOrEqual(420);
     expect(p.x).toBeGreaterThanOrEqual(last.x + 30);
     await expect(popup(app).locator('.ht-item')).toHaveCount(names.length);
+  });
+
+  test('in a low window the button of a hidden tool that is on takes its place after •••, inside the toolbar', async ({ app }) => {
+    await app.setViewportSize({ width: 1200, height: 420 });
+    const boxes = () => app.locator('.tools > .tool-btn').evaluateAll(bs => bs.map(b => {
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.top), b: Math.round(r.bottom), kind: b.classList.contains('tool-temp') ? 'temp' : b.classList.contains('tool-more') ? 'more' : '' };
+    }));
+    const tb = (await app.locator('.toolbar').boundingBox())!, sw = (await app.locator('.toolbar .swatches').boundingBox())!;
+    const columns = async () => new Set((await boxes()).map(r => r.x)).size;
+    const fits = async () => (await app.locator('.tools').boundingBox())!.width === (await columns()) * 33 - 3;
+    await expect.poll(columns).toBeGreaterThan(1);
+    const rows = Math.max(...[...(await boxes()).reduce((m, r) => m.set(r.x, (m.get(r.x) ?? 0) + 1), new Map<number, number>()).values()]);
+    // tools hidden until the buttons (••• with them) fill their last column: the button of the one on needs a new one
+    const names = ['Sharpen', 'Smudge', 'Burn', 'Shape', 'Color Replacement', 'Perspective Crop', 'Magic Wand', 'Spot Healing Brush', 'Paint Bucket', 'Eyedropper'];
+    let hidden = 0;
+    while ((await boxes()).length % rows !== 0 || !hidden) await hide(app, names[hidden++]);
+    const before = { columns: await columns(), shown: (await boxes()).length };
+    expect(before.shown % rows).toBe(0);
+    await app.evaluate(() => window.__photopane.setTool('sharpen'));
+    await expect(temp(app)).toBeVisible();
+    expect((await boxes()).length).toBe(before.shown + 1);
+    // a column more, the toolbar as wide as the columns, no empty one
+    await expect.poll(columns).toBe(before.columns + 1);
+    expect(await fits()).toBe(true);
+    // every button inside the toolbar, none on the colours or on another; the new one the last (lowest of the last column)
+    const all = await boxes();
+    for (const r of all) { expect(r.x).toBeGreaterThanOrEqual(tb.x); expect(r.x + 30).toBeLessThanOrEqual(tb.x + tb.width); expect(r.b).toBeLessThanOrEqual(sw.y); }
+    expect(new Set(all.map(r => `${r.x},${r.y}`)).size).toBe(all.length);
+    const last = all[all.length - 1], prev = all[all.length - 2];
+    expect([prev.kind, last.kind]).toEqual(['more', 'temp']);
+    expect(all.every(r => r.x < last.x || (r.x === last.x && r.y <= last.y))).toBe(true);
+    // another tool chosen: it goes, and the columns are as before
+    await button(app, 'Brush').click();
+    await expect(temp(app)).toHaveCount(0);
+    expect(await columns()).toBe(before.columns);
+    expect(await fits()).toBe(true);
+  });
+
+  test('a tool\'s menu: Hide from Toolbar and Show Help, which opens Learn at its description (or goes there in the open window)', async ({ app }) => {
+    const learn = () => dialog(app, 'Learn PhotoPane');
+    const target = () => learn().locator('.guide-item.target');
+    /** The marked item's top, from the top of the text it is scrolled in. */
+    const fromTop = () => target().evaluate(n => n.getBoundingClientRect().top - n.parentElement!.getBoundingClientRect().top);
+    const help = async (name: string) => {
+      await button(app, name).click({ button: 'right' });
+      await menuItems(app).filter({ hasText: 'Show Help' }).click();
+      await expect(learn()).toBeVisible();
+    };
+
+    // nothing hidden: the two items, nothing more
+    await button(app, 'Brush').click({ button: 'right' });
+    await expect(menuItems(app)).toHaveText(['Hide from Toolbar', 'Show Help']);
+    await app.keyboard.press('Escape');
+
+    // closed: it opens on Tools, at the item, scrolled to its top and marked
+    await help('Clone Stamp');
+    await expect(learn().locator('.guide-link.on')).toHaveText('Tools');
+    await expect(target()).toHaveCount(1);
+    await expect(target()).toHaveAttribute('data-id', 'tool.stamp');
+    await expect(target().locator('h4')).toHaveText('Clone Stamp');
+    await expect.poll(fromTop).toBeLessThan(2);
+    await expect.poll(fromTop).toBeGreaterThan(-2);
+
+    // open, on another section and searching: it goes to the tool, the search cleared, still one window
+    await learn().locator('.guide-link', { hasText: 'Layers' }).click();
+    await expect(target()).toHaveCount(0);
+    await learn().locator('.guide-search').fill('mask');
+    await expect(learn().locator('.guide-found-in').first()).toBeVisible();
+    await help('Smudge');
+    await expect(app.locator('.dlg', { has: app.locator('.dlg-title', { hasText: 'Learn PhotoPane' }) })).toHaveCount(1);
+    await expect(learn().locator('.guide-search')).toHaveValue('');
+    await expect(learn().locator('.guide-found-in')).toHaveCount(0);
+    await expect(learn().locator('.guide-link.on')).toHaveText('Tools');
+    // (described together with Blur and Sharpen)
+    await expect(target()).toHaveAttribute('data-id', 'tool.blur');
+    await expect(target().locator('h4')).toHaveText('Blur, Sharpen, and Smudge');
+    await expect.poll(fromTop).toBeLessThan(2);
+
+    // the last item (Hand) cannot reach the top: it is in view, the text scrolled to its end
+    await help('Hand');
+    await expect(target().locator('h4')).toHaveText('Hand');
+    const body = learn().locator('.guide-body');
+    await expect.poll(() => body.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop)).toBeLessThan(2);
+    const [bb, hb] = [(await body.boundingBox())!, (await target().boundingBox())!];
+    expect(hb.y).toBeGreaterThanOrEqual(bb.y);
+    expect(hb.y + hb.height).toBeLessThanOrEqual(bb.y + bb.height + 1);
+
+    // Move's help too; choosing a section by hand takes the mark away, searching too
+    await help('Move');
+    await expect(target()).toHaveAttribute('data-id', 'tool.move');
+    await learn().locator('.guide-search').fill('move');
+    await expect(target()).toHaveCount(0);
+    await learn().locator('.guide-search').fill('');
+    await expect(learn().locator('.guide-link.on')).toHaveText('Tools');
+    await expect(target()).toHaveCount(0);
+
+    // with a tool hidden, Show All Tools follows them
+    await hide(app, 'Eraser');
+    await button(app, 'Brush').click({ button: 'right' });
+    await expect(menuItems(app)).toHaveText(['Hide from Toolbar', 'Show Help', 'Show All Tools']);
+    await app.keyboard.press('Escape');
+  });
+
+  test('the button of a hidden tool that is on: Return to Toolbar and Show Help', async ({ app }) => {
+    await hide(app, 'Gradient');
+    await hide(app, 'Lasso');
+    await app.keyboard.press('g');
+    await expect(temp(app)).toHaveAttribute('aria-label', 'Gradient');
+
+    // Show Help: Learn at the Gradient
+    await temp(app).click({ button: 'right' });
+    await expect(menuItems(app)).toHaveText(['Return to Toolbar', 'Show Help']);
+    await menuItems(app).filter({ hasText: 'Show Help' }).click();
+    await expect(dialog(app, 'Learn PhotoPane').locator('.guide-item.target h4')).toHaveText('Gradient');
+    await dialog(app, 'Learn PhotoPane').locator('.dlg-x').click();
+
+    // Return to Toolbar: in its place again and still on, lit there; the button under ••• goes, ••• stays for Lasso
+    await temp(app).click({ button: 'right' });
+    await menuItems(app).filter({ hasText: 'Return to Toolbar' }).click();
+    await expect(temp(app)).toHaveCount(0);
+    expect(await tool(app)).toBe('gradient');
+    await expect(button(app, 'Gradient')).toHaveClass(/\bon\b/);
+    expect((await toolbar(app)).join('|')).toContain('Eraser|-|Gradient|Paint Bucket');
+    expect((await toolbar(app)).slice(-1)).toEqual(['•••']);
+    expect(await remembered(app)).toEqual(['lasso']);
+  });
+
+  test('Show Help from a row of the ••• list: Learn at that tool', async ({ app }) => {
+    await hide(app, 'Eraser');
+    await more(app).click();
+    await popup(app).locator('.ht-item', { hasText: 'Eraser' }).click({ button: 'right' });
+    await menuItems(app).filter({ hasText: 'Show Help' }).click();
+    await expect(dialog(app, 'Learn PhotoPane').locator('.guide-item.target h4')).toHaveText('Eraser');
+    expect(await remembered(app), 'still hidden').toEqual(['eraser']);
+  });
+
+  test('after a language switch, Learn stays at the item Show Help went to', async ({ app }) => {
+    const learn = () => app.locator('.dlg', { has: app.locator('.guide-body') });
+    const target = () => learn().locator('.guide-item.target');
+    const fromTop = () => target().evaluate(n => n.getBoundingClientRect().top - n.parentElement!.getBoundingClientRect().top);
+    await button(app, 'Crop').click({ button: 'right' });
+    await menuItems(app).filter({ hasText: 'Show Help' }).click();
+    await expect(target().locator('h4')).toHaveText('Crop');
+    await expect.poll(fromTop).toBeLessThan(2);
+    // the language switched in Settings (the Russian texts above it are longer)
+    await app.keyboard.press('Control+k');
+    await app.locator('.dlg select', { has: app.locator('option[value="ru"]') }).selectOption('ru');
+    await expect(learn().locator('.dlg-title')).toHaveText('Обучение');
+    await expect(target().locator('h4')).toHaveText('Кадрирование');
+    await expect.poll(fromTop).toBeLessThan(2);
+    await expect.poll(fromTop).toBeGreaterThan(-2);
+    // and back
+    await app.locator('.dlg select', { has: app.locator('option[value="ru"]') }).selectOption('en');
+    await expect(target().locator('h4')).toHaveText('Crop');
+    await expect.poll(fromTop).toBeLessThan(2);
+    await expect.poll(fromTop).toBeGreaterThan(-2);
+  });
+
+  test('Show Help brings Learn above Metadata, the other floating window; a click on one brings it up', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
+    const learn = dialog(app, 'Learn PhotoPane'), meta = dialog(app, 'Metadata');
+    /** Which of the two windows is on top at the middle of Metadata's (both open in the middle of the page). */
+    const onTop = async () => {
+      const b = (await meta.boundingBox())!;
+      return app.evaluate(([x, y]) => {
+        const n = document.elementFromPoint(x, y)?.closest('.dlg');
+        return n?.querySelector('.dlg-title')?.textContent ?? null;
+      }, [b.x + b.width / 2, b.y + 20]);
+    };
+    await button(app, 'Brush').click({ button: 'right' });
+    await menuItems(app).filter({ hasText: 'Show Help' }).click();
+    await expect(learn).toBeVisible();
+    // Metadata opened after it: on top
+    await app.evaluate(() => window.__photopane.run('metadata'));
+    await expect(meta).toBeVisible();
+    await expect.poll(onTop).toBe('Metadata');
+    // Show Help again: Learn on top, at the tool
+    await button(app, 'Gradient').click({ button: 'right' });
+    await menuItems(app).filter({ hasText: 'Show Help' }).click();
+    await expect.poll(onTop).toBe('Learn PhotoPane');
+    await expect(learn.locator('.guide-item.target h4')).toHaveText('Gradient');
+    // a press on Metadata (it lies under Learn: the press is sent to it) brings it up; a click on Learn's own part
+    // beside it (its list of sections) brings Learn up
+    await meta.dispatchEvent('pointerdown');
+    await expect.poll(onTop).toBe('Metadata');
+    await learn.locator('.guide-link', { hasText: 'Layers' }).click();
+    await expect.poll(onTop).toBe('Learn PhotoPane');
+    await expect(learn.locator('.guide-link.on')).toHaveText('Layers');
+    // a modal window still comes above both
+    await app.evaluate(() => window.__photopane.run('settings'));
+    await expect(dialog(app, 'Settings')).toBeVisible();
+    const z = await app.locator('.dlg-overlay').evaluateAll(os => os.map(o => +getComputedStyle(o).zIndex));
+    expect(Math.max(...z)).toBeGreaterThanOrEqual(300);
+    expect(z.filter(v => v < 300).every(v => v === 290 || v === 291)).toBe(true);
   });
 });

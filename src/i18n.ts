@@ -962,9 +962,10 @@ const D: Record<string, [string, string]> = {
   'tool.hand': ['Рука', 'Hand'],
 
   // tools hidden from the toolbar (ui/toolbar.ts)
-  'tools.hide': ['Скрыть инструмент', 'Hide Tool'],
+  'tools.hide': ['Скрыть с панели инструментов', 'Hide from Toolbar'],
   'tools.hideMove': ['«Перемещение» скрыть нельзя', 'Move cannot be hidden'],
-  'tools.show': ['Показать инструмент', 'Show Tool'],
+  'tools.return': ['Вернуть на панель инструментов', 'Return to Toolbar'],
+  'tools.help': ['Показать справку', 'Show Help'],
   'tools.showAll': ['Показать все инструменты', 'Show All Tools'],
   'tools.hidden': ['Скрытые инструменты', 'Hidden tools'],
 

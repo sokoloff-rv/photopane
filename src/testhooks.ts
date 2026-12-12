@@ -504,6 +504,10 @@ export function installTestHooks(app: App) {
       app.update('options', 'overlay');
       await settle();
     },
+    /** The foreground and background colours (the toolbar's squares). */
+    colors(): { fg: [number, number, number]; bg: [number, number, number] } {
+      return { fg: [app.fg.r, app.fg.g, app.fg.b], bg: [app.bg.r, app.bg.g, app.bg.b] };
+    },
     async setColors(c: { fg?: [number, number, number]; bg?: [number, number, number] }) {
       if (c.fg) app.setColor('fg', { r: c.fg[0], g: c.fg[1], b: c.fg[2] });
       if (c.bg) app.setColor('bg', { r: c.bg[0], g: c.bg[1], b: c.bg[2] });

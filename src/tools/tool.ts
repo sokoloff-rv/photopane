@@ -56,6 +56,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   /** The tool's own menu for a right click in the canvas, shown in place of the usual one; null: the usual one. */
   contextMenu(): CtxItem[] | null { return null; }
   activate() {}
+  /**
+   * The user has changed the foreground or background colour (app.setColor, X, D…); `fg`: the foreground colour was
+   * set (perhaps to the colour it had).
+   */
+  colorsChanged(_fg: boolean) {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}
   deactivate() { this.cancel(); }

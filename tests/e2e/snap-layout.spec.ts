@@ -678,7 +678,9 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
       const pp = window.__photopane;
       await pp.select(null);
       await pp.setActiveLayer(pp.layers().find(l => l.name === 'Background')!.id);
-      await pp.setTool('shape', { kind: 'rect', fill: true, fillColor: { r: 10, g: 200, b: 200 }, strokeWidth: 0, radius: 0, layer: 'new' });
+      // (a shape is filled with the foreground colour)
+      await pp.setColors({ fg: [10, 200, 200] });
+      await pp.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
     });
     await press(app, 42, 203);
     await dragTo(app, 268, 298);
@@ -813,7 +815,9 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
       const pp = window.__photopane;
       await pp.select(null);
       await pp.setActiveLayer(pp.layers().find(l => l.name === 'Background')!.id);
-      await pp.setTool('shape', { kind: 'rect', fill: true, fillColor: { r: 10, g: 200, b: 200 }, strokeWidth: 0, radius: 0, layer: 'new' });
+      // (a shape is filled with the foreground colour)
+      await pp.setColors({ fg: [10, 200, 200] });
+      await pp.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
     });
     await app.keyboard.down('Control');
     await press(app, 44, 205);

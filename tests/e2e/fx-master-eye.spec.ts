@@ -247,3 +247,226 @@ test.describe('the eye of a layer\'s Effects row', () => {
     await drawn(app);
   });
 });
+
+// The effects' rows stand one step in from the «Effects» row, nested in it, and the arrow after its label folds them
+// (the «Effects» row with its eye stays) and unfolds them again: the panel's state, no History step, no double click of
+// the row; the fx button still folds the whole list and keeps the arrow's state. The «Effects» row's eye and the arrow
+// are the colour of its label.
+
+const fold = (app: Page) => head(app).locator('.lfx-fold');
+const effectRows = (app: Page) => app.locator('.layers-list .lfx-row:not(.head)');
+const left = (loc: ReturnType<Page['locator']>) => loc.evaluate(e => e.getBoundingClientRect().left);
+/** The left edges of the eyes and labels of the «Effects» row and of the effects' rows after it (up to the next layer). */
+async function columns(app: Page, layer: string) {
+  return app.evaluate(name => {
+    const rows = [...document.querySelectorAll('.layers-list > *')];
+    const at = rows.findIndex(r => r.classList.contains('lrow') && r.querySelector('.lrow-name')?.textContent === name);
+    const x = (r: Element, s: string) => r.querySelector(s)!.getBoundingClientRect().left;
+    const head = rows[at + 1], fx = [];
+    for (let i = at + 2; i < rows.length && rows[i].classList.contains('lfx-row'); i++) fx.push({ eye: x(rows[i], '.lrow-eye'), label: x(rows[i], '.lfx-label') });
+    return { head: { eye: x(head, '.lrow-eye'), label: x(head, '.lfx-label') }, fx };
+  }, layer);
+}
+async function nested(app: Page, layer: string, effects: number) {
+  const { head, fx } = await columns(app, layer);
+  expect(fx).toHaveLength(effects);
+  for (const r of fx) {
+    // one step in (about the eye's width), every effect's eye in one column
+    expect(r.eye - head.eye).toBeGreaterThanOrEqual(10);
+    expect(r.eye - head.eye).toBeLessThanOrEqual(30);
+    expect(r.label - head.label).toBeCloseTo(r.eye - head.eye, 0);
+    expect(r.eye).toBeCloseTo(fx[0].eye, 1);
+  }
+  return fx[0].eye - head.eye;
+}
+/** The colour an element is seen in: its colour and the opacity of it and of what holds it, up to its row. */
+const look = (loc: ReturnType<Page['locator']>) => loc.evaluate(e => {
+  let o = 1;
+  for (let x: Element | null = e; x && !x.classList.contains('layers-list'); x = x.parentElement) o *= parseFloat(getComputedStyle(x).opacity);
+  return { color: getComputedStyle(e).color, opacity: Math.round(o * 100) / 100 };
+});
+
+test.describe('the effects nested under a layer\'s Effects row', () => {
+  test('stand one step in from the Effects row, at the top and in a group, at every text size', async ({ app }) => {
+    await styled(app);
+    const step = await nested(app, 'Box', 3);
+    // the same layer in a group: the whole block one group step in, the effects still nested
+    const before = await left(masterEye(app));
+    await app.evaluate(() => window.__photopane.run('groupLayers'));
+    await expect(app.locator('.layers-list .lrow.group')).toHaveCount(1);
+    await expect.poll(() => left(masterEye(app))).toBeGreaterThan(before + 10);
+    expect(await nested(app, 'Box', 3)).toBeCloseTo(step, 1);
+
+    // the largest text size
+    await app.addInitScript(() => { try { localStorage.setItem('pp.textSize', 'xlarge'); } catch { /* no storage */ } });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    expect(await app.evaluate(() => document.documentElement.dataset.textSize)).toBe('xlarge');
+    await styled(app);
+    await nested(app, 'Box', 3);
+    await app.evaluate(() => window.__photopane.run('groupLayers'));
+    await expect(app.locator('.layers-list .lrow.group')).toHaveCount(1);
+    await nested(app, 'Box', 3);
+  });
+
+  test('the arrow folds them under the Effects row and unfolds them; no step, Layer Style does not open', async ({ app }) => {
+    await styled(app);
+    const steps = await history(app);
+    await expect(effectRows(app)).toHaveCount(3);
+    // (unfolded: the chevron of the open list, as on the fx button)
+    const badge = app.locator('.layers-list .lrow-fx .ico');
+    expect(await fold(app).locator('.ico').innerHTML()).toBe(await badge.innerHTML());
+    const open = await fold(app).innerHTML();
+    await expect(fold(app)).toHaveAttribute('aria-label', 'Fold or unfold the list of effects');
+
+    await fold(app).click();
+    await expect(effectRows(app)).toHaveCount(0);
+    await expect(head(app)).toHaveCount(1);
+    await expect(masterEye(app)).toBeVisible();
+    await expect(head(app)).toHaveClass(/\bend\b/);
+    expect(await fold(app).innerHTML()).not.toBe(open);
+    expect(await history(app)).toEqual(steps);
+    await drawn(app);
+
+    await fold(app).click();
+    await expect(effectRows(app)).toHaveCount(3);
+    expect(await fold(app).innerHTML()).toBe(open);
+    expect(await history(app)).toEqual(steps);
+
+    // two quick clicks on it: no Layer Style, no step
+    await fold(app).dblclick();
+    await app.waitForTimeout(500);
+    expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
+    expect(await history(app)).toEqual(steps);
+    // (each click that reaches it folds or unfolds: open again after two)
+    if (await effectRows(app).count() === 0) await fold(app).click();
+    await expect(effectRows(app)).toHaveCount(3);
+
+    // folded, a double click on the Effects row still opens Layer Style
+    await fold(app).click();
+    await expect(effectRows(app)).toHaveCount(0);
+    await head(app).locator('.lfx-label').dblclick();
+    const dlg = dialog(app, 'Layer Style — Box');
+    await expect(dlg).toBeVisible();
+    await dlg.locator('.btn', { hasText: /^Cancel$/ }).click();
+    await expect(dlg).toHaveCount(0);
+    await expect(effectRows(app)).toHaveCount(0);
+  });
+
+  test('the fx button folds the whole list and keeps the arrow\'s state; the eye of the Effects row works while folded', async ({ app }) => {
+    const plain = await styled(app);
+    const badge = app.locator('.layers-list .lrow-fx');
+    await fold(app).click();
+    await expect(effectRows(app)).toHaveCount(0);
+
+    await badge.click();
+    await expect(head(app)).toHaveCount(0);
+    // (a moment between, so that the two clicks are not one double click opening Layer Style)
+    await app.waitForTimeout(400);
+    await badge.click();
+    await expect(head(app)).toHaveCount(1);
+    await expect(effectRows(app)).toHaveCount(0);
+
+    // the eye of the Effects row, folded: all hidden, one step, still folded
+    const steps = (await history(app)).index, shown = await masterEye(app).innerHTML();
+    await masterEye(app).click();
+    await plainAs(app, plain);
+    expect((await box(app)).effects.disabled).toBe(true);
+    expect((await history(app)).index).toBe(steps + 1);
+    await expect.poll(() => masterEye(app).innerHTML()).not.toBe(shown);
+    await expect(effectRows(app)).toHaveCount(0);
+
+    // unfolded: the rows dimmed, the Color Overlay hidden with its own eye
+    await fold(app).click();
+    await expect.poll(() => offRows(app)).toEqual(['Stroke', 'Color Overlay', 'Drop Shadow']);
+    expect(await shut(app, masterEye(app))).toBe(true);
+    await masterEye(app).click();
+    await drawn(app);
+    await expect.poll(() => offRows(app)).toEqual(['Color Overlay']);
+  });
+
+  test('the eye of the Effects row and the arrow are the colour of its label: as it is, pointed at, with the effects off, in every theme', async ({ app }) => {
+    await styled(app);
+    const label = head(app).locator('.lfx-label');
+    const eye = masterEye(app).locator('svg'), arrow = fold(app).locator('svg');
+    const same = async (what: string) => {
+      const want = await look(label);
+      expect(await look(eye), `the eye, ${what}`).toEqual(want);
+      expect(await look(arrow), `the arrow, ${what}`).toEqual(want);
+      return want.color;
+    };
+    for (const theme of ['dark', 'grey', 'light']) {
+      await app.evaluate(t => { if (t === 'dark') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }, theme);
+      await app.mouse.move(2, 2);
+      const color = await same(`${theme}, as it is`);
+      // muted, as the label: not the colour of an effect's eye
+      expect(await look(fxEye(app, 'Stroke').locator('svg'))).not.toEqual(await look(label));
+      await label.hover();
+      await same(`${theme}, the row pointed at`);
+      await masterEye(app).hover();
+      expect(await same(`${theme}, the eye pointed at`)).toBe(color);
+      await fold(app).hover();
+      expect(await same(`${theme}, the arrow pointed at`)).toBe(color);
+    }
+    await masterEye(app).click();
+    await expect.poll(() => shut(app, masterEye(app))).toBe(true);
+    await app.mouse.move(2, 2);
+    await same('with the effects off');
+  });
+
+  test('in the narrowest panel, at Extra large text in Russian, every name keeps to its one line and the eyes to their column', async ({ app }) => {
+    await app.addInitScript(() => { try { localStorage.setItem('pp.textSize', 'xlarge'); localStorage.setItem('pp.lang', 'ru'); } catch { /* no storage */ } });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200 });
+      const long = { stroke: [{ enabled: true }], innerGlow: { enabled: true }, gradientOverlay: [{ enabled: false, _hidden: true }], outerGlow: { enabled: true } };
+      for (const name of ['Inner', 'Top']) {
+        const l = await pp.addLayer({ name, x: 40, y: 40, width: 100, height: 60, fill: '#3366cc' });
+        await pp.setLayer(l.id, { effects: long });
+        // (the first one into a group)
+        if (name === 'Inner') await pp.run('groupLayers');
+      }
+      await pp.settle();
+    });
+    // the right column dragged to its narrowest
+    const split = (await app.locator('.panels-splitter').boundingBox())!;
+    const right = async () => (await app.locator('.panel.layers').boundingBox())!.width;
+    await app.mouse.move(split.x + split.width / 2, split.y + 200);
+    await app.mouse.down();
+    await app.mouse.move(split.x + 400, split.y + 200, { steps: 6 });
+    await app.mouse.move(split.x + 900, split.y + 200, { steps: 6 });
+    await app.mouse.up();
+    await expect.poll(right).toBeLessThan(240);
+    await expect(app.locator('.layers-list .lfx-row:not(.head)')).toHaveCount(8);
+
+    for (const [layer, depth] of [['Top', 0], ['Inner', 1]] as const) {
+      const { head, fx } = await columns(app, layer);
+      expect(fx, `${layer}: four effects`).toHaveLength(4);
+      for (const r of fx) {
+        expect(r.eye - head.eye, `${layer} (depth ${depth}): nested`).toBeGreaterThanOrEqual(10);
+        expect(r.eye, `${layer}: one column`).toBeCloseTo(fx[0].eye, 1);
+      }
+    }
+    // each name on one line, inside its row, no row over another
+    const rows = await app.locator('.layers-list .lfx-row').evaluateAll(rs => rs.map(r => {
+      const b = r.getBoundingClientRect(), lb = r.querySelector('.lfx-label')!, l = lb.getBoundingClientRect();
+      return { text: lb.textContent, top: b.top, bottom: b.bottom, right: b.right, label: { top: l.top, bottom: l.bottom, right: l.right, height: l.height, font: parseFloat(getComputedStyle(lb).fontSize) } };
+    }));
+    expect(rows.map(r => r.text)).toContain('Внутреннее свечение');
+    for (const [i, r] of rows.entries()) {
+      expect(r.label.height, `${r.text}: one line`).toBeLessThan(r.label.font * 1.6);
+      expect(r.label.top, `${r.text}: inside its row`).toBeGreaterThanOrEqual(r.top - 0.5);
+      expect(r.label.bottom, `${r.text}: inside its row`).toBeLessThanOrEqual(r.bottom + 0.5);
+      expect(r.label.right, `${r.text}: inside its row`).toBeLessThanOrEqual(r.right + 0.5);
+      if (i && rows[i - 1].bottom <= r.top + 30) expect(r.top, `${r.text}: below the row above`).toBeGreaterThanOrEqual(rows[i - 1].bottom - 0.5);
+    }
+    // a name cut short shows whole in its tooltip
+    const cut = app.locator('.layers-list .lfx-label', { hasText: /^Внутреннее свечение$/ }).first();
+    if (await cut.evaluate(e => e.scrollWidth > e.clientWidth)) {
+      await cut.hover();
+      await expect(cut).toHaveAttribute('data-tip', 'Внутреннее свечение');
+    }
+  });
+});

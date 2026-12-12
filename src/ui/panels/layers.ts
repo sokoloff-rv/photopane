@@ -19,6 +19,8 @@ const TW = 40, TH = 30;
 const MANY_DROP = new Set(['groupLayers', 'duplicate', 'deleteLayer']);
 /** The tooltips of the chains at the ends of the rows (see chainRows). */
 const CHAIN_TIPS = { selected: 'layers.linked', moves: 'layers.linkedMoves', inside: 'layers.linkedInside' };
+/** How far the rows of a layer's effects stand in from its «Effects» row (px): one group step. */
+const FX_NEST = 14;
 
 export class LayersPanel extends Panel {
   private list: HTMLElement;
@@ -28,6 +30,11 @@ export class LayersPanel extends Panel {
   /** Layers whose effects list is expanded (shown under the layer). */
   private fxOpen = new Set<number>();
   private fxSeen = new Set<number>();
+  /**
+   * Layers whose effects are folded under their «Effects» row (its arrow): that row alone is shown. Kept while the
+   * whole list is folded with the fx button; the panel's state for the session, not the document's.
+   */
+  private fxFolded = new Set<number>();
   private dragId = -1;
   /** A layer's name being typed in its row (rename): the field is kept through a redraw of the list. */
   private renaming: { id: number; input: HTMLInputElement } | null = null;
@@ -336,10 +343,22 @@ export class LayersPanel extends Panel {
   /**
    * Effects listed under a layer: the eye of the «Effects» row turns them all off and on again together (each keeps its
    * own state: one hidden with its own eye stays hidden), an effect's eye toggles that effect; a double click opens
-   * Layer Style on it.
+   * Layer Style on it. The effects' rows stand one step in from the «Effects» row, nested in it; the arrow after its
+   * label folds them and unfolds them again (the «Effects» row stays).
    */
   private fxRows(d: Doc, l: Layer, depth: number) {
     const indent = depth * 14 + 34;
+    // (the effects' eyes one group step in, under the beginning of the «Effects» label)
+    const nested = indent + FX_NEST;
+    const folded = this.fxFolded.has(l.id);
+    // (the space before the eye keeps its width, so the eyes stay in their column in a narrow panel)
+    const pad = (w: number) => el('span', { class: 'lfx-pad', style: { width: w + 'px' } });
+    // a name cut short in a narrow panel shows whole in its tooltip
+    const label = (text: string) => {
+      const s = el('span', { class: 'lfx-label' }, text);
+      s.addEventListener('pointerover', () => { if (s.scrollWidth > s.clientWidth) s.dataset.tip = text; else delete s.dataset.tip; });
+      return s;
+    };
     const allOff = !!l.effects.disabled;
     const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll') }, icon(allOff ? 'eyeOff' : 'eye', 13));
     master.addEventListener('click', e => {
@@ -351,11 +370,20 @@ export class LayersPanel extends Panel {
       l.touch();
       app.commit('h.layerProps');
     });
-    const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent - 26 + 'px' } }), master, el('span', { class: 'lfx-label' }, t('layers.effects')));
+    // (UI state only: no step, the picture is not drawn again; not a click of the row, so two quick clicks on it are no
+    // double click opening Layer Style)
+    const fold = el('button', { class: 'lfx-fold', title: t('layers.fxFold') }, icon(folded ? 'chevronRight' : 'chevronDown', 11));
+    fold.addEventListener('click', e => {
+      e.stopPropagation();
+      if (this.fxFolded.has(l.id)) this.fxFolded.delete(l.id); else this.fxFolded.add(l.id);
+      app.update('layers');
+    });
+    const head = el('div', { class: 'lfx-row head' }, pad(indent - 26), master, label(t('layers.effects')), fold);
     // our own double click (isDouble), not the system one: two quick clicks on an effect's eye counted as a
     // double click on its row and opened Layer Style
     head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
     this.list.append(head);
+    if (folded) return;
     for (const k of FX_KINDS) {
       // (several of a kind each have a row, the top one first)
       fxOf(l.effects, k).forEach((fxo, i) => {
@@ -379,7 +407,7 @@ export class LayersPanel extends Panel {
           app.commit('h.layerProps');
         });
         // (dimmed when hidden with its own eye, or with all of them)
-        const row = el('div', { class: 'lfx-row' + (hidden || allOff ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
+        const row = el('div', { class: 'lfx-row' + (hidden || allOff ? ' off' : '') }, pad(nested - 26), eye, label(t('fx.' + k)));
         row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
         this.list.append(row);
       });

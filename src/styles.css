@@ -717,7 +717,15 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .lfx-row:hover { background-color: var(--fill); color: var(--text); }
 /* the last of a layer's effects: the space above the next line is its own (see .lrow.end) */
 .lfx-row.end { height: calc(22px + var(--line-d) + var(--sep-air)); border-bottom: var(--sep-air) solid transparent; background-clip: padding-box; border-bottom-left-radius: 5px calc(5px + var(--sep-air)); border-bottom-right-radius: 5px calc(5px + var(--sep-air)); }
+/* (a narrow panel: the name cut short on its one line, the space before the eye kept) */
+.lfx-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lfx-pad { flex: none; }
 .lfx-row.head .lfx-label { color: var(--text3); }
+/* the «Effects» row's eye and the arrow folding the effects under it: the colour of its label in every state (a
+   backing shows them pointed at) */
+.lfx-row.head .lrow-eye, .lfx-fold { color: var(--text3); }
+.lfx-row.head .lrow-eye:hover, .lfx-fold:hover { background: var(--fill-hover); }
+.lfx-fold { border: 0; background: none; padding: 3px 2px; margin-left: -1px; border-radius: 4px; display: flex; align-items: center; flex: none; }
 .lfx-row.off .lfx-label { opacity: 0.45; }
 .lrow-eye.sm { width: 22px; height: 20px; }
 

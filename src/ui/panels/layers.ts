@@ -289,7 +289,8 @@ export class LayersPanel extends Panel {
       // expanded by default the first time a layer with effects is shown
       if (!this.fxSeen.has(l.id)) { this.fxSeen.add(l.id); this.fxOpen.add(l.id); }
       const open = this.fxOpen.has(l.id);
-      fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
+      // (dimmed while the effects are all turned off with the eye of their «Effects» row, as the rows are)
+      fx = el('button', { class: 'lrow-fx' + (l.effects.disabled ? ' off' : ''), title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
       fx.addEventListener('click', e => {
         e.stopPropagation();
         if (open) this.fxOpen.delete(l.id); else this.fxOpen.add(l.id);
@@ -332,10 +333,25 @@ export class LayersPanel extends Panel {
     return r;
   }
 
-  /** Effects listed under a layer: eye toggles an effect, double click opens Layer Style on it. */
+  /**
+   * Effects listed under a layer: the eye of the «Effects» row turns them all off and on again together (each keeps its
+   * own state: one hidden with its own eye stays hidden), an effect's eye toggles that effect; a double click opens
+   * Layer Style on it.
+   */
   private fxRows(d: Doc, l: Layer, depth: number) {
     const indent = depth * 14 + 34;
-    const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent + 'px' } }), el('span', { class: 'lfx-label' }, t('layers.effects')));
+    const allOff = !!l.effects.disabled;
+    const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll') }, icon(allOff ? 'eyeOff' : 'eye', 13));
+    master.addEventListener('click', e => {
+      // (not a click of the row: two quick clicks on the eye are not a double click opening Layer Style)
+      e.stopPropagation();
+      if (!this.finishTool(l)) return;
+      // (the state now, not as drawn: two clicks before the list is drawn again turn them off and on)
+      if (l.effects.disabled) delete l.effects.disabled; else l.effects.disabled = true;
+      l.touch();
+      app.commit('h.layerProps');
+    });
+    const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent - 26 + 'px' } }), master, el('span', { class: 'lfx-label' }, t('layers.effects')));
     // our own double click (isDouble), not the system one: two quick clicks on an effect's eye counted as a
     // double click on its row and opened Layer Style
     head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
@@ -350,12 +366,20 @@ export class LayersPanel extends Panel {
           e.stopPropagation();
           if (!this.finishTool(l)) return;
           // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
+          if (l.effects.disabled) {
+            // with them all turned off, this one's eye turns them on with this one alone shown (the others hidden with
+            // their own eyes), so that the eyes say what is drawn
+            delete l.effects.disabled;
+            for (const kk of FX_KINDS) for (const o of fxOf(l.effects, kk)) if (o.enabled || o._hidden) { o.enabled = false; o._hidden = true; }
+            fxo.enabled = true; delete fxo._hidden;
+          }
           // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
-          if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
+          else if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
           l.touch();
           app.commit('h.layerProps');
         });
-        const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
+        // (dimmed when hidden with its own eye, or with all of them)
+        const row = el('div', { class: 'lfx-row' + (hidden || allOff ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
         row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
         this.list.append(row);
       });

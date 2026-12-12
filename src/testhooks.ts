@@ -13,7 +13,7 @@
  */
 import type { App } from './app';
 import { Doc } from './core/document';
-import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects } from './core/layer';
+import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects, type FxKind } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
@@ -63,7 +63,7 @@ export interface LayerInfo {
 export interface LayerProps {
   name?: string; visible?: boolean; opacity?: number; fillOpacity?: number; blend?: BlendMode; clipped?: boolean;
   lockAlpha?: boolean; color?: LayerColor; x?: number; y?: number;
-  /** merged into the layer's style kind by kind: `{ stroke: [{ enabled: true, size: 4 }] }` */
+  /** merged into the layer's style kind by kind: `{ stroke: [{ enabled: true, size: 4 }] }`; `disabled`: all turned off together */
   effects?: { [K in keyof LayerEffects]?: LayerEffects[K] extends (infer T)[] ? Partial<T>[] : Partial<LayerEffects[K]> };
 }
 
@@ -578,7 +578,8 @@ export function installTestHooks(app: App) {
     if (p.effects) {
       const fx = l.effects as any;
       for (const [k, v] of Object.entries(p.effects) as [keyof LayerEffects, any][]) {
-        if (Array.isArray(v)) fx[k] = v.map((x, i) => ({ ...(fx[k][i] ?? defaultEffect(k)), ...x }));
+        // (`disabled`: the effects all turned off together, or on again with false)
+        if (k === 'disabled') { if (v) fx.disabled = true; else delete fx.disabled; } else if (Array.isArray(v)) fx[k] = v.map((x, i) => ({ ...(fx[k][i] ?? defaultEffect(k as FxKind)), ...x }));
         else fx[k] = { ...fx[k], ...v };
       }
     }

@@ -448,6 +448,7 @@ const D: Record<string, [string, string]> = {
   'fonts.unavailableApp': ['Шрифты документа не найдены на этом компьютере: {0}. Текст отображается как в PSD, но при редактировании будет заменён похожим шрифтом.', 'This document\'s fonts weren\'t found on this computer: {0}. Text still looks as it did in the PSD, but editing will fall back to a similar font.'],
 
   'layers.effects': ['Эффекты', 'Effects'],
+  'layers.fxAll': ['Скрыть или показать все эффекты слоя', 'Hide or show all the layer\'s effects'],
   'layers.fxHint': ['Показать или скрыть список эффектов; двойной клик открывает стиль слоя', 'Show or hide the list of effects; double-click to edit Layer Style'],
 
   // menus

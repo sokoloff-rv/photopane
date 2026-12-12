@@ -711,6 +711,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 /* effects listed under a layer */
 .lrow-fx { display: inline-flex; align-items: center; gap: 1px; border: 0; background: none; color: var(--text2); padding: 2px 3px; border-radius: 4px; font-style: italic; font-weight: 600; font-size: calc(11px + var(--text-d)); }
 .lrow-fx:hover { background: var(--fill-hover); color: var(--text); }
+.lrow-fx.off > span { opacity: 0.45; }
 .lfx-row { display: flex; align-items: center; gap: 4px; height: calc(22px + var(--line-d)); padding-right: 8px; color: var(--text2); font-size: calc(11.5px + var(--text-d)); user-select: none; border-radius: 5px; }
 .lfx-row:hover { background-color: var(--fill); color: var(--text); }
 /* the last of a layer's effects: the space above the next line is its own (see .lrow.end) */

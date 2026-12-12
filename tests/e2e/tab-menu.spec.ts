@@ -594,7 +594,7 @@ test.describe('in the desktop app, a tab\'s menu', () => {
     await expect(app.locator('.toast.error')).toHaveText('Could not copy the path');
   });
 
-  const MANAGERS = [['Windows', 'explorer', 'Show in Explorer', 'Открыть в проводнике'], ['macOS', 'finder', 'Reveal in Finder', 'Показать в Finder'], ['Linux', 'folder', 'Show in Folder', 'Открыть в папке']];
+  const MANAGERS = [['Windows', 'explorer', 'Show in Explorer', 'Открыть в проводнике'], ['macOS', 'finder', 'Reveal in Finder', 'Показать в Finder'], ['Linux', 'folder', 'Show in Folder', 'Показать в папке']];
   for (const [system, id, label] of MANAGERS) {
     test(`names the file manager as the system does: ${label} on ${system}`, async ({ app }) => {
       const path = system === 'Windows' ? PATH : '/home/me/Мои фото, 2026/Photo one.png';

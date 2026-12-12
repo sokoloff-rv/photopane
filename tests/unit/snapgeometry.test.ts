@@ -276,6 +276,19 @@ describe('snapMove: margins come last, and only what still holds where the box e
     const xs = [277, 276, 275, 274, 273].map(x => moved(box(x, 24, 159, 197), s, { tol: T, gaps: true, whole: true }).x);
     for (let i = 1; i < xs.length; i++) expect(xs[i], xs.join()).toBeLessThanOrEqual(xs[i - 1]);
   });
+
+  it('a gap that stops holding once the other way sticks refuses only gaps at its shift, not a margin that holds there', () => {
+    // At y 460/461 the object at 186,272 still faces the box by a pixel or two and gives an equal gap at the same shift
+    // as the left margin of 25 (the object at 365 is 25 from the right edge); the top sticking to 462 takes that
+    // neighbour away. The margin still holds there: the box sticks to it from every place near it, not only from some
+    // (it fell off it at 20 and 22 and stuck again at 18, a flicker as it was dragged slowly towards it).
+    const s: Scene = { width: 563, height: 785, guides: { v: [], h: [] }, objects: [box(233, 251, 170, 57), box(498, 143, 51, 184), box(365, 487, 173, 41), box(370, 265, 107, 162), box(186, 272, 95, 190)] };
+    const o = { tol: T, gaps: true, whole: true };
+    for (let x = 18; x <= 24; x++) for (const y of [460, 461, 462]) expect(moved(box(x, y, 101, 42), s, o), `${x},${y}`).toEqual(box(25, 462, 101, 42));
+    // and the hints say why: the box's left margin and the other object's right one, both 25 wide
+    const h = snapHints(box(25, 462, 101, 42), s, { eps: 0.5, gaps: true });
+    expect(h.gaps.filter(g => g.axis === 'x').map(g => g.to - g.from)).toEqual([25, 25]);
+  });
 });
 
 describe('snapHints', () => {
@@ -454,6 +467,34 @@ describe('fuzz: what the box does is what the hints say', () => {
       }
     }
     expect(steps).toBeGreaterThan(20000);
+  }, 30000);
+
+  it('a box dragged slowly among loose objects, free both ways, sticks no further than it may and never without a hint', () => {
+    // (scattered objects of any size: here a gap that stops holding once the other way sticks is common, and what
+    // is put aside for it must not leave the box anywhere unexplained)
+    const r = rng(1149927 + 2), int = (a: number, b: number) => a + Math.floor(r() * (b - a + 1));
+    let steps = 0, moves = 0;
+    for (let k = 0; k < 150; k++) {
+      const W = int(400, 1200), H = int(300, 900), objects: Box[] = [];
+      for (let n = int(2, 10); objects.length < n;) objects.push(box(int(0, W - 20), int(0, H - 20), int(20, 200), int(20, 200)));
+      const s: Scene = { width: W, height: H, guides: { v: [], h: [] }, objects };
+      const o = { tol: T, gaps: true, whole: true };
+      const w = int(20, 200), h = int(20, 200), ax = r() < 0.5 ? 'x' as const : 'y' as const, y0 = int(0, H - h), x0 = int(0, W - w);
+      for (let j = -10; j < (ax === 'x' ? W : H); j += 2) {
+        const m = ax === 'x' ? box(j, y0, w, h) : box(x0, j, w, h);
+        const d = snapMove(m, s, o), where = JSON.stringify({ k, s, m, d });
+        expect(Math.abs(d.dx) <= T + 0.5 + 1e-6 && Math.abs(d.dy) <= T + 0.5 + 1e-6, where).toBe(true);
+        const at = { ...m, x: m.x + d.dx, y: m.y + d.dy };
+        const hints = snapHints(at, s, { eps: 0.5, gaps: true });
+        for (const a of ['x', 'y'] as const) if (at[a] !== m[a]) {
+          moves++;
+          expect(hints.lines.some(l => l[a] !== undefined) || hints.gaps.some(g => g.axis === a), where).toBe(true);
+        }
+        steps++;
+      }
+    }
+    expect(steps).toBeGreaterThan(20000);
+    expect(moves).toBeGreaterThan(5000);
   }, 30000);
 });
 

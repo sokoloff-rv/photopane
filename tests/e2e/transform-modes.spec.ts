@@ -569,6 +569,9 @@ test.describe('Free Transform: Distort and Perspective', () => {
     await expect(hint(app)).toContainText('Ctrl+side to skew');
     await expect(hint(app)).not.toContainText('distort');
     await expect(hint(app)).not.toContainText('perspective');
+    // (and keep their names for screen readers: the tooltip went to what holds them)
+    await expect(modeButton(app, 'distort')).toHaveAccessibleName('Distort (Ctrl+corner)');
+    await expect(modeButton(app, 'perspective')).toHaveAccessibleName('Perspective (Ctrl+Alt+Shift+corner)');
     for (const mode of ['distort', 'perspective'] as const) {
       const holder = bar(app).locator('.opt-off', { has: app.locator(`button[data-mode="${mode}"]`) });
       await expect(holder).toHaveAttribute('data-tip', 'A type layer cannot be distorted until it is rasterized');

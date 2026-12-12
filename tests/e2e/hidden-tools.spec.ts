@@ -292,6 +292,45 @@ test.describe('hiding tools from the toolbar', () => {
     expect(await fits()).toBe(true);
   });
 
+  test('in a low window, Free Transform used meanwhile keeps the hidden tool\'s button: no column goes, the picture stays put', async ({ app }) => {
+    await app.setViewportSize({ width: 1200, height: 420 });
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300 });
+      await pp.addLayer({ name: 'Box', x: 100, y: 100, width: 100, height: 80, fill: '#cc3333' });
+    });
+    const boxes = () => app.locator('.tools > .tool-btn').evaluateAll(bs => bs.map(b => Math.round(b.getBoundingClientRect().left)));
+    const columns = async () => new Set(await boxes()).size;
+    await expect.poll(columns).toBeGreaterThan(1);
+    const rows = Math.max(...[...(await boxes()).reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<number, number>()).values()]);
+    // tools hidden until the buttons (••• with them) fill their last column: the button of the one on opens a new one
+    const names = ['Sharpen', 'Smudge', 'Burn', 'Shape', 'Color Replacement', 'Perspective Crop', 'Magic Wand', 'Spot Healing Brush', 'Paint Bucket', 'Eyedropper'];
+    let hidden = 0;
+    while ((await boxes()).length % rows !== 0 || !hidden) await hide(app, names[hidden++]);
+    const before = await columns();
+    await app.evaluate(() => window.__photopane.setTool('sharpen'));
+    await expect.poll(columns).toBe(before + 1);
+    const corner = () => app.evaluate(() => { const p = window.__photopane.toScreen(0, 0); return [Math.round(p.x), Math.round(p.y)]; });
+    const at = await corner();
+    const lit = () => temp(app).evaluate(b => b.classList.contains('on'));
+    expect(await lit()).toBe(true);
+
+    await app.keyboard.press('ControlOrMeta+t');
+    await expect.poll(() => tool(app)).toBe('transform');
+    await app.waitForTimeout(200);
+    // the button stays (not lit while the transform is in hand, as the other tools' buttons), the columns and the picture as they were
+    await expect(temp(app)).toHaveAttribute('aria-label', 'Sharpen');
+    expect(await lit()).toBe(false);
+    expect(await columns()).toBe(before + 1);
+    expect(await corner()).toEqual(at);
+
+    await app.keyboard.press('Escape');
+    await expect.poll(() => tool(app)).toBe('sharpen');
+    expect(await lit()).toBe(true);
+    expect(await columns()).toBe(before + 1);
+    expect(await corner()).toEqual(at);
+  });
+
   test('a tool\'s menu: Hide from Toolbar and Show Help, which opens Learn at its description (or goes there in the open window)', async ({ app }) => {
     const learn = () => dialog(app, 'Learn PhotoPane');
     const target = () => learn().locator('.guide-item.target');

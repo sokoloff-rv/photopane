@@ -94,6 +94,8 @@ export class App {
   /** Controls of an open correction window shown in the options bar instead of the tool's (Adjust presets). */
   sideOptions: { icon: string; title: string; items: () => (HTMLElement | null)[] } | null = null;
   spaceDown = false;
+  /** The button focused with the keyboard (see the focusin listener), or null. */
+  private keyFocused: HTMLElement | null = null;
 
   viewport!: Viewport;
   /** Compare: left and right panes (viewport is the active one) */
@@ -191,6 +193,12 @@ export class App {
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
+    // a button reached with the keyboard (Tab) takes Enter and Space itself (onKeyDown); one clicked does not (a click
+    // leaves the button focused in Chromium, and Space after it still pans, Enter still applies a crop)
+    window.addEventListener('focusin', e => {
+      const tgt = e.target as HTMLElement;
+      this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') ? tgt : null;
+    });
     // Linux: letting go of the middle button pastes the text last selected anywhere in the system, as a paste event.
     // Outside a text field (where it still pastes) it is no paste: the wheel pressed to move the picture pasted
     // PhotoPane's clipboard as a new layer, and finished what the tool had under way (a lasso's points were gone).
@@ -687,6 +695,8 @@ export class App {
 
   /* ---------------- tools ---------------- */
   private prevTool: Tool | null = null;
+  /** The tool chosen on the toolbar: the one in hand, or under a temporary one (free transform etc.) the one it gives way back to. */
+  get baseTool(): Tool { return this.prevTool ?? this.tool; }
 
   /** Temporarily switch to a tool that is not on the toolbar (free transform etc.). */
   pushTool(tl: Tool) {
@@ -855,6 +865,8 @@ export class App {
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
+    // (Enter and Space on a button reached with the keyboard press it, as the browser does: not a shortcut)
+    if ((e.key === 'Enter' || e.key === ' ') && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) return;
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();

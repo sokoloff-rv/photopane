@@ -282,6 +282,8 @@ export class TextTool extends Tool<TextOpts> {
       // (the same colour: nothing changes, and the text gets the keyboard back all the same, as after a change)
       else this.focusSoon();
     }
+    // (a background colour picked meanwhile: the text gets the keyboard back too, so the next key is typed in it)
+    else if (!fg && this.editing) this.focusSoon();
     app.update('options');
   }
 

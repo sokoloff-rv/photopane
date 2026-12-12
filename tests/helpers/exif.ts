@@ -115,6 +115,27 @@ export function stripThumbTiff(o: { bigEndian?: boolean; type: 3 | 4; strips: nu
   u32(ifd1 + 50, 0);
   return t;
 }
+/**
+ * A crafted big-endian TIFF structure of IFDs laid over each other, `n` entries long (64 KiB at n = 5456): IFD0's
+ * entries are Exif IFD pointers whose values (UNDEFINED, 5 bytes: stored apart) point at the starts of other IFDs, 2
+ * bytes before an entry of IFD0, each of them read over the rest of IFD0 (its count is the low half of the entry
+ * before). IFD1 has a small JPEG thumbnail, so the thumbnail is dropped and the rest of the structure read.
+ */
+export function overlappingIfdsTiff(n: number): Uint8Array {
+  const t = new Uint8Array(8 + 2 + 12 * n + 4 + 30 + 8), dv = new DataView(t.buffer);
+  t.set([0x4d, 0x4d, 0, 42]); dv.setUint32(4, 8);
+  dv.setUint16(8, n);
+  for (let j = 0; j < n; j++) {
+    const e = 10 + 12 * j;
+    dv.setUint16(e, 0x8769); dv.setUint16(e + 2, 7); dv.setUint32(e + 4, 5); dv.setUint32(e + 8, 8 + 12 * (n - 1 - j));
+  }
+  const link = 10 + 12 * n, ifd1 = link + 4;
+  dv.setUint32(link, ifd1);
+  dv.setUint16(ifd1, 2);
+  dv.setUint16(ifd1 + 2, 0x0201); dv.setUint16(ifd1 + 4, 4); dv.setUint32(ifd1 + 6, 1); dv.setUint32(ifd1 + 10, ifd1 + 30);
+  dv.setUint16(ifd1 + 14, 0x0202); dv.setUint16(ifd1 + 16, 4); dv.setUint32(ifd1 + 18, 1); dv.setUint32(ifd1 + 22, 8);
+  return t;
+}
 /** What a reader finds in an EXIF segment made by exifSegment (or kept from one). */
 export function readExifSegment(seg: Uint8Array) {
   const T = 10, dv = new DataView(seg.buffer, seg.byteOffset, seg.byteLength);

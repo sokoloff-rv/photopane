@@ -340,6 +340,39 @@ test.describe('Transfer Settings', () => {
     expect((await appSettings(app)).cropPresets).toEqual(BANNERS);
   });
 
+  // (the options showed Full HD while the frame stayed square, and Apply stretched the square to 1920 × 1080)
+  test('imported while Crop is up, a preset of other proportions gives the frame of them; the same ones keep the frame', async ({ app }) => {
+    const fullHd = { app: 'PhotoPane', kind: 'settings', version: 1, interface: {}, recentColors: [], settings: { tools: { crop: { ratio: 'px:1920x1080' } } } };
+    const frame = () => app.evaluate(() => window.__photopane.cropFrame());
+    await app.evaluate(async q => { await window.__photopane.openFile(q, 'q.png'); }, await quartersFile(app, 1600, 1200));
+    await app.evaluate(() => window.__photopane.setTool('crop'));
+    await app.locator('select.crop-preset').selectOption('1:1');
+    expect(await frame()).toEqual({ x: 200, y: 0, w: 1200, h: 1200 });
+    await importFile(app, fullHd);
+    expect((await app.evaluate(() => window.__photopane.tool().options)).ratio).toBe('px:1920x1080');
+    await expect(app.locator('select.crop-preset')).toHaveValue('px:1920x1080');
+    expect(await frame()).toEqual({ x: 0, y: 150, w: 1600, h: 900 });
+    // the frame moved, and the same preset imported again: the frame stays where it was put
+    await app.evaluate(() => { const c = window.__photopane.app.tool as any; c.rect = { x: 0, y: 100, w: 1600, h: 900 }; });
+    await importFile(app, fullHd);
+    expect(await frame()).toEqual({ x: 0, y: 100, w: 1600, h: 900 });
+    // Apply: the picture is scaled evenly, its white middle square stays square
+    await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('tool.crop');
+    const d = await app.evaluate(() => window.__photopane.document());
+    expect([d.width, d.height]).toEqual([1920, 1080]);
+    const sq = await app.evaluate(() => {
+      const p = window.__photopane.pixels();
+      let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+      for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) {
+        const o = (y * p.width + x) * 4;
+        if (p.data[o] > 240 && p.data[o + 1] > 240 && p.data[o + 2] > 240) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      }
+      return { w: x1 - x0 + 1, h: y1 - y0 + 1 };
+    });
+    expect(Math.abs(sq.w - sq.h) <= 1 && sq.w >= 8 && sq.w <= 11, JSON.stringify(sq)).toBe(true);
+  });
+
   test('a file over 1 MB is refused as not a settings file, and changes nothing', async ({ app }) => {
     await openSettings(app);
     const before = await app.evaluate(() => ({ ...localStorage }));

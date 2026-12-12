@@ -7,7 +7,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { psdFile, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
-import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumbTiff, STRIP_CAMERA } from '../helpers/exif';
+import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumbTiff, overlappingIfdsTiff, STRIP_CAMERA } from '../helpers/exif';
 import { psdToDoc, docToPsd } from '../../src/io/psd';
 import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
 import { readExif } from '../../src/io/exifread';
@@ -260,7 +260,7 @@ describe('EXIF in a PSD', () => {
     expect(psdResource(save(open(psdFile())), EXIF)).toBeNull();
   });
 
-  it('EXIF that cannot be kept with the picture (too long for a JPEG segment, or not a TIFF structure) is noted as lost by saving over the file', () => {
+  it('EXIF that cannot be kept with the picture (too long for a JPEG segment, not a TIFF structure, or its directories crafted to be read over and over) is noted as lost by saving over the file', () => {
     const tiff = tiffOf(exifSegment({ orientation: 1, thumbnail: null }));
     // (65 527 bytes is the most a segment holds after its marker, length and "Exif\0\0")
     const most = new Uint8Array(65527), over = new Uint8Array(65528);
@@ -273,6 +273,9 @@ describe('EXIF in a PSD', () => {
     expect(long.exif).toBeNull();
     expect(long.psdLosses).toEqual(['exif']);
     expect(open(psdFile({ exif: new Uint8Array(40).fill(7) })).psdLosses).toEqual(['exif']);
+    const crafted = open(psdFile({ exif: overlappingIfdsTiff(5456) }));
+    expect(crafted.exif).toBeNull();
+    expect(crafted.psdLosses).toEqual(['exif']);
     expect(open(psdFile()).psdLosses).toEqual([]);
   });
 
@@ -392,5 +395,34 @@ describe('a glow drawn with a gradient in a PSD', () => {
     expect(listed.psdLosses).toEqual([]);
     expect(listed.layers[1].effects.outerGlow.enabled).toBe(false);
     expect(psdGlow(save(listed))).toBeUndefined();
+  });
+});
+
+describe('settings of a glow that are written as the usual ones', () => {
+  const CONE = { name: 'Cone', curve: [{ x: 0, y: 0 }, { x: 128, y: 255 }, { x: 255, y: 0 }] };
+  const settings = {
+    contour: { contour: CONE }, jitter: { jitter: 0.8 }, noise: { noise: 0.3 }, 'anti-aliasing': { antialiased: true },
+  } as const;
+  const cases = Object.entries(settings).flatMap(([what, s]) => (['gradient', 'solid'] as const).flatMap(glow =>
+    [false, true].map(inner => [what, glow, inner, s] as const)));
+
+  it.each(cases)('%s of a glow in use (%s, inner: %s) is a loss: saving over the file asks first', (_, glow, inner, s) => {
+    const file = psdFile({ glow, inner, glowSettings: s });
+    // (the file has it, and PhotoPane writes the glow without it)
+    expect(psdGlow(file, inner)).toMatchObject(s);
+    expect(psdGlow(save(open(file)), inner)).toMatchObject({ jitter: 0, noise: 0, antialiased: false, contour: { name: 'Linear' } });
+    expect(open(file).psdLosses).toEqual(['fx']);
+  });
+
+  it('a glow with the usual ones (a linear contour named so, no jitter, noise or anti-aliasing) is no loss', () => {
+    const glowSettings = { contour: { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] }, jitter: 0, noise: 0, antialiased: false };
+    for (const glow of ['gradient', 'solid'] as const) for (const inner of [false, true]) {
+      expect(open(psdFile({ glow, inner, glowSettings })).psdLosses).toEqual([]);
+    }
+  });
+
+  it('a glow not in use, which is not written at all, is no loss whatever its settings', () => {
+    const glowSettings = { contour: CONE, jitter: 0.8, noise: 0.3, antialiased: true };
+    for (const inner of [false, true]) expect(open(psdFile({ glow: 'listed', inner, glowSettings })).psdLosses).toEqual([]);
   });
 });

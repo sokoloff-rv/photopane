@@ -69,7 +69,7 @@ export class Viewport {
    * The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler); `press`: where the pointer
    * was pressed on it, across it (screen coordinates).
    */
-  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; press?: number; scene?: Scene | null } | null = null;
+  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; press?: number; scene?: Scene | null; last?: PEvent } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
@@ -113,6 +113,8 @@ export class Viewport {
     ov.addEventListener('pointermove', e => this.onMove(e));
     ov.addEventListener('pointerup', e => this.onUp(e));
     ov.addEventListener('pointercancel', e => this.onUp(e));
+    // (Ctrl pressed or let go while a guide is dragged: it sticks again, or goes freely, at once where the pointer is)
+    for (const type of ['keydown', 'keyup'] as const) window.addEventListener(type, e => this.guideCtrl(e));
     // (before any press reaches what it is aimed at: it is no press of a tool until onDown gives it to one)
     window.addEventListener('pointerdown', () => { this.presses = [this.presses[1], null]; }, true);
     ov.addEventListener('dblclick', e => {
@@ -739,6 +741,15 @@ export class Viewport {
     return to;
   }
 
+  /** Ctrl pressed or let go while a guide is dragged: placed again where the pointer last was, sticking or not. */
+  private guideCtrl(e: KeyboardEvent) {
+    const g = this.guideDrag, last = g?.last;
+    if (this.dragging !== 'guide' || !g || !last || !this.doc || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    g.last = { ...last, ctrl: e.ctrlKey || e.metaKey };
+    this.doc.guides[g.axis][g.index] = this.guidePlace(g.last);
+    this.renderOverlay();
+  }
+
   /** Is the pointer, dragging a guide, out of the picture or over its ruler (let go there, the guide is removed)? */
   private guideOut(pe: PEvent): boolean {
     const g = this.guideDrag!, d = this.doc!, ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
@@ -861,6 +872,7 @@ export class Viewport {
     }
     if (this.dragging === 'pick') { this.pickAt(pe); return; }
     if (this.dragging === 'guide' && this.guideDrag) {
+      this.guideDrag.last = pe;
       this.doc.guides[this.guideDrag.axis][this.guideDrag.index] = this.guidePlace(pe);
       this.renderOverlay();
       return;
@@ -893,6 +905,8 @@ export class Viewport {
       const pe = this.ev(e);
       const g = this.guideDrag;
       const d = this.doc;
+      // (a guide that was dragged goes where it is let go, sticking or not as Ctrl is then; one only clicked stays)
+      if (g.last) d.guides[g.axis][g.index] = this.guidePlace(pe);
       const pos = d.guides[g.axis][g.index];
       // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
       // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go

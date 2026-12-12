@@ -1303,6 +1303,127 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
   });
 });
 
+test.describe('A narrow frame or shape across an edge, and a guide with Ctrl', () => {
+  /** A white 400 × 400 picture at 100 %, a box 60 × 100 at 100, 70 on it, a selection elsewhere. */
+  async function boxPicture(app: Page) {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 400, background: '#ffffff' });
+      await pp.addLayer({ name: 'Box', x: 100, y: 70, width: 60, height: 100, fill: 'rgb(40,40,220)' });
+      pp.app.viewport.setZoom(1);
+      await pp.select({ rect: [250, 250, 60, 60] });
+      await pp.settle();
+    });
+  }
+  /** The drag from 96, 90 to 104, 130: across the box's left edge (100), both its sides within reach of it. */
+  async function across(app: Page) {
+    await press(app, 96, 90);
+    await dragTo(app, 104, 130);
+    await release(app);
+  }
+  const steps = (app: Page) => app.evaluate(() => window.__photopane.history().steps);
+
+  // (both sides stuck to the edge: the frame was 0 wide, the selection was cleared, and the shape an empty layer)
+  // (each case on a picture of its own: what an earlier case drew, at 96 and 104, would be a place to stick to)
+  test('a marquee and a shape drawn across a layer\'s edge are drawn as dragged, not squeezed to nothing', async ({ app }) => {
+    for (const shape of ['rect', 'ellipse'] as const) {
+      await boxPicture(app);
+      await app.evaluate(shape => window.__photopane.setTool('marquee', { shape, mode: 'new', feather: 0 }), shape);
+      const before = (await steps(app)).length;
+      await across(app);
+      const sel = (await app.evaluate(() => window.__photopane.document())).selection;
+      expect(sel, shape).not.toBeNull();
+      expect(Math.abs(sel!.x - 96) <= 1 && Math.abs(sel!.x + sel!.w - 104) <= 1 && sel!.y === 90 && sel!.h === 40, `${shape}: ${JSON.stringify(sel)}`).toBe(true);
+      expect((await steps(app)).slice(before), shape).toEqual(['h.select']);
+    }
+
+    for (const kind of ['rect', 'ellipse', 'triangle'] as const) {
+      await boxPicture(app);
+      await app.evaluate(async kind => {
+        const pp = window.__photopane;
+        await pp.select(null);
+        await pp.setColors({ fg: [10, 200, 200] });
+        await pp.setTool('shape', { kind, fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
+      }, kind);
+      const before = (await steps(app)).length;
+      await across(app);
+      expect((await steps(app)).slice(before), kind).toEqual(['tool.shape']);
+      // the new layer has the shape in it: filled between x = 96 and 104
+      const shown = await app.evaluate(() => {
+        // (a layer's pixels as they lie in the picture)
+        const pp = window.__photopane, ls = pp.layers(), p = pp.pixels({ layer: ls[ls.length - 1].id });
+        let n = 0, x0 = Infinity, x1 = -Infinity;
+        for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) if (p.data[(y * p.width + x) * 4 + 3] > 128) { n++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+        return { n, x0, x1 };
+      });
+      expect(shown.n, kind).toBeGreaterThan(kind === 'rect' ? 240 : 120);
+      expect(shown.x0 >= 95 && shown.x1 <= 104, `${kind}: ${JSON.stringify(shown)}`).toBe(true);
+    }
+  });
+
+  test('a guide being dragged: Ctrl pressed without moving frees it at once, and it stays where the pointer is let go', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 400, background: '#ffffff' });
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      await pp.setTool('move');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+    const guides = async () => (await app.evaluate(() => window.__photopane.document())).guides.v;
+    const v = await app.evaluate(() => { const r = window.__photopane.app.viewport.el.getBoundingClientRect(); return { left: r.left, top: r.top }; });
+    // pulled out of the left ruler to 196: it sticks to the picture's middle (200)
+    const to = await at(app, 196, 250);
+    const pull = async () => {
+      await app.mouse.move(v.left + 8, to.y);
+      await app.mouse.down();
+      await app.mouse.move(to.x, to.y, { steps: 6 });
+      await settle(app);
+    };
+    await pull();
+    expect(await guides()).toEqual([200]);
+    expect(await lines(app)).toEqual([{ x: 200 }]);
+    // Ctrl pressed, the mouse still: under the pointer, no line
+    await app.keyboard.down('Control');
+    await settle(app);
+    expect(await guides()).toEqual([196]);
+    expect(await lines(app)).toEqual([]);
+    // let go with Ctrl held: it stays there
+    await release(app);
+    await app.keyboard.up('Control');
+    await settle(app);
+    expect(await guides()).toEqual([196]);
+
+    // another one: Ctrl pressed and let go again, the mouse still, it sticks again at once
+    await pull();
+    expect(await guides()).toEqual([196, 200]);
+    await app.keyboard.down('Control');
+    await settle(app);
+    expect(await guides()).toEqual([196, 196]);
+    await app.keyboard.up('Control');
+    await settle(app);
+    expect(await guides()).toEqual([196, 200]);
+    expect(await lines(app)).toEqual([{ x: 200 }]);
+    await release(app);
+    expect(await guides()).toEqual([196, 200]);
+
+    // Ctrl that changed with no key or move reaching the page (pressed while another window had the keys): the
+    // guide goes where the release says, freely
+    await pull();
+    expect(await guides()).toEqual([196, 200, 200]);
+    await app.evaluate(([x, y]) => {
+      const ov = (window.__photopane.app.viewport as any).overlay as HTMLCanvasElement;
+      ov.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: y, button: 0, buttons: 0, ctrlKey: true, pointerId: 1, pointerType: 'mouse' }));
+    }, [to.x, to.y] as const);
+    await settle(app);
+    expect(await guides()).toEqual([196, 200, 196]);
+    expect(await lines(app)).toEqual([]);
+    // (the real button let go afterwards: the drag is over already, nothing changes)
+    await release(app);
+    expect(await guides()).toEqual([196, 200, 196]);
+  });
+});
+
 // (every layer is asked for its box when what things stick to is found: on a big picture with masked layers that took
 // seconds, and it was done on every press of these tools, and on Ctrl+T with View → Snap off)
 test.describe('What things stick to is found only when something is dragged', () => {

@@ -55,14 +55,42 @@ function onOutside(e: Event) {
  * Esc closes what is open. A list of items also keeps Enter and the arrow keys to itself: Enter closes it, as Esc
  * does, and the arrows do nothing, rather than reach the tool behind it (Free Transform was applied or its box
  * nudged with its menu still open). Any other key goes on to the editor; a shortcut that runs a command closes it.
- * The key that closed it, held down, keeps its auto-repeats from the editor until it is let go (App.holdKey).
+ * The key that closed it, held down, keeps its auto-repeats from the editor until it is let go (see holdKey).
  */
 function onKey(e: KeyboardEvent) {
   const mine = itemList && (e.key === 'Enter' || e.key.startsWith('Arrow'));
   if (e.key !== 'Escape' && !mine) return;
   e.stopPropagation();
   if (mine) e.preventDefault();
-  if (!e.key.startsWith('Arrow')) { closeContextMenu(); app.holdKey(e.key); }
+  if (!e.key.startsWith('Arrow')) { closeContextMenu(); holdKey(e.key); }
+}
+
+/** Ends the current holdKey, if one is on. */
+let unhold: (() => void) | null = null;
+/**
+ * The key that closed a popup is held down: its auto-repeats, until it is let go, go nowhere. They are stopped before
+ * anything else sees them (the text being typed in has the keyboard back by then, and Enter typed line breaks into it,
+ * Esc ended its editing; Free Transform was applied or cancelled). A new press of it is the editor's again.
+ */
+function holdKey(key: string) {
+  unhold?.();
+  const down = (e: KeyboardEvent) => {
+    if (e.key !== key) return;
+    if (!e.repeat) { stop(); return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const up = (e: KeyboardEvent) => { if (e.key === key) stop(); };
+  const stop = () => {
+    window.removeEventListener('keydown', down, true);
+    window.removeEventListener('keyup', up, true);
+    window.removeEventListener('blur', stop);
+    if (unhold === stop) unhold = null;
+  };
+  window.addEventListener('keydown', down, true);
+  window.addEventListener('keyup', up, true);
+  window.addEventListener('blur', stop);
+  unhold = stop;
 }
 
 function place(node: HTMLElement, x: number, y: number) {

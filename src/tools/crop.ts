@@ -143,6 +143,20 @@ export class CropTool extends Tool<CropOpts> {
   /** The frame as it is now (document pixels), or null when there is none. */
   frame(): Rect | null { return this.rect ? { ...this.rect } : null; }
 
+  /** What the frame's proportions follow: the preset's ratio or size in pixels, and the orientation. */
+  frameShape(): string {
+    const p = this.preset();
+    return JSON.stringify([p?.r ?? 0, p?.px ?? null, this.o.portrait]);
+  }
+
+  /**
+   * The options were replaced (settings imported) while the frame is up: when its proportions changed (`before` was
+   * frameShape then), the frame of the new ones, as on choosing the preset; the same ones keep the frame.
+   */
+  optionsReplaced(before: string) {
+    if (this.frameShape() !== before && this.rect) this.fitRatio();
+  }
+
   /** Remove the crop frame (Esc / Cancel); a new one can be drawn by dragging. */
   private clear() { this.rect = null; this.drag = null; this.swapped = null; app.update('overlay', 'options'); }
 

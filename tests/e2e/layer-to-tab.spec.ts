@@ -739,6 +739,49 @@ test.describe('layers copied into another document: what they look like there', 
     expectColor(await pixel(app, 82, 40), BLUE);
   });
 
+  test('a masked group lands with what its mask shows in the middle, a layer it hides all of not counted', async ({ app }) => {
+    // a wide picture with a red square at the left and a green one at the right, grouped; the group's mask reveals the
+    // red square and an empty strip right of the green one, which it hides all of
+    const target = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1000, height: 200, name: 'Source' });
+      await pp.addLayer({ name: 'Left', x: 20, y: 80, width: 40, height: 40, fill: 'rgb(220,40,40)' });
+      await pp.addLayer({ name: 'Right', x: 900, y: 80, width: 40, height: 40, fill: 'rgb(40,180,40)' });
+      const b = await pp.newDocument({ width: 100, height: 100, name: 'Target', background: 'rgb(40,60,200)' });
+      return b.id;
+    });
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.activate(pp.documents()[0].id);
+      await pp.setTool('move');
+    });
+    await row(app, 'Left').click();
+    await row(app, 'Right').click({ modifiers: ['ControlOrMeta'] });
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.run('groupLayers');
+      await pp.run('maskHide');
+      const d = pp.app.doc!, m = d.active!.mask!;
+      m.ctx.fillStyle = '#fff';
+      m.ctx.fillRect(10 - m.x, 70 - m.y, 60, 60);
+      m.ctx.fillRect(965 - m.x, 70 - m.y, 25, 60);
+      d.active!.touch();
+      d.invalidate();
+      pp.app.commit('h.layerProps');
+    });
+    expect((await layers(app)).map(l => l[0])).toEqual(['Background', 'Group 1', '  Left', '  Right']);
+    expectColor(await pixel(app, 40, 100), RED);
+    expectColor(await pixel(app, 920, 100), WHITE);
+    await row(app, 'Group 1').dragTo(tab(app, 'Target'));
+    await settle(app);
+    // the red square, all that shows, in the middle of 100 × 100: at (30, 30)
+    expect((await layers(app, target)).slice(2)).toEqual([['  Left', 'raster', 30, 30, 40, 40], ['  Right', 'raster', 910, 30, 40, 40]]);
+    expectColor(await pixel(app, 50, 50), RED);
+    expectColor(await pixel(app, 31, 31), RED);
+    expectColor(await pixel(app, 20, 50), BLUE);
+    expectColor(await pixel(app, 80, 50), BLUE);
+  });
+
   test('a masked layer whose style draws all it shows (its fill at 0 %) lands with what its mask shows in the middle', async ({ app }) => {
     const { target } = await twoDocs(app);
     // a 400 × 40 layer whose mask shows only its rightmost 30 pixels, its fill transparent, a 5 px black stroke outside

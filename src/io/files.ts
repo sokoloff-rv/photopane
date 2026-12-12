@@ -12,7 +12,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, sameFile, saveBaseName } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, pickedOwnFile, sameFile, saveBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -809,7 +809,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
         // (the picture's own JPEG picked in the system's window keeps its metadata too, as Ctrl+S over it does)
-        if (f === 'jpeg' && !withExif && (await sameFile(h, d.fileHandle))) withExif = true;
+        if (f === 'jpeg' && !withExif && (await pickedOwnFile(h, d.fileHandle))) withExif = true;
         await askToWrite(h);
         await inTurn(async () => {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)

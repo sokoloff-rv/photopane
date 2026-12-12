@@ -19,6 +19,7 @@ import { t, getLang, setLang, Lang } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { checkbox } from './controls';
 import { createTools } from '../tools';
+import { CropTool } from '../tools/crop';
 import { getTheme, setTheme, THEMES, Theme } from './theme';
 import { getTextSize, setTextSize, TEXT_SIZES, TextSize } from './textsize';
 import { RECENT_KEY } from './colorpicker';
@@ -292,6 +293,9 @@ function applySettings(imp: ImportedSettings, keys: Secrets | null | 'wrong'): '
   if (Object.keys(ai).length) next.ai = ai; else delete next.ai;
   // (written first: settings that do not fit the storage are not applied, the app keeps saving its own)
   if (!storeSettings(localStorage, SETTINGS_KEY, next)) return 'refused';
+  // (the crop frame up now follows its preset: see below)
+  const crop = app.tool instanceof CropTool ? app.tool : null;
+  const cropShape = crop?.frameShape();
   app.settings = next;
   // every tool's options: its defaults, then what the file has for it
   const fresh = new Map(createTools().map(tl => [tl.id, tl.o]));
@@ -302,6 +306,8 @@ function applySettings(imp: ImportedSettings, keys: Secrets | null | 'wrong'): '
     Object.assign(tl.o, o);
     tl.loadOptions(next.tools?.[tl.id]);
   }
+  // a crop frame up keeps no shape the imported preset does not have (Apply would stretch it to the preset's size)
+  if (crop && cropShape !== undefined) crop.optionsReplaced(cropShape);
   app.fg = next.fg ? { ...next.fg } : { ...BLACK };
   app.bg = next.bg ? { ...next.bg } : { ...WHITE };
   setGpuAllowed(next.gpu !== false);

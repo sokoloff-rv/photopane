@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { extractExif, insertExif, exifFromTiff } from '../../src/io/exif';
-import { exifSegment, jfifSegment, jpegOf, readExifSegment, findExif, stripThumbTiff, STRIP_CAMERA } from '../helpers/exif';
+import { exifSegment, jfifSegment, jpegOf, readExifSegment, findExif, stripThumbTiff, overlappingIfdsTiff, STRIP_CAMERA } from '../helpers/exif';
 
 const buf = (b: Uint8Array) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 const THUMB = new Uint8Array(200).fill(0xab);
@@ -243,6 +243,37 @@ describe('an uncompressed thumbnail', () => {
       // (the first lists are the thumbnail's: it is wiped and cut off, as before)
       expect(seg.length).toBe(10 + X);
       expect(has(seg, 0xcd, 1)).toBe(false);
+      expect(readExifSegment(seg).nextIfd).toBe(0);
+    }
+  });
+
+  it('crafted IFDs laid over each other, each read over the rest of the segment, make the EXIF unreadable at once', () => {
+    // (64 KiB of them were read about 15 million entries over, which took over 2 s and a gigabyte to open the picture)
+    const tiff = overlappingIfdsTiff(5456);
+    const L = 10 + tiff.length;
+    expect(L).toBeLessThan(0xffff);
+    const push = Array.prototype.push;
+    let pushes = 0;
+    Array.prototype.push = function (this: unknown[], ...items: unknown[]) {
+      if (++pushes > 2 * L) throw new Error('the directories were read over and over');
+      return push.apply(this, items);
+    };
+    const t0 = performance.now();
+    let out: (Uint8Array | null)[];
+    try {
+      out = [exifFromTiff(tiff), extractExif(buf(jpegOf(segmentOf(tiff))))];
+    } finally {
+      Array.prototype.push = push;
+    }
+    expect(performance.now() - t0).toBeLessThan(200);
+    // (not kept: as EXIF that cannot be read; a PSD notes it as lost by saving over the file)
+    expect(out).toEqual([null, null]);
+  });
+
+  it('a few IFDs laid over each other are still read, the thumbnail dropped', () => {
+    const tiff = overlappingIfdsTiff(4);
+    for (const seg of [exifFromTiff(tiff)!, extractExif(buf(jpegOf(segmentOf(tiff))))!]) {
+      expect(seg).not.toBeNull();
       expect(readExifSegment(seg).nextIfd).toBe(0);
     }
   });

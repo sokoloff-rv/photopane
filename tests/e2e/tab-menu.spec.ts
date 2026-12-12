@@ -263,6 +263,86 @@ test.describe('Close Others', () => {
     });
   }
 
+  for (const pane of ['left', 'right'] as const) {
+    for (const how of ['Close Others', 'the other tab\'s ×'] as const) {
+      test(`in Compare, a text typed in the ${pane} pane goes on when the other pane closes (${how}): the next letter is typed where the caret was`, async ({ app }) => {
+        await app.evaluate(async () => {
+          const pp = window.__photopane;
+          await pp.newDocument({ width: 400, height: 240, name: 'Kept', background: '#ffffff' });
+          await pp.run('compare');
+          await pp.settle();
+          await pp.setTool('text', { font: 'Arial', size: 48 });
+        });
+        expect(await tabNames(app)).toEqual(['Kept', 'Kept (copy) •']);
+        const name = pane === 'left' ? 'Kept' : 'Kept (copy)', other = pane === 'left' ? 'Kept (copy)' : 'Kept';
+        await app.evaluate(right => {
+          const a = window.__photopane.app;
+          if ((a.viewport === a.viewportB) !== right) a.activatePane(right ? a.viewportB : a.viewportA);
+        }, pane === 'right');
+        const editing = () => app.evaluate(() => document.activeElement?.classList.contains('text-input-proxy') ?? false);
+        const at = await app.evaluate(() => window.__photopane.toScreen(60, 150));
+        await app.mouse.click(at.x, at.y);
+        await expect.poll(editing).toBe(true);
+        await app.keyboard.type('Ab');
+        // the caret between the letters
+        await app.keyboard.press('ArrowLeft');
+        if (how === 'Close Others') {
+          await openMenu(app, name);
+          await item(app, 'Close Others').click();
+        } else await tab(app, other).locator('.tab-x').click();
+        // (the copy has unsaved changes: asked about; the original has none)
+        if (other === 'Kept (copy)') await question(app, other).getByRole('button', { name: 'Don\'t Save', exact: true }).click();
+        await expect.poll(() => tabNames(app)).toEqual([pane === 'left' ? 'Kept' : 'Kept (copy) •']);
+        expect(await app.evaluate(() => !!window.__photopane.app.split)).toBe(false);
+        // the keyboard is the text's again: C is a letter (not the Crop tool), typed where the caret was
+        await expect.poll(editing).toBe(true);
+        await app.keyboard.press('c');
+        await expect.poll(() => app.evaluate(() => window.__photopane.layer().text)).toBe('Acb');
+        expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('text');
+        // the hidden textarea is in the view that is left (it goes with the caret, for the input method's window)
+        expect(await app.evaluate(() => {
+          const a = window.__photopane.app, ta = document.querySelector('.text-input-proxy');
+          return !!ta && ta.parentElement === a.viewport.el && !a.viewport.el.classList.contains('hidden');
+        })).toBe(true);
+      });
+    }
+  }
+
+  for (const compare of [false, true]) {
+    test(`${compare ? 'in Compare, ' : ''}another tab with no unsaved changes closed with its × while a text is typed${compare ? ' in the left pane' : ''}: the next letter is typed, C is not Crop`, async ({ app }) => {
+      await app.evaluate(async compare => {
+        const pp = window.__photopane;
+        if (!compare) await pp.newDocument({ width: 80, height: 60, name: 'Other', background: '#00ff00' });
+        await pp.newDocument({ width: 400, height: 240, name: 'Kept', background: '#ffffff' });
+        if (compare) {
+          await pp.run('compare');
+          await pp.settle();
+          // (the copy saved: it closes without a question; the left pane active)
+          const a = pp.app;
+          a.docs[1].dirty = false;
+          a.docs[1].name = 'Other';
+          a.activatePane(a.viewportA);
+          a.update('all');
+        }
+        await pp.setTool('text', { font: 'Arial', size: 48 });
+      }, compare);
+      expect(await tabNames(app)).toEqual(compare ? ['Kept', 'Other'] : ['Other', 'Kept']);
+      await expect(active(app)).toHaveText('Kept');
+      const editing = () => app.evaluate(() => document.activeElement?.classList.contains('text-input-proxy') ?? false);
+      const at = await app.evaluate(() => window.__photopane.toScreen(60, 150));
+      await app.mouse.click(at.x, at.y);
+      await expect.poll(editing).toBe(true);
+      await app.keyboard.type('Ab');
+      await tab(app, 'Other').locator('.tab-x').click();
+      await expect.poll(() => tabNames(app)).toEqual(['Kept']);
+      expect(await app.evaluate(() => !!window.__photopane.app.split)).toBe(false);
+      await expect.poll(editing).toBe(true);
+      await app.keyboard.press('c');
+      await expect.poll(() => app.evaluate(() => window.__photopane.layer().text)).toBe('Abc');
+      expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('text');
+    });
+  }
+
   for (const how of ['Close Others', 'the other tab\'s ×'] as const) {
     test(`Cancel on another tab's question (${how}) while a text is typed in the tab shown gives the text the keyboard back: D typed next is a letter`, async ({ app }) => {
       await app.evaluate(async b => {

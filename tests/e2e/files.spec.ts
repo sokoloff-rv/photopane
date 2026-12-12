@@ -280,3 +280,73 @@ test.describe('opening and saving', () => {
     expect(Buffer.from(p).toString('latin1')).toContain('/Width 64 /Height 48');
   });
 });
+
+test.describe('Save As in the desktop app on a Mac: the file picked in the system\'s save window', () => {
+  type Page = import('@playwright/test').Page;
+  /**
+   * The page as the Mac app has it: the system a Mac, its desktop bridge faked with a disk in memory (read, written
+   * through a temporary file and a rename, as safewrite does) and the system's save window giving `__pick`.
+   */
+  async function macDesktop(app: Page, files: Record<string, string>) {
+    await app.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+      Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined, configurable: true });
+    });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(files => {
+      const w = window as any;
+      w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice()]));
+      w.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+        transformCallback: () => 0,
+        invoke: async (cmd: string, args: any, options?: { headers?: Record<string, string> }) => {
+          if (cmd === 'plugin:fs|read_file') return w.__disk[args.path].slice().buffer;
+          if (cmd === 'plugin:dialog|save') return w.__pick;
+          if (cmd === 'plugin:fs|write_file') { w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice(); return undefined; }
+          if (cmd === 'plugin:fs|rename') { w.__disk[args.newPath] = w.__disk[args.oldPath]; delete w.__disk[args.oldPath]; return undefined; }
+          if (cmd === 'plugin:fs|remove') { delete w.__disk[args.path]; return undefined; }
+          return undefined;
+        },
+      };
+    }, files);
+  }
+  const disk = async (app: Page, path: string) => {
+    const b = await app.evaluate(p => { const f = (window as any).__disk[p]; return f ? window.__photopane.base64(f) : null; }, path);
+    return b ? unb64(b) : null;
+  };
+  /** Save As with the Keep metadata box left unticked, under a name of the app's window, then `picked` in the system's. */
+  async function saveAs(app: Page, path: string, name: string, picked: string) {
+    await app.evaluate(p => { (window as any).__pick = p; return window.__photopane.internals.desktop.openPaths([p]); }, path);
+    await expect.poll(() => app.evaluate(() => window.__photopane.document()?.hasExif)).toBe(true);
+    await app.evaluate(p => { (window as any).__pick = p; }, picked);
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    const dlg = dialog(app, 'Save');
+    await dlg.locator('.seg-btn', { hasText: 'JPEG' }).click();
+    await dlg.locator('input.text-input').fill(name);
+    await expect(dlg.locator('input[type=checkbox]')).not.toBeChecked();
+    await dlg.locator('.btn.primary').click();
+    await expect.poll(() => disk(app, picked).then(b => !!b)).toBe(true);
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    return (await disk(app, picked))!;
+  }
+
+  test('its own JPEG, named with a letter\'s accent written apart, is written with its metadata; a name only in another case is a new file, without it', async ({ app }) => {
+    const src = withSegment(unb64(await quartersFile(app, 64, 48, 'image/jpeg')), exifSegment({ orientation: 1 }));
+    const cafe = '/Users/me/Pics/Café.jpg', photo = '/Users/me/Pics/Photo.jpg';
+    await macDesktop(app, { [cafe]: b64(src), [photo]: b64(src) });
+
+    // «Café.jpg» opened with «é» as one character, picked in the system's window as «e» and its accent: one file on
+    // every Mac disk, written over with its EXIF as Save does
+    const own = await saveAs(app, cafe, 'Cafe draft', '/Users/me/Pics/Café.jpg');
+    expect(findExif(own), 'written over its own file, the JPEG keeps its EXIF').not.toBeNull();
+    expect(readExifSegment(findExif(own)!).make).toBe('PhotoPane Test Camera');
+    await app.evaluate(() => window.__photopane.closeAll());
+
+    // «photo.jpg» picked for «Photo.jpg»: on a disk telling case apart a new file, written as the box says
+    const other = await saveAs(app, photo, 'photo draft', '/Users/me/Pics/photo.jpg');
+    expect(findExif(other), 'a new file, the box unticked: no EXIF').toBeNull();
+    expect((await app.evaluate(() => window.__photopane.document())).hasExif).toBe(false);
+    expect(findExif((await disk(app, photo))!), 'the original is left as it was').not.toBeNull();
+  });
+});

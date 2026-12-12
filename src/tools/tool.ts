@@ -73,6 +73,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   keyboardBack() {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}
+  /**
+   * The picture is shown in another view now (Compare ended with the right pane's picture kept: it goes on in the one
+   * view left), with what the tool has under way in it.
+   */
+  paneMoved() {}
   deactivate() { this.cancel(); }
   cancel() {}
   /**

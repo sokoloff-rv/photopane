@@ -6,6 +6,7 @@ import { floodMask, GrayImage } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
 import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { keepExtent } from '../core/snapgeometry';
 import type { Doc } from '../core/document';
 import type { HistoryEntry } from '../core/history';
 import type { Point, Rect } from '../core/util';
@@ -172,6 +173,8 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   get iconName() { return this.o.shape === 'ellipse' ? 'ellipse' : 'marquee'; }
   private start: { x: number; y: number } | null = null;
   private cur: { x: number; y: number } | null = null;
+  /** where the frame was pressed: as the pointer was, and as it stuck (the same until it sticks) */
+  private pressed = { raw: { x: 0, y: 0 }, stuck: { x: 0, y: 0 } };
   private mode: SelMode = 'new';
   private modsAtStart = { shift: false, alt: false };
   private live = { shift: false, alt: false };
@@ -197,6 +200,7 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
     this.last = null;
     this.start = { x: e.x, y: e.y };
     this.cur = { ...this.start };
+    this.pressed = { raw: { ...this.start }, stuck: { ...this.start } };
   }
 
   protected moveShape(e: PEvent) {
@@ -208,12 +212,14 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
       const r = this.rect();
       if (r.w >= 1 && r.h >= 1) {
         this.scene = snapEnabled() ? snapScene(null).scene : null;
-        if (this.scene && !this.ctrlAtStart) this.start = snapPointIn(this.start.x, this.start.y, this.scene);
+        if (this.scene && !this.ctrlAtStart) this.pressed.stuck = snapPointIn(this.pressed.raw.x, this.pressed.raw.y, this.scene);
       }
     }
     // (Ctrl held: drawn freely for the moment)
     const snap = this.scene && !e.ctrl ? this.scene : null;
-    this.cur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
+    // (a narrow frame across an edge, both its sides stuck to it, is not squeezed flat: see keepExtent)
+    const k = keepExtent(this.pressed.raw, e, this.pressed.stuck, snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y });
+    this.start = k.a; this.cur = k.b;
     clearSmart();
     // the lines its edges lie on, as the frame comes out (held square or drawn from its centre, not every edge is where the pointer is)
     if (snap) showHints(this.rect(), snap, { whole: this.o.shape === 'rect', gaps: false, x: EDGES, y: EDGES });

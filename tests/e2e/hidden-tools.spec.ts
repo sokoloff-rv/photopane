@@ -235,6 +235,35 @@ test.describe('hiding tools from the toolbar', () => {
     expect(await steps()).toEqual([...before, 'cmd.freeTransform']);
   });
 
+  test('Enter or Esc held down to close the list while a text is typed: their auto-repeats type nothing and end nothing, a new press does', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 400, height: 240, background: '#ffffff' }));
+    await hide(app, 'Brush');
+    await app.evaluate(() => window.__photopane.setTool('text', { font: 'Arial', size: 48 }));
+    const editing = () => app.evaluate(() => document.activeElement?.classList.contains('text-input-proxy') ?? false);
+    const text = () => app.evaluate(() => window.__photopane.layer().text);
+    const at = await app.evaluate(() => window.__photopane.toScreen(60, 150));
+    await app.mouse.click(at.x, at.y);
+    await expect.poll(editing).toBe(true);
+    await app.keyboard.type('Ab');
+    for (const key of ['Enter', 'Escape']) {
+      await more(app).click();
+      await expect(popup(app)).toBeVisible();
+      // the first press closes the list and gives the text the keyboard back; the key held, its repeats come after it
+      await app.keyboard.down(key);
+      await expect(popup(app)).toHaveCount(0);
+      await expect.poll(editing).toBe(true);
+      for (let i = 0; i < 4; i++) await app.keyboard.down(key);
+      await app.evaluate(() => window.__photopane.settle());
+      await app.keyboard.up(key);
+      expect(await text(), key).toBe('Ab');
+      expect(await app.evaluate(() => window.__photopane.tool()), key).toMatchObject({ id: 'text', busy: true });
+      await expect.poll(editing).toBe(true);
+    }
+    // let go, then pressed again: Enter is the text's (a new line)
+    await app.keyboard.press('Enter');
+    await expect.poll(text).toBe('Ab\n');
+  });
+
   test('remembered after a restart (unknown tools ignored); Reset All Settings shows every tool again', async ({ app }) => {
     const all = await wholeToolbar(app);
     await hide(app, 'Sharpen');

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  snapMove, snapHints, snapPointTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes,
+  snapMove, snapHints, snapPointTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes, keepExtent,
   type Scene, type SnapNode,
 } from '../../src/core/snapgeometry';
 
@@ -646,5 +646,34 @@ describe('visibleBoxes', () => {
   it('unionBoxes', () => {
     expect(unionBoxes([])).toBeNull();
     expect(unionBoxes([box(10, 20, 30, 40), box(0, 50, 5, 5)])).toEqual(box(0, 20, 40, 40));
+  });
+});
+
+describe('keepExtent: a frame drawn is not squeezed flat by sticking', () => {
+  const p = (x: number, y: number) => ({ x, y });
+
+  it('keeps where the pointer put both ends along a way where both stuck to one line', () => {
+    // dragged from (96, 90) to (104, 130) across an edge at x = 100: both ends stuck to it
+    expect(keepExtent(p(96, 90), p(104, 130), p(100, 90), p(100, 130))).toEqual({ a: p(96, 90), b: p(104, 130) });
+    // only that way: the other keeps what it stuck to
+    expect(keepExtent(p(96, 88), p(104, 133), p(100, 90), p(100, 130))).toEqual({ a: p(96, 90), b: p(104, 130) });
+    expect(keepExtent(p(88, 96), p(133, 104), p(90, 100), p(130, 100))).toEqual({ a: p(90, 96), b: p(130, 104) });
+    // both ways
+    expect(keepExtent(p(96, 97), p(104, 103), p(100, 100), p(100, 100))).toEqual({ a: p(96, 97), b: p(104, 103) });
+  });
+
+  it('leaves what stuck as it is when it is not flat, or was flat already', () => {
+    expect(keepExtent(p(96, 90), p(124, 130), p(100, 90), p(120, 130))).toEqual({ a: p(100, 90), b: p(120, 130) });
+    // a pixel apart once stuck is not flat
+    expect(keepExtent(p(96, 90), p(104, 130), p(100, 90), p(101, 130))).toEqual({ a: p(100, 90), b: p(101, 130) });
+    // drawn less than a pixel wide: nothing to keep
+    expect(keepExtent(p(99.6, 90), p(100.2, 130), p(100, 90), p(100, 130))).toEqual({ a: p(100, 90), b: p(100, 130) });
+  });
+
+  it('a line: kept only when it would become a point, a line stuck straight stays straight', () => {
+    expect(keepExtent(p(96, 90), p(104, 130), p(100, 90), p(100, 130), true)).toEqual({ a: p(100, 90), b: p(100, 130) });
+    expect(keepExtent(p(96, 97), p(104, 103), p(100, 100), p(100, 100), true)).toEqual({ a: p(96, 97), b: p(104, 103) });
+    // drawn straight, then stuck to a point
+    expect(keepExtent(p(100, 96), p(100, 104), p(100, 100), p(100, 100), true)).toEqual({ a: p(100, 96), b: p(100, 104) });
   });
 });

@@ -148,3 +148,41 @@ describe('whether two files written to are one', () => {
     expect(await sameFile({ tauriPath: 'C:\\a.png' }, { name: 'a.png', isSameEntry: async () => true })).toBe(false);
   });
 });
+
+describe('the picture\'s own file picked in the system\'s save window (its metadata kept)', () => {
+  const onSystem = async <T>(platform: string, run: (m: typeof import('../../src/io/saverules')) => Promise<T>) => {
+    vi.resetModules();
+    const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    try { return await run(await import('../../src/io/saverules')); }
+    finally { spy.mockRestore(); }
+  };
+  const onMac = <T>(run: (m: typeof import('../../src/io/saverules')) => Promise<T>) => onSystem('MacIntel', run);
+  const own = { tauriPath: '/Users/me/Pics/Portrait.jpg', name: 'Portrait.jpg' };
+
+  it('on a Mac, a name differing only in case is another file (a disk telling case apart), not the own one', async () => {
+    const picked = { tauriPath: '/Users/me/Pics/portrait.jpg', name: 'portrait.jpg' };
+    expect(await onMac(m => m.pickedOwnFile(picked, own))).toBe(false);
+    // (while a file just written in this run is still the same one in any case there: asked about once more)
+    expect(await onMac(m => m.sameFile(picked, own))).toBe(true);
+  });
+
+  it('on a Mac, the own name with a letter written with its accent apart (or not) is the own file; elsewhere not', async () => {
+    // («é» as one character in the file opened, as «e» and its accent in the file picked, and the other way round)
+    const nfc = { tauriPath: '/Users/me/Pics/Caf\u00e9.jpg' }, nfd = { tauriPath: '/Users/me/Pics/Cafe\u0301.jpg' };
+    expect(await onMac(m => m.pickedOwnFile(nfd, nfc))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile(nfc, nfd))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/./Old/../Cafe\u0301.jpg' }, nfc))).toBe(true);
+    // (in another case, still another file)
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/cafe\u0301.jpg' }, nfc))).toBe(false);
+    // (Linux tells the two forms apart: two files)
+    expect(await onSystem('Linux x86_64', m => m.pickedOwnFile(nfd, nfc))).toBe(false);
+  });
+
+  it('is the own file under its own path, the same handle, or a Windows path in any case', async () => {
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/./Portrait.jpg' }, own))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile(own, own))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: 'C:\\Pics\\portrait.JPG' }, { tauriPath: 'c:/pics/Portrait.jpg' }))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/Other.jpg' }, own))).toBe(false);
+    expect(await onMac(m => m.pickedOwnFile('download', own))).toBe(false);
+  });
+});

@@ -378,6 +378,22 @@ export function snapPointTo(x: number, y: number, scene: Scene, tol: number, mid
   return { x: one(x, p.x), y: one(y, p.y) };
 }
 
+type Pt = { x: number; y: number };
+
+/**
+ * The two ends of a frame or shape being drawn (`a` where it was pressed, `b` where the pointer is), as they stuck,
+ * unless sticking squeezed it flat: along a way where both ends stuck to one line (less than a pixel apart) though
+ * the pointer drew them a pixel or more apart (`rawA`, `rawB`), both stay where the pointer put them, so a narrow
+ * frame drawn across an edge is drawn and not lost (a selection cleared, an empty shape). With `whole` (a line), only
+ * when both ways are squeezed (the line would be a point): a line stuck straight is drawn as it is.
+ */
+export function keepExtent(rawA: Pt, rawB: Pt, a: Pt, b: Pt, whole = false): { a: Pt; b: Pt } {
+  const near = (p: Pt, q: Pt, k: Axis) => Math.abs(q[k] - p[k]) < 1;
+  let fx = near(a, b, 'x') && !near(rawA, rawB, 'x'), fy = near(a, b, 'y') && !near(rawA, rawB, 'y');
+  if (whole) fx = fy = near(a, b, 'x') && near(a, b, 'y') && (fx || fy);
+  return { a: { x: fx ? rawA.x : a.x, y: fy ? rawA.y : a.y }, b: { x: fx ? rawB.x : b.x, y: fy ? rawB.y : b.y } };
+}
+
 /**
  * Where one side of box m may be put as it is dragged on its own (a handle of a frame), along `ax`: the lines an edge
  * may lie on, and with `gaps` the places where the side's gap to the neighbour it faces equals a gap its neighbours

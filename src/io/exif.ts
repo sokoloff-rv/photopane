@@ -30,8 +30,8 @@ const SEGMENT_MAX = 0xffff;
 /**
  * The EXIF of a PSD (its "EXIF data 1" resource: a TIFF structure, with no "Exif" before it) as it is kept with a
  * picture: the segment a JPEG would have it in, the orientation set to normal (a PSD's pixels are stored upright,
- * whatever its EXIF says) and the thumbnail dropped, as from a JPEG. Null for what is not a TIFF structure, or one
- * too long for a JPEG segment.
+ * whatever its EXIF says) and the thumbnail dropped, as from a JPEG. Null for what is not a TIFF structure, one too
+ * long for a JPEG segment, or one whose directories make no sense (see usedRanges).
  */
 export function exifFromTiff(data: Uint8Array | undefined | null): Uint8Array | null {
   if (!data) return null;
@@ -41,11 +41,12 @@ export function exifFromTiff(data: Uint8Array | undefined | null): Uint8Array | 
   const be = tiff[0] === 0x4d && tiff[1] === 0x4d && tiff[2] === 0 && tiff[3] === 42;
   // (one too long for a segment is not kept, before anything is done with it: even with its thumbnail dropped)
   if (tiff.length < 8 || !(le || be) || 8 + tiff.length > SEGMENT_MAX) return null;
-  let seg: Uint8Array = new Uint8Array(10 + tiff.length);
-  seg.set([0xff, 0xe1, 0, 0, ...EXIF_ID]);
-  seg.set(tiff, 10);
-  resetOrientation(seg);
-  seg = dropThumbnail(seg);
+  const whole = new Uint8Array(10 + tiff.length);
+  whole.set([0xff, 0xe1, 0, 0, ...EXIF_ID]);
+  whole.set(tiff, 10);
+  resetOrientation(whole);
+  const seg = dropThumbnail(whole);
+  if (!seg) return null;
   const len = seg.length - 2;
   seg[2] = len >> 8; seg[3] = len & 0xff;
   return seg;
@@ -87,12 +88,17 @@ const TYPE_SIZE = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
 
 /**
  * The byte ranges in use besides the thumbnail: the segment's header, IFD0 and the IFDs it leads to (Exif, GPS,
- * Interop), their directories and every value stored outside them (the MakerNote among them).
+ * Interop), their directories and every value stored outside them (the MakerNote among them). Null for a segment
+ * whose directories make no sense: more entries read than its length holds (a crafted one of IFDs overlapping each
+ * other, each read over the rest of the segment, took seconds and a gigabyte).
  */
-function usedRanges(seg: Uint8Array, ifd0: number): [number, number][] {
+function usedRanges(seg: Uint8Array, ifd0: number): [number, number][] | null {
   const { tiff, u16, u32 } = tiffOf(seg);
   const used: [number, number][] = [[0, tiff + 8]];
   const seen = new Set<number>();
+  // (an entry takes 12 bytes and the directories of a sound segment are apart: they hold a twelfth of its length at
+  // most; a damaged one may read some of them over again, not hundreds of times over)
+  let budget = seg.length / 2;
   const walk = (ifd: number, depth: number) => {
     if (depth > 4 || seen.has(ifd) || ifd + 2 > seg.length) return;
     seen.add(ifd);
@@ -100,22 +106,23 @@ function usedRanges(seg: Uint8Array, ifd0: number): [number, number][] {
     used.push([ifd, ifd + 2 + n * 12 + 4]);
     for (let i = 0; i < n; i++) {
       const e = ifd + 2 + i * 12;
-      if (e + 12 > seg.length) return;
+      if (e + 12 > seg.length || --budget < 0) return;
       const tag = u16(e), size = (TYPE_SIZE[u16(e + 2)] ?? 1) * u32(e + 4), at = tiff + u32(e + 8);
       if (size > 4) used.push([at, at + size]);
       if (tag === 0x8769 || tag === 0x8825 || tag === 0xa005) walk(at, depth + 1);
     }
   };
   walk(ifd0, 0);
-  return used;
+  return budget < 0 ? null : used;
 }
 
 /**
  * The thumbnail (IFD1) shows the picture as it was taken, before any cropping or retouching: it is unlinked from
  * IFD0 and its bytes are wiped, whether it is a JPEG or uncompressed strips (or tiles); when it ends the segment (as
  * cameras write it), it is cut off. Nothing else moves, so the offsets of the other tags and values stay as they were.
+ * Null for a segment whose directories make no sense (see usedRanges): it is not kept, as one that cannot be read.
  */
-function dropThumbnail(seg: Uint8Array): Uint8Array {
+function dropThumbnail(seg: Uint8Array): Uint8Array | null {
   const { tiff, u16, u32 } = tiffOf(seg);
   if (tiff + 8 > seg.length) return seg;
   const ifd0 = tiff + u32(tiff + 4);
@@ -159,6 +166,7 @@ function dropThumbnail(seg: Uint8Array): Uint8Array {
   if (!parts.length) return seg;
   // (bytes other metadata uses too, in a damaged segment or a preview shared with the MakerNote, are left alone)
   const used = usedRanges(seg, ifd0);
+  if (!used) return null;
   // (the bytes marked once, not each part cut against each used range: a crafted segment can hold thousands of
   // both, and the cost stays in proportion to its length; counts of the ranges over each byte, from their edges)
   const L = seg.length;

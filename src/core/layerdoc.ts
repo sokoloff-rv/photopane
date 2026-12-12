@@ -75,8 +75,10 @@ function offsetLayer(l: Layer, dx: number, dy: number) {
  * eye takes them: see visibleBoxes), or around their pixels when they show nothing (hidden, masked out).
  */
 function shownBoundsOfCopies(d: Doc, copies: Layer[]): Rect | null {
-  // (a layer whose style draws what it shows, its fill transparent: what its mask leaves of it, as the snapping takes it)
-  const r = visibleBoxes<Layer>(copies, { own: l => pixelBounds(l, d), groupCut: (g, u) => groupReveal(g, u, d), moving: () => true, styled: l => hasEffects(l.effects) });
+  // (a layer whose style draws what it shows, its fill transparent: what its mask leaves of it, as the snapping takes it.
+  // A group's mask is read over each layer's box, as the snapping does too: a layer it hides all of counts for nothing,
+  // though it lies within the box around everything the mask reveals elsewhere)
+  const r = visibleBoxes<Layer>(copies, { own: l => pixelBounds(l, d), groupCut: (g, u) => groupReveal(g, u, d, 'normal', true), moving: () => true, styled: l => hasEffects(l.effects) });
   return unionBoxes(r.moved) ?? boundsOfLayers(copies);
 }
 

@@ -29,6 +29,8 @@ export interface PsdOptions {
    */
   glow?: 'gradient' | 'noise' | 'solid' | 'listed';
   inner?: boolean;
+  /** settings of that glow other than the usual ones (a linear contour, no jitter, noise or anti-aliasing) */
+  glowSettings?: Pick<LayerEffectsOuterGlow, 'contour' | 'jitter' | 'noise' | 'antialiased'>;
   /** the file's grid and guides, as its resource has them (a guide's place in pixels) */
   guides?: NonNullable<Psd['imageResources']>['gridAndGuidesInformation'];
   /** the file's EXIF: a TIFF structure, as the "EXIF data 1" resource has it */
@@ -70,7 +72,7 @@ export function psdFile(o: PsdOptions = {}): Uint8Array {
     const on = o.glow !== 'listed';
     const glow = {
       enabled: on, present: on, size: px(8), choke: px(0), opacity: 0.75, blendMode: 'screen' as const, technique: 'softer' as const,
-      range: 0.5, jitter: 0, noise: 0, antialiased: false,
+      range: 0.5, jitter: 0, noise: 0, antialiased: false, ...o.glowSettings,
       ...(o.glow === 'solid' ? { color: { r: 255, g: 230, b: 40 } }
         : o.glow === 'noise' ? { gradient: GLOW_NOISE }
           : { gradient: GLOW_GRADIENT, interpolationMethod: 'classic' as const }),

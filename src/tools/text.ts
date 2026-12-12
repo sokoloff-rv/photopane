@@ -305,9 +305,10 @@ export class TextTool extends Tool<TextOpts> {
   override colorsChanged(fg: boolean) {
     if (fg && !this.followingCaret && this.editing) {
       // (picked in a colour picker opened for other work than this edit: with no text edited, or while another one, in
-      // this picture or another, or other letters of it, were; it only sets the foreground colour, see pickTarget)
+      // this picture or another, was; it only sets the foreground colour, see pickTarget. Opened during this edit, it
+      // recolours the letters selected as it is closed, though others were selected as it opened)
       const p = pickTarget(), was = p?.target as ReturnType<TextTool['colorTarget']> | undefined, now = this.colorTarget();
-      const mine = !p || (!!was && !!now && was.doc === now.doc && was.layer === now.layer && was.ta === now.ta && was.range === now.range);
+      const mine = !p || (!!was && !!now && was.doc === now.doc && was.layer === now.layer && was.ta === now.ta);
       if (mine && this.recolours(app.fg)) this.setStyle({ color: { ...app.fg } });
       // (the same colour, or a pick for other work: nothing changes, and the text gets the keyboard back all the same, as
       // after a change)
@@ -317,9 +318,9 @@ export class TextTool extends Tool<TextOpts> {
     else if (!fg && this.editing) this.focusSoon();
     app.update('options');
   }
-  /** The text being edited (this edit of it) and the letters selected: what a colour picked now recolours. */
+  /** The text being edited (this edit of it): what a colour picked now recolours, the letters selected in it then. */
   override colorTarget() {
-    return this.editing ? { doc: app.doc, layer: this.editing, ta: this.ta, range: String(this.range()) } : null;
+    return this.editing ? { doc: app.doc, layer: this.editing, ta: this.ta } : null;
   }
   /**
    * (the colour picker, a menu or the font list took the keyboard from the text: it gets it back with nothing picked
@@ -371,6 +372,21 @@ export class TextTool extends Tool<TextOpts> {
   }
 
   viewChanged() { this.placeProxy(); }
+
+  /**
+   * The text being edited goes on in the view its picture is shown in now: the hidden textarea moves there with its
+   * caret and selection, and takes the keyboard back (left in the pane that was hidden, it could not, and the next
+   * letter was taken for a shortcut).
+   */
+  override paneMoved() {
+    const ta = this.ta;
+    if (!this.editing || !ta || ta.parentElement === app.viewport.el) return;
+    const { selectionStart: a, selectionEnd: b, selectionDirection: dir } = ta;
+    app.viewport.el.append(ta);
+    ta.setSelectionRange(a, b, dir ?? undefined);
+    this.placeProxy();
+    this.keyboardBack();
+  }
 
   commit() {
     const l = this.editing;

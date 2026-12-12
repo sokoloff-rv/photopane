@@ -4,6 +4,7 @@ import { Tool, PEvent } from './tool';
 import { css } from '../core/color';
 import { newRasterLayer, numberedName } from '../core/layer';
 import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { keepExtent } from '../core/snapgeometry';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
 import { snap45, EDGES } from './select';
 import { applyBuffer } from './paint';
@@ -28,6 +29,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
   get iconName() { return SHAPE_ICONS[this.o.kind] ?? 'shape'; }
   private a: { x: number; y: number } | null = null;
   private b: { x: number; y: number } | null = null;
+  /** where the shape was pressed: as the pointer was, and as it stuck (the same until it sticks) */
+  private pressed = { raw: { x: 0, y: 0 }, stuck: { x: 0, y: 0 } };
   private live = { shift: false, alt: false };
   /**
    * what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show;
@@ -62,6 +65,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
     this.free = this.ctrlAtStart = e.ctrl;
     this.last = null;
     this.a = { x: e.x, y: e.y }; this.b = { ...this.a };
+    this.pressed = { raw: { ...this.a }, stuck: { ...this.a } };
   }
 
   move(e: PEvent) {
@@ -73,11 +77,17 @@ export class ShapeTool extends Tool<ShapeOpts> {
       this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : { x: e.x, y: e.y };
       if (big(this.geom())) {
         this.scene = snapEnabled() ? snapScene(null).scene : null;
-        if (this.scene && !this.ctrlAtStart) this.a = snapPointIn(this.a.x, this.a.y, this.scene);
+        if (this.scene && !this.ctrlAtStart) this.pressed.stuck = snapPointIn(this.pressed.raw.x, this.pressed.raw.y, this.scene);
       }
     }
     const snap = this.scene && !e.ctrl ? this.scene : null;
-    this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
+    const a = this.pressed.stuck;
+    if (this.o.kind === 'line' && e.shift) { this.a = a; this.b = snap45(a, { x: e.x, y: e.y }); }
+    else {
+      // (a narrow shape across an edge, both its sides stuck to it, is not squeezed flat, nor a line to a point: see keepExtent)
+      const k = keepExtent(this.pressed.raw, e, a, snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y }, this.o.kind === 'line');
+      this.a = k.a; this.b = k.b;
+    }
     this.hints();
     app.update('overlay');
   }

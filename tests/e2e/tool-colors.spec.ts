@@ -529,6 +529,40 @@ test.describe('Type: the text colour is the foreground colour', () => {
     await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.length)).toBe(steps + 1);
   });
 
+  // (the letters selected as the picker opened were bound to it: other letters selected meanwhile in the same edit were
+  // not recoloured on OK, and the foreground colour went back to theirs in Chromium)
+  for (const swatch of ['.swatch.fg', '.opt-swatch']) {
+    test(`a colour picker opened (${swatch === '.opt-swatch' ? 'the Type options\' swatch' : 'the toolbar\'s square'}) while a text is edited recolours the letters selected in that edit at the time of OK`, async ({ app }) => {
+      await typed(app, 'ABCD', RED);
+      // «AB» selected, the picker opened
+      await editAtStart(app);
+      await app.keyboard.press('Home');
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.locator(swatch).first().click();
+      const picker = app.locator('.dlg', { has: app.locator('.cp') });
+      await expect(picker).toHaveCount(1);
+      // the text given the keyboard back through the options (the picker stays open), «CD» selected instead
+      await app.locator('.optionsbar [title="Align left"], .optionsbar [data-tip="Align left"]').first().click();
+      await textBack(app);
+      await app.keyboard.press('End');
+      await app.keyboard.press('Shift+ArrowLeft');
+      await app.keyboard.press('Shift+ArrowLeft');
+      const field = picker.locator('input[maxlength="7"]');
+      await field.fill(hex(GREEN));
+      await field.press('Tab');
+      await picker.locator('.btn.primary').click();
+      await expect(picker).toHaveCount(0);
+      // «CD» green, «AB» red; the foreground colour is the one picked, and stays so
+      await expect.poll(() => letterColors(app)).toEqual([RED, RED, GREEN, GREEN]);
+      await textBack(app);
+      expect((await colors(app)).fg).toEqual(GREEN);
+      await expect.poll(() => square(app, 'fg')).toEqual(GREEN);
+      // (the same edit goes on: «CD» still selected)
+      expect(await app.evaluate(() => { const ta = document.activeElement as HTMLTextAreaElement; return [ta.selectionStart, ta.selectionEnd]; })).toEqual([2, 4]);
+    });
+  }
+
   // (the picker lets clicks through to the tabs and the Layers panel: OK recoloured the text edited by then, in another
   // picture, and finishing that edit left a step there)
   for (const swatch of ['.swatch.fg', '.opt-swatch']) {

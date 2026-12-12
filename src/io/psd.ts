@@ -118,6 +118,13 @@ function glowFillTo(g: { color: RGB; fileGradient?: KeptGradient }) {
 /** The linear contour, written with the glows and shadows as their files have it. */
 const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
 const isLinear = (c: { curve: { x: number; y: number }[] }) => c.curve.length === 2 && c.curve.every(p => p.x === p.y) && c.curve[0].x === 0 && c.curve[1].x === 255;
+/**
+ * What a glow's settings have that it is not drawn or written with (always linear, with no noise, jitter or
+ * anti-aliasing): another contour, noise, jitter (of a gradient's colors) or anti-aliasing, lost by saving over it.
+ */
+function glowExtras(g: { contour?: { curve: { x: number; y: number }[] }; noise?: number; jitter?: number; antialiased?: boolean }) {
+  if ((g.contour?.curve && !isLinear(g.contour)) || (g.noise ?? 0) > 0 || (g.jitter ?? 0) > 0 || g.antialiased) lose('fx');
+}
 
 /* ---------------- gradients ---------------- */
 /** An effect of a file on, or off: turned off with its eye (still listed) when it is there but not on. */
@@ -176,12 +183,12 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     choke: units(is.choke, 0), blend: blendFrom(is.blendMode),
   }), () => defaultEffect('innerShadow'));
   const ow = e.outerGlow;
-  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => ({
+  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => (glowExtras(ow), {
     ...onOf(ow), ...glowFillFrom(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
     spread: units(ow.choke, 0), range: pct(ow.range, 0.5), technique: ow.technique === 'precise' ? 'precise' : 'softer', blend: blendFrom(ow.blendMode),
   })));
   const ig = e.innerGlow;
-  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => ({
+  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => (glowExtras(ig), {
     ...onOf(ig), ...glowFillFrom(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
     choke: units(ig.choke, 0), range: pct(ig.range, 0.5), technique: ig.technique === 'precise' ? 'precise' : 'softer',
     source: ig.source === 'center' ? 'center' : 'edge', blend: blendFrom(ig.blendMode),

@@ -366,6 +366,22 @@ describe('copies put into another document, the places and pictures there', () =
     expect([h.x, h.y]).toEqual([90, 90]);
   });
 
+  it('a group is centred on what its mask shows of each layer: a layer it hides all of counts for nothing', () => {
+    const target = new Doc('Small', 100, 100);
+    // two 40 × 40 squares far apart in a group; its mask reveals the left one and an empty strip right of the other
+    // one, which it hides all of (the box around all it reveals, x 10–990, takes the hidden square in)
+    const left = layer('Left', [20, 80, 40, 40], [0, 0, 40, 40]), right = layer('Right', [900, 80, 40, 40], [0, 0, 40, 40], '#0f0');
+    const g = new Layer('group', 'G');
+    for (const l of [left, right]) { g.children.push(l); l.parent = g; }
+    g.mask = Object.assign(new Surface(1000, 200, 0, 0, 0), { enabled: true });
+    g.mask.ctx.fillStyle = '#fff';
+    g.mask.ctx.fillRect(10, 70, 60, 60);
+    g.mask.ctx.fillRect(965, 70, 25, 60);
+    placeCopies(target, [g], false);
+    // the left square, all that shows, in the middle of the 100 × 100: at (30, 30)
+    expect([left.x, left.y, right.x, g.mask.x, g.mask.y]).toEqual([30, 30, 910, 10, -50]);
+  });
+
   it('have their pixels converted to the colour profile of the document they go into; type stays as it is', () => {
     const src = doc(layer('Swatch', [0, 0, 10, 10], [0, 0, 10, 10], '#7896aa'));
     src.setIccProfile(makeIcc('adobe'));

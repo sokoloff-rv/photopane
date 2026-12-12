@@ -526,6 +526,9 @@ export class App {
     if (!this.docs.length) this.newTabAt = null;
     // the tab after it is shown, else the one before (the empty tab, maybe)
     if (this.doc === doc) { const o = this.tabOrder(); this.doc = null; this.setDoc(o[Math.min(k, o.length - 1)] ?? null); }
+    // (another tab closed, with its cross perhaps, whose click took the keyboard: a text being typed in the picture shown
+    // gets it back, so that the next key is typed, not taken for a shortcut)
+    else this.tool.keyboardBack();
     // setDoc(null) changes nothing when the last picture closes (doc is already null): the pointer here
     this.viewport.updateCursor();
     this.update('all');
@@ -619,6 +622,8 @@ export class App {
     this.viewport = this.viewportA;
     this.doc = keep ?? this.doc;
     this.markActivePane();
+    // (what the tool goes on with was in the right pane perhaps: the text being typed there)
+    this.tool.paneMoved();
     this.afterLayout(() => { if (this.doc?.autoFit) this.viewport.fit(true); else this.viewport.centerOn(center); this.update('all'); });
     this.update('all');
   }
@@ -949,12 +954,6 @@ export class App {
       if (typeof o.opacity === 'number') { o.opacity = key === '0' ? 100 : parseInt(key) * 10; this.saveSettings(); this.update('options', 'overlay'); }
     }
   }
-
-  /**
-   * A key that closed a popup (Enter or Esc on a list, see ui/contextmenu.ts) is held: its auto-repeats, until it is
-   * let go, are not the editor's (they applied, or cancelled, the Free Transform behind the list).
-   */
-  holdKey(key: string) { this.pressedKey = key; }
 
   private onKeyUp(e: KeyboardEvent) {
     this.viewport.updateCursorModifiers(e);

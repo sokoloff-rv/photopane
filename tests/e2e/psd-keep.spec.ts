@@ -1,7 +1,7 @@
 import { readPsd } from 'ag-psd';
 import { test, expect, expectColor, quartersFile, QUARTERS, pixel, memoryFile, waitForWrites, dialog, drag, b64, unb64 } from './helpers';
 import { psdFile, psdGlow, psdGuides, psdResource, GLOW_GRADIENT } from '../helpers/psd';
-import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+import { exifSegment, withSegment, findExif, readExifSegment, overlappingIfdsTiff } from '../helpers/exif';
 
 /**
  * What a PSD keeps through PhotoPane: guides, the picture's EXIF, and the gradient of a glow (shown in one colour).
@@ -273,6 +273,18 @@ test.describe('EXIF in a PSD', () => {
     await expect(save.locator('input.text-input')).toHaveValue('long (copy)');
     expect(await app.evaluate(() => window.__photopane.file('long.psd')!.writes)).toBe(0);
   });
+
+  test('a PSD whose EXIF directories are crafted to be read over and over opens at once, without it, and Ctrl+S offers a copy', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.savePicker('memory'));
+    const t0 = Date.now();
+    expect(await open(app, psdFile({ exif: overlappingIfdsTiff(5456) }), 'crafted.psd')).toMatchObject({ hasExif: false, psdLosses: ['exif'] });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    await change(app);
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.warn-text')).toContainText('shooting data (EXIF)');
+    expect(await app.evaluate(() => window.__photopane.file('crafted.psd')!.writes)).toBe(0);
+  });
 });
 
 test.describe('a glow drawn with a gradient in a PSD', () => {
@@ -292,6 +304,18 @@ test.describe('a glow drawn with a gradient in a PSD', () => {
       expect(glow.color).toBeUndefined();
     });
   }
+
+  test('with a contour, jitter, noise or anti-aliasing it is not written with, it is a loss: Ctrl+S offers a copy, naming it', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.savePicker('memory'));
+    const glowSettings = { contour: { name: 'Cone', curve: [{ x: 0, y: 0 }, { x: 128, y: 255 }, { x: 255, y: 0 }] }, jitter: 0.5 };
+    expect(await open(app, psdFile({ glow: 'gradient', glowSettings }), 'cone.psd')).toMatchObject({ psdLosses: ['fx'] });
+    await change(app);
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.warn-text')).toContainText('some layer effects');
+    await expect(save.locator('input.text-input')).toHaveValue('cone (copy)');
+    expect(await app.evaluate(() => window.__photopane.file('cone.psd')!.writes)).toBe(0);
+  });
 
   test('Layer Style says so; another setting leaves the gradient, a colour picked makes the glow that colour, Undo brings the gradient back, a duplicate has it too', async ({ app }) => {
     await open(app, psdFile({ glow: 'gradient' }), 'glow.psd');

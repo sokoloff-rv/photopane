@@ -8,6 +8,11 @@ import type { Page } from '@playwright/test';
 const toolbar = (page: Page) => page.locator('.tools > *').evaluateAll(ns => ns.map(n =>
   n.classList.contains('tool-sep') ? '-' : n.classList.contains('tool-more') ? '•••'
     : n.classList.contains('tool-temp') ? `[${n.getAttribute('aria-label')}]` : n.getAttribute('aria-label')!));
+/** The toolbar with every tool on it, read once it is drawn (it is drawn on the next frame). */
+async function wholeToolbar(page: Page) {
+  await expect.poll(() => toolbar(page)).toContain('Paint Bucket');
+  return toolbar(page);
+}
 /** A tool's own button in the toolbar (not the one a hidden tool that is on gets under •••). */
 const button = (page: Page, name: string) => page.locator(`.tools > .tool-btn:not(.tool-temp)[aria-label="${name}"]`);
 const more = (page: Page) => page.locator('.tools > .tool-more');
@@ -28,7 +33,7 @@ async function hide(page: Page, name: string) {
 test.describe('hiding tools from the toolbar', () => {
   test('a right click hides a tool; ••• at the end lists it, chooses it, and shows it again', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
-    const all = await toolbar(app);
+    const all = await wholeToolbar(app);
     expect(all).not.toContain('•••');
     await expect(more(app)).toHaveCount(0);
 
@@ -64,7 +69,8 @@ test.describe('hiding tools from the toolbar', () => {
     await expect(popup(app)).toHaveCount(0);
     expect(await tool(app)).toBe('bucket');
     await expect(button(app, 'Paint Bucket')).toHaveCount(0);
-    expect((await toolbar(app)).slice(-2)).toEqual(['•••', '[Paint Bucket]']);
+    // (the toolbar is drawn again on the next frame)
+    await expect.poll(async () => (await toolbar(app)).slice(-2)).toEqual(['•••', '[Paint Bucket]']);
     await expect(temp(app)).toHaveClass(/\bon\b/);
     await expect(temp(app)).toHaveAttribute('data-icon', 'bucket');
     await expect(temp(app)).toHaveAttribute('data-tip', 'Paint Bucket');
@@ -131,7 +137,7 @@ test.describe('hiding tools from the toolbar', () => {
 
   test('Show All Tools, from the list and from a button\'s menu; Move cannot be hidden', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
-    const all = await toolbar(app);
+    const all = await wholeToolbar(app);
     // the tool that is on, hidden: it stays on, its button now under •••
     await button(app, 'Eraser').click();
     await hide(app, 'Eraser');
@@ -150,14 +156,14 @@ test.describe('hiding tools from the toolbar', () => {
     expect((await toolbar(app)).slice(0, 3)).toEqual(['Move', '-', 'Lasso']);
     await more(app).click();
     await popup(app).locator('.menu-item', { hasText: 'Show All Tools' }).click();
-    expect(await toolbar(app)).toEqual(all);
+    await expect.poll(() => toolbar(app)).toEqual(all);
     await expect(more(app)).toHaveCount(0);
 
     await hide(app, 'Smudge');
     await hide(app, 'Eyedropper');
     await button(app, 'Brush').click({ button: 'right' });
     await app.locator('.ctx-menu .menu-item', { hasText: 'Show All Tools' }).click();
-    expect(await toolbar(app)).toEqual(all);
+    await expect.poll(() => toolbar(app)).toEqual(all);
 
     // Move: its item is there, but not available
     await button(app, 'Move').click({ button: 'right' });
@@ -201,7 +207,7 @@ test.describe('hiding tools from the toolbar', () => {
   });
 
   test('remembered after a restart (unknown tools ignored); Reset All Settings shows every tool again', async ({ app }) => {
-    const all = await toolbar(app);
+    const all = await wholeToolbar(app);
     await hide(app, 'Sharpen');
     await hide(app, 'Perspective Crop');
     // a newer version's tool in the settings, and Move, which cannot be hidden: both ignored

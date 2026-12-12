@@ -756,6 +756,92 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     await app.keyboard.press('Escape');
   });
 
+  // (Ctrl pressed or let go took effect only when the mouse next moved)
+  test('Ctrl pressed or let go while an outline, a frame, a shape or a text box is dragged takes effect at once', async ({ app }) => {
+    await row(app, [400, 200]);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [400, 250, 80, 60] });
+      await pp.setTool('marquee', { shape: 'rect', mode: 'new', feather: 0 });
+    });
+    const offset = () => app.evaluate(() => window.__photopane.app.selOffset);
+    // the selection's outline: stuck at 300, 40; with Ctrl where the pointer has taken it, 302, 43
+    await press(app, 440, 280);
+    await dragTo(app, 440 - 98, 280 - 207);
+    expect(await offset()).toEqual({ x: -100, y: -210 });
+    await app.keyboard.down('Control');
+    await expect.poll(offset).toEqual({ x: -98, y: -207 });
+    expect(await lines(app)).toEqual([]);
+    await app.keyboard.up('Control');
+    await expect.poll(offset).toEqual({ x: -100, y: -210 });
+    expect((await lines(app)).length).toBeGreaterThan(0);
+    await app.keyboard.down('Control');
+    await release(app);
+    await app.keyboard.up('Control');
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 302, y: 43, w: 80, h: 60 });
+
+    // a marquee drawn from near B's bottom right corner to near C's top left corner: let go with Ctrl held, its
+    // end is where the pointer is (its start stuck at the press, Ctrl not held then)
+    await app.evaluate(() => window.__photopane.select(null));
+    const four = [
+      { x: 270, from: 40, to: 200 }, { x: 400, from: 140, to: 300 },
+      { y: 140, from: 40, to: 400 }, { y: 200, from: 270, to: 500 },
+    ];
+    await press(app, 272, 143);
+    await dragTo(app, 397, 198);
+    expect(await lines(app)).toEqual(four);
+    await app.keyboard.down('Control');
+    await expect.poll(() => lines(app)).toEqual([]);
+    await app.keyboard.up('Control');
+    await expect.poll(() => lines(app)).toEqual(four);
+    await app.keyboard.down('Control');
+    await release(app);
+    await app.keyboard.up('Control');
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 270, y: 140, w: 127, h: 58 });
+
+    // the same with a text box
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.select(null); await pp.setTool('text'); });
+    await press(app, 272, 143);
+    await dragTo(app, 397, 198);
+    expect(await lines(app)).toEqual(four);
+    await app.keyboard.down('Control');
+    await expect.poll(() => lines(app)).toEqual([]);
+    await app.keyboard.up('Control');
+    await expect.poll(() => lines(app)).toEqual(four);
+    await app.keyboard.down('Control');
+    await release(app);
+    await app.keyboard.up('Control');
+    const made = await app.evaluate(() => { const t = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!; return { x: t.ax, y: t.ay, box: t.box }; });
+    expect([made.x, made.y]).toEqual([270, 140]);
+    // (where the pointer is, give or take the half pixel its place can be off by in WebKit)
+    expect(Math.abs(made.box!.w - 127)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(made.box!.h - 58)).toBeLessThanOrEqual(0.5);
+    await app.keyboard.press('Escape');
+
+    // and a shape: from near A's left edge and C's top to near B's right edge and C's bottom
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.setActiveLayer(pp.layers().find(l => l.name === 'Background')!.id);
+      await pp.setColors({ fg: [10, 200, 200] });
+      await pp.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
+    });
+    await press(app, 42, 203);
+    await dragTo(app, 268, 298);
+    expect((await lines(app)).length).toBe(4);
+    await app.keyboard.down('Control');
+    await expect.poll(() => lines(app)).toEqual([]);
+    await app.keyboard.up('Control');
+    await expect.poll(async () => (await lines(app)).length).toBe(4);
+    await app.keyboard.down('Control');
+    await release(app);
+    await app.keyboard.up('Control');
+    // 40, 200 … 268, 298 (its far edge soft in WebKit, the pointer half a pixel off)
+    expect((await pixel(app, 40, 200)).slice(0, 3)).toEqual([10, 200, 200]);
+    expect((await pixel(app, 266, 296)).slice(0, 3)).toEqual([10, 200, 200]);
+    expect((await pixel(app, 269, 250)).slice(0, 3)).toEqual([255, 255, 255]);
+    expect((await pixel(app, 100, 299)).slice(0, 3)).toEqual([255, 255, 255]);
+  });
+
   test('a guide pulled out of a ruler sticks to the edges of what the layers show', async ({ app }) => {
     await row(app, [400, 200]);
     await app.evaluate(async () => { const pp = window.__photopane; if (!pp.app.settings.rulers) await pp.run('rulers'); pp.app.viewport.setZoom(1); await pp.settle(); });
@@ -1248,6 +1334,12 @@ test.describe('What things stick to is found only when something is dragged', ()
     };
     const steps = () => app.evaluate(() => window.__photopane.history().index);
     const n = await scenes(app);
+    // inside the selection with the selection tools, wobbled under 3 screen pixels: the outline does not move
+    // (it moved, a step in History)
+    const h0 = await steps();
+    for (const tool of ['marquee', 'lasso', 'wand']) await wobble(tool, 50, 50, 2, 2);
+    expect(await steps()).toBe(h0);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 20, y: 20, w: 60, h: 60 });
     // the Marquee outside the selection: deselects
     await wobble('marquee', 300, 250, 2, 0);
     expect((await app.evaluate(() => window.__photopane.document())).selection).toBeNull();

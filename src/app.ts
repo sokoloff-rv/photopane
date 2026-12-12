@@ -96,6 +96,8 @@ export class App {
   spaceDown = false;
   /** The button focused with the keyboard (see the focusin listener), or null. */
   private keyFocused: HTMLElement | null = null;
+  /** The key that pressed such a button, until it is let go (its auto-repeats are not the editor's). */
+  private pressedKey: string | null = null;
 
   viewport!: Viewport;
   /** Compare: left and right panes (viewport is the active one) */
@@ -529,9 +531,12 @@ export class App {
    */
   async closeOtherTabs(keep: Doc | null) {
     if (this.closingOthers || (keep ? !this.docs.includes(keep) : this.newTabAt === null)) return;
-    // (what the tool has under way is finished first, as before any tab closes)
-    this.tool.finish();
-    if (this.tool.busy()) return;
+    // (what the tool has under way is finished first, as before any tab closes, when its picture is one of those
+    // that go; in the picture that stays it goes on, as when the other tabs are closed with their crosses)
+    if (keep !== this.doc) {
+      this.tool.finish();
+      if (this.tool.busy()) return;
+    }
     this.closingOthers = true;
     try {
       this.setDoc(keep);
@@ -875,7 +880,11 @@ export class App {
     // (Enter and Space on a button of the layers list reached with the keyboard press it, as the browser does: not a
     // shortcut. Space with the pointer over the canvas pans all the same)
     const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;
-    if ((e.key === 'Enter' || (e.key === ' ' && !overCanvas)) && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+    if ((e.key === 'Enter' || (e.key === ' ' && !overCanvas)) && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) { this.pressedKey = e.key; return; }
+    // (held down on such a button: the list is drawn again after its press, the focus falls to the page, and the key's
+    // auto-repeats reached the tool: Enter applied a crop, closed a lasso, typed line breaks into a text)
+    if (e.repeat && e.key === this.pressedKey) { e.preventDefault(); return; }
+    this.pressedKey = null;
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
@@ -930,6 +939,7 @@ export class App {
 
   private onKeyUp(e: KeyboardEvent) {
     this.viewport.updateCursorModifiers(e);
+    if (e.key === this.pressedKey) this.pressedKey = null;
     if (e.code === 'Space' && this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
     this.tool.keyup(e);
   }

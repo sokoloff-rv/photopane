@@ -40,7 +40,10 @@ export class LayersPanel extends Panel {
   private renaming: { id: number; input: HTMLInputElement } | null = null;
   /** (the list is being drawn again: its field taken out of the page for that is not done with) */
   private redrawing = false;
-  /** When an effect was last deleted with the cross of its row (0: the click after it has been let through). */
+  /**
+   * When an effect was last deleted with the cross of its row, or a further click of that double click was swallowed
+   * (0: the click after it has been let through).
+   */
   private fxDeleted = 0;
 
   constructor() {
@@ -52,11 +55,11 @@ export class LayersPanel extends Panel {
     this.list.addEventListener('dragover', e => this.onDragOver(e));
     this.list.addEventListener('drop', e => this.onDrop(e));
     this.list.addEventListener('dragleave', () => this.clearDrop());
-    // the second click of a double click on an effect's cross does nothing: it would land on what moved under the
-    // pointer after the deletion (the next effect's cross, or the next layer's row, selecting it)
+    // the further clicks of a double (or triple) click on an effect's cross do nothing: they would land on what moved
+    // under the pointer after the deletion (the next effect's cross, or the next layer's row, selecting it)
     this.list.addEventListener('click', e => {
       if (!this.fxDeleted) return;
-      if (e.detail > 1 && performance.now() - this.fxDeleted < 500) e.stopPropagation();
+      if (e.detail > 1 && performance.now() - this.fxDeleted < 500) { e.stopPropagation(); this.fxDeleted = performance.now(); return; }
       this.fxDeleted = 0;
     }, true);
   }

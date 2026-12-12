@@ -61,8 +61,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
    * set (perhaps to the colour it had).
    */
   colorsChanged(_fg: boolean) {}
-  /** The colour picker was closed with no colour picked (Cancel, Esc, its ×). */
-  colorPickerCancelled() {}
+  /**
+   * What had taken the keyboard from the tool has closed with nothing picked: the colour picker (Cancel, Esc, its ×),
+   * a popup or a menu (ui/contextmenu.ts: the font menu, a tool button's menu, the hidden tools' list…).
+   */
+  keyboardBack() {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}
   deactivate() { this.cancel(); }

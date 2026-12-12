@@ -40,6 +40,15 @@ onFontNotDownloaded(family => toast(t('gf.standIn', family), 'info', 7000));
 
 let systemFonts: string[] | null = null;
 
+/**
+ * Nothing else has the keyboard: the focus is on the page, on a button, or in a window going away (not in a field, nor
+ * in a window that is open).
+ */
+function keyboardFree() {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || a === document.body || a.closest('.dlg-overlay.closing')) return true;
+  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable;
+}
 /** The same colour as far as the foreground colour can tell (it is kept in whole numbers). */
 const sameColor = (a: RGB, b: RGB) => Math.round(a.r) === Math.round(b.r) && Math.round(a.g) === Math.round(b.g) && Math.round(a.b) === Math.round(b.b);
 
@@ -73,6 +82,8 @@ export class TextTool extends Tool<TextOpts> {
    */
   private boxStart: { x: number; y: number } | null = null;
   private ctrlAtStart = false;
+  /** the box drag's last pointer event: Ctrl pressed or let go applies to it at once */
+  private lastDrag: PEvent | null = null;
   private selecting: number | null = null;
   private blinkOn = true;
   private blinkTimer = 0;
@@ -115,6 +126,7 @@ export class TextTool extends Tool<TextOpts> {
     this.scene = undefined;
     this.boxStart = null;
     this.ctrlAtStart = e.ctrl;
+    this.lastDrag = null;
   }
 
   /**
@@ -180,6 +192,7 @@ export class TextTool extends Tool<TextOpts> {
       return;
     }
     if (this.dragStart) {
+      this.lastDrag = e;
       // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
       const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
       if (this.scene === undefined && far) {
@@ -298,8 +311,15 @@ export class TextTool extends Tool<TextOpts> {
     else if (!fg && this.editing) this.focusSoon();
     app.update('options');
   }
-  /** (the picker took the keyboard from the text: it gets it back with no colour picked too, so the next key is typed) */
-  override colorPickerCancelled() { if (this.editing) this.focusSoon(); }
+  /**
+   * (the colour picker, a menu or the font list took the keyboard from the text: it gets it back with nothing picked
+   * too, so that the next key is typed, X and D among them, not taken for a shortcut. Not when the user has put it
+   * somewhere else meanwhile: a field clicked into, a window)
+   */
+  override keyboardBack() {
+    if (!this.editing) return;
+    setTimeout(() => { if (this.editing && keyboardFree()) this.ta?.focus({ preventScroll: true }); }, 0);
+  }
 
   /**
    * Whether `c` would change the text being edited: some letter it goes to (those selected, or all of them) is of
@@ -374,7 +394,16 @@ export class TextTool extends Tool<TextOpts> {
   deactivate() { this.cancel(); }
   busy() { return !!this.editing; }
 
+  /** Ctrl pressed or let go while a text box is drawn: it sticks again, or is drawn freely, at once where the pointer is. */
+  private ctrlChanged(e: KeyboardEvent) {
+    if (!this.dragStart || !this.lastDrag || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.move({ ...this.lastDrag, ctrl: e.ctrlKey || e.metaKey });
+  }
+
+  keyup(e: KeyboardEvent) { this.ctrlChanged(e); }
+
   keydown(e: KeyboardEvent) {
+    this.ctrlChanged(e);
     // the text being edited keeps Backspace and Delete when its box has lost the keyboard (a click in the Layers
     // panel): the box gets the keyboard back, and no layer is deleted
     if (this.editing && (e.key === 'Backspace' || e.key === 'Delete')) {

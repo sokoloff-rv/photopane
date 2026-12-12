@@ -282,6 +282,31 @@ test.describe('the cross of an effect\'s row', () => {
     await expect.poll(async () => (await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Under')!.active))).toBe(true);
   });
 
+  test('a triple click on the cross of a layer\'s last effect does not select the layer that moved under the pointer either', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200 });
+      await pp.addLayer({ name: 'Under', x: 10, y: 10, width: 40, height: 40, fill: '#808080' });
+      const l = await pp.addLayer({ name: 'Box', x: 80, y: 60, width: 140, height: 80, fill: '#3366cc' });
+      await pp.setLayer(l.id, { effects: { stroke: [{ enabled: true }] } });
+      await pp.settle();
+    });
+    await expect(effectRows(app)).toHaveCount(1);
+    const steps = (await history(app)).index;
+    await fxRow(app, 'Stroke').hover();
+    const at = (await cross(app, 'Stroke').boundingBox())!;
+    await doubleClick(app, at);
+    await expect(head(app)).toHaveCount(0);
+    // the third click, on the other layer's row now under the pointer
+    await app.waitForTimeout(130);
+    await app.mouse.down({ clickCount: 3 }); await app.mouse.up({ clickCount: 3 });
+    await app.waitForTimeout(300);
+    expect((await box(app)).active).toBe(true);
+    expect(await app.locator('.layers-list .lrow.sel, .layers-list .lrow.on').locator('.lrow-name').allTextContents()).toEqual(['Box']);
+    expect((await history(app)).index).toBe(steps + 1);
+    await noDialog(app);
+  });
+
   test('in the narrowest panel at Extra large text, a long name keeps to one line and ends before the cross; the eyes in one column', async ({ app }) => {
     await app.addInitScript(() => { try { localStorage.setItem('pp.textSize', 'xlarge'); localStorage.setItem('pp.lang', 'ru'); } catch { /* no storage */ } });
     await app.reload();

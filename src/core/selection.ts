@@ -157,6 +157,29 @@ export class Selection {
     return o ? { x: o.x, y: o.y, w: o.mask.width, h: o.mask.height } : { ...this.bounds };
   }
 
+  /**
+   * The box of the marching ants of the whole selection (the part beyond the document's edges included): the pixels of
+   * strength 128 or more, as `contains` counts them. A feathered selection's is smaller than its extent, which takes
+   * in its faint outer edge too; the extent when no pixel is that strong.
+   */
+  outlineBox(): Rect {
+    const o = this.outside;
+    if (o) {
+      const t = alphaBounds(o.mask, 127);
+      return t ? { x: o.x + t.x, y: o.y + t.y, w: t.w, h: t.h } : this.extent();
+    }
+    const a = this.alpha(), w = this.width, b = this.bounds;
+    let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+    for (let y = b.y; y < b.y + b.h; y++) {
+      for (let x = b.x, i = y * w + x; x < b.x + b.w; x++, i++) {
+        if (a[i] < 128) continue;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; maxY = y;
+      }
+    }
+    return maxX < 0 ? this.extent() : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  }
+
   /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */
   piece(): { mask: HTMLCanvasElement; x: number; y: number } {
     if (this.outside) return this.outside;

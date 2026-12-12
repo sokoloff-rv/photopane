@@ -67,6 +67,29 @@ test.describe('Enter and Space on a button', () => {
     expect(await size(app)).toEqual([300, 200]);
   });
 
+  test('reached with the keyboard, Enter held down presses it once: its repeats do not apply the crop; the next Enter does', async ({ app }) => {
+    const f = await cropping(app);
+    await effectRow(app, 'Stroke').locator('.lrow-eye').focus();
+    await app.keyboard.press('Shift+Tab');
+    await app.keyboard.press('Shift+Tab');
+    await expect(masterEye(app)).toBeFocused();
+    await app.keyboard.down('Enter');
+    // (pressed: the list is drawn again, and the focus falls to the page)
+    await expect.poll(async () => !!(await box(app)).effects.disabled).toBe(true);
+    await expect(masterEye(app)).not.toBeFocused();
+    // the key's auto-repeats (Playwright sends a key already down as a repeat)
+    for (let i = 0; i < 4; i++) await app.keyboard.down('Enter');
+    await app.keyboard.up('Enter');
+    await app.waitForTimeout(200);
+    expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('crop');
+    expect(await frame(app)).toEqual(f);
+    expect(await size(app)).toEqual([300, 200]);
+    expect(!!(await box(app)).effects.disabled).toBe(true);
+    // let go and pressed again: the editor's Enter, which applies the crop
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([Math.round(f.w), Math.round(f.h)]);
+  });
+
   test('reached with the keyboard, then left for the editor\'s keys (an arrow nudging the frame): Enter applies the crop, the effect stays', async ({ app }) => {
     await cropping(app);
     await effectRow(app, 'Stroke').locator('.lrow-eye').focus();

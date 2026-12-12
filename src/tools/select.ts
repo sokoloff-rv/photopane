@@ -64,11 +64,16 @@ export function applySelection(shape: Selection | null, mode: SelMode, feather =
 abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
   /**
    * `scene`: what the outline sticks to as it is dragged (View → Snap): the canvas, the guides and what the layers show
-   * (found once the pointer moves: a click reads no layer; undefined till then);
-   * `moved`: the pointer has left where it was pressed (only then does the outline stick: a click inside it moves nothing);
-   * `box`: the bounds of the whole selection, its part past the picture's edges included (all of it moves)
+   * (found once it is a drag, see `moved`: a click reads no layer; undefined till then);
+   * `moved`: the pointer has gone more than a few screen pixels from the press (`press`, on the screen); till then
+   * nothing moves: a click inside it, though the pointer wobbled, moves nothing;
+   * `box`: the box of the whole selection's marching ants, its part past the picture's edges included (all of it moves;
+   * a feathered selection sticks by its ants, not by its faint outer edge);
+   * `last`: the drag's last pointer event: Ctrl pressed or let go applies to it at once
    */
-  private outlineDrag: { doc: Doc; selection: Selection; start: Point; scene?: Scene | null; moved: boolean; box: Rect } | null = null;
+  private outlineDrag: {
+    doc: Doc; selection: Selection; start: Point; press: Point; scene?: Scene | null; moved: boolean; box: Rect; last?: PEvent;
+  } | null = null;
 
   private selectionAt(p: PointerPosition): Selection | null {
     const selection = app.doc?.selection;
@@ -80,20 +85,27 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
 
   down(e: PEvent) {
     const selection = this.selectionAt(e);
-    if (selection) this.outlineDrag = { doc: app.doc!, selection, start: { x: e.x, y: e.y }, moved: false, box: selection.extent() };
+    if (selection) {
+      this.outlineDrag = {
+        doc: app.doc!, selection, start: { x: e.x, y: e.y }, press: { x: e.sx, y: e.sy }, moved: false, box: selection.outlineBox(),
+      };
+    }
     else this.beginShape(e);
   }
 
   move(e: PEvent) {
     if (!this.outlineDrag) { this.moveShape(e); return; }
-    const drag = this.outlineDrag, { start, box: b } = drag;
-    if (e.x !== start.x || e.y !== start.y) drag.moved = true;
-    if (drag.moved && drag.scene === undefined) drag.scene = snapEnabled() ? snapScene(null, drag.doc).scene : null;
+    const drag = this.outlineDrag, { start, press, box: b } = drag;
+    drag.last = e;
+    // (as a Perspective Crop frame: a click is a click though the pointer wobbled a little)
+    if (Math.hypot(e.sx - press.x, e.sy - press.y) > 3) drag.moved = true;
+    clearSmart();
+    if (!drag.moved) { app.selOffset = { x: 0, y: 0 }; return; }
+    if (drag.scene === undefined) drag.scene = snapEnabled() ? snapScene(null, drag.doc).scene : null;
     const scene = drag.scene;
     let dx = Math.round(e.x - start.x), dy = Math.round(e.y - start.y);
-    clearSmart();
     // the outline sticks as a moved layer does (Ctrl held: moved freely for the moment), and stays on whole pixels
-    if (scene && !e.ctrl && drag.moved) {
+    if (scene && !e.ctrl) {
       const s = snapBox({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, scene, { whole: true });
       dx += Math.round(s.dx); dy += Math.round(s.dy);
       showHints({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, scene, { whole: true });
@@ -128,8 +140,19 @@ abstract class SelectionTool<O extends { mode: SelMode }> extends Tool<O> {
   cancel() { if (this.outlineDrag) this.cancelOutlineDrag(); }
 
   keydown(e: KeyboardEvent) {
+    this.ctrlChanged(e);
     if (this.outlineDrag && e.key === 'Escape') { this.cancelOutlineDrag(); return true; }
     return !this.busy() && nudgeSelection(e);
+  }
+
+  keyup(e: KeyboardEvent) { this.ctrlChanged(e); }
+
+  /** Ctrl pressed or let go while the outline is dragged: it sticks again, or moves freely, at once where the pointer is. */
+  private ctrlChanged(e: KeyboardEvent) {
+    const last = this.outlineDrag?.last;
+    if (!last || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.move({ ...last, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
   }
 
   protected abstract beginShape(e: PEvent): void;
@@ -159,6 +182,8 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
   private scene: Scene | null | undefined = null;
   /** Ctrl was held at the press: where it was pressed does not stick */
   private ctrlAtStart = false;
+  /** the frame's last pointer event: Ctrl pressed or let go applies to it at once */
+  private last: PEvent | null = null;
 
   constructor() { super({ shape: 'rect', mode: 'new', feather: 0, antialias: true }); }
 
@@ -169,12 +194,14 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
     this.modsAtStart = { shift: e.shift, alt: e.alt };
     this.ctrlAtStart = e.ctrl;
     this.scene = undefined;
+    this.last = null;
     this.start = { x: e.x, y: e.y };
     this.cur = { ...this.start };
   }
 
   protected moveShape(e: PEvent) {
     if (!this.start) return;
+    this.last = e;
     this.live = { shift: e.shift && !this.modsAtStart.shift, alt: e.alt && !this.modsAtStart.alt };
     if (this.scene === undefined) {
       this.cur = { x: e.x, y: e.y };
@@ -190,6 +217,16 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
     clearSmart();
     // the lines its edges lie on, as the frame comes out (held square or drawn from its centre, not every edge is where the pointer is)
     if (snap) showHints(this.rect(), snap, { whole: this.o.shape === 'rect', gaps: false, x: EDGES, y: EDGES });
+  }
+
+  keydown(e: KeyboardEvent) { this.frameCtrl(e); return super.keydown(e); }
+  keyup(e: KeyboardEvent) { this.frameCtrl(e); super.keyup(e); }
+
+  /** Ctrl pressed or let go while the frame is drawn: it sticks again, or is drawn freely, at once where the pointer is. */
+  private frameCtrl(e: KeyboardEvent) {
+    if (!this.start || !this.last || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.moveShape({ ...this.last, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
   }
 
   private rect() {
@@ -490,6 +527,8 @@ export class LassoTool extends SelectionTool<LassoOpts> {
   }
 
   keyup(e: KeyboardEvent) {
+    // (an outline being moved, Ctrl let go: it sticks again)
+    super.keyup(e);
     if ((e.key === 'Control' || e.key === 'Meta') && this.editing) {
       this.editing = false; this.hot = -1;
       this.followPointer();

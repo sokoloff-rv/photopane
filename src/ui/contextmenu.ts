@@ -20,7 +20,17 @@ let anchor: HTMLElement | null = null;
 /** What is open is a list of items (showContextMenu), not a popup with controls of its own: see onKey. */
 let itemList = false;
 
+/**
+ * Close what is open. It took the keyboard from the tool perhaps (a menu's press, the font menu's search field): the
+ * tool may take it back (the text being edited: the next key is typed in it, not a shortcut).
+ */
 export function closeContextMenu() {
+  const was = !!current;
+  dismiss();
+  if (was) app.tool.keyboardBack();
+}
+/** (closed for another popup to take its place: the keyboard is that one's) */
+function dismiss() {
   current?.remove();
   current = null;
   anchor = null;
@@ -79,16 +89,16 @@ function place(node: HTMLElement, x: number, y: number) {
  * to itself (see onKey), not a popup with controls of its own (a field that needs them).
  */
 export function showPopup(node: HTMLElement, x: number, y: number, from?: HTMLElement, items = false) {
-  closeContextMenu();
+  dismiss();
   place(node, x, y);
   anchor = from ?? null;
   itemList = items;
 }
 
 export function showContextMenu(x: number, y: number, items: CtxItem[]) {
-  closeContextMenu();
   const list = menuList(items, 'menu-drop ctx-menu');
-  if (!list.children.length) return;
+  if (!list.children.length) { closeContextMenu(); return; }
+  dismiss();
   place(list, x, y);
   itemList = true;
 }
@@ -157,7 +167,7 @@ const BRUSH_CHECKS: { key: string; label: string }[] = [
  * move on the fly (size and hardness first, then opacity, flow, strength/exposure, range…).
  */
 function brushPopover(x: number, y: number) {
-  closeContextMenu();
+  dismiss();
   const tool = app.tool;
   const o = tool.o as any;
   const changed = () => { app.saveSettings(); app.update('options', 'overlay'); };

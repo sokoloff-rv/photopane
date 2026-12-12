@@ -1,4 +1,4 @@
-import { test, expect, expectColor, clickAt, drag, pixel } from './helpers';
+import { test, expect, expectColor, clickAt, drag, pixel, dialog } from './helpers';
 import type { Page } from '@playwright/test';
 
 type RGB3 = [number, number, number];
@@ -253,6 +253,73 @@ test.describe('Type: the text colour is the foreground colour', () => {
     await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toBe('Helloxxxx');
     expect(await colors(app)).toEqual({ fg: RED, bg: [255, 255, 255] });
     expect(await letterColors(app)).toEqual(Array(9).fill(RED));
+  });
+
+  test('a menu or list closed with nothing picked while a text is edited gives the text the keyboard back: X typed next is a letter', async ({ app }) => {
+    await typed(app, 'Hello', RED);
+    await editAtStart(app);
+    await app.keyboard.press('End');
+    const fontMenu = app.locator('.font-pop'), fontButton = app.locator('.optionsbar .font-pick');
+    const menu = app.locator('.ctx-menu'), list = app.locator('.hidden-tools'), more = app.locator('.tools > .tool-more');
+    const typeButton = app.locator('.tools > .tool-btn[aria-label="Type"]');
+    const item = (label: string) => menu.locator('.menu-item', { hasText: label });
+    // (a moment for the keyboard to come back)
+    const x = async () => { await app.waitForTimeout(150); await app.keyboard.type('x'); };
+
+    // the Type options' font menu (its search field takes the keyboard): closed with Esc, then with its button
+    await fontButton.click();
+    await expect(fontMenu.locator('.font-q')).toBeFocused();
+    await app.keyboard.press('Escape');
+    await expect(fontMenu).toHaveCount(0);
+    await x();
+    await fontButton.click();
+    await expect(fontMenu.locator('.font-q')).toBeFocused();
+    await fontButton.click();
+    await expect(fontMenu).toHaveCount(0);
+    await x();
+    // Show Help from the Type button's menu: Learn opens, and takes no keyboard (as with F1)
+    await typeButton.click({ button: 'right' });
+    await item('Show Help').click();
+    await expect(dialog(app, 'Learn PhotoPane')).toBeVisible();
+    await x();
+    // Hide from Toolbar: the Type tool, still on, gets the button under •••
+    await typeButton.click({ button: 'right' });
+    await item('Hide from Toolbar').click();
+    await expect(app.locator('.tools > .tool-temp')).toHaveCount(1);
+    await x();
+    // the list of the hidden tools, closed with Esc, then with •••
+    await more.click();
+    await expect(list).toBeVisible();
+    await app.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+    await x();
+    await more.click();
+    await expect(list).toBeVisible();
+    await more.click();
+    await expect(list).toHaveCount(0);
+    await x();
+    // the menu of the button under •••: Return to Toolbar
+    await app.locator('.tools > .tool-temp').click({ button: 'right' });
+    await item('Return to Toolbar').click();
+    await expect(app.locator('.tools > .tool-temp')).toHaveCount(0);
+    await x();
+
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.active!.text!.text)).toBe('Hello' + 'x'.repeat(7));
+    expect(await colors(app)).toEqual({ fg: RED, bg: [255, 255, 255] });
+    expect(await letterColors(app)).toEqual(Array(12).fill(RED));
+    expect(await app.evaluate(() => window.__photopane.app.tool.busy())).toBe(true);
+  });
+
+  test('the font menu closed by a click into a field of the options: the field keeps the keyboard', async ({ app }) => {
+    await typed(app, 'Hello', RED);
+    await editAtStart(app);
+    await app.locator('.optionsbar .font-pick').click();
+    await expect(app.locator('.font-pop .font-q')).toBeFocused();
+    const size = app.locator('.optionsbar .num-input').first();
+    await size.click();
+    await expect(app.locator('.font-pop')).toHaveCount(0);
+    await app.waitForTimeout(150);
+    await expect(size).toBeFocused();
   });
 
   test('clicking into a text of another colour, or moving the caret, makes the colour there the foreground colour', async ({ app }) => {

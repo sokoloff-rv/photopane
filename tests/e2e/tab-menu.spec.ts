@@ -150,6 +150,28 @@ test.describe('Close Others', () => {
     expect(await app.evaluate(() => window.__photopane.dialogs())).toEqual([]);
   });
 
+  test('asked on the tab shown, a Free Transform under way there goes on, as when the other tabs are closed with their ×', async ({ app }) => {
+    await three(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.addLayer({ name: 'Box', x: 10, y: 10, width: 30, height: 20, fill: '#ffffff' });
+      await pp.settle();
+    });
+    const steps = await app.evaluate(() => window.__photopane.history().index);
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('transform');
+    await openMenu(app, 'Third');
+    await item(app, 'Close Others').click();
+    await expect.poll(() => tabNames(app)).toEqual(['Third •']);
+    await app.waitForTimeout(200);
+    expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('transform');
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+    // (and Esc still cancels it)
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    expect(await app.evaluate(() => window.__photopane.history().index)).toBe(steps);
+  });
+
   test('is unavailable with a single tab', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 80, height: 60, name: 'Only' }));
     await openMenu(app, 'Only');

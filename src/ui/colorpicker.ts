@@ -120,7 +120,7 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   const dlg = openDialog({
     title, body, width: 520, passthrough: true,
     // (not when another picker opening or the window it came from closing cancels it: see cancel below)
-    onCancel: () => { stopPick(); app.tool.colorPickerCancelled(); },
+    onCancel: () => { stopPick(); app.tool.keyboardBack(); },
     onOk: () => {
       stopPick();
       const c = cur();

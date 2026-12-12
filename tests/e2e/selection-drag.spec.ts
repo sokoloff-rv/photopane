@@ -179,10 +179,63 @@ test('a click inside a selection with Snap on leaves it where it is; dragged, it
   await app.mouse.up();
   expect(await bounds()).toEqual({ x: 4, y: 60, w: 80, h: 60 });
   expect(await history()).toEqual(before);
-  // moved by a pixel, it sticks to the picture's left edge
-  await drag(app, [40, 90], [41, 90]);
+  // (a click whose pointer wobbled moved it onto the picture's edge, a step in History)
+  // pressed, wobbled 2 screen pixels each way and let go a pixel to the right: still a click, nothing moves
+  await app.mouse.down();
+  await app.mouse.move(p.x + 2, p.y + 2);
+  await app.mouse.move(p.x + 1, p.y);
+  expect(await app.evaluate(() => window.__photopane.app.selOffset)).toEqual({ x: 0, y: 0 });
+  expect(await app.evaluate(() => window.__photopane.snapLines())).toEqual([]);
+  await app.mouse.up();
+  await app.evaluate(() => window.__photopane.settle());
+  expect(await bounds()).toEqual({ x: 4, y: 60, w: 80, h: 60 });
+  expect(await history()).toEqual(before);
+  // dragged past those few pixels and back to a pixel off the press, it sticks to the picture's left edge
+  await app.mouse.move(p.x, p.y);
+  await app.mouse.down();
+  await app.mouse.move(p.x + 6, p.y, { steps: 3 });
+  await app.mouse.move(p.x + 1, p.y, { steps: 3 });
+  expect(await app.evaluate(() => window.__photopane.app.selOffset)).toEqual({ x: -4, y: 0 });
+  await app.mouse.up();
   await expect.poll(bounds).toEqual({ x: 0, y: 60, w: 80, h: 60 });
   expect((await history()).steps).toEqual([...before.steps, 'h.moveSel']);
+});
+
+// (a feathered selection stuck by its faint outer edge, which is not seen: its marching ants stopped short of the line)
+test('a feathered selection\'s outline sticks by its marching ants', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 700, height: 300 });
+    pp.app.viewport.setZoom(1);
+    await pp.select({ rect: [50, 100, 100, 100] });
+    const d = pp.app.doc!;
+    d.selection = d.selection!.feather(20);
+    d.guides.v.push(300);
+    pp.app.commit('h.select');
+    pp.app.settings.snap = true;
+    await pp.setTool('marquee');
+    await pp.settle();
+  });
+  /** The columns the ants run between: the first and the last with a strength of 128 or more on the middle row. */
+  const ants = () => app.evaluate(() => {
+    const s = window.__photopane.app.doc!.selection!, a = s.alpha(), row = 150 * s.width;
+    let x0 = -1, x1 = -1;
+    for (let x = 0; x < s.width; x++) if (a[row + x] >= 128) { if (x0 < 0) x0 = x; x1 = x; }
+    return [x0, x1 + 1];
+  });
+  const [left, right] = await ants();
+  expect(Math.abs(left - 50)).toBeLessThanOrEqual(1);
+  expect(Math.abs(right - 150)).toBeLessThanOrEqual(1);
+  // its faint edge reaches well past the ants
+  expect((await app.evaluate(() => window.__photopane.document().selection!)).w).toBeGreaterThan(130);
+  // dragged 147 px right: the ants' right edge comes 3 px short of the guide (the faint edge is 20 px past it)
+  const [a, b] = await app.evaluate(r => [window.__photopane.toScreen(100, 150), window.__photopane.toScreen(100 + 297 - r, 150)], right);
+  await app.mouse.move(a.x, a.y);
+  await app.mouse.down();
+  await app.mouse.move(b.x, b.y, { steps: 8 });
+  expect(await app.evaluate(() => window.__photopane.snapLines())).toContainEqual(expect.objectContaining({ x: 300 }));
+  await app.mouse.up();
+  await expect.poll(ants).toEqual([left + 300 - right, 300]);
 });
 
 // (a selection reaching past the picture's edge stuck by its part inside the picture, though the whole of it moves:

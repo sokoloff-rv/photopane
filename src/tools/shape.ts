@@ -39,6 +39,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
   private ctrlAtStart = false;
   /** Ctrl is held: drawn freely for the moment */
   private free = false;
+  /** the drag's last pointer event: Ctrl pressed or let go applies to it at once */
+  private last: PEvent | null = null;
 
   constructor() {
     super({ kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'current' });
@@ -58,11 +60,13 @@ export class ShapeTool extends Tool<ShapeOpts> {
   down(e: PEvent) {
     this.scene = undefined;
     this.free = this.ctrlAtStart = e.ctrl;
+    this.last = null;
     this.a = { x: e.x, y: e.y }; this.b = { ...this.a };
   }
 
   move(e: PEvent) {
     if (!this.a) return;
+    this.last = e;
     this.live = { shift: e.shift, alt: e.alt };
     this.free = e.ctrl;
     if (this.scene === undefined) {
@@ -90,13 +94,22 @@ export class ShapeTool extends Tool<ShapeOpts> {
     showHints({ x: k.x0, y: k.y0, w: k.x1 - k.x0, h: k.y1 - k.y0 }, this.scene, { gaps: false, x: EDGES, y: EDGES });
   }
 
-  /** Alt (from the centre) and Shift (square/circle) pressed or released mid-drag apply at once, without moving. */
+  /**
+   * Alt (from the centre) and Shift (square/circle) pressed or released mid-drag apply at once, without moving; so does
+   * Ctrl (drawn freely or stuck again where the pointer is).
+   */
   keydown(e: KeyboardEvent) {
+    this.ctrlChanged(e);
     if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); return true; }
     return false;
   }
   keyup(e: KeyboardEvent) {
+    this.ctrlChanged(e);
     if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+  }
+  private ctrlChanged(e: KeyboardEvent) {
+    if (!this.a || !this.last || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
   }
 
   /** Geometry in document coordinates. */

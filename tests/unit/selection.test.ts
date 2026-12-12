@@ -60,3 +60,27 @@ it('made from a piece with empty margins (a turned shape), keeps only what it ho
   // an empty piece is no selection
   expect(Selection.fromPiece({ mask: document.createElement('canvas'), x: 0, y: 0 }, 100, 40)).toBeNull();
 });
+
+it('has the box of its marching ants, smaller than its extent when its edge is soft, past the edges too', () => {
+  // a soft edge (strengths below 128) round a strong middle: the ants go round the middle
+  const soft = Selection.fromAlphaArray(Uint8Array.of(
+    0, 40, 40, 40, 40, 0,
+    0, 40, 128, 255, 40, 0,
+    0, 40, 200, 255, 127, 0,
+    0, 40, 40, 40, 40, 0,
+  ), 6, 4)!;
+  expect(soft.extent()).toEqual({ x: 1, y: 0, w: 4, h: 4 });
+  expect(soft.outlineBox()).toEqual({ x: 2, y: 1, w: 2, h: 2 });
+  // nothing that strong: its extent
+  const faint = Selection.fromAlphaArray(Uint8Array.of(0, 60, 60, 0), 4, 1)!;
+  expect(faint.outlineBox()).toEqual(faint.extent());
+  // a 20 × 10 piece, faint all over with a strong 10 × 4 middle, half past the right edge of a 100 × 40 picture
+  const mask = document.createElement('canvas');
+  mask.width = 20; mask.height = 10;
+  const g = mask.getContext('2d')!;
+  g.fillStyle = 'rgba(255,255,255,0.2)'; g.fillRect(0, 0, 20, 10);
+  g.fillStyle = '#fff'; g.fillRect(5, 3, 10, 4);
+  const past = Selection.fromPiece({ mask, x: 90, y: 5 }, 100, 40)!;
+  expect(past.extent()).toEqual({ x: 90, y: 5, w: 20, h: 10 });
+  expect(past.outlineBox()).toEqual({ x: 95, y: 8, w: 10, h: 4 });
+});

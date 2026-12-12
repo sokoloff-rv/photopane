@@ -255,9 +255,8 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .tool-btn.on { background: var(--fill-active); color: var(--text-hi); }
 .tool-btn.soon { opacity: 0.32; }
 .tool-btn.soon:hover { opacity: 0.55; }
-/* tools hidden from the toolbar: «•••» at its end, showing a hidden tool that is on with three dots in its corner,
-   and the list it opens (ui/toolbar.ts) */
-.tool-more.holds::after { content: ''; position: absolute; right: 2px; bottom: 3px; width: 9px; height: 3px; background: radial-gradient(circle closest-side, currentColor 92%, transparent) 0 0 / 3px 3px repeat-x; }
+/* tools hidden from the toolbar: «•••» at its end and the list it opens (a hidden tool that is on gets a button of its
+   own after it, .tool-temp, lit as any tool that is on; ui/toolbar.ts) */
 .hidden-tools { min-width: calc(220px * var(--text-k)); }
 .hidden-tools .ht-item > .ico { color: var(--text2); margin-right: 4px; }
 .hidden-tools .ht-item.on { background: var(--fill-active); }
@@ -551,7 +550,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .guide-link { text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 6px 9px; color: var(--text2); }
 .guide-link:hover { background: var(--fill); color: var(--text); }
 .guide-link.on { background: var(--fill-hover); color: var(--text); }
-.guide-body { overflow-y: auto; padding-right: 8px; min-height: 0; }
+.guide-body { position: relative; overflow-y: auto; padding-right: 8px; min-height: 0; }
 .guide-body h3 { margin: 0 0 6px; font-size: calc(15px + var(--text-d)); }
 .guide-intro { margin: 0 0 6px; color: var(--text2); line-height: 1.5; }
 .guide-item { padding: 9px 0; border-bottom: 1px solid var(--sep); }
@@ -560,6 +559,8 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .guide-item p { margin: 0; color: var(--text2); line-height: 1.5; }
 .guide-item p + p { margin-top: 6px; }
 .guide-item kbd { white-space: nowrap; }
+/* the item a tool's Show Help opened (ui/guide.ts) */
+.guide-item.target { box-shadow: inset 3px 0 var(--accent); padding-left: 12px; }
 .guide-found-in { margin: 12px 0 0; font-size: calc(11px + var(--text-d)); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text3, var(--text2)); }
 .guide-more { padding-top: 12px; }
 /* Edit → Settings: one list under group headings, scrolled within the window (it is the offset parent of its rows) */

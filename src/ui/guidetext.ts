@@ -3,6 +3,8 @@
  * Loaded lazily when the Learn window opens.
  */
 export interface GuideItem {
+  /** for the items that are opened from elsewhere (a tool's Show Help, ui/hiddentools.ts TOOL_GUIDE) */
+  id?: string;
   /** title: Russian, English */
   t: [string, string];
   /** what it does and how to use it (paragraphs separated by \n\n) */
@@ -88,138 +90,138 @@ export const GUIDE: GuideSection[] = [
   {
     id: 'tools', t: ['Инструменты', 'Tools'],
     intro: [
-      'Настройки выбранного инструмента всегда отображаются в верхней панели под главным меню. При работе с кистями те же параметры можно быстро открыть прямо на холсте правым кликом мыши, а клавиши [ и ] удобно меняют размер кисти на лету.\n\nИнструмент, которым вы не пользуетесь, можно убрать с панели: щёлкните по нему правой кнопкой мыши и выберите «Скрыть инструмент». Скрытые инструменты собираются под кнопкой «•••» в конце панели — там их можно выбрать или вернуть на место, а их клавиши работают как прежде.',
-      'Options for the active tool appear in the bar right below the menus. When using brush tools, you can also right-click anywhere on the canvas to adjust settings on the spot, and press [ or ] to change the brush size.\n\nTo tidy up the toolbar, right-click a tool you don\'t use and choose Hide Tool. Hidden tools are gathered under the ••• button at the end of the toolbar, where you can pick them or show them again, and their keys keep working.',
+      'Настройки выбранного инструмента всегда отображаются в верхней панели под главным меню. При работе с кистями те же параметры можно быстро открыть прямо на холсте правым кликом мыши, а клавиши [ и ] удобно меняют размер кисти на лету.\n\nИнструмент, которым вы не пользуетесь, можно убрать с панели: щёлкните по нему правой кнопкой мыши и выберите «Скрыть с панели инструментов». Скрытые инструменты собираются под кнопкой «•••» в конце панели — там их можно выбрать или вернуть на место, а их клавиши работают как прежде. Пока выбран скрытый инструмент, его кнопка появляется под «•••»; правый клик по ней возвращает инструмент на панель.\n\nПункт «Показать справку» в том же меню открывает это окно на описании инструмента.',
+      'Options for the active tool appear in the bar right below the menus. When using brush tools, you can also right-click anywhere on the canvas to adjust settings on the spot, and press [ or ] to change the brush size.\n\nTo tidy up the toolbar, right-click a tool you don\'t use and choose Hide from Toolbar. Hidden tools are gathered under the ••• button at the end of the toolbar, where you can pick them or show them again, and their keys keep working. While a hidden tool is selected, its button appears below •••; right-click it to return the tool to the toolbar.\n\nShow Help in the same menu opens this window at the tool\'s description.',
     ],
     items: [
       {
-        t: ['Перемещение', 'Move'], k: 'V',
+        id: 'tool.move', t: ['Перемещение', 'Move'], k: 'V',
         d: [
           'Перетаскивает активный слой или сразу несколько выделенных слоёв. Чтобы быстро выбрать нужный слой прямо на холсте, кликните по нему с зажатым Ctrl или включите флажок «Автовыбор слоя».\n\nЕсли в меню «Просмотр» включена «Привязка», слой прилипает к краям и серединам других объектов, холста и к направляющим, а ещё к местам, где отступы между объектами получаются равными; розовые линии и отметки с числом пикселей показывают, к чему именно. С зажатым Shift слой движется строго по горизонтали или по вертикали, а Ctrl, нажатый уже во время перетаскивания, на время отключает привязку.\n\nСтрелки на клавиатуре сдвигают слой на 1 пиксель, а вместе с Shift — на 10. В верхней панели также есть кнопки выравнивания по краям и центру холста (или выделения), поворота и отражения.\n\nЧтобы скопировать слой в другой документ, перетащите его на вкладку этого документа и отпустите: как только вкладка подсветилась, она готова принять слой. Копия встанет по центру, а с зажатым Shift — на то же место. Если задержать курсор на вкладке, документ откроется, и слой можно отпустить уже над его холстом. А если отпустить слой на «+» или на пустой вкладке, из него получится новый документ размером с видимое содержимое слоя (вместе с тенью и обводкой стиля), без фона. Когда есть выделение, копируются только выделенные пиксели. Исходный документ не изменится.',
           'Moves the active layer or all currently selected layers. To pick a layer straight from the canvas, hold Ctrl while clicking it, or turn on Auto-Select to do so automatically.\n\nWith View → Snap on, the layer sticks to the edges and middles of other objects, the canvas, and guides, and to the places where the gaps between objects come out equal; pink lines and marks with the width in pixels show what it has stuck to. Hold Shift to move straight across or straight down, and press Ctrl once the drag has begun to turn snapping off for the moment.\n\nUse the arrow keys to nudge a layer by 1 px, or hold Shift to move in 10 px steps. The options bar also includes quick buttons to align, rotate, and flip the layer relative to the canvas or active selection.\n\nTo copy a layer into another document, drag it onto that document\'s tab and release: as soon as the tab lights up, it is ready to take the layer. The copy is centered, or keeps the same position if you hold Shift. Hold the layer over the tab a moment and its document is shown, so you can release over its canvas instead. Release over + or over an empty tab to make a new document from the layer, the size of what it shows (its style\'s shadow and stroke included), with no background. With an active selection, only the selected pixels are copied. The original document stays unchanged.',
         ],
       },
       {
-        t: ['Выделение', 'Marquee'], k: 'M',
+        id: 'tool.marquee', t: ['Выделение', 'Marquee'], k: 'M',
         d: [
           'Выделяет прямоугольную или эллиптическую область. Если во время рисования зажать Shift, получится ровный квадрат или круг, а с Alt область будет строиться из центра. Параметр «Растушёвка» делает границу выделения мягкой.\n\nВ панели параметров можно переключать режим выделения: новое, добавление (Shift), вычитание (Alt) и пересечение (Shift+Alt). Готовый контур можно аккуратно подровнять стрелками.',
           'Selects a rectangular or elliptical area. Hold Shift while dragging to constrain the shape to a square or circle, and hold Alt to draw outward from the center. Set a Feather value to soften the selection edge.\n\nChoose how new selections combine in the options bar — new, add (Shift), subtract (Alt), or intersect (Shift+Alt) — and use the arrow keys to nudge the selection outline.',
         ],
       },
       {
-        t: ['Лассо', 'Lasso'], k: 'L',
+        id: 'tool.lasso', t: ['Лассо', 'Lasso'], k: 'L',
         d: [
           'Выделяет области произвольной формы и работает в трёх режимах. Обычным лассо можно обвести нужный участок от руки, удерживая кнопку мыши. Прямолинейное строит контур из отрезков по кликам, а с зажатым Shift выравнивает линии с шагом 45°. Магнитное само находит границы: кликните на краю объекта и ведите курсор вдоль него — линия будет притягиваться к контрастному переходу.\n\nЕсли в прямолинейном или магнитном режиме вы промахнулись с точкой, начинать заново не придётся: зажмите Ctrl и перетащите любую уже поставленную точку на нужное место. В магнитном режиме соседние участки контура при этом сразу перестроятся вдоль границы. Чтобы замкнуть выделение, нажмите Enter, сделайте двойной клик или кликните по первой точке. Backspace или Ctrl+Z удаляет последнюю точку, а Esc отменяет начатый контур. Если контур замкнулся случайно, сразу нажмите Ctrl+Z: выделение отменится, а контур снова откроется со всеми точками, и его можно продолжить.',
           'Selects freeform areas in three modes. With the freehand lasso, hold down the mouse button and trace around the area you want. The polygonal lasso connects clicks with straight segments, and holding Shift snaps them to 45° increments. The magnetic lasso follows edges for you: click on the border of an object and guide the cursor along it — the line will automatically snap to the strongest contrast.\n\nIf you misplace a point in polygonal or magnetic mode, you don\'t have to start over: hold Ctrl and drag any existing point into place, and in magnetic mode the adjacent segments will re-snap to the edge on their own. To close the selection, press Enter, double-click, or click back on the starting point. Backspace or Ctrl+Z removes the last point, and Esc cancels the outline. If an outline closes by accident, press Ctrl+Z right away: the selection is undone and the outline opens again with all its points, ready to continue.',
         ],
       },
       {
-        t: ['Волшебная палочка', 'Magic Wand'], k: 'W',
+        id: 'tool.wand', t: ['Волшебная палочка', 'Magic Wand'], k: 'W',
         d: [
           'Одним кликом выделяет область близких по цвету пикселей. «Допуск» определяет, насколько сильно оттенки могут отличаться от выбранной точки. Если включён флажок «Смежные пиксели», выделятся только соприкасающиеся участки; если снять его — совпадения найдутся по всему изображению. Флажок «Образец со всех слоёв» заставляет инструмент учитывать всю видимую картинку, а не только активный слой.',
           'Selects an area of similar color with a single click. Tolerance controls how wide a range of shades gets included. Turn on Contiguous to limit the selection to connected pixels, or uncheck it to pick up matching colors across the entire image. Enable Sample All Layers to evaluate the visible composite rather than just the active layer.',
         ],
       },
       {
-        t: ['Кадрирование', 'Crop'], k: 'C',
+        id: 'tool.crop', t: ['Кадрирование', 'Crop'], k: 'C',
         d: [
           'Обрезает или расширяет изображение с помощью рамки и сетки третей. В списке пропорций можно выбрать свободное кадрирование, исходное соотношение сторон, популярные форматы, точный размер в пикселях (итог автоматически подгонится под него) или сохранить собственные наборы. Через пункт «Редактировать наборы» в конце списка (или кнопку с карандашом на панели параметров) свои наборы можно переименовать, изменить, переставить или удалить.\n\nРамку можно вытянуть за пределы холста — новое пространство станет прозрачным, зальётся фоновым цветом, заполнится с учётом содержимого прямо на вашем компьютере (классическим алгоритмом или локальной нейросетью) или дорисуется облачным ИИ. Если снять галочку «Удалить отсечённые пиксели», обрезанные края слоёв сохранятся за пределами кадра.\n\nЕсли в меню «Просмотр» включена «Привязка», рамка прилипает к краям и центру холста и к направляющим. Когда вокруг содержимого есть прозрачные поля, рамка прилипает ещё и к его границе — к крайним непрозрачным пикселям с каждой стороны, так что прозрачные поля легко отрезать точно по краю. Enter или двойной клик применяют кадрирование, Esc убирает рамку, а стрелки сдвигают её.',
           'Trims or expands the canvas using a crop frame with a rule-of-thirds grid. From the ratio menu, choose freeform cropping, the original aspect ratio, standard presets, exact pixel dimensions (which scale the result to match), or save custom presets of your own. Edit Presets at the end of the menu (or the pencil button in the options bar) lets you rename, adjust, reorder, or delete them.\n\nYou can also drag the frame past the canvas edges and fill the new space with transparency, the background color, local content-aware fill (the classic algorithm or a local neural network), or cloud AI generative fill. Uncheck Delete Cropped Pixels if you want to keep cut-off layer areas intact outside the frame.\n\nWith View → Snap on, the frame sticks to the edges and center of the canvas and to guides. When there are transparent margins around the content, it also sticks to where the content ends (the outermost pixels on each side that are not transparent), so the margins are easy to trim off exactly. Press Enter or double-click to apply, Esc to clear the frame, and use the arrow keys to nudge it.',
         ],
       },
       {
-        t: ['Кадрирование перспективы', 'Perspective Crop'],
+        id: 'tool.perspCrop', t: ['Кадрирование перспективы', 'Perspective Crop'],
         d: [
           'Выравнивает объекты, снятые под углом — например, страницу документа, картину на стене или экран. Перетащите четыре угла рамки на углы объекта и нажмите Enter или дважды кликните внутри рамки, чтобы развернуть его в ровный прямоугольник.',
           'Straightens subjects photographed at an angle, such as documents, paintings, or screens. Drag the four corner handles onto the corners of the object, then press Enter or double-click inside the frame to flatten it into a clean rectangle.',
         ],
       },
       {
-        t: ['Пипетка', 'Eyedropper'], k: 'I',
+        id: 'tool.eyedropper', t: ['Пипетка', 'Eyedropper'], k: 'I',
         d: [
           'Берёт цвет прямо с изображения: обычный клик задаёт основной цвет, а Alt+клик — фоновый. В параметрах можно выбрать, считывать ли одну точку или усреднять область 3×3 или 5×5 пикселей, а также брать образец со всех видимых слоёв. Во время рисования кистью пипетка всегда под рукой — достаточно зажать Alt.',
           'Samples a color directly from the canvas: click to set the foreground color, or Alt+click to set the background color. In the options bar, choose between a single point or a 3×3 or 5×5 average, and decide whether to sample all visible layers. When using a brush, hold Alt anytime to sample a color on the fly.',
         ],
       },
       {
-        t: ['Точечная восстанавливающая кисть', 'Spot Healing Brush'], k: 'J',
+        id: 'tool.heal', t: ['Точечная восстанавливающая кисть', 'Spot Healing Brush'], k: 'J',
         d: [
           'Быстро убирает пятна, пылинки, несовершенства кожи и небольшие лишние детали. Просто закрасьте дефект: как только вы отпустите кнопку мыши, область заполнится подходящей текстурой из окружения и аккуратно подстроится по цвету. Лучше всего работает кисть чуть крупнее самого дефекта.',
           'Quickly removes dust, blemishes, spots, and small distractions. Paint over the flaw and release the mouse button — PhotoPane fills the area with matching nearby texture and blends the color seamlessly. For the cleanest results, pick a brush slightly larger than the spot.',
         ],
       },
       {
-        t: ['Кисть', 'Brush'], k: 'B',
+        id: 'tool.brush', t: ['Кисть', 'Brush'], k: 'B',
         d: [
           'Рисует основным цветом. Вы можете настроить размер ([ и ]), жёсткость краёв (Shift+[ и Shift+]), общую непрозрачность мазка и нажим — то есть сколько краски ложится за один проход. Для графического планшета есть опция «Нажим пера влияет на размер». Чтобы провести ровную линию от последней точки, кликните с зажатым Shift, а Alt временно включит пипетку.',
           'Paints with the foreground color. Adjust the size ([ and ]), edge hardness (Shift+[ and Shift+]), overall stroke opacity, and flow — how much paint builds up with each pass. If you use a drawing tablet, turn on Pen Pressure Controls Size. Hold Shift and click to draw a straight line from the last point, or hold Alt to sample a color.',
         ],
       },
       {
-        t: ['Замена цвета', 'Color Replacement'],
+        id: 'tool.replace', t: ['Замена цвета', 'Color Replacement'],
         d: [
           'Перекрашивает выбранный цвет под кистью в основной, сохраняя объём и светотень — удобно, чтобы изменить цвет одежды или глаз, не задевая всё вокруг. «Допуск» задаёт, насколько близкие оттенки попадут под замену, а режим образца определяет, брать ли исходный цвет непрерывно под курсором или зафиксировать его один раз в начале мазка.',
           'Recolors matching shades under the brush to your foreground color while preserving lighting and shading — great for changing the color of clothing or eyes without affecting surrounding areas. Tolerance controls how wide a range of shades gets replaced, and the sampling mode chooses whether to keep picking up colors continuously or lock onto the color where your stroke began.',
         ],
       },
       {
-        t: ['Штамп', 'Clone Stamp'], k: 'S',
+        id: 'tool.stamp', t: ['Штамп', 'Clone Stamp'], k: 'S',
         d: [
           'Копирует фрагмент изображения из одного места в другое. Сначала кликните с зажатым Alt, чтобы указать источник, а затем закрашивайте нужную область. Флажок «Выравн.» заставляет источник смещаться вместе с кистью от мазка к мазку, а «Образец со всех слоёв» берёт текстуру со всей видимой картинки. Ещё до клика кисть показывает ровно то, что нарисует клик (с жёсткостью и непрозрачностью кисти), а там, откуда берётся образец, виден маленький крестик.',
           'Copies pixels from one part of the image to another. Start by Alt+clicking to set your source point, then paint where you want to duplicate it. Aligned keeps the source moving relative to your cursor across strokes, and Sample All Layers pulls from the entire visible image. Before you click, the brush shows exactly what a click will paint (with the hardness and opacity of the brush), with a small cross where the sample comes from.',
         ],
       },
       {
-        t: ['Ластик', 'Eraser'], k: 'E',
+        id: 'tool.eraser', t: ['Ластик', 'Eraser'], k: 'E',
         d: [
           'Стирает пиксели активного слоя до прозрачности, а на маске слоя работает так же, как чёрная кисть — скрывает выбранные участки. Параметры размера, жёсткости и непрозрачности устроены так же, как у кисти. Если у слоя закреплены прозрачные пиксели, ластик не стирает их, а закрашивает фоновым цветом.',
           'Erases pixels on the active layer to transparency — or hides areas when painting on a layer mask. Its size, hardness, and opacity controls work just like the Brush tool. If a layer has transparent pixels locked, the Eraser paints with the background color instead.',
         ],
       },
       {
-        t: ['Градиент', 'Gradient'], k: 'G',
+        id: 'tool.gradient', t: ['Градиент', 'Gradient'], k: 'G',
         d: [
           'Создаёт плавный линейный или радиальный переход от основного цвета к фоновому либо к прозрачности. Протяните линию на холсте, чтобы задать направление и длину перехода; зажатый Shift выравнивает угол с шагом 45°, а галочка «Инверсия» меняет цвета местами. Если активно выделение, градиент ложится только внутри него.',
           'Creates a smooth linear or radial transition from the foreground color to the background color or to transparency. Drag across the canvas to set the direction and length of the blend — hold Shift to snap to 45° angles, or check Reverse to flip the colors. When a selection is active, the gradient stays inside it.',
         ],
       },
       {
-        t: ['Заливка', 'Paint Bucket'],
+        id: 'tool.bucket', t: ['Заливка', 'Paint Bucket'],
         d: [
           'Заполняет область близких по цвету пикселей основным цветом. Параметры «Допуск», «Сглаживание», «Смежные пиксели» и «Образец со всех слоёв» работают точно так же, как у «Волшебной палочки».',
           'Fills an area of similar colors with the foreground color. Its Tolerance, Anti-alias, Contiguous, and Sample All Layers options work the same way as the Magic Wand.',
         ],
       },
       {
-        t: ['Размытие, резкость и палец', 'Blur, Sharpen, and Smudge'], k: 'R',
+        id: 'tool.blur', t: ['Размытие, резкость и палец', 'Blur, Sharpen, and Smudge'], k: 'R',
         d: [
           'Три кисти для локальной доработки: «Размытие» мягко сглаживает детали, «Резкость» подчёркивает контуры, а «Палец» растягивает и смешивает пиксели вдоль движения курсора. Ползунок «Интенсивность» задаёт силу одного прохода, а повторные мазки постепенно усиливают эффект.\n\nКлавиша R выбирает «Размытие»; «Резкость» и «Палец» выбираются кнопками на панели инструментов.',
           'Three brushes for local touch-ups: Blur softens details, Sharpen accentuates edges, and Smudge pushes and blends pixels along your stroke. Strength controls how much each pass changes the image, and going over an area again builds up the effect.\n\nPress R for Blur; choose Sharpen and Smudge with their buttons in the toolbar.',
         ],
       },
       {
-        t: ['Осветлитель и затемнитель', 'Dodge and Burn'], k: 'O',
+        id: 'tool.dodge', t: ['Осветлитель и затемнитель', 'Dodge and Burn'], k: 'O',
         d: [
           'Локально осветляют или затемняют отдельные участки снимка, как при классической фотопечати. Выберите в «Диапазоне» тени, средние тона или света, чтобы воздействовать только на нужную часть яркости, а «Экспонирование» определит силу эффекта за один проход.\n\nКлавиша O выбирает «Осветлитель»; «Затемнитель» выбирается кнопкой на панели инструментов.',
           'Selectively lighten or darken parts of a photo, inspired by traditional darkroom techniques. Pick Shadows, Midtones, or Highlights under Range to target specific brightness levels, and use Exposure to control the strength of each pass.\n\nPress O for Dodge; choose Burn with its button in the toolbar.',
         ],
       },
       {
-        t: ['Текст', 'Type'], k: 'T',
+        id: 'tool.text', t: ['Текст', 'Type'], k: 'T',
         d: [
           'Кликните на холсте, чтобы набрать строку текста, или протяните рамку для абзаца с переносом строк. В панели параметров доступны системные шрифты и коллекция Google Fonts с поддержкой кириллицы, а также начертание, размер, цвет, курсив, подчёркивание, зачёркивание, выравнивание, интерлиньяж и межбуквенный интервал.\n\nШрифты Google Fonts скачиваются с серверов Google, когда вы выбираете шрифт в списке, нажимаете «Скачать все» или соглашаетесь скачать шрифты открытого файла PSD. Сначала PhotoPane спросит разрешения: при скачивании вы передаёте Google свой IP-адрес и название шрифта. После «Разрешить» шрифты скачиваются без вопросов; после «Не разрешать» ничего не скачивается, а при следующей попытке вопрос появится снова. Сам список шрифтов в интернет не обращается — названия нарисованы заранее и хранятся в программе, — а скачанный шрифт дальше работает без интернета. Разрешение включается и отзывается в «Настройках», в группе «Шрифты».\n\nТекст остаётся редактируемым слоем: чтобы внести правки позже, просто кликните по нему инструментом «Текст». Завершить ввод можно клавишами Esc или Ctrl+Enter.',
           'Click the canvas to add a line of text, or drag out a frame for a wrapping paragraph. The options bar gives you access to system fonts and Google Fonts, along with weight, size, color, italic, underline, strikethrough, alignment, leading, and tracking.\n\nGoogle Fonts are downloaded from Google\'s servers when you pick a font in the list, click Download all, or agree to download the fonts of a PSD file you\'ve opened. Before downloading, PhotoPane asks for your permission: when downloading, you send Google your IP address and the name of the font. After Allow, fonts download without asking; after Don\'t Allow, nothing is downloaded, and you\'ll be asked again next time. The font list itself never goes online — the names are drawn in advance and kept in the app — and a downloaded font works without an internet connection from then on. You can turn the permission on or off in Settings, under Fonts.\n\nText remains an editable layer — click it again with the Type tool anytime to make changes. Press Esc or Ctrl+Enter when you\'re finished.',
         ],
       },
       {
-        t: ['Фигура', 'Shape'], k: 'U',
+        id: 'tool.shape', t: ['Фигура', 'Shape'], k: 'U',
         d: [
           'Рисует прямоугольник (при желании со скруглёнными углами), эллипс, треугольник или линию с настраиваемой заливкой и обводкой. По умолчанию фигура ложится на текущий слой, так что на одном слое можно собрать несколько фигур; переключатель на панели параметров позволяет рисовать каждую на новом слое. Во время рисования Shift сохраняет правильные пропорции, а Alt строит фигуру от центра.',
           'Draws a rectangle (with optional rounded corners), ellipse, triangle, or line with customizable fill and stroke. By default the shape goes onto the current layer, so several shapes can share one layer; a switch in the options bar draws each one on a new layer instead. Hold Shift to keep proportions even, and hold Alt to draw from the center.',
         ],
       },
       {
-        t: ['Рука', 'Hand'], k: 'H',
+        id: 'tool.hand', t: ['Рука', 'Hand'], k: 'H',
         d: [
           'Позволяет свободно перетаскивать холст по окну, когда изображение увеличено. Его можно увести далеко за край окна: на виду всегда остаётся узкая полоска. Двойной клик по холсту этим инструментом вписывает картинку целиком в экран. В любой момент «Руку» можно временно включить, просто зажав пробел.\n\nЕсли в настройках включить «Прокрутку рабочей области», «Рука» так же сдвигает и снимок, который целиком помещается в окне.',
           'Pans around a zoomed-in canvas, far past the edges of the window: a narrow strip of the image always stays in view. Double-click the canvas with the Hand tool to fit the entire image on screen. You can also access it temporarily from any tool by holding Space.\n\nWith Workspace scrolling turned on in Settings, the Hand moves an image that fits entirely in the window the same way.',

@@ -285,3 +285,31 @@ test('Brush shows the eyedropper while sampling with Alt and a hand while pannin
   await app.mouse.up({ button: 'middle' });
   await expect(canvas(app)).toHaveCSS('cursor', 'none');
 });
+
+test('checkboxes, labels and other interface controls keep custom cursors instead of system ones', async ({ app }) => {
+  await picture(app, 'move');
+  const def = cursorCss('default');
+  const check = app.locator('.optionsbar .check').first();
+  await expect(check).toBeVisible();
+  await expect(check).toHaveCSS('cursor', def);
+  await expect(check.locator('.check-box')).toHaveCSS('cursor', def);
+  await expect(check.locator('span').last()).toHaveCSS('cursor', def);
+  await expect(check.locator('input[type="checkbox"]')).toHaveCSS('cursor', def);
+
+  await app.evaluate(() => window.__photopane.run('settings'));
+  const dlg = app.locator('.dlg');
+  await expect(dlg).toBeVisible();
+  for (const sel of ['.check', '.check .check-box', '.check span:last-child', '.form-row > label', 'select', 'button']) {
+    const loc = dlg.locator(sel).first();
+    if (await loc.count()) await expect(loc, sel).toHaveCSS('cursor', def);
+  }
+  await app.keyboard.press('Escape');
+  await expect(dlg).toHaveCount(0);
+
+  await app.evaluate(() => window.__photopane.run('about'));
+  const about = app.locator('.dlg');
+  await expect(about).toBeVisible();
+  await expect(about.locator('a:not(.btn)').first()).toHaveCSS('cursor', cursorCss('pointer'));
+  await expect(about.locator('a.btn').first()).toHaveCSS('cursor', def);
+  await app.keyboard.press('Escape');
+});

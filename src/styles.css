@@ -147,10 +147,11 @@ html, body { margin: 0; height: 100%; background: var(--win); color: var(--text)
 button, input, select { font: inherit; color: inherit; }
 /* Interface behaves like a desktop app: arrow cursor and no accidental text selection.
    The text cursor appears only where text can actually be typed. */
-body { cursor: var(--cursor-default); user-select: none; -webkit-user-select: none; }
-input:not([type=checkbox]):not([type=range]):not([type=radio]), textarea, [contenteditable] { cursor: var(--cursor-text); user-select: text; -webkit-user-select: text; }
-select, input[type=range], input[type=checkbox] { cursor: var(--cursor-default); }
-button { cursor: var(--cursor-default); }
+html, body { cursor: var(--cursor-default); }
+body { user-select: none; -webkit-user-select: none; }
+input:not([type=checkbox]):not([type=range]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=color]), textarea, [contenteditable] { cursor: var(--cursor-text); user-select: text; -webkit-user-select: text; }
+label, select, button, summary, input[type=range], input[type=checkbox], input[type=radio], input[type=button], input[type=submit], input[type=reset], input[type=file], input[type=color] { cursor: var(--cursor-default); }
+a:any-link:not(.btn) { cursor: var(--cursor-pointer); }
 ::selection { background: var(--accent-soft); }
 /* (the browsers' own grey was nearly invisible on the grey theme's fields) */
 ::placeholder { color: var(--text3); opacity: 1; }
@@ -470,7 +471,7 @@ html.layer-drop, html.layer-drop * { cursor: var(--cursor-copy) !important; }
 .num-pop { display: none; position: fixed; padding: 12px; background: var(--raised); border-radius: 8px; box-shadow: var(--shadow); z-index: 120; width: 180px; }
 .num-field.open .num-pop { display: block; }
 .range { -webkit-appearance: none; appearance: none; height: 3px; border-radius: 3px; background: var(--track); outline: none; width: 100%; }
-.range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--thumb); border: 0; box-shadow: var(--thumb-shadow); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--thumb); border: 0; box-shadow: var(--thumb-shadow); cursor: var(--cursor-default); }
 
 .check { display: inline-flex; align-items: center; gap: 7px; user-select: none; color: var(--text); white-space: nowrap; }
 .check input { display: none; }
@@ -887,7 +888,7 @@ body.busy-cursor, body.busy-cursor * { cursor: var(--cursor-progress) !important
 /* Image → Show Metadata */
 .meta-table { display: grid; gap: 7px; }
 .meta-row { display: grid; grid-template-columns: calc(150px * var(--text-k)) 1fr; gap: 12px; align-items: baseline; }
-.meta-val { color: var(--text); user-select: text; overflow-wrap: anywhere; }
+.meta-val { color: var(--text); user-select: text; -webkit-user-select: text; cursor: var(--cursor-text); overflow-wrap: anywhere; }
 
 /* Save As / Export As */
 .save-name { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }

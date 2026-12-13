@@ -128,7 +128,7 @@ export class Viewport {
       if (this.isPanTool()) this.fit(false); else app.tool.dblclick(this.ev(e));
     });
     ov.addEventListener('pointerenter', e => { this.trackPointer(this.ev(e)); this.renderOverlay(); });
-    ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
+    ov.addEventListener('pointerleave', () => { this.pointer.inside = false; if (this.active) app.tool.hoverLeave(); this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
     for (const type of ['gesturestart', 'gesturechange', 'gestureend']) ov.addEventListener(type, e => this.onPinch(e as PinchEvent), { passive: false });
     ov.addEventListener('contextmenu', e => { e.preventDefault(); if (this.locked()) { nudgeSideDialog(); return; } if (this.doc && this.active && !app.spaceDown) openCanvasContextMenu(e, this.ev(e)); });
@@ -817,6 +817,12 @@ export class Viewport {
 
   /* ---------- cursor ---------- */
   isPanTool() { return !app.colorPick && (app.spaceDown || app.tool.id === 'hand'); }
+  get ctrlHeld() { return this.cursorMods.ctrl; }
+  get isLocked() { return this.locked(); }
+  overGuideOrRuler(): boolean {
+    if (!this.doc || !this.pointer.inside) return false;
+    return !!(this.rulerAt(this.pointer) || (app.tool.id === 'move' && this.guideAt(this.pointer)));
+  }
 
   private rulerAt({ sx, sy }: Pick<PEvent, 'sx' | 'sy'>) {
     if (!app.settings.rulers || (sx < RB) === (sy < RB)) return null;

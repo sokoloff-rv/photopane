@@ -47,6 +47,7 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   move(_e: PEvent) {}
   up(_e: PEvent) {}
   hover(_e: PEvent) {}
+  hoverLeave() {}
   dblclick(_e: PEvent) {}
   keydown(_e: KeyboardEvent): boolean { return false; }
   keyup(_e: KeyboardEvent) {}

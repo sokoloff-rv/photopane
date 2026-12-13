@@ -20,8 +20,8 @@ import { copiesForOtherDoc, placeCopies } from '../core/layerdoc';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
 import { withLinked } from '../core/links';
 import { iconButton } from '../ui/controls';
-import { Rect } from '../core/util';
-import { canvasBounds, pixelsChanged } from '../core/edges';
+import { Rect, rectIntersect } from '../core/util';
+import { canvasBounds, edgesOf, groupReveal, pixelBounds, pixelsChanged } from '../core/edges';
 
 /* ---------------- Move ---------------- */
 interface MoveOpts { autoSelect: boolean }
@@ -127,17 +127,98 @@ function unionRect(a: Rect | null, b: Rect): Rect {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 
-export function pickLayerAt(x: number, y: number): Layer | null {
-  const d = app.doc!;
-  const all = d.layers.filter(l => !l.isGroup && l.effectiveVisible).reverse();
-  for (const l of all) {
-    const lx = Math.floor(x - l.x), ly = Math.floor(y - l.y);
-    if (lx < 0 || ly < 0 || lx >= l.canvas.width || ly >= l.canvas.height) continue;
-    const a = readPixels(l.canvas, lx, ly, 1, 1).data[3];
-    if (a > 10) return l;
+/** Whether document point (x, y) falls inside rectangle `r`. */
+function inRect(r: Rect | null | undefined, x: number, y: number): boolean {
+  return !!r && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+/**
+ * Topmost visible leaf layer whose visible bounding box covers document point (x, y), respecting masks, group masks,
+ * clipping masks and opacity. Uses the same cached bounding boxes as Show Layer Edges so transparent holes or gaps
+ * between text glyphs do not drop the layer under the pointer.
+ */
+function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, clip: Rect | null): Layer | null {
+  const stacks: { base: Layer; clips: Layer[] }[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const base = children[i];
+    let j = i + 1;
+    while (j < children.length && children[j].clipped) j++;
+    stacks.push({ base, clips: children.slice(i + 1, j) });
+    i = j - 1;
+  }
+  const clipByGroup = (g: Layer, outer: Rect | null): Rect | null => {
+    const gb = edgesOf(g, d);
+    if (!gb) return null;
+    const vis = outer ? rectIntersect(gb, outer) : gb;
+    if (!vis) return null;
+    const rev = groupReveal(g, vis, d, 'normal', true);
+    return rev === undefined ? vis : rev && rectIntersect(vis, rev);
+  };
+  for (let s = stacks.length - 1; s >= 0; s--) {
+    const { base, clips } = stacks[s];
+    if (!base.visible || base.opacity <= 0) continue;
+    if (!clips.length) {
+      if (base.isGroup) {
+        const gvis = clipByGroup(base, clip);
+        if (!inRect(gvis, x, y)) continue;
+        const hit = pickIn(base.children, x, y, d, gvis);
+        if (hit) return hit;
+      } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
+        const b = pixelBounds(base, d);
+        const vis = b && (clip ? rectIntersect(b, clip) : b);
+        if (inRect(vis, x, y)) return base;
+      }
+      continue;
+    }
+    let baseHit: Layer | null = null;
+    let baseVis: Rect | null = null;
+    let clipsAllowed = false;
+    if (base.isGroup) {
+      const gvis = clipByGroup(base, clip);
+      if (inRect(gvis, x, y)) {
+        baseHit = pickIn(base.children, x, y, d, gvis);
+        if (baseHit) { baseVis = gvis; clipsAllowed = true; }
+      }
+    } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
+      const b = pixelBounds(base, d);
+      const vis = b && (clip ? rectIntersect(b, clip) : b);
+      if (inRect(vis, x, y)) {
+        baseHit = base;
+        baseVis = vis;
+        clipsAllowed = base.fillOpacity > 0;
+      }
+    }
+    if (!baseHit || !baseVis) continue;
+    if (clipsAllowed) {
+      for (let k = clips.length - 1; k >= 0; k--) {
+        const c = clips[k];
+        if (!c.visible || c.opacity <= 0) continue;
+        if (c.isGroup) {
+          const gvis = clipByGroup(c, baseVis);
+          if (!inRect(gvis, x, y)) continue;
+          const hit = pickIn(c.children, x, y, d, gvis);
+          if (hit) return hit;
+        } else if (c.fillOpacity > 0 || hasEffects(c.effects)) {
+          const b = pixelBounds(c, d);
+          const vis = b && rectIntersect(b, baseVis);
+          if (inRect(vis, x, y)) return c;
+        }
+      }
+    }
+    return baseHit;
   }
   return null;
 }
+
+export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | null {
+  if (!d || x < 0 || y < 0 || x >= d.width || y >= d.height) return null;
+  return pickIn(d.root.children, x, y, d, null);
+}
+
+/** Delay (ms) before the first hover boundary appears so sweeping across the canvas does not flicker. */
+const HOVER_DELAY = 180;
+/** Grace period (ms) over empty space before resetting the first-boundary delay. */
+const HOVER_GRACE = 250;
 
 export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
@@ -165,16 +246,98 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private scene: Scene | null = null;
   /** the drag's last pointer event: Ctrl or Shift pressed or let go applies to it at once (see keyChanged) */
   private last: PEvent | null = null;
+  /** the layer currently under the pointer on the canvas (highlighted before dragging when Auto-Select is active) */
+  private hoverLayer: Layer | null = null;
+  /** whether the first hover boundary has appeared after the initial pause */
+  private hoverShown = false;
+  private hoverTimer = 0;
+  private graceTimer = 0;
 
-  constructor() { super({ autoSelect: false }); }
+  constructor() { super({ autoSelect: true }); }
+
+  private clearHover() {
+    clearTimeout(this.hoverTimer); this.hoverTimer = 0;
+    clearTimeout(this.graceTimer); this.graceTimer = 0;
+    this.hoverLayer = null;
+    this.hoverShown = false;
+  }
+
+  hoverLeave() { this.clearHover(); }
+
+  hover(e: PEvent) {
+    const d = app.doc;
+    if (!d || this.start || !(this.o.autoSelect || e.ctrl) || app.viewport.overGuideOrRuler()) {
+      this.clearHover();
+      return;
+    }
+    const hit = pickLayerAt(e.x, e.y, d);
+    this.hoverLayer = hit;
+    if (!hit) {
+      clearTimeout(this.hoverTimer); this.hoverTimer = 0;
+      if (this.hoverShown && !this.graceTimer) {
+        this.graceTimer = window.setTimeout(() => { this.graceTimer = 0; this.hoverShown = false; }, HOVER_GRACE);
+      }
+      return;
+    }
+    clearTimeout(this.graceTimer); this.graceTimer = 0;
+    // Once the first boundary is visible (or Ctrl explicitly peeks while Auto-Select is off), follow immediately.
+    if (this.hoverShown || (!this.o.autoSelect && e.ctrl)) {
+      this.hoverShown = true;
+      return;
+    }
+    clearTimeout(this.hoverTimer);
+    this.hoverTimer = window.setTimeout(() => {
+      this.hoverTimer = 0;
+      if (!this.start && this.hoverLayer && app.viewport.pointer.inside) {
+        this.hoverShown = true;
+        app.update('overlay');
+      }
+    }, HOVER_DELAY);
+  }
+
+  /**
+   * The layer(s) whose boundary is highlighted on canvas hover before dragging: what a drag at the pointer will move.
+   * Always null while a drag is under way so the user can align the layer cleanly without the frame in the way.
+   */
+  hoverLayers(d: Doc): Layer[] | null {
+    const v = app.viewport;
+    if (!this.hoverShown || this.start || app.doc !== d || !v.pointer.inside || app.colorPick || v.isPanTool() || v.draggingGuide || v.isLocked || v.overGuideOrRuler()) return null;
+    if (!(this.o.autoSelect || v.ctrlHeld)) return null;
+    const hit = this.hoverLayer;
+    if (!hit || d.find(hit.id) !== hit || !hit.effectiveVisible) return null;
+    const sel = app.layersPanel.selected();
+    const inSel = sel.some(s => { for (let p: Layer | null = hit; p; p = p.parent) if (p === s) return true; return false; });
+    const base = inSel ? (sel.length ? sel : [hit]) : [hit];
+    return d.selection ? base : withLinked(base, d.layers);
+  }
+
+  /** Refresh canvas hover under a stationary pointer when Ctrl toggles Auto-Select while the option is off. */
+  private refreshHover(ctrl: boolean) {
+    const d = app.doc, v = app.viewport;
+    if (this.start || this.o.autoSelect || !d || !v.pointer.inside) return;
+    if (!ctrl || app.colorPick || v.isPanTool() || v.draggingGuide || v.isLocked || v.overGuideOrRuler()) {
+      const was = this.hoverShown && !!this.hoverLayer;
+      this.clearHover();
+      if (was) app.update('overlay');
+      return;
+    }
+    const p = v.toDoc(v.pointer.sx, v.pointer.sy);
+    const next = pickLayerAt(p.x, p.y, d);
+    const changed = next !== this.hoverLayer || !this.hoverShown;
+    this.hoverLayer = next;
+    this.hoverShown = !!next;
+    if (changed) app.update('overlay');
+  }
 
   down(e: PEvent) {
     const d = app.doc!;
+    const hadHover = this.hoverShown && !!this.hoverLayer;
+    this.clearHover();
     // a move left unfinished (its release never came) is finished first: a new one took its lifted pixels' place
     if (this.start) this.up();
     // (not for an arrow key, which has no place: it picked the layer in the corner)
     if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
-      const hit = pickLayerAt(e.x, e.y);
+      const hit = pickLayerAt(e.x, e.y, d);
       // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
       // (another layer taken: its pixels move, as after a click on its row, not its mask, though another layer's mask
@@ -182,7 +345,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); d.editMask = false; app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
     }
     const l = d.active;
-    if (!l) return;
+    if (!l) { if (hadHover) app.update('overlay'); return; }
     this.start = { x: e.x, y: e.y };
     this.moved = false;
     (this as any)._d = null;
@@ -250,6 +413,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     // dragged onto another document's tab, the layers are copied there (layerdrag.ts); a piece of a mask is not a
     // layer: it stays in this document, and no tab takes it
     if (e.button === 0 && !this.mfloat) dragLayersToTabs(d, this);
+    // hide any hover boundary immediately when the drag starts
+    if (hadHover) app.update('overlay');
   }
 
   /**
@@ -315,7 +480,10 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     app.update('overlay');
   }
 
-  keyup(e: KeyboardEvent) { this.keyChanged(e); }
+  keyup(e: KeyboardEvent) {
+    this.keyChanged(e);
+    if (!this.start && (e.key === 'Control' || e.key === 'Meta')) this.refreshHover(e.ctrlKey || e.metaKey);
+  }
 
   private apply(dx: number, dy: number) {
     if (this.mfloat) { this.showMask(dx, dy); return; }
@@ -598,12 +766,13 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   busy() { return !!this.start; }
 
   // another tool taken during a drag that left for another document's tab: nothing is copied
-  deactivate() { stopLayerDrag(); super.deactivate(); }
+  deactivate() { this.clearHover(); stopLayerDrag(); super.deactivate(); }
 
   keydown(e: KeyboardEvent) {
     const k = e.key;
     const arrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k);
     this.keyChanged(e);
+    if (!this.start && !e.repeat && (k === 'Control' || k === 'Meta')) this.refreshHover(e.ctrlKey || e.metaKey);
     // during a drag: Esc puts everything back; an arrow waits for the release (it lifted the dragged pixels
     // again, into an empty piece, and they were lost)
     if (this.start) {
@@ -627,7 +796,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   options() {
     const al = (k: AlignKind, ico: string, key: string) => iconButton(ico, t(key), () => alignLayers(k));
     return [
-      checkbox(t('opt.autoSelect'), this.o.autoSelect, v => this.set('autoSelect', v)),
+      checkbox(t('opt.autoSelect'), this.o.autoSelect, v => { this.set('autoSelect', v); if (!v) this.clearHover(); app.update('overlay'); }),
       sep(),
       al('left', 'layAlignL', 'opt.alLeft'), al('cx', 'layAlignCX', 'opt.alCX'), al('right', 'layAlignR', 'opt.alRight'),
       al('top', 'layAlignT', 'opt.alTop'), al('cy', 'layAlignCY', 'opt.alCY'), al('bottom', 'layAlignB', 'opt.alBottom'),

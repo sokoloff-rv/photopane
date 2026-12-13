@@ -324,13 +324,13 @@ test.describe('a layer dragged with the Move tool onto the tab bar where there i
       const p = pp.pixels({ layer: l.id }), d = p.data;
       let x0 = p.width, y0 = p.height, x1 = -1, y1 = -1;
       for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) if (d[(y * p.width + x) * 4 + 3]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-      return { name: l.name, text: l.text, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+      return { name: l.name, text: l.text, w: x1 - x0 + 1, h: y1 - y0 + 1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
     });
     expect(text.text).toBe('Hi');
     expect(text.w).toBeGreaterThan(10);
     const before = await sourceState(app, src);
-    // (the type layer is the active one)
-    await dragTo(app, [40, 35], center((await plus(app).boundingBox())!));
+    // grab the type layer itself (Auto-Select is on by default)
+    await dragTo(app, [text.cx, text.cy], center((await plus(app).boundingBox())!));
     expect(await tabNames(app)).toHaveLength(3);
     const made = (await docs(app))[2];
     expect(made).toMatchObject({ name: text.name, size: [text.w, text.h], active: true });
@@ -348,7 +348,8 @@ test.describe('a layer dragged with the Move tool onto the tab bar where there i
 
   test('an empty layer makes no document: a short message says so, and the layer stays where it was', async ({ app }) => {
     const { src } = await twoDocs(app);
-    await app.evaluate(() => window.__photopane.addLayer({ name: 'Nothing' }));
+    // (an empty layer has no pixels to hit under Auto-Select: drag the active empty layer with Auto-Select off)
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.addLayer({ name: 'Nothing' }); await pp.setTool('move', { autoSelect: false }); });
     const before = await sourceState(app, src);
     await dragTo(app, [40, 35], center((await plus(app).boundingBox())!));
     expect(await toastText(app)).toEqual(['The layer is empty — no document was made of it']);

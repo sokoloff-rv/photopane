@@ -1,6 +1,6 @@
 import { app, PaintTarget } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { DabPath, StrokeSession, brushTip } from './paint';
 import { cloneCanvas, createCanvas, ctx2d, Point, Rect, rectInt, rectUnion } from '../core/util';
 import { stampOffset } from './stampgeometry';
@@ -764,6 +764,8 @@ export class StampTool extends Tool<StampOpts> {
   }
 
   brushSize() { return this.o.size; }
+
+  cursorAt(e: PointerPosition) { return e.alt && !this.session ? 'crosshair' : 'none'; }
 
   down(e: PEvent) {
     if (e.alt) {

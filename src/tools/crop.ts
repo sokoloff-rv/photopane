@@ -1,6 +1,6 @@
 import { app } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer, Surface } from '../core/layer';
@@ -227,7 +227,7 @@ export class CropTool extends Tool<CropOpts> {
     return v;
   }
 
-  private handleAt(e: PEvent): [number, number] | null {
+  private handleAt(e: PointerPosition): [number, number] | null {
     const r = this.rect;
     if (!r) return null;
     const v = app.viewport;
@@ -239,13 +239,14 @@ export class CropTool extends Tool<CropOpts> {
     return null;
   }
 
-  hover(e: PEvent) {
-    if (!this.ensure()) return;
-    const h = this.handleAt(e);
+  cursorAt(e: PointerPosition) {
+    if (!this.ensure()) return this.cursor;
+    const h = this.drag ? this.drag.h : this.handleAt(e);
     const r = this.rect;
-    const inside = !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
-    const c = h ? (h[0] && h[1] ? (h[0] === h[1] ? 'nwse-resize' : 'nesw-resize') : h[0] ? 'ew-resize' : 'ns-resize') : inside ? 'move' : arrowBadgeCursor('crop');
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+    const inside = this.drag ? this.drag.mode === 'move' : !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
+    if (!h) return inside ? 'move' : this.cursor;
+    if (!h[0] || !h[1]) return h[0] ? 'ew-resize' : 'ns-resize';
+    return h[0] === h[1] ? 'nwse-resize' : 'nesw-resize';
   }
 
   down(e: PEvent) {
@@ -763,6 +764,7 @@ function roundRect(r: Rect): Rect {
 export class PerspCropTool extends Tool {
   readonly id = 'perspCrop';
   readonly iconName = 'perspCrop';
+  cursor = arrowBadgeCursor('perspCrop');
   private quad: Quad | null = null;
   private docId = -1;
   private drag: { i: number; start: P; quad: Quad } | null = null;
@@ -829,12 +831,12 @@ export class PerspCropTool extends Tool {
     this.drag = null;
   }
 
-  hover(e: PEvent) {
-    if (!this.ensure()) { const c = arrowBadgeCursor('perspCrop'); if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); } return; }
+  cursorAt(e: PointerPosition) {
+    if (!this.ensure()) return this.cursor;
+    if (this.drag) return this.drag.i === 4 ? 'move' : this.cursor;
     const v = app.viewport;
     const onCorner = this.quad!.some(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; });
-    const c = onCorner ? 'pointer' : pointInPoly({ x: e.x, y: e.y }, this.quad!) ? 'move' : arrowBadgeCursor('perspCrop');
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+    return !onCorner && pointInPoly(e, this.quad!) ? 'move' : this.cursor;
   }
 
   keydown(e: KeyboardEvent) {

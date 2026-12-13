@@ -4,6 +4,30 @@ import { t } from '../i18n';
 import { openDialog, onDialogClose } from './dialog';
 import { numberInput } from './numexpr';
 import { app } from '../app';
+import { eyedropper } from './cursors';
+
+/** Fill and Stroke keep the editor inert. Only the part of their backdrop over the active canvas can sample. */
+function sampleThroughBackdrop(backdrop: HTMLElement) {
+  const view = app.viewport;
+  const target = el('div', { style: { position: 'fixed', zIndex: '-1', cursor: eyedropper, touchAction: 'none' } });
+  const place = () => {
+    const { left, top, width, height } = view.overlay.getBoundingClientRect();
+    Object.assign(target.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });
+  };
+  backdrop.append(target);
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(view.overlay);
+  target.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    target.setPointerCapture(e.pointerId);
+    view.pickAt(view.ev(e));
+  });
+  target.addEventListener('pointermove', e => {
+    if (target.hasPointerCapture(e.pointerId)) view.pickAt(view.ev(e));
+  });
+  return () => { observer.disconnect(); target.remove(); };
+}
 
 const RECENT_KEY = 'pp.recentColors';
 
@@ -131,5 +155,10 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   const cancel = () => { stopPick(); dlg.close(); };
   cancelOpen = cancel;
   const owner = from?.closest('.dlg');
-  if (owner) unhook = onDialogClose(owner, cancel);
+  if (owner) {
+    const off = onDialogClose(owner, cancel);
+    const backdrop = owner.parentElement;
+    const stop = backdrop?.matches('.dlg-overlay:not(.side):not(.pass)') ? sampleThroughBackdrop(backdrop) : null;
+    unhook = () => { off(); stop?.(); };
+  }
 }

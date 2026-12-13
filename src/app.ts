@@ -175,7 +175,10 @@ export class App {
     // (a transform still under way is unsaved work too)
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
     // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
-    onSideDialogsChange(() => reportUnsaved(this.quitNeedsCare()));
+    onSideDialogsChange(() => {
+      reportUnsaved(this.quitNeedsCare());
+      this.viewport.updateCursor();
+    });
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // the installed web version: images opened with it from the system
     else initLaunchQueue();

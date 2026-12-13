@@ -147,10 +147,10 @@ html, body { margin: 0; height: 100%; background: var(--win); color: var(--text)
 button, input, select { font: inherit; color: inherit; }
 /* Interface behaves like a desktop app: arrow cursor and no accidental text selection.
    The text cursor appears only where text can actually be typed. */
-body { cursor: default; user-select: none; -webkit-user-select: none; }
-input:not([type=checkbox]):not([type=range]):not([type=radio]), textarea, [contenteditable] { cursor: text; user-select: text; -webkit-user-select: text; }
-select, input[type=range], input[type=checkbox] { cursor: default; }
-button { cursor: default; }
+body { cursor: var(--cursor-default); user-select: none; -webkit-user-select: none; }
+input:not([type=checkbox]):not([type=range]):not([type=radio]), textarea, [contenteditable] { cursor: var(--cursor-text); user-select: text; -webkit-user-select: text; }
+select, input[type=range], input[type=checkbox] { cursor: var(--cursor-default); }
+button { cursor: var(--cursor-default); }
 ::selection { background: var(--accent-soft); }
 /* (the browsers' own grey was nearly invisible on the grey theme's fields) */
 ::placeholder { color: var(--text3); opacity: 1; }
@@ -293,7 +293,7 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .tabs.dragging .tab:not(.dragged) { background: none; }
 /* a layer dragged with the Move tool over another picture's tab, which takes a copy (layerdrag.ts) */
 .tab.drop-target { color: var(--text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-html.layer-drop, html.layer-drop * { cursor: copy !important; }
+html.layer-drop, html.layer-drop * { cursor: var(--cursor-copy) !important; }
 
 /* ---------- viewport ---------- */
 .viewport { position: relative; flex: 1; min-height: 0; background: var(--canvas); overflow: hidden; }
@@ -308,9 +308,9 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 
 /* ---------- panels ---------- */
 .panels { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--side); border-left: 1px solid var(--sep); }
-.panels-splitter { position: absolute; left: -4px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 10; }
+.panels-splitter { position: absolute; left: -4px; top: 0; bottom: 0; width: 7px; cursor: var(--cursor-ew-resize); z-index: 10; }
 .panels-splitter:hover, .panels-splitter.drag { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 4px, transparent 4px); }
-.panel-resizer { height: 7px; margin: -4px 0 -3px; cursor: row-resize; position: relative; z-index: 5; flex: none; }
+.panel-resizer { height: 7px; margin: -4px 0 -3px; cursor: var(--cursor-ns-resize); position: relative; z-index: 5; flex: none; }
 .panel-resizer:hover, .panel-resizer.drag { background: linear-gradient(to bottom, transparent 3px, var(--accent) 3px, var(--accent) 4px, transparent 4px); }
 /* on a short window (or with a larger text size) the Navigator and History give up height so that the Layers panel,
    which never gets shorter than its rows need, stays above the status bar; the splitters stop at the same heights
@@ -434,7 +434,7 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .icon-btn { border: 0; background: none; color: var(--text2); width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .icon-btn:hover { background: var(--fill); color: var(--text); }
 .icon-btn.toggle.on { background: var(--fill-active); color: var(--text); }
-.btn { display: inline-flex; align-items: center; gap: 7px; border: 0; background: var(--fill-hover); color: var(--text); border-radius: 6px; padding: 5px 14px; font-weight: 500; text-decoration: none; cursor: default; }
+.btn { display: inline-flex; align-items: center; gap: 7px; border: 0; background: var(--fill-hover); color: var(--text); border-radius: 6px; padding: 5px 14px; font-weight: 500; text-decoration: none; cursor: var(--cursor-default); }
 .btn:hover { background: var(--fill-active); }
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.primary:hover { background: var(--accent-hover); }
@@ -442,7 +442,7 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .btn.sm { padding: 3px 10px; font-size: calc(12px + var(--text-d)); }
 
 .num-field { position: relative; display: inline-flex; align-items: center; gap: 7px; }
-.num-label { color: var(--text2); cursor: ew-resize; user-select: none; white-space: nowrap; }
+.num-label { color: var(--text2); cursor: var(--cursor-ew-resize); user-select: none; white-space: nowrap; }
 .num-label:hover { color: var(--text); }
 .num-box { display: inline-flex; align-items: center; background: var(--fill); border-radius: 5px; height: calc(24px + var(--line-d)); padding-left: 7px; }
 .num-box:focus-within { box-shadow: inset 0 0 0 1px var(--accent); background: var(--fill-hover); }
@@ -509,7 +509,7 @@ html.layer-drop, html.layer-drop * { cursor: copy !important; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .cp { display: grid; grid-template-columns: 240px 16px 1fr; gap: 14px; }
-.cp-sv-wrap, .cp-hue-wrap { position: relative; }
+.cp-sv-wrap, .cp-hue-wrap { position: relative; cursor: var(--cursor-crosshair); }
 .cp-sv { width: 240px; height: 240px; border-radius: 6px; display: block; }
 .cp-hue { width: 16px; height: 240px; border-radius: 8px; display: block; }
 .cp-knob { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; }
@@ -637,8 +637,8 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .adj-foot { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
 .hist-canvas { width: 100%; height: 110px; display: block; border-radius: 4px; background: var(--well); margin: 10px 0 4px; }
 /* (wider than the histogram by a handle's half on each side: the handles at 0 and 255 are seen whole) */
-.lv-track { width: calc(100% + 10px); margin: 0 -5px; height: 16px; display: block; cursor: ew-resize; touch-action: none; }
-.curves-canvas { width: 280px; height: 280px; display: block; border-radius: 4px; background: var(--well); touch-action: none; cursor: crosshair; margin: 10px 0 8px; }
+.lv-track { width: calc(100% + 10px); margin: 0 -5px; height: 16px; display: block; cursor: var(--cursor-ew-resize); touch-action: none; }
+.curves-canvas { width: 280px; height: 280px; display: block; border-radius: 4px; background: var(--well); touch-action: none; cursor: var(--cursor-crosshair); margin: 10px 0 8px; }
 .curve-info { display: flex; gap: 14px; color: var(--text2); font-variant-numeric: tabular-nums; margin-top: 2px; }
 .dlg-overlay.pass { background: transparent; pointer-events: none; animation: none; }
 .dlg-overlay.pass .dlg { pointer-events: auto; }
@@ -662,8 +662,8 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .grad-strip { position: relative; padding: 0 6px; user-select: none; touch-action: none; }
 .grad-bar { display: block; width: 100%; height: 18px; border-radius: 3px; image-rendering: auto;
   background: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 0 0 / 10px 10px; box-shadow: inset 0 0 0 1px var(--sep-strong); }
-.grad-row { position: relative; height: 13px; cursor: copy; }
-.grad-stop { position: absolute; top: 0; width: 12px; height: 13px; margin-left: -6px; cursor: ew-resize; }
+.grad-row { position: relative; height: 13px; cursor: var(--cursor-copy); }
+.grad-stop { position: absolute; top: 0; width: 12px; height: 13px; margin-left: -6px; cursor: var(--cursor-ew-resize); }
 .grad-stop span { position: absolute; left: 1px; top: 1px; width: 10px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(255, 255, 255, 0.55); }
 .grad-stop.on span { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 2px var(--accent); }
 .grad-stop.away { opacity: 0.3; }
@@ -695,13 +695,13 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 /* brush settings popover (right click with a brush-like tool) */
 .ctx-seg { display: flex; }
 .ctx-seg .seg-btn { flex: 1 0 auto; padding: 0 8px; }
-.ctx-check { display: flex; align-items: center; gap: 8px; color: var(--text2); cursor: default; }
+.ctx-check { display: flex; align-items: center; gap: 8px; color: var(--text2); cursor: var(--cursor-default); }
 
 .adj-foot-wrap { flex-wrap: wrap; row-gap: 8px; }
 /* right under the title: the body's top padding is meant for content, the row needs less */
 .adj-foot.adj-top { margin: -6px 0 8px; }
 .gm-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.gm-preset { height: 22px; border-radius: 6px; border: 0; cursor: default; box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.12); }
+.gm-preset { height: 22px; border-radius: 6px; border: 0; cursor: var(--cursor-default); box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.12); }
 .gm-preset.on { box-shadow: 0 0 0 2px var(--accent); }
 .gm-custom { display: flex; align-items: center; gap: 8px; color: var(--text2); }
 .lut-name { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -730,7 +730,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .ai-cache-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: calc(24px + var(--line-d)); }
 .ai-svc { display: flex; flex-direction: column; gap: 5px; }
 .ai-svc-head { display: flex; align-items: center; }
-.ai-svc-title { display: inline-flex; align-items: center; gap: 5px; cursor: default; }
+.ai-svc-title { display: inline-flex; align-items: center; gap: 5px; cursor: var(--cursor-default); }
 .ai-svc-name { color: var(--text); font-weight: 500; }
 .ai-svc-info { color: var(--text3); display: inline-flex; align-items: center; transition: color 0.12s; }
 .ai-svc-title:hover .ai-svc-info, .batch-info:hover { color: var(--text2); }
@@ -739,7 +739,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .ai-label { color: var(--text2); margin-top: 4px; }
 .ai-key { display: flex; gap: 6px; }
 .ai-key .text-input { flex: 1; font-family: ui-monospace, monospace; }
-body.busy-cursor, body.busy-cursor * { cursor: progress !important; }
+body.busy-cursor, body.busy-cursor * { cursor: var(--cursor-progress) !important; }
 /* Adjust presets */
 .preset-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: calc(28px + var(--line-d)); padding: 0 8px 0 10px; margin: 0 0 4px; border: 0; border-radius: 6px; background: var(--fill); color: var(--text); text-align: left; }
 .preset-pick.bar { width: calc(220px * var(--text-k)); height: calc(24px + var(--line-d)); margin: 0; border-radius: 5px; }
@@ -873,9 +873,9 @@ html.app-titlebar .dlg-overlay:not(.side):not(.pass) .dlg { max-height: calc(100
 .about-legal { margin-top: 6px; color: var(--text2); }
 .about-links { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .about-sep { color: var(--text3); margin: 0 2px; }
-.about a, .about-link { color: var(--accent-text); text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.about a, .about-link { color: var(--accent-text); text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: var(--cursor-pointer); }
 .about a:hover, .about-link:hover { text-decoration: underline; }
 /* Help → Check for Updates: a small spinner before "Checking…", then the answer alone */
 .upd-check { display: flex; align-items: center; gap: 10px; min-height: calc(22px + var(--line-d)); }
 .upd-check .busy-spin { width: 16px; height: 16px; border-width: 2px; flex: none; }
-.legal-text { margin: 0; padding: 12px 14px; max-height: 62vh; overflow-y: auto; background: var(--canvas); border: 1px solid var(--sep); border-radius: var(--r-sm); color: var(--text2); font: calc(11.5px + var(--text-d))/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: text; }
+.legal-text { margin: 0; padding: 12px 14px; max-height: 62vh; overflow-y: auto; background: var(--canvas); border: 1px solid var(--sep); border-radius: var(--r-sm); color: var(--text2); font: calc(11.5px + var(--text-d))/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: var(--cursor-text); }

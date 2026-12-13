@@ -7,7 +7,7 @@ import { PEvent } from '../tools/tool';
 import { icon } from './icons';
 import { smartLines } from '../core/snap';
 import { openCanvasContextMenu } from './contextmenu';
-import { iconCursor } from './icons';
+import { cursorCss, eyedropper } from './cursors';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
@@ -100,8 +100,8 @@ export class Viewport {
     ov.addEventListener('pointermove', e => this.onMove(e));
     ov.addEventListener('pointerup', e => this.onUp(e));
     ov.addEventListener('pointercancel', e => this.onUp(e));
-    ov.addEventListener('dblclick', e => { if (this.doc && this.active && !app.spaceDown && !this.locked()) (this.isPanTool() ? this.fit(false) : app.tool.dblclick(this.ev(e))); });
-    ov.addEventListener('pointerenter', () => { this.pointer.inside = true; });
+    ov.addEventListener('dblclick', e => { if (this.doc && this.active && !app.colorPick && !app.spaceDown && !this.locked()) (this.isPanTool() ? this.fit(false) : app.tool.dblclick(this.ev(e))); });
+    ov.addEventListener('pointerenter', e => { this.trackPointer(this.ev(e)); this.renderOverlay(); });
     ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
     for (const type of ['gesturestart', 'gesturechange', 'gestureend']) ov.addEventListener(type, e => this.onPinch(e as PinchEvent), { passive: false });
@@ -558,8 +558,8 @@ export class Viewport {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
+    const cursor = this.updateCursorStyle();
     if (!d) return;
-    if (this.active && app.tool.cursorAt) this.updateCursorStyle();
     // View → Show Layer Edges (under the selection's outline and the tool's own frames)
     if (this.active) drawLayerEdges(g, this);
     // marching ants: thin black/white dashes flowing along continuous contours,
@@ -606,11 +606,12 @@ export class Viewport {
       }
       g.restore();
     }
-    if (this.active) app.tool.overlay(g);
+    // A stamp preview would cover the pixel the eyedropper reads, or the point chosen as its source.
+    const bs = this.active ? app.tool.brushSize() : 0;
+    if (this.active && (!bs || cursor === 'none')) app.tool.overlay(g);
     this.drawGuides(g);
     // brush outline
-    const bs = this.active ? app.tool.brushSize() : 0;
-    if (bs > 0 && this.pointer.inside && !app.spaceDown && !app.colorPick) {
+    if (bs > 0 && this.pointer.inside && cursor === 'none') {
       const r = (bs * d.zoom) / 2;
       const { sx, sy } = this.pointer;
       g.save();
@@ -628,7 +629,7 @@ export class Viewport {
     if (app.settings.rulers) this.drawRulers(g);
   }
 
-  private pickAt(pe: PEvent) {
+  pickAt(pe: PEvent) {
     const c = sampleColor(pe.x, pe.y, 1, true);
     if (c && app.colorPick) app.colorPick(c);
   }
@@ -704,7 +705,7 @@ export class Viewport {
     g.restore();
   }
 
-  private guideAt(pe: PEvent): { axis: 'h' | 'v'; index: number } | null {
+  private guideAt(pe: Pick<PEvent, 'sx' | 'sy'>): { axis: 'h' | 'v'; index: number } | null {
     const d = this.doc!;
     if (app.settings.showGuides === false) return null;
     for (let i = 0; i < d.guides.h.length; i++) if (Math.abs(d.guides.h[i] * d.zoom + d.panY - pe.sy) < 4) return { axis: 'h', index: i };
@@ -713,29 +714,55 @@ export class Viewport {
   }
 
   /* ---------- cursor ---------- */
-  isPanTool() { return app.spaceDown || app.tool.id === 'hand'; }
+  isPanTool() { return !app.colorPick && (app.spaceDown || app.tool.id === 'hand'); }
 
-  private updateCursorStyle() {
-    // no picture (the welcome screen): the usual arrow; a brush hid it to draw its circle, and with nothing
-    // to draw on there was no circle either, so the pointer vanished over the empty area
+  private rulerAt({ sx, sy }: Pick<PEvent, 'sx' | 'sy'>) {
+    if (!app.settings.rulers || (sx < RB) === (sy < RB)) return null;
+    return sy < RB ? 'h' : 'v';
+  }
+
+  // The same priority as onDown. In particular, moving over a guide must never override the colour picker.
+  private currentCursor(): string {
+    if (!this.doc || !this.active) return 'default';
+    if (this.dragging === 'pan') return 'grabbing';
+    if (app.colorPick) return eyedropper;
+    if (!this.dragging && this.isPanTool()) return 'grab';
+    if (this.locked()) return 'default';
     const tool = app.tool;
     const { sx, sy, inside } = this.pointer;
-    const { shift, alt, ctrl } = this.cursorMods;
-    const c = !this.doc ? 'default'
-      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : tool.brushSize() > 0 ? 'none'
-      : inside && this.active && tool.cursorAt ? tool.cursorAt({ ...this.toDoc(sx, sy), shift, alt, ctrl }) : tool.cursor;
-    if (this.overlay.style.cursor !== c) this.overlay.style.cursor = c;
+    if (this.guideDrag) return this.guideDrag.axis === 'h' ? 'ns-resize' : 'ew-resize';
+    if (inside && !this.dragging) {
+      const axis = this.rulerAt(this.pointer) ?? (tool.id === 'move' ? this.guideAt(this.pointer)?.axis : null);
+      if (axis) return axis === 'h' ? 'ns-resize' : 'ew-resize';
+    }
+    if (inside && tool.cursorAt) {
+      const { shift, alt, ctrl } = this.cursorMods;
+      return tool.cursorAt({ ...this.toDoc(sx, sy), sx, sy, shift, alt, ctrl });
+    }
+    return tool.brushSize() > 0 ? 'none' : tool.cursor;
   }
 
-  updateCursor() {
-    this.updateCursorStyle();
-    this.renderOverlay();
+  // Keep the requested value: WebKit can serialize a URL differently when reading style.cursor back.
+  private lastCursor = '';
+  private updateCursorStyle() {
+    const c = this.currentCursor();
+    if (c !== this.lastCursor) {
+      this.overlay.style.cursor = cursorCss(c);
+      this.lastCursor = c;
+    }
+    return c;
   }
 
-  /** Selection modes can change under a stationary pointer when a modifier is pressed or released. */
+  updateCursor() { this.renderOverlay(); }
+
+  /** Tools can change under a stationary pointer when a modifier is pressed or released. */
   updateCursorModifiers(e?: KeyboardEvent) {
-    this.cursorMods = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
-    if (app.tool.cursorAt) this.updateCursorStyle();
+    const next = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
+    const old = this.cursorMods;
+    this.cursorMods = next;
+    if (!app.tool.cursorAt || (old.shift === next.shift && old.alt === next.alt && old.ctrl === next.ctrl)) return;
+    if (app.tool.brushSize()) this.renderOverlay();
+    else this.updateCursorStyle();
   }
 
   /* ---------- input ---------- */
@@ -782,17 +809,18 @@ export class Viewport {
     if (app.colorPick) { this.dragging = 'pick'; this.pickAt(pe); return; }
     if (this.locked()) { nudgeSideDialog(); return; }
     // new guide dragged out of a ruler
-    if (app.settings.rulers && (pe.sy < RB || pe.sx < RB) && !(pe.sy < RB && pe.sx < RB)) {
-      const axis = pe.sy < RB ? 'h' : 'v';
+    const axis = this.rulerAt(pe);
+    if (axis) {
       if (app.settings.showGuides === false) { app.settings.showGuides = true; app.saveSettings(); }
       d.guides[axis].push(axis === 'h' ? Math.round(pe.y) : Math.round(pe.x));
       this.guideDrag = { axis, index: d.guides[axis].length - 1 };
       this.dragging = 'guide';
+      this.updateCursor();
       return;
     }
     if (app.tool.id === 'move') {
       const gh = this.guideAt(pe);
-      if (gh) { this.guideDrag = gh; this.dragging = 'guide'; return; }
+      if (gh) { this.guideDrag = gh; this.dragging = 'guide'; this.updateCursorStyle(); return; }
     }
     this.dragging = 'tool';
     app.tool.down(pe);
@@ -822,17 +850,13 @@ export class Viewport {
       this.renderOverlay();
       return;
     }
-    if (!this.dragging && app.tool.id === 'move' && !app.spaceDown) {
-      const gh = this.guideAt(pe);
-      this.overlay.style.cursor = gh ? (gh.axis === 'h' ? 'ns-resize' : 'ew-resize') : app.tool.cursor;
-    }
     // the button was let go where no pointerup came (outside the window): the drag ends here
     if (this.dragging && e.pointerType === 'mouse' && !e.buttons) { this.onUp(e); return; }
     if (this.dragging === 'tool') {
       const evs = (e.getCoalescedEvents?.() || []) as PointerEvent[];
       if (evs.length > 1) for (const ce of evs) app.tool.move(this.ev(ce));
       else app.tool.move(pe);
-    } else app.tool.hover(pe);
+    } else if (!app.colorPick && !this.isPanTool() && !this.locked()) app.tool.hover(pe);
     this.renderOverlay();
   }
 

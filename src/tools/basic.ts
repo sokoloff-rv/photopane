@@ -12,7 +12,8 @@ import { previews } from '../core/render';
 import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
 import { applyBuffer, compositeStroke, sampleColor } from './paint';
 import { snap45 } from './select';
-import { iconCursor, arrowBadgeCursor } from '../ui/icons';
+import { arrowBadgeCursor } from '../ui/icons';
+import { eyedropper } from '../ui/cursors';
 import { collectTargets, snapRect, clearSmart, Targets, snapEnabled } from '../core/snap';
 import { layerBounds, cloneLayer } from '../core/ops';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
@@ -711,7 +712,7 @@ export class EyedropperTool extends Tool<EyeOpts> {
   readonly id = 'eyedropper';
   readonly iconName = 'eyedropper';
   readonly key = 'I';
-  cursor = iconCursor('eyedropper', 2, 22);
+  cursor = eyedropper;
   private active = false;
   private which: 'fg' | 'bg' = 'fg';
   private preview: RGB | null = null;

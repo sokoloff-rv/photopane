@@ -10,7 +10,7 @@ export interface PEvent {
   cancelled?: boolean;
 }
 
-export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>;
+export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'sx' | 'sy' | 'shift' | 'alt' | 'ctrl'>;
 
 export abstract class Tool<O extends Record<string, any> = Record<string, any>> {
   abstract readonly id: string;

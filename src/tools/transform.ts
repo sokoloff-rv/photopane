@@ -1,6 +1,6 @@
 import { app } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
 import { maskCanvas, maskContentBounds } from '../core/maskpixels';
 import { Selection } from '../core/selection';
@@ -161,6 +161,7 @@ export class TransformTool extends Tool {
     const B = this.B;
     this.aff = { cx: B.x + B.w / 2, cy: B.y + B.h / 2, sx: 1, sy: 1, rot: 0 };
     this.quad = this.quadFromAffine(this.aff);
+    this.drag = null;
     this.active = true;
     this.installPreview();
     this.redraw('overlay');
@@ -618,7 +619,7 @@ export class TransformTool extends Tool {
     return [q[0], mid(q[0], q[1]), q[1], mid(q[1], q[2]), q[2], mid(q[2], q[3]), q[3], mid(q[3], q[0])];
   }
 
-  private hit(e: PEvent): { kind: 'handle'; h: number } | { kind: 'move' } | { kind: 'rotate' } {
+  private hit(e: PointerPosition): { kind: 'handle'; h: number } | { kind: 'move' } | { kind: 'rotate' } {
     const v = app.viewport;
     const hp = this.handlePoints().map(p => v.toScreen(p.x, p.y));
     for (let i = 0; i < hp.length; i++) if (Math.hypot(hp[i].x - e.sx, hp[i].y - e.sy) < 8) return { kind: 'handle', h: i };
@@ -626,8 +627,10 @@ export class TransformTool extends Tool {
     return { kind: 'rotate' };
   }
 
-  hover(e: PEvent) {
-    if (!this.active) return;
+  // Keyboard nudges, zoom and a new transform can all change the hit under a stationary pointer.
+  cursorAt(e: PointerPosition): string {
+    if (!this.active) return 'default';
+    if (this.drag) return this.cursor;
     const h = this.hit(e);
     let c = 'default';
     if (h.kind === 'move') c = 'move';
@@ -641,11 +644,12 @@ export class TransformTool extends Tool {
       // type is not distorted (it would stop being type): Ctrl on a corner of a type layer still scales
       if (e.ctrl && !(this.textLayer && h.h % 2 === 0)) c = 'crosshair';
     }
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+    return c;
   }
 
   down(e: PEvent) {
     if (!this.active) return;
+    this.cursor = this.cursorAt(e);
     const h = this.hit(e);
     // type layers: no distort / perspective on corners (Ctrl on a side handle still skews, which stays affine)
     const noDistort = !!this.textLayer && h.kind === 'handle' && h.h % 2 === 0;

@@ -1,3 +1,4 @@
+import { cursorCss } from '../../src/ui/cursors';
 import { test, expect, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
@@ -96,12 +97,12 @@ test.describe('Free Transform: the cursor over the handles', () => {
     await transformDoc(app);
     const b = await badges(app);
     expect(b.perspective).not.toBe(b.distort);
-    expect(await hover(app, TL)).toBe('nwse-resize');
-    expect(await hover(app, TR)).toBe('nesw-resize');
-    expect(await hover(app, BR)).toBe('nwse-resize');
-    expect(await hover(app, R)).toBe('ew-resize');
-    expect(await hover(app, B)).toBe('ns-resize');
-    expect(await hover(app, MID)).toBe('move');
+    expect(await hover(app, TL)).toBe(cursorCss('nwse-resize'));
+    expect(await hover(app, TR)).toBe(cursorCss('nesw-resize'));
+    expect(await hover(app, BR)).toBe(cursorCss('nwse-resize'));
+    expect(await hover(app, R)).toBe(cursorCss('ew-resize'));
+    expect(await hover(app, B)).toBe(cursorCss('ns-resize'));
+    expect(await hover(app, MID)).toBe(cursorCss('move'));
     const turn = await hover(app, OUT);
     expect(turn, 'turning keeps its own cursor').toMatch(/^url\(.*crosshair$/);
     expect(Object.values(b)).not.toContain(turn);
@@ -112,13 +113,13 @@ test.describe('Free Transform: the cursor over the handles', () => {
     expect(await hover(app, BR, ['Control', 'Alt', 'Shift'])).toBe(b.perspective);
     expect(await hover(app, R, ['Control', 'Alt', 'Shift'])).toBe(b.distort);
     // and the keys let go, the corner scales again
-    expect(await hover(app, TR)).toBe('nesw-resize');
+    expect(await hover(app, TR)).toBe(cursorCss('nesw-resize'));
   });
 
   test('Ctrl pressed and let go over a corner, the mouse still, changes the cursor at once; so does a new transform', async ({ app }) => {
     await transformDoc(app);
     const b = await badges(app);
-    expect(await hover(app, TR)).toBe('nesw-resize');
+    expect(await hover(app, TR)).toBe(cursorCss('nesw-resize'));
     await app.keyboard.down('Control');
     await expect.poll(() => cursor(app), 'Ctrl pressed: the corner would be distorted').toBe(b.distort);
     await app.keyboard.down('Alt');
@@ -127,7 +128,7 @@ test.describe('Free Transform: the cursor over the handles', () => {
     await app.keyboard.up('Shift');
     await app.keyboard.up('Alt');
     await app.keyboard.up('Control');
-    await expect.poll(() => cursor(app), 'the keys let go: the corner scales again').toBe('nesw-resize');
+    await expect.poll(() => cursor(app), 'the keys let go: the corner scales again').toBe(cursorCss('nesw-resize'));
     // a press with Ctrl drags the corner alone: the drag keeps its cursor
     await app.keyboard.down('Control');
     await app.mouse.down();
@@ -148,7 +149,7 @@ test.describe('Free Transform: the cursor over the handles', () => {
     await expect.poll(() => toolId(app)).not.toBe('transform');
     await app.keyboard.press('Control+t');
     await expect.poll(() => toolId(app)).toBe('transform');
-    await expect.poll(() => cursor(app), 'a new transform, the mouse not moved').toBe('nesw-resize');
+    await expect.poll(() => cursor(app), 'a new transform, the mouse not moved').toBe(cursorCss('nesw-resize'));
   });
 
   for (const mode of ['distort', 'perspective'] as const) {
@@ -161,7 +162,7 @@ test.describe('Free Transform: the cursor over the handles', () => {
       await expectBadgeDrawn(app);
       expect(await hover(app, R)).toBe(b.distort);
       await expectBadgeDrawn(app);
-      expect(await hover(app, MID)).toBe('move');
+      expect(await hover(app, MID)).toBe(cursorCss('move'));
       expect(await hover(app, OUT)).toMatch(/^url\(.*crosshair$/);
     });
   }
@@ -177,7 +178,7 @@ test.describe('Perspective Crop: the cursor over the frame', () => {
     for (const c of q) expect(await hover(app, [c.x, c.y]), `corner ${c.x}, ${c.y}`).toBe(perspCrop);
     await expectBadgeDrawn(app);
     expect(await hover(app, [80, 3]), 'outside the frame').toBe(perspCrop);
-    expect(await hover(app, [80, 60])).toBe('move');
+    expect(await hover(app, [80, 60])).toBe(cursorCss('move'));
 
     // Escape takes the frame away with the pointer inside it: the tool's own cursor at once, the mouse still
     await app.keyboard.press('Escape');

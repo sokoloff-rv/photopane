@@ -1,4 +1,5 @@
 import { test, expect, clickAt, drag, difference, pixel, pixels, quartersFile } from './helpers';
+import { cursorCss } from '../../src/ui/cursors';
 
 test('dragging inside a marquee moves the outline live and records one step without moving pixels', async ({ app }) => {
   await app.evaluate(async b => {
@@ -21,10 +22,10 @@ test('dragging inside a marquee moves the outline live and records one step with
 
   const [start, end] = await app.evaluate(() => [window.__photopane.toScreen(44, 36), window.__photopane.toScreen(132, 80)]);
   await app.mouse.move(start.x, start.y);
-  await expect(cursor).toHaveCSS('cursor', 'move');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('move'));
   await app.mouse.down();
   await app.mouse.move(end.x, end.y, { steps: 5 });
-  await expect(cursor).toHaveCSS('cursor', 'move');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('move'));
   expect(await app.evaluate(() => window.__photopane.app.selOffset)).toEqual({ x: 88, y: 44 });
   expect(await history()).toEqual(initialHistory);
   await app.mouse.up();
@@ -38,7 +39,7 @@ test('dragging inside a marquee moves the outline live and records one step with
   await expect.poll(bounds).toEqual(after);
 
   await app.mouse.move(start.x, start.y);
-  await expect(cursor).toHaveCSS('cursor', 'crosshair');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('crosshair'));
   await drag(app, [44, 36], [96, 72]);
   expect(await bounds()).toEqual({ x: 44, y: 36, w: 52, h: 36 });
 });
@@ -56,9 +57,9 @@ test('the ellipse only moves from its interior and Shift still adds from inside 
   const cursor = app.locator('.vp-overlay').first();
   const [corner, centre, end] = await app.evaluate(() => [[25, 23], [48, 42], [100, 92]].map(([x, y]) => window.__photopane.toScreen(x, y)));
   await app.mouse.move(corner.x, corner.y);
-  await expect(cursor).toHaveCSS('cursor', 'crosshair');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('crosshair'));
   await app.mouse.move(centre.x, centre.y);
-  await expect(cursor).toHaveCSS('cursor', 'move');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('move'));
 
   await clickAt(app, 48, 42);
   expect(await bounds()).toEqual(before);
@@ -70,7 +71,7 @@ test('the ellipse only moves from its interior and Shift still adds from inside 
 
   await app.mouse.move(centre.x, centre.y);
   await app.keyboard.down('Shift');
-  await expect(cursor).toHaveCSS('cursor', 'crosshair');
+  await expect(cursor).toHaveCSS('cursor', cursorCss('crosshair'));
   await drag(app, [48, 42], [100, 92]);
   await app.keyboard.up('Shift');
   const added = await bounds();
@@ -119,7 +120,7 @@ for (const tool of ['lasso', 'wand'] as const) {
     const cursor = app.locator('.vp-overlay').first();
     const inside = await app.evaluate(() => window.__photopane.toScreen(48, 42));
     await app.mouse.move(inside.x, inside.y);
-    await expect(cursor).toHaveCSS('cursor', 'move');
+    await expect(cursor).toHaveCSS('cursor', cursorCss('move'));
     await drag(app, [48, 42], [78, 72]);
     await expect.poll(() => app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 54, y: 52, w: 48, h: 40 });
   });

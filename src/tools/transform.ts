@@ -1008,8 +1008,7 @@ export class TransformTool extends Tool {
   cursorAt(e: PointerPosition): string {
     if (!this.active) return 'default';
     if (this.drag) return this.cursor;
-    const s = app.viewport.toScreen(e.x, e.y);
-    const h = this.hit({ x: e.x, y: e.y, sx: s.x, sy: s.y });
+    const h = this.hit(e);
     let c = 'default';
     if (h.kind === 'move') c = 'move';
     else if (h.kind === 'rotate') c = ROTATE_CURSOR;
@@ -1026,12 +1025,6 @@ export class TransformTool extends Tool {
       if (act !== 'scale') c = arrowBadgeCursor(act === 'perspective' && h.h % 2 === 0 ? 'perspective' : 'distort');
     }
     return c;
-  }
-
-  hover(e: PEvent) {
-    if (!this.active) return;
-    const c = this.cursorAt(e);
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
   }
 
   /**

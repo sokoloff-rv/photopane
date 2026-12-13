@@ -1,0 +1,37 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from 'vitest';
+import { cursorCss, eyedropper } from '../../src/ui/cursors';
+import { arrowBadgeCursor } from '../../src/ui/icons';
+import { BrushTool, EraserTool } from '../../src/tools/brush';
+import { StampTool } from '../../src/tools/retouch';
+
+describe('custom pointers', () => {
+  it('gives each action a distinct picture with the hotspot on the tip or centre', () => {
+    const centered = ['move', 'crosshair', 'ew-resize', 'ns-resize', 'nwse-resize', 'nesw-resize', 'text', 'grab', 'grabbing'];
+    const names = [...centered, 'default', 'progress', 'copy', 'pointer'];
+    const images = new Set<string>();
+    for (const name of names) {
+      const match = /^url\("data:image\/svg\+xml,([^"]+)"\) (\d+) (\d+), (.*)$/.exec(cursorCss(name));
+      expect(match, name).not.toBeNull();
+      const svg = decodeURIComponent(match![1]);
+      expect(svg).toContain('width="24" height="24" viewBox="0 0 24 24"');
+      expect(match![4]).toBe(name);
+      expect([+match![2], +match![3]]).toEqual(centered.includes(name) ? [12, 12] : name === 'pointer' ? [10, 1] : [1, 1]);
+      images.add(svg);
+    }
+    expect(images.size).toBe(names.length);
+  });
+
+  it('keeps badge cursors, the sampler tip and the brush outline intact', () => {
+    expect(eyedropper).toMatch(/\) 2 22, crosshair$/);
+    for (const c of [eyedropper, arrowBadgeCursor('move'), 'none']) expect(cursorCss(c)).toBe(c);
+  });
+
+  it('Alt samples colour with Brush, chooses a source with Stamp, and leaves Eraser alone', () => {
+    const p = { x: 5, y: 5, sx: 10, sy: 10, ctrl: false, alt: true, shift: false };
+    expect(new BrushTool().cursorAt(p)).toBe(eyedropper);
+    expect(new EraserTool().cursorAt(p)).toBe('none');
+    expect(new StampTool().cursorAt(p)).toBe('crosshair');
+    for (const tool of [new BrushTool(), new StampTool()]) expect(tool.cursorAt({ ...p, alt: false })).toBe('none');
+  });
+});

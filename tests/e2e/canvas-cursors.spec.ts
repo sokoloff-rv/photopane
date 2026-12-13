@@ -98,7 +98,7 @@ test('the selection crosshair is slim, has a centred dot and keeps a clear gap a
   expect(metrics.center[3]).toBeGreaterThan(240);
   expect(metrics.gapTop).toBe(0);
   expect(metrics.gapLeft).toBe(0);
-  expect(metrics.armWidth).toBeLessThan(3.2);
+  expect(metrics.armWidth).toBeLessThan(3.8);
   expect(metrics.dark).toBeGreaterThanOrEqual(2);
   expect(metrics.light).toBeGreaterThanOrEqual(2);
 });

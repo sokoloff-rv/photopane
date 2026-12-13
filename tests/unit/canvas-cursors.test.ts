@@ -32,11 +32,11 @@ describe('custom pointers', () => {
     }
   });
 
-  it('draws a slim crosshair with a centred dot at the hotspot', () => {
+  it('draws a slim crosshair with a centred dot and white outline underneath the dark ink', () => {
     const svg = decodeURIComponent(cursorCss('crosshair'));
-    expect(svg).toContain('cx="12" cy="12"');
-    expect(svg).toContain('stroke="#111" stroke-width="1.2"');
-    expect(svg).toContain('stroke-width="2.6"');
+    expect(svg).toContain('M11.25 11.25h1.5v1.5h-1.5z');
+    expect(svg).toContain('fill="none" stroke-width="2"');
+    expect(svg).toContain('stroke="none"');
   });
 
   it('keeps badge cursors, the sampler tip and the brush outline intact', () => {

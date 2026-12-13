@@ -211,7 +211,7 @@ for (const mode of ['distort', 'rotate'] as const) {
       // Check a ring around the transformed stored border (well away from the small centred hole).
       let minAlpha = 255, minCenter = 255;
       for (let y = 70; y < 170; y++) for (let x = 70; x < 170; x++) {
-        const v = pp.maskValue(x, y, { layer: id });
+        const v = pp.maskValue(x, y, { layer: id })!;
         if (Math.hypot(x - 120, y - 120) < 16) minCenter = Math.min(minCenter, v);
         else if (Math.hypot(x - 120, y - 120) > 22) minAlpha = Math.min(minAlpha, v);
       }

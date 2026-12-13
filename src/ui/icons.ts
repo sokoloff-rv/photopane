@@ -27,9 +27,9 @@ const custom: Record<string, string> = {
   polyLasso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14 3 4l17-1 1 11-12 3"/><path d="M7 22a5 5 0 0 1-2-4"/><circle cx="5" cy="16" r="2"/></svg>`,
   flipH: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18" stroke-dasharray="2 2.5"/><path d="M9 6 3 18h6Z"/><path d="M15 6l6 12h-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
   flipV: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18" stroke-dasharray="2 2.5"/><path d="M6 9 18 3v6Z"/><path d="M6 15l12 6v-6Z" fill="currentColor" fill-opacity=".3"/></svg>`,
-  // Free Transform's modes. Distort: the box with one corner, marked by its handle, pulled out of it.
-  // Perspective: a square grid lying flat, narrowing into the distance
-  distort: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l5.5-3.5L18 12v6H4Z"/><rect x="18.5" y="1.5" width="4" height="4" rx=".8" fill="currentColor" stroke="none"/></svg>`,
+  // Free Transform's modes. Distort: a frame pulled by its corners into a free shape (no two sides parallel), a handle
+  // on each corner. Perspective: a square grid lying flat, narrowing into the distance
+  distort: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5 18 3 21 20 3 17Z"/><rect x="2" y="3" width="4" height="4" rx=".6" fill="currentColor" stroke="none"/><rect x="16" y="1" width="4" height="4" rx=".6" fill="currentColor" stroke="none"/><rect x="19" y="18" width="4" height="4" rx=".6" fill="currentColor" stroke="none"/><rect x="1" y="15" width="4" height="4" rx=".6" fill="currentColor" stroke="none"/></svg>`,
   perspective: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5h7L21 19H3Z"/><path d="M12 5v14" stroke-width="1.25"/><path d="M5.9 11.5h12.2" stroke-width="1.25"/></svg>`,
   gradient: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><defs><linearGradient id="ppg" x1="0" x2="1"><stop offset="0" stop-color="currentColor" stop-opacity="1"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><rect x="3" y="5" width="18" height="14" rx="3"/><rect x="5" y="7" width="14" height="10" rx="1.5" fill="url(#ppg)" stroke="none"/></svg>`,
   mask: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="12" cy="12" r="4.5" fill="currentColor" fill-opacity=".35"/></svg>`,
@@ -108,10 +108,13 @@ export function arrowBadgeCursor(badge: string): string {
   let inner = '';
   if (custom[badge]) inner = custom[badge].replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
   else if (lucideMap[badge]) inner = nodeMarkup(lucideMap[badge]);
+  // the white halo goes round every part of the icon: its thinner lines and its filled marks (Distort's corner
+  // handles, Perspective's grid) included, so the badge reads on a dark picture too
+  const halo = inner.replace(/\s(stroke|stroke-width)="[^"]*"/g, '');
   const arrow = 'M1.5 1.5v15l4-3.6 2.6 5.8 2.4-1.1-2.6-5.6h5.4Z';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">` +
     `<path d="${arrow}" fill="#000" stroke="#fff" stroke-width="1.2"/>` +
-    `<g transform="translate(14 14) scale(0.62)"><g stroke="#fff" stroke-width="5">${inner}</g><g stroke="#000" stroke-width="2.2">${inner}</g></g></svg>`;
+    `<g transform="translate(14 14) scale(0.62)"><g stroke="#fff" stroke-width="5">${halo}</g><g stroke="#000" stroke-width="2.2">${inner}</g></g></svg>`;
   c = `url("data:image/svg+xml,${encodeURIComponent(svg)}") 1 1, default`;
   cursorCache.set(key, c);
   return c;

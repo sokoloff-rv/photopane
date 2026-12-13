@@ -1,4 +1,4 @@
-import { test, expect, pixels, difference, drag, quartersFile } from './helpers';
+import { test, expect, expectColor, pixel, pixels, difference, drag, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 // Perspective Crop: a double click inside the frame applies the crop, as Enter and the Apply button do.
@@ -20,6 +20,18 @@ const steps = (page: Page) => page.evaluate(() => window.__photopane.history().s
 const size = (page: Page) => page.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; });
 const doubleClicks = (page: Page) => page.evaluate(() => (window as any).__dbl as number);
 const at = (page: Page, x: number, y: number) => page.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+/** A small red square on a transparent document. Sampling only along the top edge would leave the document empty. */
+async function redSquare(page: Page) {
+  await page.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 400, height: 400, background: null });
+    await pp.addLayer({ name: 'Art', x: 100, y: 150, width: 200, height: 200, fill: 'rgb(220,40,40)' });
+    await pp.setTool('perspCrop');
+    pp.app.viewport.setZoom(1);
+    await pp.settle();
+  });
+  expect(await corners(page)).toEqual([{ x: 40, y: 40 }, { x: 360, y: 40 }, { x: 360, y: 360 }, { x: 40, y: 360 }]);
+}
 async function doubleClick(page: Page, x: number, y: number) {
   const p = await at(page, x, y);
   await page.mouse.dblclick(p.x, p.y);
@@ -134,5 +146,198 @@ test.describe('Perspective Crop: double click', () => {
     await start(app);
     await expect(app.locator('.optionsbar')).toContainText('press Enter or double-click inside the frame');
     await expect(app.locator('.statusbar')).toContainText('press Enter or double-click inside the frame');
+  });
+});
+
+test.describe('Perspective Crop: reshaping the frame', () => {
+  type Pt = [number, number];
+  const frame = async (page: Page) => (await corners(page))!.map(p => [p.x, p.y] as Pt);
+  const errors = (page: Page) => page.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text));
+  async function quarters(page: Page, w = 400, h = 400) {
+    await page.evaluate(b => window.__photopane.openFile(b, 'quarters.png'), await quartersFile(page, w, h));
+    await page.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.setTool('perspCrop');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+  }
+  async function crop(page: Page) {
+    const before = await steps(page);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => steps(page)).toEqual([...before, 'tool.perspCrop']);
+    expect(await errors(page)).toEqual([]);
+  }
+  async function press(page: Page, from: Pt) {
+    const a = await at(page, ...from);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+  }
+  // Follow a drag up to and past the boundary. The corner can slide along it but never jumps or goes backwards.
+  async function steadily(page: Page, i: number, to: Pt) {
+    const initial = await frame(page), from = initial[i];
+    const a = await at(page, ...from), b = await at(page, ...to);
+    const n = 36, dx = (b.x - a.x) / n, dy = (b.y - a.y) / n;
+    let last = from;
+    for (let j = 1; j <= n; j++) {
+      await page.mouse.move(a.x + dx * j, a.y + dy * j);
+      const q = await frame(page);
+      const x = q[i][0] - last[0], y = q[i][1] - last[1];
+      expect(Math.hypot(x, y), 'no jump').toBeLessThanOrEqual(Math.hypot(dx, dy) + 1.5);
+      expect(x * dx + y * dy, 'no recoil').toBeGreaterThanOrEqual(-Math.hypot(dx, dy));
+      q.forEach((p, k) => {
+        if (k !== i) expect(p).toEqual(initial[k]);
+        const b = q[(k + 1) % 4], c = q[(k + 2) % 4];
+        expect((b[0] - p[0]) * (c[1] - p[1]) - (b[1] - p[1]) * (c[0] - p[0]), 'convex').toBeGreaterThan(0);
+      });
+      last = q[i];
+    }
+    return last;
+  }
+
+  test('a 40:1 trapezoid reaches both of its narrow corners and straightens the image', async ({ app }) => {
+    await quarters(app);
+    await drag(app, [40, 40], [196, 40]);
+    await drag(app, [360, 40], [204, 40]);
+    expect(await frame(app)).toEqual([[196, 40], [204, 40], [360, 360], [40, 360]]);
+    await crop(app);
+    expect(await size(app)).toEqual([164, 356]);
+    // The red and green halves of the top edge and both lower quarters survive the crop.
+    expectColor(await pixel(app, 41, 177), [224, 32, 32, 255]);
+    expectColor(await pixel(app, 123, 177), [32, 192, 64, 255]);
+    expectColor(await pixel(app, 41, 352), [32, 64, 224, 255], 10);
+    expectColor(await pixel(app, 123, 352), [224, 208, 32, 255], 10);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => size(app)).toEqual([400, 400]);
+  });
+
+  test('past the diagonal the corner slides along it, then returns to the pointer and Enter crops', async ({ app }) => {
+    await redSquare(app);
+    await press(app, [360, 360]);
+    const p = await steadily(app, 2, [200, 40]);
+    expect(p[0]).toBeCloseTo(280 + Math.SQRT1_2, 5);
+    expect(p[1]).toBeCloseTo(120 + Math.SQRT1_2, 5);
+    const back = await at(app, 300, 300);
+    await app.mouse.move(back.x, back.y);
+    expect((await frame(app))[2]).toEqual([300, 300]);
+    // The same boundary is reached even in a single pointer event.
+    const across = await at(app, 100, 100);
+    await app.mouse.move(across.x, across.y);
+    await app.mouse.up();
+    const stopped = await frame(app);
+    for (const coord of stopped[2]) expect(coord).toBeCloseTo(200 + Math.SQRT1_2, 5);
+    await app.keyboard.press('ArrowLeft');
+    await app.keyboard.press('ArrowDown');
+    expect(await frame(app)).toEqual(stopped);
+    // At 1600% the handle can move still closer and slide along the diagonal without sticking.
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.app.viewport.setZoom(16);
+      await pp.settle();
+    });
+    await drag(app, stopped[2], [205, 175]);
+    const [x, y] = (await frame(app))[2];
+    expect(Math.abs(x - 215)).toBeLessThan(0.2);
+    expect((x + y - 400) * 16 / Math.SQRT2).toBeCloseTo(1, 5);
+    await crop(app);
+    const [w, h] = await size(app);
+    expectColor(await pixel(app, w >> 1, h >> 1), [220, 40, 40, 255]);
+  });
+
+  test('a corner taken almost onto the diagonal of an oblique frame stays close to the pointer', async ({ app }) => {
+    const scale = (p: Pt): Pt => [p[0] * 0.4, p[1] * 0.4];
+    for (const [tl, tr, br, bl] of [
+      [[713, 477], [1696, 75], [1468, 785], [485, 568]],
+      [[872, 328], [1219, 191], [1450, 760], [617, 430]],
+      [[836, 346], [1262, 173], [1450, 760], [641, 428]],
+    ] as Pt[][]) {
+      await quarters(app, 800, 460);
+      const f = await frame(app);
+      for (const [i, value] of [tr, br, bl].entries()) {
+        const end = scale(value);
+        await drag(app, f[i + 1], end);
+        const p = (await frame(app))[i + 1];
+        expect(Math.hypot(p[0] - end[0], p[1] - end[1])).toBeLessThan(1.5);
+      }
+      await press(app, f[0]);
+      const target = scale(tl), corner = await steadily(app, 0, target);
+      await app.mouse.up();
+      expect(Math.hypot(corner[0] - target[0], corner[1] - target[1])).toBeLessThan(3);
+      await crop(app);
+    }
+  });
+
+  test('two corners brought close together can each be grabbed again', async ({ app }) => {
+    await quarters(app);
+    await app.keyboard.press('Escape');
+    await drag(app, [40, 40], [60, 140]);
+    const shape = [[40, 40], [60, 40], [60, 140], [40, 140]];
+    (await frame(app)).forEach((p, i) => p.forEach((v, j) => expect(Math.abs(v - shape[i][j])).toBeLessThan(0.6)));
+    await press(app, [60, 40]);
+    await steadily(app, 1, [30, 40]);
+    await app.mouse.up();
+    const q = await frame(app);
+    expect(q[1][0] - q[0][0]).toBeLessThan(10);
+    expect(q[1][0] - q[0][0]).toBeGreaterThan(0);
+    await drag(app, q[1], [80, 40]);
+    const r = await frame(app);
+    expect(r[0]).toEqual(q[0]);
+    expect(Math.hypot(r[1][0] - 80, r[1][1] - 40)).toBeLessThan(1.5);
+  });
+
+  test('a frame dragged out flat as a line leaves no frame', async ({ app }) => {
+    await quarters(app);
+    await app.keyboard.press('Escape');
+    expect(await corners(app)).toBeNull();
+    await drag(app, [50, 100], [300, 100]);
+    expect(await corners(app)).toBeNull();
+    await app.keyboard.press('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await errors(app)).toEqual([]);
+    expect((await steps(app)).at(-1)).not.toBe('tool.perspCrop');
+  });
+});
+
+test.describe('Perspective Crop: a frame of a shape no crop gives', () => {
+  /**
+   * A transparent 400 × 400 picture, red only below y = 150, shown at 100 %, with the frame's bottom-right corner on
+   * its top side: three corners in a line (a triangle), which made the picture a transparent 339 × 240. A drag no
+   * longer makes such a frame; the refusal stays for one that comes about otherwise.
+   */
+  async function flatFrame(page: Page) {
+    await redSquare(page);
+    // (put there: a corner dragged there stops short of it, while the frame is still convex)
+    await page.evaluate(q => { (window.__photopane.app.tool as unknown as { quad: typeof q }).quad = q; window.__photopane.app.update('overlay'); }, TRIANGLE);
+    expect(await corners(page)).toEqual(TRIANGLE);
+  }
+  const TRIANGLE = [{ x: 40, y: 40 }, { x: 360, y: 40 }, { x: 200, y: 40 }, { x: 40, y: 360 }];
+  const MESSAGE = 'A frame of this shape cannot be cropped to: move its corners or cancel the crop';
+  const errors = (page: Page) => page.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text));
+  /** Nothing cropped: the picture as it was, no History step, the frame still there to be changed, and the message. */
+  async function refused(page: Page, steps0: string[]) {
+    await expect.poll(() => errors(page)).toContain(MESSAGE);
+    expect(await steps(page)).toEqual(steps0);
+    expect(await size(page)).toEqual([400, 400]);
+    expect(await corners(page)).toEqual(TRIANGLE);
+    expect(await page.evaluate(() => window.__photopane.pixels().data.some((v, i) => i % 4 === 3 && v > 0)), 'the red square is still there').toBe(true);
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
+  }
+
+  test('a double click, Enter and Apply refuse it with a message and leave the frame; mended, it crops', async ({ app }) => {
+    await flatFrame(app);
+    const steps0 = await steps(app);
+    await doubleClick(app, 70, 100);
+    await refused(app, steps0);
+    await app.keyboard.press('Enter');
+    await refused(app, steps0);
+    await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+    await refused(app, steps0);
+
+    // the corner put back: the frame crops as any other
+    await drag(app, [200, 40], [360, 360]);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => steps(app)).toEqual([...steps0, 'tool.perspCrop']);
+    expect(await size(app)).toEqual([320, 320]);
+    expect(await errors(app)).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@ import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLi
 import { contentTargets, snapEdges } from '../core/contentbounds';
 import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
 import { span, spacer, endGroup, textButton } from './transform';
+import { convexQuad, cropCorner } from './transformgeometry';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
@@ -810,6 +811,7 @@ export class PerspCropTool extends Tool {
   readonly iconName = 'perspCrop';
   private quad: Quad | null = null;
   private docId = -1;
+  /** The corner dragged (0 to 3), 4 for the whole frame, −1 for a new rectangle. */
   private drag: { i: number; start: P; quad: Quad } | null = null;
   /** Esc / Cancel removed the frame: no frame until a new one is dragged out (like the crop tool). */
   private cleared = false;
@@ -836,12 +838,21 @@ export class PerspCropTool extends Tool {
   }
   /** The frame's four corners as they are now (document pixels, clockwise from the top left), or null when there is none. */
   corners(): P[] | null { return this.quad ? this.quad.map(p => ({ ...p })) : null; }
-  private clear() { this.quad = null; this.drag = null; this.cleared = true; this.docId = app.doc?.id ?? -1; app.update('overlay', 'options'); }
+  private clear() {
+    this.quad = null; this.drag = null; this.cleared = true; this.docId = app.doc?.id ?? -1;
+    // (no frame, no corner or inside under the pointer: the tool's own cursor at once, not once the mouse moves)
+    this.cursor = arrowBadgeCursor('perspCrop');
+    app.update('overlay', 'options');
+    app.viewport.updateCursor();
+  }
 
   /** The corner of the frame under the pointer (its number), or -1. */
   private cornerAt(e: PEvent): number {
     const v = app.viewport;
-    return this.quad ? this.quad.findIndex(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; }) : -1;
+    // (the nearest corner within reach: corners brought close together are each taken where they are)
+    let best = -1, bd = 10;
+    this.quad?.forEach((p, i) => { const s = v.toScreen(p.x, p.y), d = Math.hypot(s.x - e.sx, s.y - e.sy); if (d < bd) { best = i; bd = d; } });
+    return best;
   }
 
   down(e: PEvent) {
@@ -875,14 +886,17 @@ export class PerspCropTool extends Tool {
     }
     const q = dr.quad.map(p => ({ ...p })) as Quad;
     if (dr.i === 4) q.forEach(p => { p.x += dx; p.y += dy; });
-    else q[dr.i] = { x: q[dr.i].x + dx, y: q[dr.i].y + dy };
+    else {
+      q[dr.i] = cropCorner(dr.quad, dr.i, { x: q[dr.i].x + dx, y: q[dr.i].y + dy }, 1 / app.doc!.zoom);
+      if (!convexQuad(q)) return;
+    }
     this.quad = q;
     app.update('overlay');
   }
 
   up() {
-    // a click without dragging leaves no frame
-    if (this.drag?.i === -1 && this.quad && Math.abs(this.quad[2].x - this.quad[0].x) < 2) this.clear();
+    // a click without dragging leaves no frame, nor does a drag along a line (a frame flat as a line, no crop gives)
+    if (this.drag?.i === -1 && this.quad && (Math.abs(this.quad[2].x - this.quad[0].x) < 2 || Math.abs(this.quad[2].y - this.quad[0].y) < 2)) this.clear();
     this.drag = null;
   }
 
@@ -902,8 +916,9 @@ export class PerspCropTool extends Tool {
 
   hover(e: PEvent) {
     if (!this.ensure()) { const c = arrowBadgeCursor('perspCrop'); if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); } return; }
+    // a corner shows the tool's own badge (it is moved on its own, the frame put in perspective), inside moves the frame
     const onCorner = this.cornerAt(e) >= 0;
-    const c = onCorner ? 'pointer' : pointInPoly({ x: e.x, y: e.y }, this.quad!) ? 'move' : arrowBadgeCursor('perspCrop');
+    const c = !onCorner && pointInPoly({ x: e.x, y: e.y }, this.quad!) ? 'move' : arrowBadgeCursor('perspCrop');
     if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
   }
 
@@ -919,6 +934,9 @@ export class PerspCropTool extends Tool {
     if (!this.ensure()) return;
     const d = app.doc!;
     const q = this.quad!;
+    // three corners in a line, two in one place, a crossed or caved-in frame: no straightening gives it (the result
+    // would be sampled from a line, a transparent picture); said, the frame stays to be changed
+    if (!convexQuad(q)) { toast(t('app.perspCropShape'), 'error', 6000); return; }
     const len = (a: P, b: P) => Math.hypot(b.x - a.x, b.y - a.y);
     const W = Math.max(1, Math.round((len(q[0], q[1]) + len(q[3], q[2])) / 2));
     const H = Math.max(1, Math.round((len(q[0], q[3]) + len(q[1], q[2])) / 2));

@@ -1,4 +1,4 @@
-import type { P, Quad, H } from '../core/geom';
+import { rectQuad, type P, type Quad, type H } from '../core/geom';
 
 /** Where Free Transform's box is: its centre, its scale each way (of the box it began as) and its turn. */
 export interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
@@ -49,6 +49,11 @@ export function affineQuad(a: Affine, w: number, h: number): Quad {
   return [pt(-1, -1), pt(1, -1), pt(1, 1), pt(-1, 1)];
 }
 
+/** The pivot stays finite and between the four corners even when they cross. */
+export function quadCenter(q: Quad): P {
+  return { x: (q[0].x + q[1].x + q[2].x + q[3].x) / 4, y: (q[0].y + q[1].y + q[2].y + q[3].y) / 4 };
+}
+
 /**
  * A skewed or distorted box scaled by a handle dragged to p, on the screen, as it looks: its four corners are scaled
  * about the point that stays (the opposite handle, or the box's middle) along the box's own two directions, the mean
@@ -58,12 +63,34 @@ export function affineQuad(a: Affine, w: number, h: number): Quad {
  * as near the pointer as it gets, and a side takes the height along. Never smaller than a pixel each way.
  */
 export function scaleQuad(q0: Quad, [hx, hy]: [number, number], p: P, proportional: boolean, fromCenter: boolean): Quad {
+  // In a crossed box opposite sides can cancel exactly, even though both wings have ample width and height.
+  // Scale the outline around the two wings and put the corners back in their original order.
+  const crossed = crossedSides(q0);
+  if (crossed !== -1) {
+    const a = crossed + 1, b = crossed + 2;
+    const outline: Quad = [...q0];
+    [outline[a], outline[b]] = [outline[b], outline[a]];
+    if (hx && hy) {
+      if (crossed === 0 && hx === 1) hy *= -1;
+      if (crossed === 1 && hy === 1) hx *= -1;
+    } else if (crossed === 0 ? hy : hx) {
+      // A handle on a crossing is partway inside the outline. Start from the pointer's displacement.
+      const swapped = (crossed === 0 ? hy < 0 : hx > 0) ? a : b;
+      p = { x: p.x + (outline[swapped].x - q0[swapped].x) / 2, y: p.y + (outline[swapped].y - q0[swapped].y) / 2 };
+    }
+    const q = scaleOutline(outline, hx, hy, p, proportional, fromCenter);
+    [q[a], q[b]] = [q[b], q[a]];
+    return q;
+  }
+  return scaleOutline(q0, hx, hy, p, proportional, fromCenter);
+}
+
+function scaleOutline(q0: Quad, hx: number, hy: number, p: P, proportional: boolean, fromCenter: boolean): Quad {
   const mid = (a: P, b: P) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
   // the handles as they are drawn: corners, and the middles of the sides between them
   const pts = [q0[0], mid(q0[0], q0[1]), q0[1], mid(q0[1], q0[2]), q0[2], mid(q0[2], q0[3]), q0[3], mid(q0[3], q0[0])];
   const at = (x: number, y: number) => pts[[[0, 1, 2], [7, -1, 3], [6, 5, 4]][y + 1][x + 1]];
-  const c = { x: (q0[0].x + q0[1].x + q0[2].x + q0[3].x) / 4, y: (q0[0].y + q0[1].y + q0[2].y + q0[3].y) / 4 };
-  const h = at(hx, hy), A = fromCenter ? c : at(-hx, -hy);
+  const h = at(hx, hy), A = fromCenter ? quadCenter(q0) : at(-hx, -hy);
   // the box's width and height as vectors, and the directions along them
   const U = { x: (q0[1].x - q0[0].x + q0[2].x - q0[3].x) / 2, y: (q0[1].y - q0[0].y + q0[2].y - q0[3].y) / 2 };
   const V = { x: (q0[3].x - q0[0].x + q0[2].x - q0[1].x) / 2, y: (q0[3].y - q0[0].y + q0[2].y - q0[1].y) / 2 };
@@ -135,14 +162,82 @@ export function landingOutline(poly: P[], h: H, ref: P, reach: { x: number; y: n
 }
 
 /**
- * Can a box of this shape be applied: is `h`, worked out to take the rectangle's corners `src` to the box's corners
- * `quad`, a transform that does so, and `inv` one that takes them back? Not when two of the box's corners are in one
- * place or it is squeezed into a line (no transform takes a side to a point), where the numbers come out endless or
- * wrong; nor when the box is twisted so that its diagonals run side by side: the middle of the picture then lands
- * nowhere (it is on the line where the perspective turns over), and there is no saying which part of it is shown.
+ * Does all of the polygon land under a homography: is every corner on the same side of the line where the perspective
+ * turns over as `ref` (a point that does land)? Then its outline there is the corners taken across, and nothing of it
+ * is cut away (see landingOutline).
+ */
+export function landsWhole(poly: P[], h: H, ref: P): boolean {
+  const w = (p: P) => h[6] * p.x + h[7] * p.y + 1, wr = w(ref), s = Math.sign(wr) || 1;
+  return poly.every(p => s * w(p) > Math.abs(wr) * 1e-9);
+}
+
+/** Which pair of opposite sides crosses: top and bottom (0), left and right (1), or neither (−1). */
+function crossedSides(q: Quad): -1 | 0 | 1 {
+  /** which side of the line through a and b point p is on (0: on it) */
+  const side = (a: P, b: P, p: P) => Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+  const cross = (a: P, b: P, c: P, d: P) => side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+  return cross(q[0], q[1], q[2], q[3]) ? 0 : cross(q[1], q[2], q[3], q[0]) ? 1 : -1;
+}
+
+export function crossedQuad(q: Quad): boolean { return crossedSides(q) !== -1; }
+
+/**
+ * Is the frame a four-cornered shape a picture can be straightened from: convex, all four corners turning the same
+ * way (clockwise or not). Not when three of its corners are in a line or two in one place (the frame squeezed into a
+ * triangle or a line), nor when it is crossed or caved in at a corner: no straightening takes a rectangle to such a
+ * frame, and what would be applied is a picture sampled from a line or from outside the frame.
+ */
+export function convexQuad(q: Quad): boolean {
+  let turn = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4];
+    const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    const cross = ux * vy - uy * vx;
+    // Allow shallow angles even at high zoom. Only treat the sides as collinear within numerical tolerance.
+    if (!(Math.abs(cross) > 1e-9 * Math.hypot(ux, uy) * Math.hypot(vx, vy))) return false;
+    if (turn && Math.sign(cross) !== turn) return false;
+    turn = Math.sign(cross);
+  }
+  return true;
+}
+
+/**
+ * A corner of Perspective Crop follows the pointer up to the nearest place the frame stays convex. The two
+ * stationary sides and the diagonal between the neighbouring corners each bound a half-plane the corner must
+ * stay in. Keep a screen pixel clear of each line (or the existing gap, if smaller) so the frame can still be
+ * straightened and the handles picked up. Projecting onto this region lets the handle slide along the boundary,
+ * independently of how often the pointer reports its position.
+ */
+export function cropCorner(q: Quad, i: number, p: P, pixel: number): P {
+  if (!convexQuad(q)) return p; // let a malformed frame be repaired
+  const a = q[(i + 1) % 4], b = q[(i + 2) % 4], c = q[(i + 3) % 4];
+  const side = (u: P, v: P) => {
+    const x = v.x - u.x, y = v.y - u.y;
+    const cross = (r: P) => x * (r.y - u.y) - y * (r.x - u.x);
+    const start = cross(q[i]), limit = Math.min(Math.abs(start), pixel * Math.hypot(x, y));
+    return (r: P) => Math.sign(start) * cross(r) - limit;
+  };
+  const bounds = [side(a, b), side(b, c), side(a, c)];
+  if (bounds.every(f => f(p) >= 0)) return p;
+  // Nothing farther from the pointer than the starting corner can be the closest point.
+  let best = q[i], dist = Math.hypot(best.x - p.x, best.y - p.y);
+  const box = rectQuad({ x: p.x - dist, y: p.y - dist, w: 2 * dist, h: 2 * dist });
+  const poly = bounds.reduce<P[]>((r, f) => clipBy(r, f), box);
+  for (let j = 0; j < poly.length; j++) {
+    const u = poly[j], v = poly[(j + 1) % poly.length], x = v.x - u.x, y = v.y - u.y;
+    const t = Math.max(0, Math.min(1, ((p.x - u.x) * x + (p.y - u.y) * y) / (x * x + y * y || 1)));
+    const r = { x: u.x + x * t, y: u.y + y * t }, d = Math.hypot(r.x - p.x, r.y - p.y);
+    if (d < dist) { best = r; dist = d; }
+  }
+  return best;
+}
+
+/**
+ * Check a single homography. Its two directions must take the four corners there and back, and the middle
+ * must land at a finite point. Folded boxes and triangles use a separate mapping (quadWarp).
  */
 export function shapeApplies(src: Quad, quad: Quad, h: H, inv: H): boolean {
-  if (![...h, ...inv].every(Number.isFinite)) return false;
+  if (![...h, ...inv].every(Number.isFinite) || crossedQuad(quad)) return false;
   const w = (p: P) => h[6] * p.x + h[7] * p.y + 1;
   const c = { x: (src[0].x + src[2].x) / 2, y: (src[0].y + src[2].y) / 2 };
   if (!(Math.abs(w(c)) > 1e-6 * Math.max(...src.map(p => Math.abs(w(p)))))) return false;
@@ -152,21 +247,39 @@ export function shapeApplies(src: Quad, quad: Quad, h: H, inv: H): boolean {
   return src.every((p, i) => close(at(h, p), quad[i], 1e-3 * size) && close(at(inv, quad[i]), p, 1e-3 * Math.max(1, Math.abs(src[2].x - src[0].x) + Math.abs(src[2].y - src[0].y))));
 }
 
-/**
- * A box's perspective changed by its corner `i` dragged by (dx, dy): the corner moves along the one of its two sides
- * the drag goes along more, and the corner at that side's other end moves as far the opposite way, so the side grows
- * or shrinks about its middle and the box narrows towards it or away from it.
- */
-export function perspectiveQuad(q0: Quad, i: number, dx: number, dy: number): Quad {
-  const q = q0.map(p => ({ ...p })) as Quad;
-  const sides = [(i + 1) % 4, (i + 3) % 4].map(n => {
-    const ux = q0[i].x - q0[n].x, uy = q0[i].y - q0[n].y, len = Math.hypot(ux, uy);
-    return len ? { n, ux: ux / len, uy: uy / len, along: (dx * ux + dy * uy) / len } : { n, ux: 0, uy: 0, along: 0 };
-  });
-  const s = Math.abs(sides[0].along) >= Math.abs(sides[1].along) ? sides[0] : sides[1];
-  q[i] = { x: q0[i].x + s.ux * s.along, y: q0[i].y + s.uy * s.along };
-  q[s.n] = { x: q0[s.n].x - s.ux * s.along, y: q0[s.n].y - s.uy * s.along };
-  return q;
+/** Project a drag onto a side. A side pinched to a point can be opened again along the one across from it. */
+function alongSide(q: Quad, i: number, j: number, dx: number, dy: number): P {
+  let x = q[i].x - q[j].x, y = q[i].y - q[j].y;
+  if (Math.hypot(x, y) < 1e-9) {
+    x = q[(i + 2) % 4].x - q[(j + 2) % 4].x;
+    y = q[(i + 2) % 4].y - q[(j + 2) % 4].y;
+  }
+  const k = (x * dx + y * dy) / (x * x + y * y || 1);
+  return { x: x * k, y: y * k };
+}
+
+/** The neighbour of corner i on the side most nearly parallel to the drag. */
+export function perspectiveSide(q: Quad, i: number, dx: number, dy: number): number {
+  const a = (i + 1) % 4, b = (i + 3) % 4;
+  const u = alongSide(q, i, a, dx, dy), v = alongSide(q, i, b, dx, dy);
+  return Math.hypot(u.x, u.y) >= Math.hypot(v.x, v.y) ? a : b;
+}
+
+/** The two corners slide opposite ways about their midpoint, passing through it if the drag goes that far. */
+export function perspectiveQuad(q: Quad, i: number, dx: number, dy: number, j = perspectiveSide(q, i, dx, dy)): Quad {
+  const d = alongSide(q, i, j, dx, dy);
+  return q.map((p, k) => k === i ? { x: p.x + d.x, y: p.y + d.y } : k === j ? { x: p.x - d.x, y: p.y - d.y } : p) as Quad;
+}
+
+/** Move one corner or both ends of a side. Shift skews along the side, Alt moves the opposite handle in reverse. */
+export function distortQuad(q: Quad, handle: number, dx: number, dy: number, shift: boolean, alt: boolean): Quad {
+  const i = Math.floor(handle / 2), side = handle % 2;
+  const d = side && shift ? alongSide(q, i, (i + 1) % 4, dx, dy) : { x: dx, y: dy };
+  return q.map((p, k) => {
+    const step = (k - i + 4) % 4;
+    const f = step <= side ? 1 : alt && step >= 2 && step <= 2 + side ? -1 : 0;
+    return { x: p.x + f * d.x, y: p.y + f * d.y };
+  }) as Quad;
 }
 
 /**

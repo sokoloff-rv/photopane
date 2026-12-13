@@ -1,0 +1,175 @@
+import { test, expect, expectColor, drag, pixel, QUARTERS } from './helpers';
+
+for (const hide of [false, true]) {
+  test(`folding a selection on the mask itself protects the last ${hide ? 'hidden' : 'revealed'} area`, async ({ app }) => {
+    await app.evaluate(async hide => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 700, height: 400, background: null });
+      await pp.addLayer({ name: 'Photo', fill: '#2180d6' });
+      await pp.select({ rect: [200, 20, 100, 60] });
+      await pp.run(hide ? 'maskHideSel' : 'maskFromSel');
+      await pp.setTool('move');
+      await pp.run('snap');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    }, hide);
+    await app.keyboard.press('Control+a');
+    await app.evaluate(() => window.__photopane.settle());
+    const before = await app.evaluate(() => {
+      const pp = window.__photopane;
+      return { editingMask: pp.document().editMask, step: pp.history().index };
+    });
+    expect(before.editingMask).toBe(true);
+    await app.keyboard.press('Control+t');
+    await app.keyboard.down('Control');
+    await drag(app, [700, 400], [300, -10]);
+    await app.keyboard.up('Control');
+    await app.keyboard.press('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.transform()?.quad[2])).toEqual([300, -10]);
+    expect(await app.evaluate(() => window.__photopane.toasts().some(t => t.error && /mask/i.test(t.text)))).toBe(true);
+    // The live preview may be empty. Escape must still bring the original mask back intact.
+    await app.keyboard.press('Escape');
+    await app.evaluate(() => window.__photopane.settle());
+    const after = await app.evaluate(hide => {
+      const pp = window.__photopane;
+      return { step: pp.history().index, values: pp.maskValues()!.data.filter(v => v !== (hide ? 255 : 0)).length };
+    }, hide);
+    expect(after).toEqual({ step: before.step, values: 6000 });
+  });
+}
+
+for (const hide of [false, true]) {
+  test(`a fold cannot silently erase the only ${hide ? 'hole in' : 'visible part of'} a mask`, async ({ app }) => {
+    await app.evaluate(async hide => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 800, height: 500, background: null });
+      await pp.addLayer({ name: 'Photo', x: 50, y: 50, width: 700, height: 400, fill: '#2180d6' });
+      await pp.select({ rect: [250, 70, 100, 60] });
+      await pp.run(hide ? 'maskHideSel' : 'maskFromSel');
+      pp.app.doc!.editMask = false;
+      await pp.setTool('move');
+      await pp.run('snap');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    }, hide);
+    const state = () => app.evaluate(hide => {
+      const pp = window.__photopane;
+      return {
+        count: pp.maskValues()!.data.filter(v => v !== (hide ? 255 : 0)).length,
+        value: pp.maskValue(300, 100), step: pp.history().index,
+      };
+    }, hide);
+    const initial = await state();
+    expect(initial.count).toBe(6000);
+    await app.keyboard.press('Control+t');
+    await app.keyboard.down('Control');
+    await drag(app, [750, 450], [350, 40]);
+    await app.keyboard.up('Control');
+    await app.keyboard.press('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await state()).toEqual(initial);
+    expect(await app.evaluate(() => window.__photopane.transform()?.quad[2])).toEqual([350, 40]);
+    expect(await app.evaluate(() => window.__photopane.toasts().some(t => t.error && /mask/i.test(t.text)))).toBe(true);
+    // The same transform can still be adjusted and applied in a single History step.
+    await app.keyboard.down('Control');
+    await drag(app, [350, 40], [710, 420]);
+    await app.keyboard.up('Control');
+    await app.keyboard.press('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    const fixed = await state();
+    expect(fixed.step).toBe(initial.step + 1);
+    expect(fixed.count).toBeGreaterThan(0);
+    await app.keyboard.press('Control+z');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await state()).toEqual(initial);
+  });
+}
+
+for (const mask of [true, false]) {
+  test(`a continuous ${mask ? 'mask' : 'selection'} across both edges stays connected under strong perspective`, async ({ app }) => {
+    await app.evaluate(async mask => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 500, height: 500, background: null });
+      await pp.addLayer({ name: 'Strip', x: 50, y: 150, width: 400, height: 200, fill: '#e02020' });
+      await pp.select({ rect: [310, 0, 60, 500] });
+      if (mask) { await pp.run('maskFromSel'); pp.app.doc!.editMask = false; }
+      await pp.setTool(mask ? 'move' : 'marquee');
+      await pp.run('snap');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    }, mask);
+    if (!mask) {
+      await app.keyboard.down('Shift');
+      await drag(app, [50, 225], [450, 275]);
+      await app.keyboard.up('Shift');
+    }
+    await app.keyboard.press('Control+t');
+    await app.locator('.optionsbar button[data-mode="perspective"]').click();
+    await drag(app, [50, 150], [50, 248]);
+    await app.keyboard.press('Enter');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    const parts = await app.evaluate(mask => {
+      const pp = window.__photopane, s = pp.app.doc!.selection;
+      const alpha = mask ? pp.maskValues()!.data : s!.mask.getContext('2d')!.getImageData(0, 0, 500, 500).data.filter((_, i) => i % 4 === 3);
+      const parts: { top: number; bottom: number }[] = [];
+      for (let i = 0; i < alpha.length; i++) {
+        if (alpha[i] < 128) continue;
+        const queue = [i], top = Math.floor(i / 500);
+        let bottom = top;
+        alpha[i] = 0;
+        for (const p of queue) {
+          bottom = Math.max(bottom, Math.floor(p / 500));
+          for (const n of [p - 500, p + 500, p - 1, p + 1]) if (alpha[n] >= 128) {
+            alpha[n] = 0;
+            queue.push(n);
+          }
+        }
+        parts.push({ top, bottom });
+      }
+      return parts;
+    }, mask);
+    expect(parts).toHaveLength(1);
+    // Both ends of the vertical strip, well outside the pixels being transformed, have survived.
+    expect(parts[0].top).toBeLessThan(220);
+    expect(parts[0].bottom).toBeGreaterThan(280);
+  });
+}
+
+// The two strips share one perspective. The first strip's mask is narrower than their
+// combined box, but taller. Its interior and its margins must meet at the transformed edge.
+for (const hide of [true, false]) {
+  test(`strong perspective keeps a partial mask made by ${hide ? 'Hide' : 'Reveal'} Selection`, async ({ app }) => {
+    const layer = await app.evaluate(async hide => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 400, background: null });
+      await pp.addLayer({ name: 'Right strip', x: 400, y: 100, width: 400, height: 200, fill: '#20c040' });
+      const l = await pp.addLayer({ name: 'Left strip', x: 0, y: 100, width: 400, height: 200, fill: '#e02020' });
+      await pp.select({ rect: [200, 140, 190, 120] });
+      await pp.run(hide ? 'maskHideSel' : 'maskFromSel');
+      pp.app.doc!.editMask = false;
+      await pp.run('snap');
+      await pp.setTool('move');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+      return l.id;
+    }, hide);
+    const mask = (x: number) => app.evaluate(([layer, x]) => window.__photopane.maskValue(x, 200, { layer }), [layer, x] as const);
+    expect(await mask(322)).toBe(hide ? 0 : 255);
+    const row = (name: string) => app.locator('.layers-list .lrow .lrow-name', { hasText: name });
+    await row('Left strip').click();
+    await row('Right strip').click({ modifiers: ['ControlOrMeta'] });
+    await app.keyboard.press('Control+t');
+    await app.locator('.optionsbar button[data-mode="perspective"]').click();
+    await drag(app, [0, 100], [0, 198]);
+    expect(await app.evaluate(() => window.__photopane.transform()!.quad)).toEqual([[0, 198], [800, 100], [800, 300], [0, 202]]);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    await app.evaluate(() => window.__photopane.settle());
+    // At (50, 200) the result samples the red strip near (322, 206), inside the selection.
+    expect(await mask(50)).toBe(hide ? 0 : 255);
+    expectColor(await pixel(app, 50, 200), hide ? [0, 0, 0, 0] : QUARTERS.red, 3);
+    expectColor(await pixel(app, 100, 200), QUARTERS.green, 3);
+  });
+}

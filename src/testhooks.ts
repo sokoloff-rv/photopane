@@ -29,7 +29,10 @@ import * as models from './ai/models';
 import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
+import { meshLimits, MESH_MOST, EXACT_MOST } from './core/meshwarp';
+import { transformTool } from './commands';
 import { CropTool, PerspCropTool } from './tools/crop';
+import { arrowBadgeCursor } from './ui/icons';
 import { smartLines, smartGaps, snapCounts } from './core/snap';
 import { shownEdges, toDevice } from './ui/layeredges';
 
@@ -429,8 +432,24 @@ export function installTestHooks(app: App) {
     pixel(x: number, y: number, o: { layer?: number; doc?: number } = {}): Rgba {
       return [...read(docOf(o.doc), o.layer, Math.floor(x), Math.floor(y), 1, 1).data] as Rgba;
     },
+    /**
+     * At most `n` cells in the mesh a distorted box is previewed with (none given: as usual), so that the parts it
+     * cannot make fine enough are worked out exactly (see TransformTool.drawExact).
+     */
+    meshCells(n?: number) { meshLimits.most = n ?? MESH_MOST; },
+    /** At most `n` pixels worked out exactly once a distorted box stands still (none given: as usual, see exactPlan). */
+    exactPixels(n?: number) { meshLimits.exact = n ?? EXACT_MOST; },
+    /**
+     * What the screen shows now in the active pane: its canvas's own pixels (device pixels, the picture only, without the
+     * handles and outlines drawn over it), and whether that is the quick preview drawn while the picture keeps changing
+     * (`live`) or the full picture.
+     */
+    screenPixels(): { width: number; height: number; data: Uint8ClampedArray; live: boolean } {
+      const c = app.viewport.main, img = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      return { width: c.width, height: c.height, data: img.data, live: app.viewport.previewing };
+    },
     /** A rectangle of pixels (the whole picture by default), RGBA rows from the top. */
-    pixels(o: { x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: Uint8ClampedArray } {
+    pixels(o:{ x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: Uint8ClampedArray } {
       const d = docOf(o.doc);
       const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
       const img = read(d, o.layer, x, y, w, h);
@@ -483,10 +502,14 @@ export function installTestHooks(app: App) {
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),
     /** Free Transform under way: its mode ('free', 'distort', 'perspective'), its box as scale and turn (null once distorted), its four corners; null when it is not the tool. */
     transform: () => (app.tool instanceof TransformTool ? app.tool.state() : null),
+    /** How many pictures' pixels Free Transform keeps read for its preview and Enter: 0 once it has ended. */
+    transformKeptPixels: () => transformTool.keptPixels(),
     /** The Crop tool's frame (null: none, or another tool is chosen). */
     cropFrame: (): { x: number; y: number; w: number; h: number } | null => (app.tool instanceof CropTool ? app.tool.frame() : null),
     /** The Perspective Crop tool's frame: its four corners, clockwise from the top left (null: none, or another tool is chosen). */
     perspCropCorners: (): { x: number; y: number }[] | null => (app.tool instanceof PerspCropTool ? app.tool.corners() : null),
+    /** The arrow cursor with a badge (its CSS value), as a tool shows it: the badge is the name of an icon. */
+    badgeCursor: (badge: string) => arrowBadgeCursor(badge),
     /** The lines shown across the picture while something dragged sticks to them: `x` of an upright one, `y` of a level one. */
     snapLines: (): { x?: number; y?: number; from?: number; to?: number }[] => smartLines.map(l => ({ ...l })),
     /**

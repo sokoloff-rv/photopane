@@ -7,6 +7,14 @@ import type { LayerMask } from './layer';
 import { Selection } from './selection';
 import { alphaBounds, createCanvas, ctx2d, Rect } from './util';
 
+/** The selected piece is already multiplied by the selection. A white background
+ * therefore has the selection's alpha, including at a feathered edge. */
+export function maskPieceHasDetail(piece: ImageData, coverage: ImageData, fill: 0 | 255): boolean {
+  const a = piece.data, b = coverage.data;
+  for (let i = 3; i < a.length; i += 4) if (fill ? a[i] < b[i] : a[i] > 0) return true;
+  return false;
+}
+
 /** The mask's values over document rectangle r drawn on g (an empty canvas of r's size), as the alpha of white. */
 function drawMask(g: CanvasRenderingContext2D, m: LayerMask, r: Rect) {
   if (m.fill === 255) { g.fillStyle = '#fff'; g.fillRect(0, 0, r.w, r.h); g.clearRect(m.x - r.x, m.y - r.y, m.w, m.h); }

@@ -49,6 +49,8 @@ const D: Record<string, [string, string]> = {
   'app.groupSelected': ['Действие недоступно для группы', 'Not available for a group'],
   'app.maskNoColor': ['«{0}» меняет цвет, а в маске есть только оттенки серого', '{0} changes colors, but a mask has only shades of gray'],
   'app.transformShape': ['Рамку такой формы нельзя применить: измените её или отмените трансформирование', 'A box of this shape cannot be applied: change it or cancel the transform'],
+  'app.transformMaskLoss': ['При таком сгибе пропадёт содержимое маски слоя. Измените рамку или отмените трансформирование.', 'This fold would erase the contents of a layer mask. Adjust the box or cancel the transform.'],
+  'app.perspCropShape': ['Рамку такой формы нельзя кадрировать: передвиньте её углы или отмените кадрирование', 'A frame of this shape cannot be cropped to: move its corners or cancel the crop'],
   'app.maskEmpty': ['На маске нечего трансформировать', 'There is nothing on the mask to transform'],
   'app.maskNotFor': ['«{0}» не работает с маской: выберите миниатюру слоя', '{0} does not work on a mask: choose the layer thumbnail'],
   'app.mergeHidden': ['Объединить можно только видимые слои', 'Only visible layers can be merged'],

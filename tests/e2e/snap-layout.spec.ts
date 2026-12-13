@@ -1050,14 +1050,15 @@ test.describe('Free Transform, selections, shapes and guides stick the same way'
     expect(await lines(app)).toEqual([]);
     await release(app);
     await app.keyboard.up('Control');
-    // in Distort mode a corner sticks with no key held: the bottom right one near A's middle (90) and B's top (40)
-    // takes neither — an object's middle is no place for a corner — but its right edge at 140 and B's top are
+    // in Distort mode a corner sticks with no key held: the top left one near A's right edge at 140 and B's top at 40
+    // sticks to both; near A's middle (90) it does not — an object's middle is no place for a corner. (The corner is
+    // the top left one: the bottom right one taken there crossed the box, and a drag no longer goes there.)
     await app.evaluate(() => (window.__photopane.app.tool as unknown as { setMode(m: string): void }).setMode('distort'));
-    await press(app, 500, 300);
+    await press(app, fx, fy);
     await dragTo(app, 143, 43);
-    expect(await corner(2)).toEqual([140, 40]);
-    await dragTo(app, 92, 300);
-    const [mx] = await corner(2);
+    expect(await corner(0)).toEqual([140, 40]);
+    await dragTo(app, 92, 220);
+    const [mx] = await corner(0);
     expect(Math.abs(mx - 92)).toBeLessThan(1);
     await release(app);
     await app.keyboard.press('Escape');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, landingOutline, shapeApplies } from '../../src/tools/transformgeometry';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, perspectiveQuad, perspectiveSide, distortQuad, quadCenter, landingOutline, landsWhole, shapeApplies, crossedQuad, convexQuad } from '../../src/tools/transformgeometry';
 import { Quad, isParallelogram, homography, applyH, rectQuad } from '../../src/core/geom';
 
 // a 100 × 50 box around (100, 100): its corners are (50, 75), (150, 75), (150, 125), (50, 125)
@@ -237,6 +237,27 @@ describe('Free Transform: a distorted box scaled', () => {
     near(q[2], q0[2]);
   });
 
+  it('scales both wings together after either pair of edges has crossed, with all eight handles still usable', () => {
+    const original = affineQuad(BOX, W, H);
+    const horizontal = perspectiveQuad(original, 0, 0, H), vertical = perspectiveQuad(original, 0, W, 0);
+    for (const q0 of [horizontal, vertical]) {
+      const center = { x: 100, y: 100 };
+      expect(quadCenter(q0)).toEqual(center);
+      for (const [i, handle] of ([[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]] as [number, number][]).entries()) {
+        const j = Math.floor(i / 2), p = i % 2 ? mid(q0[j], q0[(j + 1) % 4]) : q0[j];
+        for (const fromCenter of [false, true]) for (const proportional of [false, true]) {
+          const still = scaleQuad(q0, handle, p, proportional, fromCenter);
+          still.forEach((pt, k) => near(pt, q0[k], 'unchanged until dragged'));
+          const q = scaleQuad(q0, handle, { x: p.x + 10, y: p.y + 5 }, proportional, fromCenter);
+          expect(crossedQuad(q)).toBe(true);
+          expect(q).not.toEqual(q0);
+          if (fromCenter) near(quadCenter(q), center);
+          if (!(i % 2) && !proportional) near(q[j], { x: p.x + 10, y: p.y + 5 });
+        }
+      }
+    }
+  });
+
   it('is never smaller than a pixel each way, and a box squeezed into a line is left alone', () => {
     const q = scaleQuad(TRAPEZOID, CORNER, TRAPEZOID[0], false, false);
     expect(bounds(q).w).toBeGreaterThan(0.5);
@@ -316,17 +337,53 @@ describe('Free Transform: what of a canvas can land when the box is in perspecti
       expect(p.y).toBeGreaterThan(75 - 1e-6); expect(p.y).toBeLessThan(125 + 1e-6);
     }
   });
+
+  it('tells what lands whole from what the line crosses', () => {
+    expect(landsWhole([{ x: 0, y: 0 }, { x: 99.9, y: 0 }, { x: 99.9, y: 50 }, { x: 0, y: 50 }], Hm, { x: 10, y: 10 })).toBe(true);
+    expect(landsWhole(RECT, Hm, { x: 10, y: 10 })).toBe(false);
+    // all beyond the line, seen from a point beyond it too
+    expect(landsWhole([{ x: 120, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 50 }], Hm, { x: 250, y: 10 })).toBe(true);
+    // a box pushed in at a corner: the line crosses its own rectangle; widened in perspective, it does not
+    const B = { x: 100, y: 75, w: 100, h: 50 }, src = rectQuad(B), c = { x: 150, y: 100 };
+    expect(landsWhole(src, homography(src, [{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 135, y: 92 }, { x: 100, y: 125 }]), c)).toBe(false);
+    const wide = homography(src, [{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 212, y: 125 }, { x: 88, y: 125 }]);
+    expect(landsWhole(src, wide, c)).toBe(true);
+    // and so does a canvas the size of a 400 × 300 picture around it, which lands far wider than the picture
+    expect(landsWhole(rectQuad({ x: 0, y: 0, w: 400, h: 300 }), wide, c)).toBe(true);
+    // (no perspective: everything)
+    expect(landsWhole(RECT, [2, 0, 5, 0, 2, 5, 0, 0], { x: 10, y: 10 })).toBe(true);
+  });
 });
 
-describe('Free Transform: a box that cannot be applied', () => {
+describe('Free Transform: the single homography check', () => {
   const B = { x: 100, y: 75, w: 100, h: 50 }, src = rectQuad(B);
   const applies = (quad: Quad) => shapeApplies(src, quad, homography(src, quad), homography(quad, src));
 
-  it('takes any box with four corners apart: upright, in perspective, pushed in, twisted', () => {
+  it('takes any box with four corners apart whose sides do not cross: upright, in perspective, pushed in, flipped, turned', () => {
     expect(applies(src)).toBe(true);
     expect(applies([{ x: 140, y: 75 }, { x: 160, y: 75 }, { x: 200, y: 125 }, { x: 100, y: 125 }])).toBe(true);
     expect(applies([{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 135, y: 92 }, { x: 100, y: 125 }])).toBe(true);
-    expect(applies([{ x: 200, y: 75 }, { x: 100, y: 75 }, { x: 180, y: 125 }, { x: 100, y: 125 }])).toBe(true);
+    // pushed in far, past the middle of the box
+    expect(applies([{ x: 100, y: 75 }, { x: 200, y: 75 }, { x: 110, y: 85 }, { x: 100, y: 125 }])).toBe(true);
+    expect(applies(flipQuad(src, 'h'))).toBe(true);
+    expect(applies(flipQuad(src, 'v'))).toBe(true);
+    expect(applies([src[2], src[3], src[0], src[1]])).toBe(true);
+  });
+
+  // (the box's middle stayed on the near side of the line where the perspective turns over, so the frame passed, and
+  // the half that was applied had nothing over the box: the layer came out empty)
+  it('refuses a box crossed by a corner dragged past the opposite side, its middle landing or not', () => {
+    // a 100 × 100 square whose bottom right corner is dragged to (60, 130), past its left side
+    const sq = rectQuad({ x: 100, y: 100, w: 100, h: 100 });
+    const crossed: Quad = [sq[0], sq[1], { x: 60, y: 130 }, sq[3]];
+    expect(crossedQuad(crossed)).toBe(true);
+    expect(shapeApplies(sq, crossed, homography(sq, crossed), homography(crossed, sq))).toBe(false);
+    // the top and bottom sides swapped over at one end: a bow
+    expect(applies([{ x: 200, y: 75 }, { x: 100, y: 75 }, { x: 180, y: 125 }, { x: 100, y: 125 }])).toBe(false);
+    // the same corner short of the left side: pushed in, not crossed
+    const pushed: Quad = [sq[0], sq[1], { x: 110, y: 130 }, sq[3]];
+    expect(crossedQuad(pushed)).toBe(false);
+    expect(shapeApplies(sq, pushed, homography(sq, pushed), homography(pushed, sq))).toBe(true);
   });
 
   it('refuses a triangle, a corner on the opposite one, a box squeezed into a line and one whose diagonals run side by side', () => {
@@ -358,6 +415,21 @@ describe('Free Transform: a corner dragged for perspective', () => {
     expect(perspectiveQuad(UPRIGHT, 3, 0, 0)).toEqual(UPRIGHT);
   });
 
+  it('keeps the same pair of corners together through a point and allows a fresh drag from that point', () => {
+    const side = perspectiveSide(UPRIGHT, 0, 2, 6);
+    expect(side).toBe(3);
+    for (const dy of [24.9, 25, 25.1, 50, 120]) {
+      const q = perspectiveQuad(UPRIGHT, 0, 60, dy, side);
+      near(q[0], { x: 50, y: 75 + dy });
+      near(q[3], { x: 50, y: 125 - dy });
+      expect(q.slice(1, 3)).toEqual(UPRIGHT.slice(1, 3));
+      expect(crossedQuad(q)).toBe(dy > 25);
+    }
+    const pinched = perspectiveQuad(UPRIGHT, 0, 0, 25);
+    expect(perspectiveQuad(pinched, 0, 0, -25)).toEqual(UPRIGHT);
+    expect(perspectiveQuad(pinched, 0, 0, 25)).toEqual([UPRIGHT[3], UPRIGHT[1], UPRIGHT[2], UPRIGHT[0]]);
+  });
+
   it('follows the box\'s own sides when it is turned', () => {
     // turned by 30°: a drag along the top side, which now runs down to the right
     const a = { ...BOX, rot: Math.PI / 6 }, q0 = affineQuad(a, W, H);
@@ -368,6 +440,32 @@ describe('Free Transform: a corner dragged for perspective', () => {
     near(q[2], q0[2]); near(q[3], q0[3]);
     // the middle of the side has not moved
     near({ x: (q[0].x + q[1].x) / 2, y: (q[0].y + q[1].y) / 2 }, { x: (q0[0].x + q0[1].x) / 2, y: (q0[0].y + q0[1].y) / 2 }, 'the middle of the side');
+  });
+});
+
+describe('Free Transform: a side or corner dragged in Distort', () => {
+  const q = affineQuad(BOX, W, H);
+  it('a corner can cave in, cross the opposite edge or coincide with its neighbour', () => {
+    for (const [x, y] of [[75, 85], [30, 110], [150, 75]]) {
+      const moved = distortQuad(q, 4, x - 150, y - 125, false, false);
+      expect(moved).toEqual([q[0], q[1], { x, y }, q[3]]);
+    }
+    expect(distortQuad(q, 4, 15, 12, false, true)).toEqual([{ x: 35, y: 63 }, q[1], { x: 165, y: 137 }, q[3]]);
+  });
+
+  it('the two corners of a side move with it, even over the side across from them', () => {
+    expect(distortQuad(q, 1, 5, 80, false, false)).toEqual([{ x: 55, y: 155 }, { x: 155, y: 155 }, q[2], q[3]]);
+    expect(distortQuad(q, 7, 5, 10, true, true)).toEqual([{ x: 50, y: 85 }, { x: 150, y: 65 }, { x: 150, y: 115 }, { x: 50, y: 135 }]);
+  });
+
+  it('Shift projects motion along a rotated side and Alt moves its opposite in reverse', () => {
+    const turned = affineQuad({ ...BOX, rot: Math.PI / 4 }, W, H);
+    const moved = distortQuad(turned, 1, 20, 10, true, true);
+    moved.forEach((p, k) => {
+      const d = k < 2 ? 15 : -15;
+      near(p, { x: turned[k].x + d, y: turned[k].y + d });
+    });
+    near(quadCenter(moved), quadCenter(turned));
   });
 });
 
@@ -386,5 +484,40 @@ describe('Free Transform: a box flipped in place', () => {
     expect(flipQuad(q, 'h')).not.toEqual(q);
     expect(flipQuad(flipQuad(q, 'h'), 'h')).toEqual(q);
     expect(flipQuad(flipQuad(q, 'v'), 'v')).toEqual(q);
+  });
+});
+
+describe('Perspective Crop: a frame that can be cropped to', () => {
+  const q = (...c: [number, number][]) => c.map(([x, y]) => ({ x, y })) as Quad;
+
+  it('takes a rectangle, a frame in perspective, and either way round', () => {
+    expect(convexQuad(q([40, 40], [360, 40], [360, 360], [40, 360]))).toBe(true);
+    expect(convexQuad(q([60, 40], [300, 70], [380, 380], [10, 330]))).toBe(true);
+    // corners counter-clockwise (the frame mirrored)
+    expect(convexQuad(q([360, 40], [40, 40], [40, 360], [360, 360]))).toBe(true);
+    // a thin but proper frame
+    expect(convexQuad(q([0, 0], [400, 0], [400, 2], [0, 2]))).toBe(true);
+  });
+
+  it('refuses three corners in a line (the frame a triangle), two in one place, and a frame flat as a line', () => {
+    // the bottom-right corner dragged onto the top side: the repro of the transparent document
+    expect(convexQuad(q([40, 40], [360, 40], [200, 40], [40, 360]))).toBe(false);
+    // a hair off the top edge, still past the diagonal between its neighbours
+    expect(convexQuad(q([40, 40], [360, 40], [200, 40.01], [40, 360]))).toBe(false);
+    expect(convexQuad(q([40, 40], [360, 40], [360, 40], [40, 360]))).toBe(false);
+    expect(convexQuad(q([40, 40], [360, 40], [360, 40], [40, 40]))).toBe(false);
+    expect(convexQuad(q([10, 10], [10, 10], [10, 10], [10, 10]))).toBe(false);
+    expect(convexQuad(q([0, 0], [100, 50], [200, 100], [300, 150]))).toBe(false);
+  });
+
+  it('refuses a crossed frame and one caved in at a corner', () => {
+    // two corners dragged past each other: a bow
+    expect(convexQuad(q([40, 40], [360, 40], [40, 360], [360, 360]))).toBe(false);
+    // a corner pushed in past the diagonal
+    expect(convexQuad(q([40, 40], [360, 40], [120, 120], [40, 360]))).toBe(false);
+  });
+
+  it('refuses corners that are not numbers', () => {
+    expect(convexQuad(q([40, 40], [NaN, 40], [360, 360], [40, 360]))).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
 import {
   alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
-  putMaskPixels, maskContentBounds,
+  putMaskPixels, maskContentBounds, maskPieceHasDetail,
 } from '../../src/core/maskpixels';
 import { floodMask } from '../../src/core/fill';
 
@@ -42,6 +42,15 @@ const selection = (w: number, h: number, a: number[]) => Selection.fromAlphaArra
 const row = (m: LayerMask, y: number, w: number) => greys(maskGrayPixels(m, { x: 0, y, w, h: 1 }).data);
 
 describe('mask pixels', () => {
+  it('detects the last visible pixel or hole relative to selection coverage', () => {
+    const values = (...a: number[]) => new ImageData(Uint8ClampedArray.from(a.flatMap(v => [255, 255, 255, v])), a.length, 1);
+    const coverage = values(0, 128, 255);
+    expect(maskPieceHasDetail(values(0, 0, 0), coverage, 0)).toBe(false);
+    expect(maskPieceHasDetail(values(0, 1, 0), coverage, 0)).toBe(true);
+    expect(maskPieceHasDetail(values(0, 128, 255), coverage, 255)).toBe(false);
+    expect(maskPieceHasDetail(values(0, 127, 255), coverage, 255)).toBe(true);
+  });
+
   it('turns values kept as alpha into opaque greys', () => {
     expect([...alphaToGray(Uint8ClampedArray.of(255, 255, 255, 200, 0, 0, 0, 0, 9, 9, 9, 255))])
       .toEqual([200, 200, 200, 255, 0, 0, 0, 255, 255, 255, 255, 255]);

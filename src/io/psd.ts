@@ -207,7 +207,7 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   if (sa) Object.assign(fx.satin, readFx(sa, sa => ({
     ...onOf(sa), color: colorFrom(sa.color, BLACK), opacity: sa.opacity ?? 0.5, angle: sa.angle ?? 19,
     distance: units(sa.distance, 11), size: units(sa.size, 14), invert: !!sa.invert, blend: blendFrom(sa.blendMode),
-    ...(sa.contour && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
+    ...(sa.contour && sa.contour.curve?.length >= 2 && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
   })));
   const bv = first(e.bevel as any) as typeof e.bevel;
   if (bv && typeof bv === 'object') Object.assign(fx.bevel, readFx(bv, bv => ({
@@ -245,7 +245,11 @@ const shown = (f: FxBase) => ({ enabled: f.enabled, present: f.enabled || !!f._h
 function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const e: LayerEffectsInfo = {};
   const ds = toWrite(fx.dropShadow);
-  if (ds.length) e.dropShadow = ds.map(d => ({ ...shown(d), color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance), size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false, layerConceals: d.knockout, antialiased: false }));
+  if (ds.length) e.dropShadow = ds.map(d => ({
+    ...shown(d), color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance),
+    size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false, layerConceals: d.knockout,
+    antialiased: false, contour: LINEAR,
+  }));
   const is = toWrite(fx.innerShadow);
   if (is.length) e.innerShadow = is.map(s => ({
     ...shown(s), color: colorTo(s.color), opacity: s.opacity, angle: s.angle, distance: px(s.distance),
@@ -273,7 +277,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const [sa] = toWrite([fx.satin]);
   if (sa) e.satin = {
     ...shown(sa), color: colorTo(sa.color), opacity: sa.opacity, angle: sa.angle, distance: px(sa.distance), size: px(sa.size),
-    invert: sa.invert, blendMode: TO_PSD[sa.blend], antialiased: false, contour: sa.contour ?? LINEAR,
+    invert: sa.invert, blendMode: TO_PSD[sa.blend], antialiased: false, contour: sa.contour && sa.contour.curve.length >= 2 ? sa.contour : LINEAR,
   };
   const [b] = toWrite([fx.bevel]);
   if (b) e.bevel = {
@@ -282,6 +286,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
     technique: 'smooth', direction: b.direction, useGlobalLight: false,
     highlightColor: colorTo(b.highlightColor), highlightOpacity: b.highlightOpacity, highlightBlendMode: TO_PSD[b.highlightBlend],
     shadowColor: colorTo(b.shadowColor), shadowOpacity: b.shadowOpacity, shadowBlendMode: TO_PSD[b.shadowBlend],
+    contour: LINEAR, antialiasGloss: false, useShape: false, useTexture: false,
   };
   const co = toWrite(fx.colorOverlay);
   if (co.length) e.solidFill = co.map(c => ({ ...shown(c), color: colorTo(c.color), opacity: c.opacity, blendMode: TO_PSD[c.blend] }));

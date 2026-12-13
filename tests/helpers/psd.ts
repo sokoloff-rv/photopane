@@ -85,9 +85,15 @@ export function psdFile(o: PsdOptions = {}): Uint8Array {
   return new Uint8Array(writePsd(psd, { generateThumbnail: false }));
 }
 
+/** The effects of a layer of a PSD (by name, or the second layer), as the library reads them from the file. */
+export function psdEffects(bytes: Uint8Array, name?: string) {
+  const layers = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children ?? [];
+  return (name ? layers.find(l => l.name === name) : layers[1])?.effects;
+}
+
 /** The glow of a PSD's second layer (see psdFile), as the library reads it from the file. */
 export function psdGlow(bytes: Uint8Array, inner = false): LayerEffectsOuterGlow | LayerEffectInnerGlow | undefined {
-  const fx = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children?.[1].effects;
+  const fx = psdEffects(bytes);
   return inner ? fx?.innerGlow : fx?.outerGlow;
 }
 

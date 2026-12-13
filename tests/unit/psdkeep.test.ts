@@ -6,7 +6,7 @@
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
-import { psdFile, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
+import { psdFile, psdEffects, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
 import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumbTiff, overlappingIfdsTiff, STRIP_CAMERA } from '../helpers/exif';
 import { psdToDoc, docToPsd } from '../../src/io/psd';
 import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
@@ -14,7 +14,8 @@ import { readExif } from '../../src/io/exifread';
 import { cloneDoc } from '../../src/core/document';
 import { duplicateLayers } from '../../src/core/ops';
 import { scaledEffects } from '../../src/core/effects';
-import { keptGradient } from '../../src/core/layer';
+import { writePsd } from 'ag-psd';
+import { defaultEffect, keptGradient } from '../../src/core/layer';
 
 // (the file's thumbnail is a scaled drawing the canvas of these tests does not make: written without it)
 vi.mock('ag-psd/dist/index.js', async importOriginal => {
@@ -440,5 +441,55 @@ describe('settings of a glow that are written as the usual ones', () => {
   it('a glow not in use, which is not written at all, is no loss whatever its settings', () => {
     const glowSettings = { contour: CONE, jitter: 0.8, noise: 0.3, antialiased: true };
     for (const inner of [false, true]) expect(open(psdFile({ glow: 'listed', inner, glowSettings })).psdLosses).toEqual([]);
+  });
+});
+
+describe('contours written with layer effects', () => {
+  const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
+
+  it('writes a two-point linear contour for drop shadow, inner shadow, glows, satin and bevel', () => {
+    const d = open(psdFile());
+    const fx = d.layers[1].effects;
+    fx.dropShadow = [{ ...defaultEffect('dropShadow'), enabled: true, distance: 8, size: 12 }];
+    fx.innerShadow = [{ ...defaultEffect('innerShadow'), enabled: true }];
+    fx.outerGlow.enabled = true;
+    fx.innerGlow.enabled = true;
+    fx.satin.enabled = true;
+    fx.bevel.enabled = true;
+
+    const written = psdEffects(save(d))!;
+    expect(written.dropShadow?.[0].contour).toEqual(LINEAR);
+    expect(written.innerShadow?.[0].contour).toEqual(LINEAR);
+    expect(written.outerGlow?.contour).toEqual(LINEAR);
+    expect(written.innerGlow?.contour).toEqual(LINEAR);
+    expect(written.satin?.contour).toEqual(LINEAR);
+    expect(written.bevel).toMatchObject({ contour: LINEAR, antialiasGloss: false, useShape: false, useTexture: false });
+
+    // multiple drop shadows (written in the multi-effect block) each keep the linear contour too
+    fx.dropShadow.push({ ...defaultEffect('dropShadow'), enabled: true, distance: 20, size: 4 });
+    const multi = psdEffects(save(d))!;
+    expect(multi.dropShadow?.map(s => s.contour)).toEqual([LINEAR, LINEAR]);
+  });
+
+  it('keeps a valid non-linear satin contour and replaces an empty one with the linear contour', () => {
+    const CONE = { name: 'Cone', curve: [{ x: 0, y: 0 }, { x: 128, y: 255 }, { x: 255, y: 0 }] };
+    const withSatin = (contour: { name: string; curve: { x: number; y: number }[] }) => new Uint8Array(writePsd({
+      width: 20, height: 20,
+      children: [{
+        name: 'S', left: 0, top: 0, right: 20, bottom: 20,
+        imageData: { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).fill(255) },
+        effects: {
+          scale: 1,
+          satin: {
+            enabled: true, present: true, showInDialog: true, color: { r: 0, g: 0, b: 0 }, opacity: 0.5,
+            angle: 19, distance: { value: 11, units: 'Pixels' }, size: { value: 14, units: 'Pixels' },
+            invert: true, blendMode: 'multiply', antialiased: false, contour,
+          },
+        },
+      }],
+    }, { generateThumbnail: false }));
+
+    expect(psdEffects(save(open(withSatin(CONE))), 'S')?.satin?.contour).toEqual(CONE);
+    expect(psdEffects(save(open(withSatin({ name: '', curve: [] }))), 'S')?.satin?.contour).toEqual(LINEAR);
   });
 });

@@ -1,5 +1,6 @@
 import { test, expect, expectColor, quartersFile, QUARTERS, pixel, pixels, difference, memoryFile, waitForWrites, decode, dialog, b64, unb64, clickAt } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+import { psdEffects } from '../helpers/psd';
 
 test.describe('opening and saving', () => {
   test('a PNG opens as one layer and Ctrl+S writes it back in place, with its pixels and resolution', async ({ app }) => {
@@ -184,6 +185,16 @@ test.describe('opening and saving', () => {
       const psd = pp.base64(await pp.exportBytes('psd'));
       return { psd, layers: pp.layers(), px: Array.from(pp.pixels().data) };
     });
+    // every effect that carries a contour is written with a valid curve (not an empty one)
+    const linear = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
+    const writtenFx = psdEffects(unb64(before.psd), 'Styled')!;
+    expect(writtenFx.dropShadow?.[0].contour).toEqual(linear);
+    expect(writtenFx.innerShadow?.[0].contour).toEqual(linear);
+    expect(writtenFx.outerGlow?.contour).toEqual(linear);
+    expect(writtenFx.innerGlow?.contour).toEqual(linear);
+    expect(writtenFx.satin?.contour).toEqual(linear);
+    expect(writtenFx.bevel?.contour).toEqual(linear);
+
     const d = await app.evaluate(b => window.__photopane.openFile(b, 'layers.psd'), before.psd);
     expect(d).toMatchObject({ width: 120, height: 90, ppi: 150, psdLosses: [], dirty: false });
     const after = await app.evaluate(() => window.__photopane.layers());
@@ -212,6 +223,7 @@ test.describe('opening and saving', () => {
     await expect(app.locator('.dlg')).toHaveCount(0);
     const saved = (await memoryFile(app, 'layers.psd'))!.bytes;
     expect(String.fromCharCode(...saved.subarray(0, 4))).toBe('8BPS');
+    expect(psdEffects(saved, 'Styled')?.dropShadow?.[0].contour).toEqual(linear);
     const reopened = await app.evaluate(b => window.__photopane.openFile(b, 'reopened.psd'), b64(saved));
     expect(reopened.layerCount).toBe(after.length);
   });

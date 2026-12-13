@@ -22,6 +22,15 @@ describe('custom pointers', () => {
     expect(images.size).toBe(names.length);
   });
 
+  it('draws the rotation arrow in dark ink with the same white outline as the other arrows', () => {
+    const rotate = cursorCss('rotate');
+    expect(rotate).toMatch(/\) 12 12, crosshair$/);
+    expect(rotate).not.toBe(cursorCss('crosshair'));
+    for (const css of [rotate, cursorCss('move'), cursorCss('ew-resize')]) {
+      expect(decodeURIComponent(css)).toContain('fill="#111" stroke="#fff" stroke-width="1.25"');
+    }
+  });
+
   it('keeps badge cursors, the sampler tip and the brush outline intact', () => {
     expect(eyedropper).toMatch(/\) 2 22, crosshair$/);
     for (const c of [eyedropper, arrowBadgeCursor('move'), 'none']) expect(cursorCss(c)).toBe(c);

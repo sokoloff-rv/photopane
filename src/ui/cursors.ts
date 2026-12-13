@@ -23,6 +23,7 @@ const shapes: Record<string, string> = {
   // An open centre leaves the pixel being aimed at visible.
   crosshair: cursor('<path d="M10.5 2h3v7h-3zM10.5 15h3v7h-3zM2 10.5h7v3H2zM15 10.5h7v3h-7z"/>', 'crosshair'),
   move: cursor('<path d="M12 1l4 5h-2.5v4.5H18V8l5 4-5 4v-2.5h-4.5V18H16l-4 5-4-5h2.5v-4.5H6V16l-5-4 5-4v2.5h4.5V6H8Z"/>', 'move'),
+  rotate: cursor('<path d="M5 16 1 10H3.25A9 9 0 1 1 12 21a1.5 1.5 0 0 1 0-3A6 6 0 1 0 6.35 10H9Z"/>', 'crosshair'),
   'ew-resize': resize(0, 'ew-resize'),
   'ns-resize': resize(90, 'ns-resize'),
   'nwse-resize': resize(45, 'nwse-resize'),

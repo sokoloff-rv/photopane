@@ -36,8 +36,6 @@ interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; 
  */
 type Mode = 'free' | 'distort' | 'perspective';
 
-const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M2 9l3 4 3-4" fill="#fff" stroke="#000" stroke-width="1"/></svg>')}") 12 12, crosshair`;
-
 const HANDLES: [number, number][] = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 
 /** The most tiles a distorted box's preview takes while it is dragged (see drawDistorted). */
@@ -1003,8 +1001,7 @@ export class TransformTool extends Tool {
     if (this.drag) return this.cursor;
     const h = this.hit(e);
     let c = 'default';
-    if (h.kind === 'move') c = 'move';
-    else if (h.kind === 'rotate') c = ROTATE_CURSOR;
+    if (h.kind !== 'handle') c = h.kind;
     else {
       const hp = this.handlePoints();
       const center = quadCenter(this.quad);

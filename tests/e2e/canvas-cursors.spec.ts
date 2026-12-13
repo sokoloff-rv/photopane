@@ -132,6 +132,7 @@ test('Free Transform follows the frame under a still pointer, including when res
   await point(app, 200, 240);
   const rotation = await cursor(app);
   expect(rotation).toMatch(/^url\(.*\) 12 12, crosshair$/);
+  expect(rotation).toBe(cursorCss('rotate'));
   await point(app, 420, 240);
   await expect(canvas(app)).toHaveCSS('cursor', move);
   await point(app, 540, 240);

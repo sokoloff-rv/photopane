@@ -12,8 +12,9 @@
  * its active layer when the id is left out. Methods that change the picture return once the screen has caught up.
  */
 import type { App } from './app';
-import { Doc } from './core/document';
-import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects } from './core/layer';
+import { Doc, DEFAULT_GUIDE_COLOR } from './core/document';
+import type { RGB } from './core/color';
+import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects, type FxKind } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
 import { contentAwareFill } from './core/inpaint';
@@ -22,9 +23,18 @@ import * as files from './io/files';
 import * as saverules from './io/saverules';
 import * as batch from './io/batch';
 import * as psd from './io/psd';
+import * as colorspace from './core/colorspace';
 import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
+import * as models from './ai/models';
+import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
+import { TransformTool } from './tools/transform';
+import { meshLimits, MESH_MOST, EXACT_MOST } from './core/meshwarp';
+import { transformTool } from './commands';
+import { CropTool, PerspCropTool } from './tools/crop';
+import { arrowBadgeCursor } from './ui/icons';
+import { smartLines, smartGaps, snapCounts } from './core/snap';
 import { shownEdges, toDevice } from './ui/layeredges';
 
 export type Bytes = Uint8Array | ArrayBuffer | number[] | string;
@@ -38,6 +48,7 @@ export interface DocInfo {
   editMask: boolean;
   selection: { x: number; y: number; w: number; h: number } | null;
   guides: { h: number[]; v: number[] };
+  guideColors: { h: RGB[]; v: RGB[] };
 }
 
 export interface LayerInfo {
@@ -57,7 +68,7 @@ export interface LayerInfo {
 export interface LayerProps {
   name?: string; visible?: boolean; opacity?: number; fillOpacity?: number; blend?: BlendMode; clipped?: boolean;
   lockAlpha?: boolean; color?: LayerColor; x?: number; y?: number;
-  /** merged into the layer's style kind by kind: `{ stroke: [{ enabled: true, size: 4 }] }` */
+  /** merged into the layer's style kind by kind: `{ stroke: [{ enabled: true, size: 4 }] }`; `disabled`: all turned off together */
   effects?: { [K in keyof LayerEffects]?: LayerEffects[K] extends (infer T)[] ? Partial<T>[] : Partial<LayerEffects[K]> };
 }
 
@@ -120,6 +131,10 @@ export function installTestHooks(app: App) {
     layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom, editMask: !!d.maskEdited,
     selection: d.selection ? { ...d.selection.bounds } : null,
     guides: { h: [...d.guides.h], v: [...d.guides.v] },
+    guideColors: {
+      h: d.guides.h.map((_, i) => ({ ...(d.guideColors.h[i] ?? DEFAULT_GUIDE_COLOR) })),
+      v: d.guides.v.map((_, i) => ({ ...(d.guideColors.v[i] ?? DEFAULT_GUIDE_COLOR) })),
+    },
   });
   const layerInfo = (d: Doc, l: Layer): LayerInfo => {
     let depth = 0;
@@ -184,7 +199,110 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, docdialogs, desktop },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, colorspace, docdialogs, desktop, models, ortclient },
+
+    /* ---------------- AI models ---------------- */
+    /**
+     * The local AI models stood in for, so that no runtime is started and no model is downloaded: the worker is
+     * replaced by one that answers at once, and a model's file by `bytes` zero bytes "downloaded" without the network.
+     * The stand-in upscalers enlarge by repeating pixels (4×; RealPLKSR 2x: 2×), each first averaged with its eight
+     * neighbours, and move every colour halfway to mid-grey (v → v / 2 + 64 or so), which a test can tell from the
+     * picture as it was; the background removers find
+     * the subject in the left half of the picture. `cacheRefuses`: the browser does not keep the files (its storage
+     * is full). Returns the counts, kept up to date: files downloaded and models loaded, by model; runs; workers
+     * started and terminated.
+     */
+    stubModels(o: { bytes?: number; cacheRefuses?: boolean } = {}) {
+      const size = o.bytes ?? 3 * 1_048_576 + 17;
+      const stats = { downloads: {} as Record<string, number>, loads: [] as string[], runs: 0, workers: 0, terminated: 0 };
+      const byUrl = new Map<string, models.ModelId>();
+      for (const id of models.ALL_MODEL_IDS) { models.LOCAL_MODELS[id].bytes = size; byUrl.set(models.LOCAL_MODELS[id].url, id); }
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const id = byUrl.get(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (!id) return realFetch(input, init);
+        stats.downloads[id] = (stats.downloads[id] ?? 0) + 1;
+        let left = size;
+        const body = new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (!left) { c.close(); return; }
+            const n = Math.min(left, 256 * 1024);
+            c.enqueue(new Uint8Array(n));
+            left -= n;
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) } });
+      }) as typeof fetch;
+      // the models' cache of this page alone, under a name of its own: pages tested side by side may share the
+      // browser's cache storage, and one's files are not to be found, or deleted, by another
+      const own = `${models.MODEL_CACHE}-${Math.random().toString(36).slice(2)}`;
+      // (on the prototype: WebKit makes the `caches` object anew after a garbage collection, and what was put on the
+      // object itself is gone with it)
+      const proto = CacheStorage.prototype, open = proto.open, drop = proto.delete;
+      proto.delete = function (this: CacheStorage, name: string) { return drop.call(this, name === models.MODEL_CACHE ? own : name); };
+      proto.open = async function (this: CacheStorage, name: string) {
+        if (name !== models.MODEL_CACHE) return open.call(this, name);
+        const cache = await open.call(this, own);
+        if (!o.cacheRefuses) return cache;
+        return new Proxy(cache, {
+          get(target, key) {
+            if (key === 'put') return async () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
+            const v = (target as any)[key];
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        });
+      };
+      const upscale = (id: string, inp: { dims: number[]; data: ArrayBuffer }) => {
+        const k = id === 'realplksr2' ? 2 : 4, [, , h, w] = inp.dims, src = new Float32Array(inp.data);
+        const W = w * k, H = h * k, out = new Float32Array(3 * W * H), soft = new Float32Array(w * h);
+        for (let c = 0; c < 3; c++) {
+          // (each pixel with its eight neighbours, as a network looks around a pixel: what lies next to an edge shows in it)
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            let sum = 0;
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += src[c * w * h + Math.min(h - 1, Math.max(0, y + dy)) * w + Math.min(w - 1, Math.max(0, x + dx))];
+            soft[y * w + x] = sum / 9;
+          }
+          for (let y = 0; y < H; y++) {
+            const row = Math.floor(y / k) * w, orow = c * W * H + y * W;
+            for (let x = 0; x < W; x++) out[orow + x] = soft[row + Math.floor(x / k)] * 0.5 + 0.25;
+          }
+        }
+        return { name: 'output', type: 'float32', dims: [1, 3, H, W], data: out.buffer };
+      };
+      const matte = (id: string, inp: { dims: number[] }) => {
+        const [, , h, w] = inp.dims, out = new Float32Array(w * h);
+        // (BiRefNet answers in logits, IS-Net in 0…1)
+        const yes = id === 'birefnet' ? 12 : 1, no = id === 'birefnet' ? -12 : 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = x < w / 2 ? yes : no;
+        return { name: 'output', type: 'float32', dims: [1, 1, h, w], data: out.buffer };
+      };
+      ortclient.setWorkerFactory(() => {
+        stats.workers++;
+        let loaded: string | null = null, dead = false;
+        const w = {
+          onmessage: null as ((e: { data: unknown }) => void) | null,
+          onerror: null as unknown,
+          postMessage(req: { id: number; kind: string; modelId?: string; inputs?: { dims: number[]; data: ArrayBuffer }[] }) {
+            setTimeout(() => {
+              if (dead) return;
+              let res: Record<string, unknown> = { id: req.id, ok: true };
+              if (req.kind === 'load') { loaded = req.modelId!; stats.loads.push(loaded); }
+              else if (req.kind === 'release') loaded = null;
+              else if (loaded !== req.modelId) res = { id: req.id, ok: false, error: `Model ${req.modelId} is not loaded` };
+              else {
+                stats.runs++;
+                const out = req.modelId === 'birefnet' || req.modelId === 'isnet' ? matte(req.modelId, req.inputs![0]) : upscale(req.modelId!, req.inputs![0]);
+                res = { id: req.id, ok: true, outputs: [out] };
+              }
+              w.onmessage?.({ data: res });
+            }, 0);
+          },
+          terminate() { dead = true; stats.terminated++; },
+        };
+        return w as unknown as Worker;
+      });
+      return stats;
+    },
 
     /** Resolves once pending changes are on the screen. */
     settle,
@@ -320,8 +438,24 @@ export function installTestHooks(app: App) {
     pixel(x: number, y: number, o: { layer?: number; doc?: number } = {}): Rgba {
       return [...read(docOf(o.doc), o.layer, Math.floor(x), Math.floor(y), 1, 1).data] as Rgba;
     },
+    /**
+     * At most `n` cells in the mesh a distorted box is previewed with (none given: as usual), so that the parts it
+     * cannot make fine enough are worked out exactly (see TransformTool.drawExact).
+     */
+    meshCells(n?: number) { meshLimits.most = n ?? MESH_MOST; },
+    /** At most `n` pixels worked out exactly once a distorted box stands still (none given: as usual, see exactPlan). */
+    exactPixels(n?: number) { meshLimits.exact = n ?? EXACT_MOST; },
+    /**
+     * What the screen shows now in the active pane: its canvas's own pixels (device pixels, the picture only, without the
+     * handles and outlines drawn over it), and whether that is the quick preview drawn while the picture keeps changing
+     * (`live`) or the full picture.
+     */
+    screenPixels(): { width: number; height: number; data: Uint8ClampedArray; live: boolean } {
+      const c = app.viewport.main, img = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      return { width: c.width, height: c.height, data: img.data, live: app.viewport.previewing };
+    },
     /** A rectangle of pixels (the whole picture by default), RGBA rows from the top. */
-    pixels(o: { x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: Uint8ClampedArray } {
+    pixels(o:{ x?: number; y?: number; w?: number; h?: number; layer?: number; doc?: number } = {}): { width: number; height: number; data: Uint8ClampedArray } {
       const d = docOf(o.doc);
       const x = o.x ?? 0, y = o.y ?? 0, w = o.w ?? d.width - x, h = o.h ?? d.height - y;
       const img = read(d, o.layer, x, y, w, h);
@@ -372,6 +506,25 @@ export function installTestHooks(app: App) {
       await settle();
     },
     tool: () => ({ id: app.tool.id, options: { ...app.tool.o }, busy: app.tool.busy() }),
+    /** Free Transform under way: its mode ('free', 'distort', 'perspective'), its box as scale and turn (null once distorted), its four corners; null when it is not the tool. */
+    transform: () => (app.tool instanceof TransformTool ? app.tool.state() : null),
+    /** How many pictures' pixels Free Transform keeps read for its preview and Enter: 0 once it has ended. */
+    transformKeptPixels: () => transformTool.keptPixels(),
+    /** The Crop tool's frame (null: none, or another tool is chosen). */
+    cropFrame: (): { x: number; y: number; w: number; h: number } | null => (app.tool instanceof CropTool ? app.tool.frame() : null),
+    /** The Perspective Crop tool's frame: its four corners, clockwise from the top left (null: none, or another tool is chosen). */
+    perspCropCorners: (): { x: number; y: number }[] | null => (app.tool instanceof PerspCropTool ? app.tool.corners() : null),
+    /** The arrow cursor with a badge (its CSS value), as a tool shows it: the badge is the name of an icon. */
+    badgeCursor: (badge: string) => arrowBadgeCursor(badge),
+    /** The lines shown across the picture while something dragged sticks to them: `x` of an upright one, `y` of a level one. */
+    snapLines: (): { x?: number; y?: number; from?: number; to?: number }[] => smartLines.map(l => ({ ...l })),
+    /**
+     * The equal gaps marked while something dragged sticks to them: each runs along `axis` between `from` and `to`, at
+     * `at` across (document coordinates); `size` is the width its label shows.
+     */
+    snapGaps: (): { axis: 'x' | 'y'; from: number; to: number; at: number; size: number }[] => smartGaps.map(g => ({ ...g, size: g.to - g.from })),
+    /** How many times what things stick to (View → Snap) has been found so far: each time every layer is asked for its box. */
+    snapScenes: () => snapCounts.scenes,
     tools: () => app.tools.map(t => ({ id: t.id, options: { ...t.o } })),
     /** Chooses a toolbar tool, and sets some of its options. */
     async setTool(id: string, options?: Record<string, unknown>) {
@@ -381,6 +534,10 @@ export function installTestHooks(app: App) {
       app.setTool(id);
       app.update('options', 'overlay');
       await settle();
+    },
+    /** The foreground and background colours (the toolbar's squares). */
+    colors(): { fg: [number, number, number]; bg: [number, number, number] } {
+      return { fg: [app.fg.r, app.fg.g, app.fg.b], bg: [app.bg.r, app.bg.g, app.bg.b] };
     },
     async setColors(c: { fg?: [number, number, number]; bg?: [number, number, number] }) {
       if (c.fg) app.setColor('fg', { r: c.fg[0], g: c.fg[1], b: c.fg[2] });
@@ -414,10 +571,12 @@ export function installTestHooks(app: App) {
       shownEdges().map(f => ({ ...f.r, hover: f.hover })),
     /**
      * A pixel of what is drawn over the picture (the selection's outline, frames, guides): where document point (x, y)
-     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it.
+     * lies on the screen, `dx`, `dy` of the screen's own pixels (the device's) away from it. `other`: in Compare, of the
+     * pane that is not the active one (a point of the picture shown there).
      */
-    overlayPixel(x: number, y: number, dx = 0, dy = 0): Rgba {
-      const v = app.viewport, p = toDevice(v, docOf(), x, y);
+    overlayPixel(x: number, y: number, dx = 0, dy = 0, other = false): Rgba {
+      const v = other && app.split ? (app.viewport === app.viewportA ? app.viewportB : app.viewportA) : app.viewport;
+      const p = toDevice(v, v.doc ?? docOf(), x, y);
       return [...v.overlay.getContext('2d')!.getImageData(p.x + dx, p.y + dy, 1, 1).data] as Rgba;
     },
     /** How many of the screen's own pixels (the device's) make one CSS pixel. */
@@ -454,7 +613,8 @@ export function installTestHooks(app: App) {
     if (p.effects) {
       const fx = l.effects as any;
       for (const [k, v] of Object.entries(p.effects) as [keyof LayerEffects, any][]) {
-        if (Array.isArray(v)) fx[k] = v.map((x, i) => ({ ...(fx[k][i] ?? defaultEffect(k)), ...x }));
+        // (`disabled`: the effects all turned off together, or on again with false)
+        if (k === 'disabled') { if (v) fx.disabled = true; else delete fx.disabled; } else if (Array.isArray(v)) fx[k] = v.map((x, i) => ({ ...(fx[k][i] ?? defaultEffect(k as FxKind)), ...x }));
         else fx[k] = { ...fx[k], ...v };
       }
     }

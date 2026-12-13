@@ -4,11 +4,45 @@ import { t } from '../i18n';
 import { openDialog, onDialogClose } from './dialog';
 import { numberInput } from './numexpr';
 import { app } from '../app';
+import { eyedropper } from './cursors';
 
-const RECENT_KEY = 'pp.recentColors';
+/** Fill and Stroke keep the editor inert. Only the part of their backdrop over the active canvas can sample. */
+function sampleThroughBackdrop(backdrop: HTMLElement) {
+  const view = app.viewport;
+  const target = el('div', { style: { position: 'fixed', zIndex: '-1', cursor: eyedropper, touchAction: 'none' } });
+  const place = () => {
+    const { left, top, width, height } = view.overlay.getBoundingClientRect();
+    Object.assign(target.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });
+  };
+  backdrop.append(target);
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(view.overlay);
+  target.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    target.setPointerCapture(e.pointerId);
+    view.pickAt(view.ev(e));
+  });
+  target.addEventListener('pointermove', e => {
+    if (target.hasPointerCapture(e.pointerId)) view.pickAt(view.ev(e));
+  });
+  return () => { observer.disconnect(); target.remove(); };
+}
+
+/** The colours last picked, newest first (kept apart from the settings; Transfer Settings carries them). */
+export const RECENT_KEY = 'pp.recentColors';
 
 /** Cancels the picker that is open (there is one at a time). */
 let cancelOpen: (() => void) | null = null;
+
+/** The colour picked being handed on (onPick): what the tool was doing as the picker opened (see pickTarget). */
+let handing: { target: unknown } | null = null;
+/**
+ * While a colour picked is handed on: the tool's work under way when the picker opened (Tool.colorTarget), null
+ * otherwise. The picker lets clicks through to the tabs and panels: the text being edited then may be finished, and
+ * another one (in another picture) edited, by the time OK is clicked; the pick is not put there.
+ */
+export const pickTarget = () => handing;
 
 /**
  * `from`: what was clicked to open it. A picker opened from a window (Layer Style, Fill) is cancelled when that window
@@ -106,6 +140,8 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   drawHue();
   sync();
 
+  // (what the tool is doing now: see pickTarget)
+  const target = app.tool.colorTarget();
   // while the picker is open, clicking the image samples a color
   const pick = (c: RGB) => setRgb(c);
   app.colorPick = pick;
@@ -118,18 +154,25 @@ export function openColorPicker(initial: RGB, title: string, onPick: (c: RGB) =>
   };
   const dlg = openDialog({
     title, body, width: 520, passthrough: true,
-    onCancel: stopPick,
+    // (not when another picker opening or the window it came from closing cancels it: see cancel below)
+    onCancel: () => { stopPick(); app.tool.keyboardBack(); },
     onOk: () => {
       stopPick();
       const c = cur();
       const hx = rgbToHex(c);
       recent = [hx, ...recent.filter(x => x !== hx)].slice(0, 14);
       try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch {}
-      onPick(c);
+      handing = { target };
+      try { onPick(c); } finally { handing = null; }
     },
   });
   const cancel = () => { stopPick(); dlg.close(); };
   cancelOpen = cancel;
   const owner = from?.closest('.dlg');
-  if (owner) unhook = onDialogClose(owner, cancel);
+  if (owner) {
+    const off = onDialogClose(owner, cancel);
+    const backdrop = owner.parentElement;
+    const stop = backdrop?.matches('.dlg-overlay:not(.side):not(.pass)') ? sampleThroughBackdrop(backdrop) : null;
+    unhook = () => { off(); stop?.(); };
+  }
 }

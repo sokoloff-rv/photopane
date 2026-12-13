@@ -280,7 +280,9 @@ test.describe('rendering: clipping masks', () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 200, height: 120, background: '#ffffff' });
       pp.app.viewport.setZoom(1.5);
-      await pp.setTool('shape', { kind: 'rect', fill: true, fillColor: { r: 0, g: 0, b: 0 }, strokeWidth: 0, radius: 0, layer: 'new' });
+      // (a shape is filled with the foreground colour)
+      await pp.setColors({ fg: [0, 0, 0] });
+      await pp.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
     });
     // (at 150 % the corners fall between the picture's pixels: the rectangle's edges are soft)
     await drag(app, [20.4, 20.3], [150.6, 90.7]);

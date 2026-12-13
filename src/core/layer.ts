@@ -34,10 +34,25 @@ export interface FxBase { enabled: boolean; _hidden?: boolean }
 export interface DropShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; spread: number; blend: BlendMode; knockout: boolean }
 /** A shadow cast inside the shape by its edges. `choke`: the part of the size kept solid, % (as a shadow's spread). */
 export interface InnerShadowFx extends FxBase { color: RGB; opacity: number; angle: number; distance: number; size: number; choke: number; blend: BlendMode }
+/**
+ * The gradient a glow is drawn with in the PSD it came from, as the file has it (`method`: how the file says its
+ * colors are mixed). Such a glow is drawn here in one color, the gradient's first (`shown`), and the gradient is kept
+ * for the file: it goes with the glow wherever its style is copied, and is written back to a PSD for as long as the
+ * glow still has that color (see keptGradient). Picking a color for the glow in Layer Style drops it.
+ */
+export interface KeptGradient { gradient: Record<string, unknown>; method?: string; shown: RGB }
 /** `range`: the part of the glow's falloff that is drawn, % (less: a firmer glow, more: a fainter one). */
-export interface OuterGlowFx extends FxBase { color: RGB; opacity: number; size: number; spread: number; range: number; technique: GlowTechnique; blend: BlendMode }
+export interface OuterGlowFx extends FxBase { color: RGB; opacity: number; size: number; spread: number; range: number; technique: GlowTechnique; blend: BlendMode; fileGradient?: KeptGradient }
 /** `source`: the glow comes in from the edges, or out of the middle towards them. */
-export interface InnerGlowFx extends FxBase { color: RGB; opacity: number; size: number; choke: number; range: number; technique: GlowTechnique; source: 'edge' | 'center'; blend: BlendMode }
+export interface InnerGlowFx extends FxBase { color: RGB; opacity: number; size: number; choke: number; range: number; technique: GlowTechnique; source: 'edge' | 'center'; blend: BlendMode; fileGradient?: KeptGradient }
+/**
+ * The gradient a glow keeps for its file, while it is still in force: the glow's color is the one the gradient was
+ * read as. (A color set any other way than in Layer Style makes the glow one of that color too.)
+ */
+export function keptGradient(g: { color: RGB; fileGradient?: KeptGradient }): KeptGradient | null {
+  const k = g.fileGradient;
+  return k && k.shown.r === g.color.r && k.shown.g === g.color.g && k.shown.b === g.color.b ? k : null;
+}
 /** A gradient of a style: colors and opacity, how it lies over the shape (aligned to its bounds). */
 export interface FxGradient { stops: GradientStop[]; alpha: OpacityStop[]; type: GradientStyle; angle: number; scale: number; reverse: boolean }
 /** `fill`: a stroke of one color or of a gradient (its colors along the gradient laid over the shape). */
@@ -74,6 +89,12 @@ export interface LayerEffects {
   bevel: BevelFx;
   colorOverlay: ColorOverlayFx[];
   gradientOverlay: GradientOverlayFx[];
+  /**
+   * All the effects turned off together, with the eye of the «Effects» row in the Layers panel: the layer is drawn as
+   * one without effects, and each effect keeps its own state (enabled, or hidden with its own eye) for when they are
+   * turned on again. Only set while the layer has effects listed (see listedEffects).
+   */
+  disabled?: boolean;
 }
 
 /** The effects in the order they are listed (the Layer Style window, the Layers panel): from the top one down. */
@@ -123,13 +144,29 @@ export function defaultEffects(): LayerEffects {
   };
 }
 
+/** Has effects that are drawn: one enabled, and the effects not all turned off together (LayerEffects.disabled). */
 export function hasEffects(e: LayerEffects): boolean {
-  return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled));
+  return !e.disabled && FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled));
 }
 
-/** Has effects to list in the Layers panel (enabled or temporarily hidden with the eye). */
+/**
+ * Has effects to list in the Layers panel (enabled or temporarily hidden with the eye), whether or not they are all
+ * turned off together.
+ */
 export function listedEffects(e: LayerEffects): boolean {
   return FX_KINDS.some(k => fxOf(e, k).some(f => f.enabled || f._hidden));
+}
+
+/**
+ * Takes an effect out of a style: the `i`-th of kind `k` (0: the top one). Of a kind there are several of, that one
+ * goes from the list; the only one of its kind is turned off, as unchecked in Layer Style, keeping its settings for
+ * when it is checked again. With no effect left to list, the switch turning them all off together goes too.
+ */
+export function removeEffect(e: LayerEffects, k: FxKind, i: number) {
+  const v = e[k];
+  if (Array.isArray(v) && v.length > 1) v.splice(i, 1);
+  else { const f = fxOf(e, k)[i]; if (f) { f.enabled = false; delete f._hidden; } }
+  if (!listedEffects(e)) delete e.disabled;
 }
 
 /* ---------------- Text ---------------- */

@@ -5,19 +5,23 @@ import { Layer, TextData, defaultText, CharStyle, numberedName } from '../core/l
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
   caretPos, hitIndex, selectionRects, baseStyle, toLocalPoint, toDocPoint, textQuad, textMatrix, fontWeight,
+  onFontNotDownloaded, getRuns,
 } from '../core/text';
 import { icon } from '../ui/icons';
 import { fontPicker } from '../ui/fontpicker';
 import { onGoogleFontLoaded } from '../core/gfonts';
 import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
-import { el, normRect } from '../core/util';
+import { el, normRect, Rect } from '../core/util';
 import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
 import { toast } from '../ui/dialog';
+import { pickTarget } from '../ui/colorpicker';
 import { loadLocalFontList, localFamilies, registerFamily, localFontsSupported } from '../core/fonts';
 import { clearFontCaches } from '../core/text';
+import { snapScene, snapPointIn, snapCornerIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { EDGES } from './select';
 
 interface TextOpts { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; align: 'left' | 'center' | 'right'; leading: number; tracking: number; weight: number; strike: boolean; caps: boolean }
 
@@ -31,8 +35,23 @@ onGoogleFontLoaded(family => {
   }
   app.update('canvas', 'overlay', 'options');
 });
+// a text layer drawn in a Google family that is not downloaded: said once, with what to do (nothing is downloaded
+// unless the user picks the font)
+onFontNotDownloaded(family => toast(t('gf.standIn', family), 'info', 7000));
 
 let systemFonts: string[] | null = null;
+
+/**
+ * Nothing else has the keyboard: the focus is on the page, on a button, or in a window going away (not in a field, nor
+ * in a window that is open).
+ */
+function keyboardFree() {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || a === document.body || a.closest('.dlg-overlay.closing')) return true;
+  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable;
+}
+/** The same colour as far as the foreground colour can tell (it is kept in whole numbers). */
+const sameColor = (a: RGB, b: RGB) => Math.round(a.r) === Math.round(b.r) && Math.round(a.g) === Math.round(b.g) && Math.round(a.b) === Math.round(b.b);
 
 /**
  * Type tool. Text input goes through a hidden textarea (keyboard, IME, clipboard, selection offsets);
@@ -51,6 +70,21 @@ export class TextTool extends Tool<TextOpts> {
   private lastText = '';
   private dragStart: { x: number; y: number } | null = null;
   private dragCur: { x: number; y: number } | null = null;
+  /** the drag has gone far enough from the press to draw a box (by where the pointer is, not where it sticks) */
+  private dragFar = false;
+  /**
+   * what the edges of a text box being drawn stick to (View → Snap): the canvas, the guides and what the layers show;
+   * found once the pointer is far enough for a box (a click, or a wobble, reads no layer): undefined till then
+   */
+  private scene: Scene | null | undefined = null;
+  /**
+   * where a text box drawn begins: the press, stuck to that (a click puts a line of text exactly where it is made);
+   * found with the scene. Ctrl held at the press: not stuck
+   */
+  private boxStart: { x: number; y: number } | null = null;
+  private ctrlAtStart = false;
+  /** the box drag's last pointer event: Ctrl pressed or let go applies to it at once */
+  private lastDrag: PEvent | null = null;
   private selecting: number | null = null;
   private blinkOn = true;
   private blinkTimer = 0;
@@ -89,6 +123,24 @@ export class TextTool extends Tool<TextOpts> {
     if (hit) { this.edit(hit); this.pointerSelect(e); return; }
     this.dragStart = { x: e.x, y: e.y };
     this.dragCur = { x: e.x, y: e.y };
+    this.dragFar = false;
+    this.scene = undefined;
+    this.boxStart = null;
+    this.ctrlAtStart = e.ctrl;
+    this.lastDrag = null;
+  }
+
+  /**
+   * The text box being drawn, as it is drawn, stuck to and made: from where the press stuck to, to where the pointer
+   * sticks, at least 10 pixels wide and a line of the type's size high (growing right and down from its top left
+   * corner). Null when no box is being drawn.
+   */
+  private boxRect(): Rect | null {
+    const s = this.dragStart, c = this.dragCur;
+    if (!s || !c) return null;
+    const b = this.boxStart ?? s, r = normRect(b.x, b.y, c.x, c.y);
+    const td = { ...defaultText(), ...this.o };
+    return { x: r.x, y: r.y, w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
   }
 
   /** Click / double click / triple click inside the edited text. */
@@ -140,20 +192,39 @@ export class TextTool extends Tool<TextOpts> {
       app.update('overlay');
       return;
     }
-    if (this.dragStart) { this.dragCur = { x: e.x, y: e.y }; app.update('overlay'); }
+    if (this.dragStart) {
+      this.lastDrag = e;
+      // a text box drawn sticks by its edges, once it is a box (Ctrl held: drawn freely for the moment)
+      const s = this.dragStart, far = Math.hypot(e.x - s.x, e.y - s.y) * (app.doc?.zoom || 1) > 8;
+      if (this.scene === undefined && far) {
+        this.scene = snapEnabled() ? snapScene(null).scene : null;
+        this.boxStart = this.scene && !this.ctrlAtStart ? snapPointIn(s.x, s.y, this.scene) : { ...s };
+      }
+      this.dragFar = far;
+      const snap = far && this.scene && !e.ctrl ? this.scene : null;
+      const anchor = this.boxStart ?? s;
+      this.dragCur = snap ? snapCornerIn(anchor, e, snap) : { x: e.x, y: e.y };
+      clearSmart();
+      if (snap) {
+        const gapX = this.dragCur.x !== anchor.x ? [this.dragCur.x > anchor.x ? 'max' : 'min'] as const : [];
+        const gapY = this.dragCur.y !== anchor.y ? [this.dragCur.y > anchor.y ? 'max' : 'min'] as const : [];
+        showHints(this.boxRect()!, snap, { gaps: true, x: EDGES, y: EDGES, gapX, gapY });
+      }
+      app.update('overlay');
+    }
   }
 
   up() {
     if (this.selecting !== null) { this.selecting = null; app.update('options'); return; }
     if (!this.dragStart) return;
-    const s = this.dragStart, c = this.dragCur!;
+    const s = this.dragStart, r = this.dragFar ? this.boxRect() : null;
     this.dragStart = null;
+    clearSmart();
     const d = app.doc!;
     const td: TextData = { ...defaultText(), ...this.o, color: { ...app.fg }, text: '' };
-    const screenDist = Math.hypot(c.x - s.x, c.y - s.y) * d.zoom;
-    if (screenDist > 8) {
-      const r = normRect(s.x, s.y, c.x, c.y);
-      td.box = { w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
+    // (a box when the pointer went far enough, as drawn while dragging: the end stuck to a line may be nearer the press)
+    if (r) {
+      td.box = { w: r.w, h: r.h };
       td.ax = r.x; td.ay = r.y; td.align = this.o.align;
     } else {
       td.ax = s.x; td.ay = s.y - baselineOffset(td);
@@ -209,10 +280,78 @@ export class TextTool extends Tool<TextOpts> {
   private focusSoon() { setTimeout(() => this.ta?.focus({ preventScroll: true }), 0); }
 
   private restartBlink() {
+    // (the caret has moved or the text has changed)
+    this.followCaret();
     this.blinkOn = true;
     clearInterval(this.blinkTimer);
     this.blinkTimer = window.setInterval(() => { this.blinkOn = !this.blinkOn; app.update('overlay'); }, 530);
     this.placeProxy();
+  }
+
+  /**
+   * The text being edited is in the foreground colour: the foreground colour becomes the colour at the caret, the one
+   * typing there gives (of the first letter selected), so the toolbar's square and the options show the same colour.
+   * Not a History step: the foreground colour is not part of the picture.
+   */
+  private followCaret() {
+    const st = this.editing ? this.shownStyle() : null;
+    if (!st || sameColor(st.color, app.fg)) return;
+    this.followingCaret = true;
+    try { app.setColor('fg', st.color); } finally { this.followingCaret = false; }
+  }
+  /** The foreground colour is being set by followCaret (taken from the text, not picked for it). */
+  private followingCaret = false;
+
+  /**
+   * A new foreground colour (the toolbar's square, X, D, the Eyedropper…) recolours the text being edited, the letters
+   * selected or all of it, as a colour picked in the options does (one History step with the rest of the editing).
+   * A pick of the colour the caret already shows counts too: letters of other colours selected with it take it.
+   */
+  override colorsChanged(fg: boolean) {
+    if (fg && !this.followingCaret && this.editing) {
+      // (picked in a colour picker opened for other work than this edit: with no text edited, or while another one, in
+      // this picture or another, was; it only sets the foreground colour, see pickTarget. Opened during this edit, it
+      // recolours the letters selected as it is closed, though others were selected as it opened)
+      const p = pickTarget(), was = p?.target as ReturnType<TextTool['colorTarget']> | undefined, now = this.colorTarget();
+      const mine = !p || (!!was && !!now && was.doc === now.doc && was.layer === now.layer && was.ta === now.ta);
+      if (mine && this.recolours(app.fg)) this.setStyle({ color: { ...app.fg } });
+      // (the same colour, or a pick for other work: nothing changes, and the text gets the keyboard back all the same, as
+      // after a change)
+      else this.focusSoon();
+    }
+    // (a background colour picked meanwhile: the text gets the keyboard back too, so the next key is typed in it)
+    else if (!fg && this.editing) this.focusSoon();
+    app.update('options');
+  }
+  /** The text being edited (this edit of it): what a colour picked now recolours, the letters selected in it then. */
+  override colorTarget() {
+    return this.editing ? { doc: app.doc, layer: this.editing, ta: this.ta } : null;
+  }
+  /**
+   * (the colour picker, a menu or the font list took the keyboard from the text: it gets it back with nothing picked
+   * too, so that the next key is typed, X and D among them, not taken for a shortcut. Not when the user has put it
+   * somewhere else meanwhile: a field clicked into, a window)
+   */
+  override keyboardBack() {
+    if (!this.editing) return;
+    setTimeout(() => { if (this.editing && keyboardFree()) this.ta?.focus({ preventScroll: true }); }, 0);
+  }
+
+  /**
+   * Whether `c` would change the text being edited: some letter it goes to (those selected, or all of them) is of
+   * another colour. (Not otherwise: the same colour picked again leaves no History step.)
+   */
+  private recolours(c: RGB) {
+    const tx = this.editing?.text;
+    if (!tx) return false;
+    if (!tx.text.length) return !sameColor(tx.color, c);
+    const [a, b] = this.range() ?? [0, tx.text.length];
+    let at = 0;
+    for (const r of getRuns(tx)) {
+      if (at < b && at + r.len > a && !sameColor(r.s.color, c)) return true;
+      at += r.len;
+    }
+    return false;
   }
 
   /** Keep the hidden textarea at the caret so IME candidate windows appear in the right place. */
@@ -238,6 +377,21 @@ export class TextTool extends Tool<TextOpts> {
   }
 
   viewChanged() { this.placeProxy(); }
+
+  /**
+   * The text being edited goes on in the view its picture is shown in now: the hidden textarea moves there with its
+   * caret and selection, and takes the keyboard back (left in the pane that was hidden, it could not, and the next
+   * letter was taken for a shortcut).
+   */
+  override paneMoved() {
+    const ta = this.ta;
+    if (!this.editing || !ta || ta.parentElement === app.viewport.el) return;
+    const { selectionStart: a, selectionEnd: b, selectionDirection: dir } = ta;
+    app.viewport.el.append(ta);
+    ta.setSelectionRange(a, b, dir ?? undefined);
+    this.placeProxy();
+    this.keyboardBack();
+  }
 
   commit() {
     const l = this.editing;
@@ -267,11 +421,20 @@ export class TextTool extends Tool<TextOpts> {
     app.update('options', 'overlay');
   }
 
-  cancel() { if (this.editing) this.commit(); this.dragStart = null; }
+  cancel() { if (this.editing) this.commit(); if (this.dragStart) clearSmart(); this.dragStart = null; }
   deactivate() { this.cancel(); }
   busy() { return !!this.editing; }
 
+  /** Ctrl pressed or let go while a text box is drawn: it sticks again, or is drawn freely, at once where the pointer is. */
+  private ctrlChanged(e: KeyboardEvent) {
+    if (!this.dragStart || !this.lastDrag || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.move({ ...this.lastDrag, ctrl: e.ctrlKey || e.metaKey });
+  }
+
+  keyup(e: KeyboardEvent) { this.ctrlChanged(e); }
+
   keydown(e: KeyboardEvent) {
+    this.ctrlChanged(e);
     // the text being edited keeps Backspace and Delete when its box has lost the keyboard (a click in the Layers
     // panel): the box gets the keyboard back, and no layer is deleted
     if (this.editing && (e.key === 'Backspace' || e.key === 'Delete')) {
@@ -290,7 +453,10 @@ export class TextTool extends Tool<TextOpts> {
   overlay(g: CanvasRenderingContext2D) {
     const v = app.viewport;
     if (this.dragStart && this.dragCur) {
-      const a = v.toScreen(this.dragStart.x, this.dragStart.y), b = v.toScreen(this.dragCur.x, this.dragCur.y);
+      // (once it is a box, as it will be made; till then, a click's short way)
+      const from = this.boxStart ?? this.dragStart;
+      const r = this.dragFar ? this.boxRect()! : normRect(from.x, from.y, this.dragCur.x, this.dragCur.y);
+      const a = v.toScreen(r.x, r.y), b = v.toScreen(r.x + r.w, r.y + r.h);
       g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#fff'; g.strokeRect(a.x + 0.5, a.y + 0.5, b.x - a.x, b.y - a.y); g.restore();
     }
     const l = this.editing || app.doc?.active;
@@ -350,17 +516,33 @@ export class TextTool extends Tool<TextOpts> {
     return baseStyle(l.text);
   }
 
-  private setStyle(patch: Partial<CharStyle>) {
+  /**
+   * What the options apply to now: the document, its text layer (none: only the tool's own options) and, while it is
+   * edited, the characters selected.
+   */
+  private styleTarget() {
+    return { doc: app.doc, layer: this.targetLayer(), editing: !!this.editing, range: this.range() };
+  }
+
+  /**
+   * `target`: what the change was asked for (see styleTarget); when the options no longer apply to that, nothing
+   * changes. Whether it changed anything.
+   */
+  private setStyle(patch: Partial<CharStyle>, target = this.styleTarget()): boolean {
+    const now = this.styleTarget();
+    if (now.doc !== target.doc || now.layer !== target.layer || now.editing !== target.editing || String(now.range) !== String(target.range)) return false;
     for (const [k, v] of Object.entries(patch)) if (k in this.o) this.set(k as keyof TextOpts, v as never);
     const l = this.targetLayer();
-    if (!l?.text) return;
+    if (!l?.text) return true;
     const r = this.range();
     if (r) applyStyle(l.text, r[0], r[1], patch);
     else applyStyleAll(l.text, patch);
     renderTextLayer(l);
     if (!this.editing) app.commit('h.text'); else app.update('canvas', 'overlay');
-    if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b), 0); }
+    // (the selection put back as it was, its direction too: a Shift-click extends it from where it was begun)
+    if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd, dir = ta.selectionDirection; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b, dir), 0); }
     app.update('options');
+    return true;
   }
 
   options() {
@@ -377,7 +559,12 @@ export class TextTool extends Tool<TextOpts> {
         return false;
       },
       register: async f => { if (systemFonts?.includes(f)) await registerFamily(f); },
-    }, f => { clearFontCaches(); this.setStyle({ font: f, psName: undefined }); });
+    }, () => {
+      // (what the font is for is taken as it is picked: one that takes a while to download is not put on another
+      // document, layer or part of the text the user has gone to meanwhile)
+      const target = this.styleTarget();
+      return f => { clearFontCaches(); return this.setStyle({ font: f, psName: undefined }, target); };
+    });
     // style toggles as icons of one size (letters in different faces looked uneven)
     const toggle = (k: 'italic' | 'underline' | 'strike' | 'caps', ico: string) => {
       const on = !!(td as any)[k];
@@ -403,7 +590,13 @@ export class TextTool extends Tool<TextOpts> {
       fontSel,
       weightSel,
       numberField({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => { if (fin) this.setStyle({ size: v }); } }),
-      colorSwatch(td.color as RGB, t('opt.textColor'), c => { if (this.targetLayer()) this.setStyle({ color: c }); else app.setColor('fg', c); }),
+      // the colour is the foreground colour: picked here, it is that too, and recolours the text only while it is
+      // edited (the letters selected, or all of it); with no text edited it is the colour of the next text, and a text
+      // layer merely chosen keeps its colour (its letters are recoloured by clicking into it)
+      colorSwatch(this.editing ? td.color as RGB : app.fg, t('opt.textColor'), c => {
+        // (while a text is edited, the new foreground colour recolours it: see colorsChanged)
+        app.setColor('fg', c);
+      }),
       sep(),
       el('div', { class: 'seg' }, toggle('italic', 'italic'), toggle('underline', 'underline'), toggle('strike', 'strike')),
       sep(),

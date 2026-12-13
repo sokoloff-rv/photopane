@@ -296,6 +296,30 @@ describe('History', () => {
     expect(d.guides.v).toEqual([120]);
   });
 
+  it('undoes and redoes guide additions, moves, colours and removals as History steps', () => {
+    const { d } = setup();
+    const red = { r: 255, g: 40, b: 60 };
+    d.addGuide('v', 60, red);
+    d.history.push('h.newGuide');
+    d.guides.v[0] = 120;
+    d.history.push('h.moveGuide');
+    d.removeGuide('v', 0);
+    d.history.push('h.deleteGuide');
+
+    expect(d.guides).toEqual({ h: [], v: [] });
+    d.history.undo();
+    expect(d.guides).toEqual({ h: [], v: [120] });
+    expect(d.guideColor('v', 0)).toEqual(red);
+    d.history.undo();
+    expect(d.guides).toEqual({ h: [], v: [60] });
+    expect(d.guideColor('v', 0)).toEqual(red);
+    d.history.undo();
+    expect(d.guides).toEqual({ h: [], v: [] });
+    d.history.redo();
+    expect(d.guides).toEqual({ h: [], v: [60] });
+    expect(d.guideColor('v', 0)).toEqual(red);
+  });
+
   it('a copy of a document has its own layers and the whole History', () => {
     const { d, l } = setup();
     paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');

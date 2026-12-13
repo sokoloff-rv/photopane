@@ -1,7 +1,8 @@
 import { app } from '../app';
 import type { Doc } from '../core/document';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
+import { eyedropper } from '../ui/cursors';
 import { brushTip, DabPath, StrokeSession, sampleColor } from './paint';
 import { numberField, checkbox, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
@@ -28,6 +29,10 @@ export class BrushTool extends Tool<BrushOpts> {
   constructor(defaults: BrushOpts = { size: 30, hardness: 80, opacity: 100, flow: 100, pressure: true }) { super(defaults); }
 
   brushSize() { return this.o.size; }
+
+  cursorAt(e: PointerPosition) {
+    return this.picking || (e.alt && !this.session && this.mode === 'paint') ? eyedropper : 'none';
+  }
 
   protected color() { return app.fg; }
 
@@ -66,6 +71,7 @@ export class BrushTool extends Tool<BrushOpts> {
   }
 
   cancel() {
+    this.picking = false;
     if (this.session) { this.session.cancel(); this.session = null; }
     this.doc = null;
   }

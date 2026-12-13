@@ -1,7 +1,7 @@
 /**
  * Desktop app (Tauri) only: files opened from the system (double click on a .psd, "Open with", a second
- * launch while PhotoPane is open), the Windows window frame drawn by the app, and making PhotoPane the
- * program for .psd files.
+ * launch while PhotoPane is open), the Windows window frame drawn by the app, making PhotoPane the
+ * program for .psd files, and where a document's file is on disk (shown in the file manager, its path copied).
  */
 import { openFiles } from './files';
 import { dialogOpen, nudgeSideDialog, busy } from '../ui/dialog';
@@ -162,6 +162,57 @@ export async function openSourcePage(): Promise<void> {
 export async function openSupportPage(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('open_support_page');
+}
+
+/**
+ * Where a document's file is on disk: known in the desktop app only, for a document opened from a file or saved into
+ * one there (its `fileHandle` is the path then). Null for a document with no file yet, and always in a browser, which
+ * tells a page a file's name but never its folder.
+ */
+export function docPath(d: { fileHandle: any }): string | null {
+  const p = inTauri() ? d.fileHandle?.tauriPath : null;
+  return typeof p === 'string' && p ? p : null;
+}
+
+/** The system's file manager, as the tab menu names it: Explorer on Windows, Finder on a Mac, a folder elsewhere. */
+export function fileManager(): 'explorer' | 'finder' | 'folder' {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const sys = nav.userAgentData?.platform || nav.platform || nav.userAgent;
+  return /mac/i.test(sys) ? 'finder' : /win/i.test(sys) ? 'explorer' : 'folder';
+}
+
+/** revealFile's error when the file is not there any more (REVEAL_GONE in main.rs). */
+export const REVEAL_GONE = 'gone';
+
+/**
+ * The tab menu's Show in Explorer (Reveal in Finder, Show in Folder): the system's file manager opened at the file's
+ * folder, the file selected there (on Linux the folder alone is opened). Fails with REVEAL_GONE when the file is not
+ * there any more, with another error when the file manager could not show it.
+ */
+export async function revealFile(path: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('reveal_file', { path });
+}
+
+/**
+ * A text into the system clipboard (the tab menu's Copy Path); called straight from the user's action. False when
+ * the system refused it. Where the page's clipboard is not allowed to be written (some Linux web views), the text is
+ * copied the old way, as a selection in a field.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) { console.warn('PhotoPane: clipboard write', e); }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  Object.assign(field.style, { position: 'fixed', left: '-9999px', top: '0', opacity: '0' });
+  document.body.append(field);
+  try {
+    field.select();
+    return document.execCommand('copy');
+  } catch { return false; } finally { field.remove(); }
 }
 
 /** The window buttons of the app's own title bar (Windows). */

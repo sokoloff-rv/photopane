@@ -5,6 +5,7 @@ import type { Doc } from '../core/document';
 import { edgesOf, hasRough, refineRough, roughStamp, EdgeMode } from '../core/edges';
 import { pointerHeld } from './viewport';
 import type { Viewport } from './viewport';
+import { pictureBounds } from './picturebounds';
 
 /*
  * View → Show Layer Edges: a thin frame around the pixels of each layer selected in the Layers panel, and one in a
@@ -26,7 +27,10 @@ let hoverId: number | null = null;
  * where the layer shows meanwhile, given the box around its pixels as they are; undefined when the tool leaves it as
  * it is.
  */
-interface Previewing { previewBounds?(l: Layer, own: Rect | null): Rect | null | undefined }
+interface Previewing {
+  previewBounds?(l: Layer, own: Rect | null): Rect | null | undefined;
+  hoverLayers?(d: Doc): Layer[] | null;
+}
 
 /** Rows of the Layers panel: the pointer over one shows that layer's frame (while the option is on). */
 export function installLayerEdges(panelBody: HTMLElement) {
@@ -44,9 +48,12 @@ export function installLayerEdges(panelBody: HTMLElement) {
 
 /** The frames being shown: the box each goes around (document coordinates), and whether it is the hovered layer's. */
 export function shownEdges(d: Doc | null = app.doc): { r: Rect; hover: boolean }[] {
-  if (!d || app.settings.layerEdges !== true) return [];
-  const out: { r: Rect; hover: boolean }[] = [];
+  if (!d) return [];
+  const viewOn = app.settings.layerEdges === true;
   const tool = app.tool as Previewing;
+  const toolHover = d === app.doc ? tool.hoverLayers?.(d) ?? null : null;
+  if (!viewOn && !toolHover?.length) return [];
+  const out: { r: Rect; hover: boolean }[] = [];
   // (a layer under a tool's preview: where it shows now)
   const preview = (x: Layer, own: Rect | null) => (d === app.doc ? tool.previewBounds?.(x, own) : undefined);
   const leaf = (x: Layer, own: Rect | null) => { const p = preview(x, own); return p === undefined ? own : p; };
@@ -54,29 +61,32 @@ export function shownEdges(d: Doc | null = app.doc): { r: Rect; hover: boolean }
   // layer under a preview is read: its pixels changed once, as the tool took a piece of them, and stay so meanwhile.)
   const held = pointerHeld();
   const mode = (x: Layer): EdgeMode => (held && preview(x, null) === undefined ? 'quick' : 'normal');
+  const seen = new Set<Layer>();
   // (only what is visible in the picture has a frame)
   const add = (l: Layer, hover: boolean) => {
-    if (!l.effectiveVisible) return;
+    if (seen.has(l) || !l.effectiveVisible) return;
+    seen.add(l);
     const r = edgesOf(l, d, { mode, leaf });
     if (r) out.push({ r, hover });
   };
-  const sel = d === app.doc ? app.layersPanel.selected() : [];
-  const h = hoverId === null ? null : d.find(hoverId);
-  // (the hovered one first: a selected layer's frame is drawn over it where they meet; a selected layer's row hovered
-  // keeps just its own frame)
-  if (h && !sel.includes(h)) add(h, true);
-  for (const l of sel) add(l, false);
+  if (viewOn) {
+    const sel = d === app.doc ? app.layersPanel.selected() : [];
+    const h = hoverId === null ? null : d.find(hoverId);
+    // (the hovered one first: a selected layer's frame is drawn over it where they meet; a selected layer's row hovered
+    // keeps just its own frame)
+    if (h && !sel.includes(h)) add(h, true);
+    if (toolHover) for (const l of toolHover) if (!sel.includes(l)) add(l, true);
+    for (const l of sel) add(l, false);
+  } else if (toolHover) {
+    for (const l of toolHover) add(l, true);
+  }
   return out;
 }
 
 /** Where a document point lies on the overlay, in its pixels (the device's), as the picture is drawn there. */
 export function toDevice(v: Viewport, d: Doc, x: number, y: number): { x: number; y: number } {
-  const k = v.dpr, dz = d.zoom * k;
-  // (as Viewport.drawPicture places the picture: its corner on a whole pixel, its size rounded below 100 %)
-  const up = dz > 1 + 1e-6;
-  const sx = up ? dz : Math.max(1, Math.round(d.width * dz)) / d.width;
-  const sy = up ? dz : Math.max(1, Math.round(d.height * dz)) / d.height;
-  return { x: Math.round(Math.round(d.panX * k) + x * sx), y: Math.round(Math.round(d.panY * k) + y * sy) };
+  const b = pictureBounds(d, v.dpr);
+  return { x: Math.round(b.x + x * b.sx), y: Math.round(b.y + y * b.sy) };
 }
 
 /** The frames on the overlay `g` of viewport v (in its CSS pixels; drawn in the device's own, so they stay sharp). */
@@ -87,6 +97,7 @@ export function drawLayerEdges(g: CanvasRenderingContext2D, v: Viewport) {
   // the boxes found the quick way (a layer moved, painted on) are checked against its pixels once the mouse is let go
   if (hasRough()) refineLater();
   if (!frames.length) return;
+  const viewOn = app.settings.layerEdges === true;
   const lw = Math.max(1, Math.round(v.dpr));
   g.save();
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -97,7 +108,7 @@ export function drawLayerEdges(g: CanvasRenderingContext2D, v: Viewport) {
     const w = x1 + lw - x0, h = y1 + lw - y0;
     g.fillStyle = UNDER;
     ring(g, x0 - lw, y0 - lw, w + 2 * lw, h + 2 * lw, lw);
-    g.fillStyle = f.hover ? HOVERED : SELECTED;
+    g.fillStyle = f.hover && viewOn ? HOVERED : SELECTED;
     ring(g, x0, y0, w, h, lw);
   }
   g.restore();

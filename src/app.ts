@@ -1,9 +1,10 @@
-import { Doc, cloneDoc, forgetLayerRead } from './core/document';
+import { Doc, cloneDoc, duplicateDoc, forgetLayerRead, sameGuideColor } from './core/document';
 import { RGB, BLACK, WHITE } from './core/color';
 import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
 import { el, setGpuAllowed } from './core/util';
 import { HISTORY_STEPS, setHistoryLimit } from './core/history';
+import { bindGoogleConsent } from './core/gfonts';
 import { t, setLang, getLang } from './i18n';
 import { Tool } from './tools/tool';
 import { createTools } from './tools';
@@ -25,7 +26,7 @@ import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
-import { handlePaste, saveDoc } from './io/files';
+import { handlePaste, saveDoc, savingInOneRun } from './io/files';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
@@ -52,6 +53,19 @@ export interface PaintTarget { layer: Layer; surface: Surface; isMask: boolean }
 export let app: App;
 export function createApp(root: HTMLElement) { app = new App(root); app.init(); return app; }
 
+/**
+ * A copy of a document (Duplicate, Compare) is built from its History's step, where a group is open or closed as it
+ * was when that step was made: opening or closing it in the Layers panel is no step. The copy's groups are open or
+ * closed as the original's are now.
+ */
+function keepExpanded(src: Doc, copy: Doc) {
+  const walk = (a: Layer, b: Layer) => {
+    b.expanded = a.expanded;
+    if (a.children.length === b.children.length) a.children.forEach((c, i) => walk(c, b.children[i]));
+  };
+  walk(src.root, copy.root);
+}
+
 export class App {
   docs: Doc[] = [];
   doc: Doc | null = null;
@@ -72,13 +86,18 @@ export class App {
   /** Offset applied when drawing selection ants (move tool preview). */
   selOffset = { x: 0, y: 0 };
   /** Hide marching ants (selection is being transformed). */
-  hideSelection = false;
+  /** The picture whose selection outline is not drawn now: Free Transform shows its own frame in its place. */
+  hideSelection: Doc | null = null;
   /** Set while the color picker is open: clicks on the canvas sample a color. */
   colorPick: ((c: RGB) => void) | null = null;
   settings: any = {};
   /** Controls of an open correction window shown in the options bar instead of the tool's (Adjust presets). */
   sideOptions: { icon: string; title: string; items: () => (HTMLElement | null)[] } | null = null;
   spaceDown = false;
+  /** The button focused with the keyboard (see the focusin listener), or null. */
+  private keyFocused: HTMLElement | null = null;
+  /** The key that pressed such a button, until it is let go (its auto-repeats are not the editor's). */
+  private pressedKey: string | null = null;
 
   viewport!: Viewport;
   /** Compare: left and right panes (viewport is the active one) */
@@ -107,6 +126,29 @@ export class App {
     // Edit → Settings → Performance
     setGpuAllowed(this.settings.gpu !== false);
     setHistoryLimit(this.settings.historySteps ?? HISTORY_STEPS.def);
+    // the answer to "download fonts from Google?" (asked before the first download; a switch in Settings → Fonts),
+    // the same in every open tab of the app
+    this.consentStored = this.settings.googleFonts;
+    bindGoogleConsent({
+      get: () => { this.syncConsent(); return this.settings.googleFonts; },
+      set: allow => { this.syncConsent(); this.settings.googleFonts = allow; this.saveSettings(); },
+    });
+    window.addEventListener('storage', e => { if (e.key === 'pp.settings' || e.key === null) this.syncConsent(); });
+  }
+
+  /** The answer about downloading fonts from Google as this tab last read it from the storage, or wrote it there. */
+  private consentStored: unknown;
+  /**
+   * The answer about downloading fonts from Google, taken from the storage when another tab of the app has changed
+   * it there (each tab reads its settings once, at the start, and writes them whole): a refusal made in one tab
+   * holds in the others at once, and a tab that saves some other setting does not write its old answer back.
+   */
+  private syncConsent() {
+    let stored: unknown;
+    try { stored = JSON.parse(localStorage.getItem('pp.settings') || '{}').googleFonts; } catch { return; }
+    if (stored === this.consentStored) return;
+    this.consentStored = stored;
+    if (stored === undefined) delete this.settings.googleFonts; else this.settings.googleFonts = stored;
   }
 
   init() {
@@ -153,6 +195,19 @@ export class App {
 
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
+    // a button of the layers list (an effect's cross or eye, the fold arrow) reached with the keyboard (Tab) takes
+    // Enter and Space itself (onKeyDown); one clicked does not (a click leaves the button focused in Chromium, and Space
+    // after it still pans, Enter still applies a crop). Other buttons leave the keys to the editor: Enter applies a crop
+    // or a transform, and presses the button only when nothing takes it
+    window.addEventListener('focusin', e => {
+      const tgt = e.target as HTMLElement;
+      this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') && !!tgt.closest('.layers-list') ? tgt : null;
+    });
+    // back on the pointer (a press anywhere, the pointer moved over the canvas), the user has left that button, though
+    // it keeps the focus: Enter and Space are the editor's again (Space pans, Enter applies a transform)
+    const pointerBack = () => { this.keyFocused = null; };
+    window.addEventListener('pointerdown', pointerBack, true);
+    for (const vp of [this.viewportA, this.viewportB]) vp.overlay.addEventListener('pointermove', pointerBack);
     // Linux: letting go of the middle button pastes the text last selected anywhere in the system, as a paste event.
     // Outside a text field (where it still pastes) it is no paste: the wheel pressed to move the picture pasted
     // PhotoPane's clipboard as a new layer, and finished what the tool had under way (a lasso's points were gone).
@@ -175,7 +230,10 @@ export class App {
     // (a transform still under way is unsaved work too)
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
     // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
-    onSideDialogsChange(() => reportUnsaved(this.quitNeedsCare()));
+    onSideDialogsChange(() => {
+      reportUnsaved(this.quitNeedsCare());
+      this.viewport.updateCursor();
+    });
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
     // the installed web version: images opened with it from the system
     else initLaunchQueue();
@@ -248,8 +306,12 @@ export class App {
     // over it, Image Size say, works on the picture shown)
     const was = this.doc;
     const go = await aboveBusy(async () => {
-      for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
-      return true;
+      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
+      // savingInOneRun)
+      return savingInOneRun(async () => {
+        for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
+        return true;
+      });
     });
     if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
     return true;
@@ -257,11 +319,15 @@ export class App {
 
   /* ---------------- settings ---------------- */
   saveSettings() {
+    this.syncConsent();
     this.settings.tools = Object.fromEntries(this.tools.map(tl => [tl.id, tl.o]));
     this.settings.tool = (this.prevTool ?? this.tool).id;
     this.settings.fg = this.fg;
     this.settings.bg = this.bg;
-    try { localStorage.setItem('pp.settings', JSON.stringify(this.settings)); } catch {}
+    try {
+      localStorage.setItem('pp.settings', JSON.stringify(this.settings));
+      this.consentStored = this.settings.googleFonts;
+    } catch {}
   }
 
   /* ---------------- updates ---------------- */
@@ -388,9 +454,12 @@ export class App {
     this.update('all');
   }
 
-  addDoc(doc: Doc, historyLabel = 'h.open') {
+  /** `after`: the document whose tab the new one comes right after (its copy), instead of last. */
+  addDoc(doc: Doc, historyLabel = 'h.open', after?: Doc) {
+    const at = after ? this.docs.indexOf(after) : -1;
+    if (at >= 0) this.insertDoc(doc, at + 1);
     // the empty tab, when it is the one shown, gives its place to the new picture
-    if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
+    else if (this.newTabActive) { this.docs.splice(this.newTabAt!, 0, doc); this.newTabAt = null; }
     else this.insertDoc(doc, this.docs.length);
     doc.history.push(historyLabel);
     this.setDoc(doc);
@@ -416,31 +485,42 @@ export class App {
   /**
    * A document with unsaved changes, before it closes: shown, and asked about, Save being the
    * answer Enter gives (the question used to be "close without saving?", and Enter lost the work). True when it
-   * may close: saved, or not to be saved.
+   * may close: saved, or not to be saved. While the tool has work under way in the picture shown (a Free Transform in
+   * the tab Close Others was asked on), that one stays shown: the question names the document, and Save writes it
+   * from where it is, so that Cancel leaves the work under way as it was (showing the other tab would finish it).
    */
   async saveBeforeClosing(doc: Doc): Promise<boolean> {
-    if (this.doc !== doc) this.setDoc(doc);
-    const a = await askSaveChanges(doc.name);
-    if (a === 'cancel') return false;
-    if (a === 'discard') return true;
-    // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
-    // name and format write over its file)
-    try { return (await saveDoc(true)) && !doc.dirty; }
-    catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+    const shown = this.doc;
+    if (this.doc !== doc && !this.tool.busy()) this.setDoc(doc);
+    try {
+      const a = await askSaveChanges(doc.name);
+      if (a === 'cancel') return false;
+      if (a === 'discard') return true;
+      // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
+      // name and format write over its file)
+      try { return (await saveDoc(true, doc)) && !doc.dirty; }
+      catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+    } finally {
+      // (the question, and the save window after it, took the keyboard from a text being typed in the picture that
+      // stayed shown: it gets it back, so that the next key is typed, D and X among them, not taken for a shortcut)
+      if (shown !== doc && this.doc === shown) this.tool.keyboardBack();
+    }
   }
 
-  async closeDoc(doc: Doc) {
+  /** True once the document is closed (false: its question was cancelled, or its tool's work is still under way). */
+  async closeDoc(doc: Doc): Promise<boolean> {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
-    if (!this.docs.includes(doc)) return;
-    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return; }
-    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return;
+    if (!this.docs.includes(doc)) return true;
+    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return false; }
+    if (doc.dirty && !(await this.saveBeforeClosing(doc))) return false;
     // (closed meanwhile, while the question was open: nothing more to close)
-    if (!this.docs.includes(doc)) return;
+    if (!this.docs.includes(doc)) return true;
     forgetLayerRead();
     forgetSharp();
     emptyPool();
-    if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare();
+    // (the other pane of Compare closing: the one shown stays, and what the tool has under way there goes on)
+    if (this.split && (doc === this.split.a || doc === this.split.b)) this.endCompare(doc === this.doc);
     if (doc === this.doc) this.tool.cancel();
     const k = this.tabOrder().indexOf(doc), i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
@@ -449,9 +529,59 @@ export class App {
     if (!this.docs.length) this.newTabAt = null;
     // the tab after it is shown, else the one before (the empty tab, maybe)
     if (this.doc === doc) { const o = this.tabOrder(); this.doc = null; this.setDoc(o[Math.min(k, o.length - 1)] ?? null); }
+    // (another tab closed, with its cross perhaps, whose click took the keyboard: a text being typed in the picture shown
+    // gets it back, so that the next key is typed, not taken for a shortcut)
+    else this.tool.keyboardBack();
     // setDoc(null) changes nothing when the last picture closes (doc is already null): the pointer here
     this.viewport.updateCursor();
     this.update('all');
+    return true;
+  }
+
+  private closingOthers = false;
+  /**
+   * The tab menu's Close Others: every tab but `keep` (a document's, or null for the empty tab) closes, in the tabs'
+   * order. `keep` is shown from the start, so nothing else flashes by; a document with unsaved changes is shown and
+   * asked about in its turn, as when it is closed alone (Save, Don't Save, Cancel), and Cancel stops there: the tabs
+   * before it are closed already, it and those after it stay.
+   */
+  async closeOtherTabs(keep: Doc | null) {
+    if (this.closingOthers || (keep ? !this.docs.includes(keep) : this.newTabAt === null)) return;
+    // (what the tool has under way is finished first, as before any tab closes, when its picture is one of those
+    // that go; in the picture that stays it goes on, as when the other tabs are closed with their crosses)
+    if (keep !== this.doc) {
+      this.tool.finish();
+      if (this.tool.busy()) return;
+    }
+    this.closingOthers = true;
+    try {
+      this.setDoc(keep);
+      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
+      // savingInOneRun)
+      await savingInOneRun(async () => {
+        for (const d of this.tabOrder()) {
+          if (d === keep) continue;
+          if (!d) { this.closeNewTab(); continue; }
+          if (!(await this.closeDoc(d))) return;
+          // (the question showed that document, and closing it its neighbour)
+          if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
+        }
+      });
+    } finally { this.closingOthers = false; }
+  }
+
+  /**
+   * The tab menu's Duplicate: a copy of the document in a tab of its own, right after it, and shown. The picture as it
+   * is now (see duplicateDoc in core/document.ts), named as a copy, with a History of its own that starts here; it has
+   * no file and is not saved yet. The original, its file and its unsaved changes stay as they are.
+   */
+  duplicateDoc(src: Doc) {
+    if (!this.docs.includes(src)) return;
+    // (a transform under way in it is applied first, as before a command: the copy is of the picture as it leaves it)
+    if (src === this.doc && this.tool.busy()) { this.tool.finish(); if (this.tool.busy()) return; }
+    const copy = duplicateDoc(src, t('app.compareCopy', src.name));
+    keepExpanded(src, copy);
+    this.addDoc(copy, 'h.duplicateDoc', src);
   }
 
   /* ---------------- compare ---------------- */
@@ -465,6 +595,7 @@ export class App {
     this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const b = cloneDoc(a, t('app.compareCopy', a.name));
+    keepExpanded(a, b);
     this.insertDoc(b, this.docs.indexOf(a) + 1);
     this.split = { a, b };
     this.viewportA.bound = a;
@@ -477,10 +608,13 @@ export class App {
     this.update('all');
   }
 
-  /** Back to one view; both documents stay open as tabs. */
-  endCompare() {
+  /**
+   * Back to one view; both documents stay open as tabs. `finish` false: what the tool has under way in the active
+   * pane's picture goes on (the other pane's document is closing, the active one stays shown).
+   */
+  endCompare(finish = true) {
     if (!this.split) return;
-    this.tool.finish();
+    if (finish) this.tool.finish();
     const center = this.viewport.toDoc(this.viewport.w / 2, this.viewport.h / 2);
     const keep = this.viewport.bound;
     this.split = null;
@@ -491,6 +625,8 @@ export class App {
     this.viewport = this.viewportA;
     this.doc = keep ?? this.doc;
     this.markActivePane();
+    // (what the tool goes on with was in the right pane perhaps: the text being typed there)
+    this.tool.paneMoved();
     this.afterLayout(() => { if (this.doc?.autoFit) this.viewport.fit(true); else this.viewport.centerOn(center); this.update('all'); });
     this.update('all');
   }
@@ -561,6 +697,30 @@ export class App {
   }
 
   /**
+   * The guides of a document were changed by hand (added, moved, removed, or cleared): records a History step so
+   * Undo / Redo reverts them (unless a tool holds an uncommitted preview, in which case the current step is updated).
+   * A PSD keeps its guides, so a picture kept in one has unsaved changes once its guides change.
+   */
+  guidesEdited(d: Doc, label = 'h.moveGuide') {
+    const snap = d.history.entries[d.history.index]?.snap;
+    const sameAxis = (k: 'h' | 'v') => {
+      const a = snap?.guides?.[k], b = d.guides[k];
+      if (!a || a.length !== b.length) return false;
+      const ac = snap?.guideColors?.[k], bc = d.guideColors[k];
+      for (let i = 0; i < b.length; i++) {
+        if (a[i] !== b[i] || !sameGuideColor(ac?.[i], bc?.[i])) return false;
+      }
+      return true;
+    };
+    if (sameAxis('h') && sameAxis('v')) return;
+    if (d === this.doc && this.tool.busy()) d.history.guidesChanged();
+    else d.history.push(label);
+    d.guideEdits++;
+    if (d.fileName && /\.psd$/i.test(d.fileName)) d.dirty = true;
+    this.update('history', 'overlay', 'tabs');
+  }
+
+  /**
    * Record a history step for the current document (or the one a long operation started on). `shown`: the picture on
    * screen is already as the step leaves it (a brush stroke, composited and drawn part by part as it was painted):
    * composited and drawn again as a whole, it cost a pause after every stroke on a large picture.
@@ -578,9 +738,13 @@ export class App {
 
   /* ---------------- tools ---------------- */
   private prevTool: Tool | null = null;
+  /** The tool chosen on the toolbar: the one in hand, or under a temporary one (free transform etc.) the one it gives way back to. */
+  get baseTool(): Tool { return this.prevTool ?? this.tool; }
 
   /** Temporarily switch to a tool that is not on the toolbar (free transform etc.). */
   pushTool(tl: Tool) {
+    // (an open popup menu goes with the tool it was made for, here and below)
+    closeContextMenu();
     this.prevTool = this.tool;
     this.tool.deactivate();
     this.tool = tl;
@@ -593,6 +757,7 @@ export class App {
     const p = this.prevTool;
     this.prevTool = null;
     if (!p) return;
+    closeContextMenu();
     this.tool = p;
     p.activate();
     this.viewport.updateCursor();
@@ -604,6 +769,7 @@ export class App {
     if (!tl) return;
     if (!tl.implemented) { toast(`${t(tl.nameKey)}: ${t('app.soon')}`); return; }
     if (tl === this.tool) return;
+    closeContextMenu();
     this.prevTool = null;
     this.tool.deactivate();
     this.tool = tl;
@@ -615,8 +781,32 @@ export class App {
 
   setColor(which: 'fg' | 'bg', c: RGB) {
     this[which] = { r: Math.round(c.r), g: Math.round(c.g), b: Math.round(c.b) };
+    this.colorsChanged(which === 'fg');
+  }
+
+  /** The foreground and background colours change places (X, the toolbar's arrows). */
+  swapColors() {
+    const f = this.fg;
+    this.fg = this.bg; this.bg = f;
+    this.colorsChanged(true);
+  }
+
+  /** Black foreground, white background (D, the toolbar's button). */
+  resetColors() {
+    this.fg = { ...BLACK }; this.bg = { ...WHITE };
+    this.colorsChanged(true);
+  }
+
+  /**
+   * The user has changed the foreground or background colour (every such change comes here): kept, the toolbar's
+   * squares redrawn, and the tool told, as it may work in them (Shape fills with the one and strokes with the other,
+   * the text being edited is in the foreground colour). `fg`: the foreground colour was set, perhaps to the colour it
+   * had (a pick of the same colour is still a pick).
+   */
+  private colorsChanged(fg: boolean) {
     this.saveSettings();
     this.update('colors');
+    this.tool.colorsChanged(fg);
   }
 
   /** Where painting tools draw: active layer pixels or its mask. */
@@ -659,7 +849,7 @@ export class App {
   /** Commands that only change the view: available while correction/filter windows are open. */
   // (the settings too: the language changes with correction windows open, and a transform under way waits; and
   // clearing the recent files list, which touches no picture)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',
@@ -718,20 +908,31 @@ export class App {
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     if (typing) return;
+    // (Enter and Space on a button of the layers list reached with the keyboard press it, as the browser does: not a
+    // shortcut. Space with the pointer over the canvas pans all the same)
+    const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;
+    if ((e.key === 'Enter' || (e.key === ' ' && !overCanvas)) && tgt === this.keyFocused && document.activeElement === tgt && !e.ctrlKey && !e.metaKey && !e.altKey) { this.pressedKey = e.key; return; }
+    // (held down on such a button: the list is drawn again after its press, the focus falls to the page, and the key's
+    // auto-repeats reached the tool: Enter applied a crop, closed a lasso, typed line breaks into a text)
+    if (e.repeat && e.key === this.pressedKey) { e.preventDefault(); return; }
+    this.pressedKey = null;
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }
       return;
     }
-    if (this.tool.keydown(e)) { e.preventDefault(); return; }
+    // (a key the editor takes: the user is back at editing, and the button focused with the keyboard is left)
+    if (this.tool.keydown(e)) { this.keyFocused = null; e.preventDefault(); return; }
     const combo = App.comboFromEvent(e);
     for (const c of this.commands.values()) {
       if (c.keys?.includes(combo)) {
         if (combo === 'Ctrl+V') return; // handled by the paste event
         e.preventDefault();
-        // (Delete held down takes one layer, not one after another; erasing a selection again changes nothing)
-        if (e.repeat && c.id === 'clear' && !this.doc?.selection) return;
+        this.keyFocused = null;
+        // (Delete held down takes one layer, not one after another, and erases a selection once; held on an effect's
+        // cross, it deletes that effect and nothing more)
+        if (e.repeat && c.id === 'clear') return;
         // an open popup menu goes, as the menu bar's does: its items were made for what was there before
         closeContextMenu();
         this.run(c.id);
@@ -744,11 +945,13 @@ export class App {
     const keyed = this.tools.find(x => x.key === key);
     if (keyed) {
       e.preventDefault();
+      this.keyFocused = null;
       this.setTool(keyed.id);
       return;
     }
-    if (key === 'X') { const f = this.fg; this.fg = this.bg; this.bg = f; this.saveSettings(); this.update('colors'); }
-    else if (key === 'D') { this.fg = { ...BLACK }; this.bg = { ...WHITE }; this.saveSettings(); this.update('colors'); }
+    if (/^[XD[\]0-9]$/.test(key)) this.keyFocused = null;
+    if (key === 'X') this.swapColors();
+    else if (key === 'D') this.resetColors();
     else if (key === '[' || key === ']') {
       const o = this.tool.o as any;
       if (e.shiftKey && typeof o.hardness === 'number') { o.hardness = Math.max(0, Math.min(100, o.hardness + (key === ']' ? 25 : -25))); }
@@ -767,6 +970,7 @@ export class App {
 
   private onKeyUp(e: KeyboardEvent) {
     this.viewport.updateCursorModifiers(e);
+    if (e.key === this.pressedKey) this.pressedKey = null;
     if (e.code === 'Space' && this.spaceDown) { this.spaceDown = false; this.viewport.updateCursor(); }
     this.tool.keyup(e);
   }

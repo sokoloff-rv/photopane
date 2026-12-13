@@ -122,6 +122,17 @@ function raise(card: HTMLElement) {
   if (blockers.length) syncInert();
 }
 
+/**
+ * The floating windows (Learn, Metadata), under every other window (z 290): the one opened, clicked or raised last
+ * lies above the others (291).
+ */
+const floats = new Set<HTMLElement>();
+export function raiseFloating(card: HTMLElement) {
+  const overlay = card.parentElement as HTMLElement;
+  if (!floats.has(overlay)) return;
+  for (const o of floats) o.style.zIndex = o === overlay ? '291' : '290';
+}
+
 /** Windows opened while the busy screen is up within aboveBusy: they come above it (z 900). */
 const aboveBusyCards = new WeakSet<HTMLElement>();
 let aboveBusyDepth = 0;
@@ -230,7 +241,10 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     foot);
   const overlay = el('div', { class: 'dlg-overlay' + (o.side ? ' side' : '') + (o.passthrough || o.floating ? ' pass' : '') }, card);
   // under the correction windows and other dialogs, outside their keyboard order
-  if (o.floating) overlay.style.zIndex = '290';
+  if (o.floating) {
+    floats.add(overlay);
+    card.addEventListener('pointerdown', () => raiseFloating(card), true);
+  }
   if (o.side) {
     // next to the side windows already open, towards the left
     const offset = sides.reduce((x, d) => x + d.card.offsetWidth + 12, 0);
@@ -249,7 +263,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
   const saved = savedPositions()[posKey];
   if (saved) placeCard(card, saved.x, saved.y);
   if (!o.floating && aboveBusyDepth && document.querySelector('body > .busy')) aboveBusyCards.add(card);
-  if (!o.floating) raise(card);
+  if (!o.floating) raise(card); else raiseFloating(card);
   const unblock = o.side || o.floating || o.passthrough ? null : block(overlay);
   // (a floating window opened while a modal one is up lies under it, out of reach as well)
   if (o.floating && blockers.length) syncInert();
@@ -258,6 +272,7 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (closed) return;
     closed = true;
     if (!o.floating) openCount--;
+    floats.delete(overlay);
     const si = sides.findIndex(d => d.card === card);
     if (si >= 0) {
       sides.splice(si, 1);
@@ -337,9 +352,10 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     window.addEventListener('pointerup', up);
   });
   // (not when a field of the window has the focus by then: clicked into at once, or late on a busy machine; taking it
-  // away would send the typing to another field and scroll the window back to it)
+  // away would send the typing to another field and scroll the window back to it. Nor once the window is closed: Esc
+  // pressed at once left the focus in the window going away, not where its closing had put it)
   if (o.autoFocus !== false) setTimeout(() => {
-    if (card.contains(document.activeElement)) return;
+    if (closed || card.contains(document.activeElement)) return;
     (o.focus ?? card.querySelector('input:not([type=checkbox]):not([type=range])') as HTMLInputElement | null)?.select?.();
   }, 30);
   return { close, root: card };

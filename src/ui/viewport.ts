@@ -3,16 +3,19 @@ import { sideDialogOpen, nudgeSideDialog } from './dialog';
 import { app } from '../app';
 import { el, clamp } from '../core/util';
 import { t } from '../i18n';
-import { PEvent } from '../tools/tool';
+import { PEvent, Tool } from '../tools/tool';
 import { icon } from './icons';
-import { smartLines } from '../core/snap';
+import { snapScene, snapGuideIn, clearSmart, snapEnabled } from '../core/snap';
+import type { Scene } from '../core/snap';
+import { drawSnapHints } from './snaphints';
 import { openCanvasContextMenu } from './contextmenu';
-import { iconCursor } from './icons';
+import { cursorCss, eyedropper } from './cursors';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
 import { panLimits } from './panlimits';
+import { pictureBounds, type PictureBounds } from './picturebounds';
 import { drawLayerEdges } from './layeredges';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
@@ -56,7 +59,18 @@ export class Viewport {
   /** The marching ants' outline for the current selection and view (see renderOverlay). */
   private ants: { sel: Selection; z: number; ox: number; oy: number; w: number; h: number; path: Path2D | null; img: HTMLCanvasElement | null; still: boolean } | null = null;
   private dragging: 'tool' | 'pan' | 'guide' | 'pick' | null = null;
-  private guideDrag: { axis: 'h' | 'v'; index: number } | null = null;
+  /**
+   * The last two presses of a pointer anywhere in the window, the latest last: the tool each was given to by this
+   * pane (the Hand, when it began a pan), or null when it went elsewhere (a button, a menu, a window, the other
+   * pane, a pane only made active, a pan with Space or the wheel, a guide, a ruler, the colour picker). See the
+   * double click below.
+   */
+  private presses: [Tool | null, Tool | null] = [null, null];
+  /**
+   * The guide being dragged. `from`: where it was (none: a new one, pulled out of a ruler); `press`: where the pointer
+   * was pressed on it, across it (screen coordinates).
+   */
+  private guideDrag: { axis: 'h' | 'v'; index: number; from?: number; press?: number; scene?: Scene | null; last?: PEvent } | null = null;
   /** A guide is being dragged (the keyboard waits: an undo or a new step meanwhile would take it with the step). */
   get draggingGuide() { return this.dragging === 'guide'; }
   private panStart = { x: 0, y: 0, px: 0, py: 0 };
@@ -100,9 +114,21 @@ export class Viewport {
     ov.addEventListener('pointermove', e => this.onMove(e));
     ov.addEventListener('pointerup', e => this.onUp(e));
     ov.addEventListener('pointercancel', e => this.onUp(e));
-    ov.addEventListener('dblclick', e => { if (this.doc && this.active && !app.spaceDown && !this.locked()) (this.isPanTool() ? this.fit(false) : app.tool.dblclick(this.ev(e))); });
-    ov.addEventListener('pointerenter', () => { this.pointer.inside = true; });
-    ov.addEventListener('pointerleave', () => { this.pointer.inside = false; this.renderOverlay(); app.statusbar.setCursor(null); });
+    // (Ctrl pressed or let go while a guide is dragged: it sticks again, or goes freely, at once where the pointer is)
+    for (const type of ['keydown', 'keyup'] as const) window.addEventListener(type, e => this.guideCtrl(e));
+    // (before any press reaches what it is aimed at: it is no press of a tool until onDown gives it to one)
+    window.addEventListener('pointerdown', () => { this.presses = [this.presses[1], null]; }, true);
+    ov.addEventListener('dblclick', e => {
+      if (!this.doc || !this.active || app.colorPick || app.spaceDown || this.locked()) return;
+      // A double click is the tool's only when both of its clicks were. The browser sends one to the canvas when just
+      // the second click landed on it: after the first one closed a window or a menu lying over the picture (OK
+      // clicked twice), or made this pane the active one in Compare. Such a double click applied the crop frame or
+      // the transform under it.
+      if (this.presses[0] !== app.tool || this.presses[1] !== app.tool) return;
+      if (this.isPanTool()) this.fit(false); else app.tool.dblclick(this.ev(e));
+    });
+    ov.addEventListener('pointerenter', e => { this.trackPointer(this.ev(e)); this.renderOverlay(); });
+    ov.addEventListener('pointerleave', () => { this.pointer.inside = false; if (this.active) app.tool.hoverLeave(); this.renderOverlay(); app.statusbar.setCursor(null); });
     ov.addEventListener('wheel', e => this.onWheel(e), { passive: false });
     for (const type of ['gesturestart', 'gesturechange', 'gestureend']) ov.addEventListener(type, e => this.onPinch(e as PinchEvent), { passive: false });
     ov.addEventListener('contextmenu', e => { e.preventDefault(); if (this.locked()) { nudgeSideDialog(); return; } if (this.doc && this.active && !app.spaceDown) openCanvasContextMenu(e, this.ev(e)); });
@@ -335,6 +361,16 @@ export class Viewport {
   private drawn: { doc: number; zoom: number; panX: number; panY: number; w: number; h: number; dpr: number } | null = null;
   private paintPart: HTMLCanvasElement | null = null;
 
+  /** Clip to whole device pixels. Only the transparency grid's square size is in CSS pixels. */
+  private drawChecker(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+    g.beginPath(); g.rect(x, y, w, h); g.clip();
+    const k = this.dpr;
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.fillStyle = checkerPattern(g, 8);
+    g.fillRect(x / k, y / k, w / k, h / k);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   /**
    * Redraw only the part of the picture a brush changed (document rect `r`), on top of what is on screen.
    * Falls back to a full render when the view itself changed or when zoomed in (then little is visible anyway).
@@ -350,11 +386,8 @@ export class Viewport {
     if (this.active) app.tool.viewChanged();
     const comp = d.displayComposite();
     const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    // the picture's size on the screen as drawPicture draws it: rounded below 100 %, exact above
+    const { x: dx, y: dy, w: dw, h: dh, sx: sc, sy: sv } = pictureBounds(d, k);
     const up = dz > 1 + 1e-6;
-    const dw = up ? d.width * dz : Math.max(1, Math.round(d.width * dz)), dh = up ? d.height * dz : Math.max(1, Math.round(d.height * dz));
-    const sc = dw / d.width, sv = dh / d.height;
     // the changed area in device pixels (whole pixels, a little margin for the filter), inside the picture
     const x0 = Math.max(dx, Math.floor(dx + r.x * sc) - 2), y0 = Math.max(dy, Math.floor(dy + r.y * sv) - 2);
     const x1 = Math.min(dx + dw, Math.ceil(dx + (r.x + r.w) * sc) + 2), y1 = Math.min(dy + dh, Math.ceil(dy + (r.y + r.h) * sv) + 2);
@@ -362,11 +395,7 @@ export class Viewport {
     const g = this.main.getContext('2d')!;
     g.save();
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
-    g.setTransform(k, 0, 0, k, 0, 0);
-    g.fillStyle = checkerPattern(g, 8);
-    g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
-    g.setTransform(1, 0, 0, 1, 0, 0);
+    this.drawChecker(g, x0, y0, x1 - x0, y1 - y0);
     // (pixels are drawn square from 200 % on, as in drawPicture)
     g.imageSmoothingEnabled = !up || dz < 2; g.imageSmoothingQuality = 'high';
     // The same mapping as the full draw (picture at dx, dy, dw × dh), only the changed part of it. The part is
@@ -406,42 +435,40 @@ export class Viewport {
     this.renderWelcome();
     if (this.active) app.tool.viewChanged();
     const g = this.main.getContext('2d')!;
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.clearRect(0, 0, this.w, this.h);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.main.width, this.main.height);
     const d = this.doc;
     if (!d) { this.previewing = false; return; }
     this.relayout(d);
-    const live = this.livePicture(d);
+    const bounds = pictureBounds(d, this.dpr);
+    const live = this.livePicture(d, bounds);
     this.previewing = !!live;
     const comp = live ? null : d.displayComposite();
     // (a brush's part is drawn over the exact picture only)
     this.drawn = live ? null : { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
     if (!live) d.dropPreview();
-    const x = d.panX, y = d.panY, w = d.width * d.zoom, h = d.height * d.zoom;
+    const { x, y, w, h } = bounds;
     // shadow
     g.save();
     g.shadowColor = 'rgba(0,0,0,0.35)';
     g.shadowBlur = 16;
     g.shadowOffsetY = 2;
-    // (in the grid's own grey: no white along the picture's edges, where the grid is drawn over it half covering a pixel)
     g.fillStyle = checkerColors()[0];
     g.fillRect(x, y, w, h);
     g.restore();
-    // the transparency grid, in the tone chosen in Settings
     g.save();
-    g.beginPath(); g.rect(x, y, w, h); g.clip();
-    g.fillStyle = checkerPattern(g, 8);
-    g.fillRect(x, y, w, h);
-    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d);
+    this.drawChecker(g, x, y, w, h);
+    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d, bounds);
     // pixel grid at high zoom
     if (d.zoom * this.dpr >= 12) {
       g.strokeStyle = 'rgba(128,128,128,0.25)';
-      g.lineWidth = 1 / this.dpr;
+      g.lineWidth = 1;
       g.beginPath();
-      const x0 = Math.max(0, Math.floor(-x / d.zoom)), x1 = Math.min(d.width, Math.ceil((this.w - x) / d.zoom));
-      const y0 = Math.max(0, Math.floor(-y / d.zoom)), y1 = Math.min(d.height, Math.ceil((this.h - y) / d.zoom));
-      for (let i = x0; i <= x1; i++) { const sx = Math.round(x + i * d.zoom) + 0.5 / this.dpr; g.moveTo(sx, y + y0 * d.zoom); g.lineTo(sx, y + y1 * d.zoom); }
-      for (let j = y0; j <= y1; j++) { const sy = Math.round(y + j * d.zoom) + 0.5 / this.dpr; g.moveTo(x + x0 * d.zoom, sy); g.lineTo(x + x1 * d.zoom, sy); }
+      const { sx, sy } = bounds;
+      const x0 = Math.max(0, Math.floor(-x / sx)), x1 = Math.min(d.width, Math.ceil((this.main.width - x) / sx));
+      const y0 = Math.max(0, Math.floor(-y / sy)), y1 = Math.min(d.height, Math.ceil((this.main.height - y) / sy));
+      for (let i = x0; i <= x1; i++) { const px = Math.round(x + i * sx) + 0.5; g.moveTo(px, y); g.lineTo(px, y + h); }
+      for (let j = y0; j <= y1; j++) { const py = Math.round(y + j * sy) + 0.5; g.moveTo(x, py); g.lineTo(x + w, py); }
       g.stroke();
     }
     g.restore();
@@ -459,31 +486,30 @@ export class Viewport {
    * mouse move made all of these lag. The full composite follows once the changes rest and no button is held
    * (sharpLater). Returns the preview and where it goes on the canvas (physical pixels), or null for the full picture.
    */
-  private livePicture(d: Doc): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+  private livePicture(d: Doc, bounds: PictureBounds): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
     if (!d.compositeStale) return null;
     const now = performance.now();
     const busy = pointerHeld() || now - this.lastStale < 250 || !!d.holdPreview?.();
     this.lastStale = now;
     if (!busy) return null;
-    const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
+    const dz = d.zoom * this.dpr;
+    const { x: dx, y: dy, w: dw, h: dh, sx, sy } = bounds;
     const cw = this.main.width, ch = this.main.height;
     let sp: Space, x: number, y: number, w: number, h: number;
     if (dz < 1 - 1e-6) {
       // the picture where drawPicture puts it (dx, dy, dw × dh), the part of it on the canvas
-      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
       const x0 = Math.max(0, dx), y0 = Math.max(0, dy), x1 = Math.min(cw, dx + dw), y1 = Math.min(ch, dy + dh);
       if (x1 <= x0 || y1 <= y0) return null;
-      sp = { w: x1 - x0, h: y1 - y0, sx: dw / d.width, sy: dh / d.height, ox: dx - x0, oy: dy - y0 };
+      sp = { w: x1 - x0, h: y1 - y0, sx, sy, ox: dx - x0, oy: dy - y0 };
       x = x0; y = y0; w = sp.w; h = sp.h;
     } else {
       // the picture's pixels in view, and one more around for the smoothing at the edges, drawn as drawPicture draws
-      const rx = Math.max(0, Math.floor(-dx / dz) - 1), ry = Math.max(0, Math.floor(-dy / dz) - 1);
-      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / dz) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / dz) + 1);
+      const rx = Math.max(0, Math.floor(-dx / sx) - 1), ry = Math.max(0, Math.floor(-dy / sy) - 1);
+      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / sx) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / sy) + 1);
       if (rx1 <= rx || ry1 <= ry) return null;
       sp = { w: rx1 - rx, h: ry1 - ry, sx: 1, sy: 1, ox: -rx, oy: -ry };
       const e = dz >= 2 ? 1 / 64 : 0;
-      x = dx + rx * dz + e; y = dy + ry * dz + e; w = sp.w * dz; h = sp.h * dz;
+      x = dx + rx * sx + e; y = dy + ry * sy + e; w = sp.w * sx; h = sp.h * sy;
     }
     this.sharpLater();
     return { c: d.previewComposite(sp), x, y, w, h };
@@ -492,30 +518,24 @@ export class Viewport {
   /** The preview of livePicture in its place: 1:1, or the part in view scaled up as drawPicture scales the picture. */
   private drawLive(g: CanvasRenderingContext2D, p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number }, d: Doc) {
     const dz = d.zoom * this.dpr;
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
     if (dz <= 1 + 1e-6) g.drawImage(p.c, p.x, p.y);
     else {
       g.imageSmoothingEnabled = dz < 2;
       g.imageSmoothingQuality = 'high';
       g.drawImage(p.c, p.x, p.y, p.w, p.h);
     }
-    g.restore();
   }
 
   /**
    * Draw the picture in physical pixels: exactly 1:1 at 100%, sharp bicubic below 100%
    * (the browser's own filter is bilinear and softens the image), smooth/pixelated above.
    */
-  private drawPicture(g: CanvasRenderingContext2D, comp: HTMLCanvasElement, d: Doc) {
-    const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
+  private drawPicture(g: CanvasRenderingContext2D, comp: HTMLCanvasElement, d: Doc, bounds: PictureBounds) {
+    const dz = d.zoom * this.dpr;
+    const { x: dx, y: dy, w: dw, h: dh } = bounds;
     if (Math.abs(dz - 1) < 1e-6) {
       g.drawImage(comp, dx, dy);
     } else if (dz < 1) {
-      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
       let s = this.scaled;
       if (!s || s.doc !== d || s.ver !== d.version || s.w !== dw || s.h !== dh) {
         // while the picture keeps changing (painting, sliders, filter previews) the sharp resampling of the
@@ -531,7 +551,6 @@ export class Viewport {
           if (sharpAvailable()) this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
-          g.restore();
           return;
         }
         const canvas = s?.canvas ?? document.createElement('canvas');
@@ -548,9 +567,8 @@ export class Viewport {
       g.imageSmoothingQuality = 'high';
       // (from 200 % on nudged by 1/64 px, as renderPaint draws a changed part)
       const e = dz >= 2 ? 1 / 64 : 0;
-      g.drawImage(comp, dx + e, dy + e, d.width * dz, d.height * dz);
+      g.drawImage(comp, dx + e, dy + e, dw, dh);
     }
-    g.restore();
   }
 
   renderOverlay() {
@@ -558,14 +576,14 @@ export class Viewport {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
     const d = this.doc;
+    const cursor = this.updateCursorStyle();
     if (!d) return;
-    if (this.active && app.tool.cursorAt) this.updateCursorStyle();
     // View → Show Layer Edges (under the selection's outline and the tool's own frames)
     if (this.active) drawLayerEdges(g, this);
     // marching ants: thin black/white dashes flowing along continuous contours,
     // drawn in device pixels and snapped to the pixel grid so they stay crisp on HiDPI screens
     if (!d.selection) this.ants = null;
-    if (d.selection && !app.hideSelection) {
+    if (d.selection && app.hideSelection !== d) {
       const k = this.dpr;
       const z = d.zoom * k;
       const offset = this.active ? app.selOffset : { x: 0, y: 0 };
@@ -606,11 +624,12 @@ export class Viewport {
       }
       g.restore();
     }
-    if (this.active) app.tool.overlay(g);
+    // A stamp preview would cover the pixel the eyedropper reads, or the point chosen as its source.
+    const bs = this.active ? app.tool.brushSize() : 0;
+    if (this.active && (!bs || cursor === 'none')) app.tool.overlay(g);
     this.drawGuides(g);
     // brush outline
-    const bs = this.active ? app.tool.brushSize() : 0;
-    if (bs > 0 && this.pointer.inside && !app.spaceDown && !app.colorPick) {
+    if (bs > 0 && this.pointer.inside && cursor === 'none') {
       const r = (bs * d.zoom) / 2;
       const { sx, sy } = this.pointer;
       g.save();
@@ -626,9 +645,10 @@ export class Viewport {
       g.restore();
     }
     if (app.settings.rulers) this.drawRulers(g);
+    if (this.active) this.drawGuideBadge(g);
   }
 
-  private pickAt(pe: PEvent) {
+  pickAt(pe: PEvent) {
     const c = sampleColor(pe.x, pe.y, 1, true);
     if (c && app.colorPick) app.colorPick(c);
   }
@@ -639,21 +659,66 @@ export class Viewport {
     g.save();
     g.lineWidth = 1;
     if (app.settings.showGuides !== false) {
-      g.strokeStyle = 'rgba(0, 212, 255, 0.9)';
-      g.beginPath();
-      for (const y of d.guides.h) { const sy = Math.round(y * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
-      for (const x of d.guides.v) { const sx = Math.round(x * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
-      g.stroke();
-    }
-    if (smartLines.length) {
-      g.strokeStyle = '#ff2d92';
-      g.beginPath();
-      for (const l of smartLines) {
-        if (l.x != null) { const sx = Math.round(l.x * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
-        if (l.y != null) { const sy = Math.round(l.y * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
+      const byColor = new Map<string, { axis: 'h' | 'v'; pos: number }[]>();
+      const add = (axis: 'h' | 'v', pos: number, i: number) => {
+        const c = d.guideColor(axis, i);
+        const key = `rgba(${c.r}, ${c.g}, ${c.b}, 0.9)`;
+        let list = byColor.get(key);
+        if (!list) { list = []; byColor.set(key, list); }
+        list.push({ axis, pos });
+      };
+      for (let i = 0; i < d.guides.h.length; i++) add('h', d.guides.h[i], i);
+      for (let i = 0; i < d.guides.v.length; i++) add('v', d.guides.v[i], i);
+      for (const [stroke, list] of byColor) {
+        g.strokeStyle = stroke;
+        g.beginPath();
+        for (const item of list) {
+          if (item.axis === 'h') { const sy = Math.round(item.pos * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
+          else { const sx = Math.round(item.pos * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
+        }
+        g.stroke();
       }
-      g.stroke();
     }
+    g.restore();
+    // what a dragged thing sticks to (in the view the drag is in)
+    if (this.active) drawSnapHints(g, d, this.w, this.h);
+  }
+
+  /** Offset readout shown beside the pointer while a guide is dragged. */
+  get guideDragBadge(): string | null {
+    const gd = this.guideDrag, d = this.doc;
+    if (this.dragging !== 'guide' || !gd || !d) return null;
+    const pos = d.guides[gd.axis][gd.index];
+    if (!Number.isFinite(pos)) return null;
+    const val = Math.round(pos * 10) / 10;
+    return `${gd.axis === 'v' ? 'X' : 'Y'}: ${val} ${t('dlg.px')}`;
+  }
+
+  private drawGuideBadge(g: CanvasRenderingContext2D) {
+    const text = this.guideDragBadge;
+    if (!text) return;
+    const padX = 7, h = 20, offset = 16, margin = 6;
+    g.save();
+    g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    g.textBaseline = 'middle';
+    const tw = Math.ceil(g.measureText(text).width) + padX * 2;
+    const minX = (app.settings.rulers ? RB : 0) + margin;
+    const minY = (app.settings.rulers ? RB : 0) + margin;
+    let x = this.pointer.sx + offset;
+    let y = this.pointer.sy + offset;
+    if (x + tw + margin > this.w) x = this.pointer.sx - offset - tw;
+    if (y + h + margin > this.h) y = this.pointer.sy - offset - h;
+    x = Math.round(clamp(x, minX, Math.max(minX, this.w - tw - margin)));
+    y = Math.round(clamp(y, minY, Math.max(minY, this.h - h - margin)));
+    g.beginPath();
+    g.roundRect(x, y, tw, h, 6);
+    g.fillStyle = 'rgba(20, 20, 20, 0.82)';
+    g.fill();
+    g.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    g.lineWidth = 1;
+    g.stroke();
+    g.fillStyle = '#fff';
+    g.fillText(text, x + padX, y + h / 2 + 0.5);
     g.restore();
   }
 
@@ -704,7 +769,45 @@ export class Viewport {
     g.restore();
   }
 
-  private guideAt(pe: PEvent): { axis: 'h' | 'v'; index: number } | null {
+  /**
+   * Where the guide being dragged goes: under the pointer, on a whole pixel; with View → Snap it sticks to the edges
+   * and middles of what the layers show and of the canvas, as well as symmetric/matching margins and equal intervals
+   * with the other guides (Ctrl held: freely for the moment). The lines and gaps it sticks to are shown. With the
+   * pointer out of the picture (or over its ruler) it does not stick: let go there, it is removed (see onUp), so it
+   * is drawn where the pointer is, not on the edge it would stay on.
+   */
+  private guidePlace(pe: PEvent): number {
+    const g = this.guideDrag!, d = this.doc!;
+    const at = g.axis === 'h' ? pe.y : pe.x;
+    const cross = g.axis === 'h' ? pe.x : pe.y;
+    clearSmart();
+    if (pe.ctrl || !snapEnabled() || this.guideOut(pe)) return Math.round(at);
+    if (g.scene === undefined) {
+      const otherGuides = {
+        h: d.guides.h.filter((_, i) => !(g.axis === 'h' && i === g.index)),
+        v: d.guides.v.filter((_, i) => !(g.axis === 'v' && i === g.index)),
+      };
+      g.scene = { ...snapScene(null, d).scene, guides: otherGuides };
+    }
+    return snapGuideIn(g.axis, at, cross, g.scene!).pos;
+  }
+
+  /** Ctrl pressed or let go while a guide is dragged: placed again where the pointer last was, sticking or not. */
+  private guideCtrl(e: KeyboardEvent) {
+    const g = this.guideDrag, last = g?.last;
+    if (this.dragging !== 'guide' || !g || !last || !this.doc || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    g.last = { ...last, ctrl: e.ctrlKey || e.metaKey };
+    this.doc.guides[g.axis][g.index] = this.guidePlace(g.last);
+    this.renderOverlay();
+  }
+
+  /** Is the pointer, dragging a guide, out of the picture or over its ruler (let go there, the guide is removed)? */
+  private guideOut(pe: PEvent): boolean {
+    const g = this.guideDrag!, d = this.doc!, ptr = Math.round(g.axis === 'h' ? pe.y : pe.x);
+    return g.axis === 'h' ? pe.sy < RB || ptr < 0 || ptr > d.height : pe.sx < RB || ptr < 0 || ptr > d.width;
+  }
+
+  private guideAt(pe: Pick<PEvent, 'sx' | 'sy'>): { axis: 'h' | 'v'; index: number } | null {
     const d = this.doc!;
     if (app.settings.showGuides === false) return null;
     for (let i = 0; i < d.guides.h.length; i++) if (Math.abs(d.guides.h[i] * d.zoom + d.panY - pe.sy) < 4) return { axis: 'h', index: i };
@@ -713,29 +816,61 @@ export class Viewport {
   }
 
   /* ---------- cursor ---------- */
-  isPanTool() { return app.spaceDown || app.tool.id === 'hand'; }
+  isPanTool() { return !app.colorPick && (app.spaceDown || app.tool.id === 'hand'); }
+  get ctrlHeld() { return this.cursorMods.ctrl; }
+  get isLocked() { return this.locked(); }
+  overGuideOrRuler(): boolean {
+    if (!this.doc || !this.pointer.inside) return false;
+    return !!(this.rulerAt(this.pointer) || (app.tool.id === 'move' && this.guideAt(this.pointer)));
+  }
 
-  private updateCursorStyle() {
-    // no picture (the welcome screen): the usual arrow; a brush hid it to draw its circle, and with nothing
-    // to draw on there was no circle either, so the pointer vanished over the empty area
+  private rulerAt({ sx, sy }: Pick<PEvent, 'sx' | 'sy'>) {
+    if (!app.settings.rulers || (sx < RB) === (sy < RB)) return null;
+    return sy < RB ? 'h' : 'v';
+  }
+
+  // The same priority as onDown. In particular, moving over a guide must never override the colour picker.
+  private currentCursor(): string {
+    if (!this.doc || !this.active) return 'default';
+    if (this.dragging === 'pan') return 'grabbing';
+    if (app.colorPick) return eyedropper;
+    if (!this.dragging && this.isPanTool()) return 'grab';
+    if (this.locked()) return 'default';
     const tool = app.tool;
     const { sx, sy, inside } = this.pointer;
-    const { shift, alt, ctrl } = this.cursorMods;
-    const c = !this.doc ? 'default'
-      : app.colorPick ? iconCursor('eyedropper', 2, 22) : this.isPanTool() ? (this.dragging === 'pan' ? 'grabbing' : 'grab') : tool.brushSize() > 0 ? 'none'
-      : inside && this.active && tool.cursorAt ? tool.cursorAt({ ...this.toDoc(sx, sy), shift, alt, ctrl }) : tool.cursor;
-    if (this.overlay.style.cursor !== c) this.overlay.style.cursor = c;
+    if (this.guideDrag) return this.guideDrag.axis === 'h' ? 'ns-resize' : 'ew-resize';
+    if (inside && !this.dragging) {
+      const axis = this.rulerAt(this.pointer) ?? (tool.id === 'move' ? this.guideAt(this.pointer)?.axis : null);
+      if (axis) return axis === 'h' ? 'ns-resize' : 'ew-resize';
+    }
+    if (inside && tool.cursorAt) {
+      const { shift, alt, ctrl } = this.cursorMods;
+      return tool.cursorAt({ ...this.toDoc(sx, sy), sx, sy, shift, alt, ctrl });
+    }
+    return tool.brushSize() > 0 ? 'none' : tool.cursor;
   }
 
-  updateCursor() {
-    this.updateCursorStyle();
-    this.renderOverlay();
+  // Keep the requested value: WebKit can serialize a URL differently when reading style.cursor back.
+  private lastCursor = '';
+  private updateCursorStyle() {
+    const c = this.currentCursor();
+    if (c !== this.lastCursor) {
+      this.overlay.style.cursor = cursorCss(c);
+      this.lastCursor = c;
+    }
+    return c;
   }
 
-  /** Selection modes can change under a stationary pointer when a modifier is pressed or released. */
+  updateCursor() { this.renderOverlay(); }
+
+  /** Tools can change under a stationary pointer when a modifier is pressed or released. */
   updateCursorModifiers(e?: KeyboardEvent) {
-    this.cursorMods = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
-    if (app.tool.cursorAt) this.updateCursorStyle();
+    const next = { shift: !!e?.shiftKey, alt: !!e?.altKey, ctrl: !!(e?.ctrlKey || e?.metaKey) };
+    const old = this.cursorMods;
+    this.cursorMods = next;
+    if (!app.tool.cursorAt || (old.shift === next.shift && old.alt === next.alt && old.ctrl === next.ctrl)) return;
+    if (app.tool.brushSize()) this.renderOverlay();
+    else this.updateCursorStyle();
   }
 
   /* ---------- input ---------- */
@@ -768,6 +903,8 @@ export class Viewport {
     (document.activeElement as HTMLElement)?.blur?.();
     this.overlay.setPointerCapture(e.pointerId);
     if (this.isPanTool() || e.button === 1) {
+      // (the Hand's own press: two of them are its double click, which fits the picture to the window)
+      if (e.button === 0 && !app.spaceDown) this.presses[1] = app.tool;
       this.dragging = 'pan';
       const d = this.doc;
       this.panStart = { x: e.clientX, y: e.clientY, px: d.panX, py: d.panY };
@@ -782,19 +919,21 @@ export class Viewport {
     if (app.colorPick) { this.dragging = 'pick'; this.pickAt(pe); return; }
     if (this.locked()) { nudgeSideDialog(); return; }
     // new guide dragged out of a ruler
-    if (app.settings.rulers && (pe.sy < RB || pe.sx < RB) && !(pe.sy < RB && pe.sx < RB)) {
-      const axis = pe.sy < RB ? 'h' : 'v';
+    const axis = this.rulerAt(pe);
+    if (axis) {
       if (app.settings.showGuides === false) { app.settings.showGuides = true; app.saveSettings(); }
-      d.guides[axis].push(axis === 'h' ? Math.round(pe.y) : Math.round(pe.x));
-      this.guideDrag = { axis, index: d.guides[axis].length - 1 };
+      const index = d.addGuide(axis, axis === 'h' ? Math.round(pe.y) : Math.round(pe.x));
+      this.guideDrag = { axis, index };
       this.dragging = 'guide';
+      this.updateCursor();
       return;
     }
     if (app.tool.id === 'move') {
       const gh = this.guideAt(pe);
-      if (gh) { this.guideDrag = gh; this.dragging = 'guide'; return; }
+      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index], press: gh.axis === 'h' ? pe.sy : pe.sx }; this.dragging = 'guide'; this.updateCursorStyle(); this.renderOverlay(); return; }
     }
     this.dragging = 'tool';
+    this.presses[1] = app.tool;
     app.tool.down(pe);
     if (app.tool.cursorAt) this.updateCursorStyle();
   }
@@ -817,14 +956,10 @@ export class Viewport {
     }
     if (this.dragging === 'pick') { this.pickAt(pe); return; }
     if (this.dragging === 'guide' && this.guideDrag) {
-      const g = this.guideDrag;
-      this.doc.guides[g.axis][g.index] = Math.round(g.axis === 'h' ? pe.y : pe.x);
+      this.guideDrag.last = pe;
+      this.doc.guides[this.guideDrag.axis][this.guideDrag.index] = this.guidePlace(pe);
       this.renderOverlay();
       return;
-    }
-    if (!this.dragging && app.tool.id === 'move' && !app.spaceDown) {
-      const gh = this.guideAt(pe);
-      this.overlay.style.cursor = gh ? (gh.axis === 'h' ? 'ns-resize' : 'ew-resize') : app.tool.cursor;
     }
     // the button was let go where no pointerup came (outside the window): the drag ends here
     if (this.dragging && e.pointerType === 'mouse' && !e.buttons) { this.onUp(e); return; }
@@ -832,7 +967,7 @@ export class Viewport {
       const evs = (e.getCoalescedEvents?.() || []) as PointerEvent[];
       if (evs.length > 1) for (const ce of evs) app.tool.move(this.ev(ce));
       else app.tool.move(pe);
-    } else app.tool.hover(pe);
+    } else if (!app.colorPick && !this.isPanTool() && !this.locked()) app.tool.hover(pe);
     this.renderOverlay();
   }
 
@@ -850,11 +985,21 @@ export class Viewport {
       const pe = this.ev(e);
       const g = this.guideDrag;
       const d = this.doc;
+      // (a guide that was dragged goes where it is let go, sticking or not as Ctrl is then; one only clicked stays)
+      if (g.last) d.guides[g.axis][g.index] = this.guidePlace(pe);
       const pos = d.guides[g.axis][g.index];
-      const outside = g.axis === 'h' ? pe.sy < RB || pos < 0 || pos > d.height : pe.sx < RB || pos < 0 || pos > d.width;
-      if (outside) d.guides[g.axis].splice(g.index, 1);
-      d.history.guidesChanged();
+      // dragged out of the picture, or back onto its ruler, a guide is removed; one that lies outside the picture (a
+      // PSD can have such) and was only clicked stays where it is. Out of the picture is where the pointer is let go
+      // (there the guide does not stick to the edge, see guidePlace; one on the edge dragged just past it is taken
+      // away too, as the pointer has moved).
+      const outside = this.guideOut(pe);
+      const moved = pos !== g.from || (g.press !== undefined && (g.axis === 'h' ? pe.sy : pe.sx) !== g.press);
+      const removed = outside && moved;
+      if (removed) d.removeGuide(g.axis, g.index);
+      const label = g.from === undefined ? 'h.newGuide' : removed ? 'h.deleteGuide' : 'h.moveGuide';
+      app.guidesEdited(d, label);
       this.guideDrag = null;
+      clearSmart();
       this.renderOverlay();
     }
     this.updateCursor();

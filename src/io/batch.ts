@@ -1,6 +1,7 @@
 /**
- * Batch processing: the same operations on many images (AI upscaling and background removal, the long side made a
- * given size, Auto or a saved Adjust preset, format conversion), saved into a separate folder or over the originals.
+ * Batch processing: the same operations on many images (AI quality enhancement, upscaling and background removal,
+ * the long side made a given size, Auto or a saved Adjust preset, format conversion), saved into a separate folder or
+ * over the originals.
  *
  * Files are read and written through Tauri in the desktop app (paths) and through the File System Access API
  * in the browser (handles).
@@ -17,7 +18,12 @@ import { t } from '../i18n';
 
 export type BatchFormat = 'same' | 'jpeg' | 'png' | 'webp';
 export interface BatchOps {
-  /** AI upscaling `scale` times, the first step */
+  /**
+   * AI quality enhancement (the picture enlarged 2× and scaled back, its size kept), the first step. The window
+   * offers it or the upscaling, not both: the upscaling does the same enlarging and keeps its result
+   */
+  enhance: boolean; enhanceEngine: UpscaleEngine;
+  /** AI upscaling `scale` times, before anything but the enhancement */
   upscale: boolean; scale: 2 | 4; upscaleEngine: UpscaleEngine;
   /** AI background removal (transparent), after the upscaling */
   removeBg: boolean; bgEngine: SubjectEngine;
@@ -32,12 +38,20 @@ export interface BatchOps {
   overwrite: boolean;
 }
 export const BATCH_DEFAULTS: BatchOps = {
-  upscale: false, scale: 2, upscaleEngine: 'local', removeBg: false, bgEngine: 'local',
+  enhance: false, enhanceEngine: 'local', upscale: false, scale: 2, upscaleEngine: 'local', removeBg: false, bgEngine: 'local',
   resize: true, long: 2000, enlarge: false, adjust: '', format: 'same', quality: 90, keepExif: true, overwrite: false,
 };
 
+/**
+ * The numbers the window takes: the long side in pixels and the quality in percent, whole numbers in these ranges.
+ * A remembered one outside them (from a settings file or anywhere else) is not used: the default is.
+ */
+export const BATCH_RANGES = { long: [16, 30000], quality: [10, 100] } as const;
+const FORMATS: BatchFormat[] = ['same', 'jpeg', 'png', 'webp'];
 const UPSCALE_ENGINES: UpscaleEngine[] = ['local', 'localPhoto', 'topaz', 'stability'];
 const SUBJECT_ENGINES: SubjectEngine[] = ['local', 'localFast', 'stability'];
+/** A long side the batch can make: a whole number within the window's range. */
+const longOk = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= BATCH_RANGES.long[0] && (v as number) <= BATCH_RANGES.long[1];
 
 /**
  * The options remembered (`app.settings.batch`), with the defaults for what is missing: the local models (the
@@ -48,10 +62,17 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
   // (0.8 fitted them into maxW × maxH, only reducing: the frame's longer side is the long side now)
   if (saved && saved.long === undefined && (saved.maxW > 0 || saved.maxH > 0)) o.long = Math.max(saved.maxW || 0, saved.maxH || 0);
   delete o.maxW; delete o.maxH;
+  // each option of its kind, else its default (a wrong one could make the batch write broken files over the originals)
+  for (const [k, d] of Object.entries(BATCH_DEFAULTS)) if (typeof o[k] !== typeof d) o[k] = d;
+  if (!FORMATS.includes(o.format)) o.format = BATCH_DEFAULTS.format;
+  if (!(Number.isInteger(o.quality) && o.quality >= BATCH_RANGES.quality[0] && o.quality <= BATCH_RANGES.quality[1])) o.quality = BATCH_DEFAULTS.quality;
   if (o.scale !== 4) o.scale = 2;
   if (!UPSCALE_ENGINES.includes(o.upscaleEngine)) o.upscaleEngine = 'local';
+  if (!UPSCALE_ENGINES.includes(o.enhanceEngine)) o.enhanceEngine = 'local';
+  // (one of the two, as the window offers them)
+  if (o.enhance && o.upscale) o.enhance = false;
   if (!SUBJECT_ENGINES.includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
-  if (!(o.long >= 16)) o.long = BATCH_DEFAULTS.long;
+  if (!longOk(o.long)) o.long = BATCH_DEFAULTS.long;
   return o;
 }
 
@@ -60,6 +81,8 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
  * Errors are thrown, and listed with their file.
  */
 export interface BatchAi {
+  /** the picture enhanced, at its own size */
+  enhance(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
   upscale(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
   /** a canvas of the picture's size whose alpha is the subject */
   matte(c: HTMLCanvasElement): Promise<HTMLCanvasElement | null>;
@@ -218,12 +241,15 @@ const formatOf = (name: string): Exclude<BatchFormat, 'same'> =>
 const aborted = () => new DOMException('Aborted', 'AbortError');
 
 /**
- * Process one image; returns the encoded file and its name. The steps, in this order: AI upscaling, background
- * removal, the long side, the correction, the format.
+ * Process one image; returns the encoded file and its name. The steps, in this order: AI quality enhancement, AI
+ * upscaling, background removal, the long side, the correction, the format.
  */
 export async function processImage(bytes: Uint8Array, name: string, ops: BatchOps, ai?: BatchAi): Promise<{ data: Uint8Array; name: string }> {
   const srcFmt = formatOf(name);
   const fmt = ops.overwrite || ops.format === 'same' ? srcFmt : ops.format;
+  // (a long side the window cannot give is refused before anything is made: a canvas sized past its limit wraps
+  // around to a tiny one, and that picture would be written, over the original too)
+  if (ops.resize && !longOk(ops.long)) throw new Error(t('batch.badSize', String(ops.long)));
   // (a damaged file: said in the interface's language, not the browser's)
   const bmp = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' } as any)
     .catch(() => { throw new Error(t('app.openFailed')); });
@@ -233,8 +259,14 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
   c.width = bmp.width; c.height = bmp.height;
   c.getContext('2d')!.drawImage(bmp, 0, 0);
   bmp.close();
-  // the upscaling first, from the pixels of the file (with the background already removed, the network would blend
-  // the black left around the subject into its edges)
+  // the enhancement and the upscaling first, from the pixels of the file: the background remover then looks at the
+  // cleaned picture (and with the background already removed, the upscaling network would blend the black left around
+  // the subject into its edges)
+  if (ops.enhance && ai) {
+    const e = await ai.enhance(c);
+    if (!e) throw aborted();
+    c = e;
+  }
   if (ops.upscale && ai) {
     const u = await ai.upscale(c);
     if (!u) throw aborted();
@@ -263,6 +295,8 @@ export async function processImage(bytes: Uint8Array, name: string, ops: BatchOp
       g.imageSmoothingQuality = 'high';
       g.drawImage(c, 0, 0, dw, dh);
     }
+    // (the canvas did not take that size: nothing is written rather than a picture of another size)
+    if (out.width !== dw || out.height !== dh) throw new Error(t('batch.badSize', `${dw} × ${dh}`));
     c = out;
   }
   // Auto or a saved Adjust preset
@@ -323,7 +357,8 @@ export async function runBatch(
     return n;
   };
   /** a step sends every file to a cloud service, which charges for it */
-  const paid = (ops.upscale && (ops.upscaleEngine === 'topaz' || ops.upscaleEngine === 'stability')) || (ops.removeBg && ops.bgEngine === 'stability');
+  const cloud = (e: UpscaleEngine) => e === 'topaz' || e === 'stability';
+  const paid = (ops.enhance && cloud(ops.enhanceEngine)) || (ops.upscale && cloud(ops.upscaleEngine)) || (ops.removeBg && ops.bgEngine === 'stability');
   let done = 0, i = 0;
   const total = src.items.length;
   for (; i < total; i++) {

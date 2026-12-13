@@ -11,7 +11,7 @@ import { Layer } from '../core/layer';
 import type { Doc } from '../core/document';
 import { busy, toast } from './dialog';
 import type { FillMethod } from '../ai/cloud';
-import { LOCAL_MODELS, hasWebGpu, isModelCached, modelSizeMb } from '../ai/models';
+import { LOCAL_MODELS, hasWebGpu, isModelDownloaded, modelSizeMb } from '../ai/models';
 import { ensureModelLoaded, isAbortError } from '../ai/ortclient';
 import { confirmModelDownload } from './modeldownload';
 import type { NeuralLayout, NeuralModel } from '../ai/neuralfill';
@@ -106,7 +106,7 @@ export function showFillMethodNote(method: FillMethod, out: HTMLElement) {
   // (LaMa on the processor: some 20 s for each 512 × 512 window, against a fifth of a second on WebGPU)
   const cpu = method === 'lama' && !hasWebGpu() ? ' ' + t('fill.lamaCpuNote') : '';
   out.textContent = `${desc} ${t('ai.subjectLocalNote', modelSizeMb(method))}${cpu}`;
-  void isModelCached(method).then(hit => {
+  void isModelDownloaded(method).then(hit => {
     if (hit && out.dataset.seq === my) out.textContent = `${desc} ${t('ai.subjectLocalCached')}${cpu}`;
   });
 }

@@ -3,7 +3,7 @@ import { Doc } from '../core/document';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
-import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
+import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
 import { docSizeProblem } from '../ui/docdialogs';
@@ -12,7 +12,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, pickedOwnFile, sameFile, saveBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -440,12 +440,15 @@ const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'imag
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
 const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
 /**
- * The quality last used for each format (JPEG at 80 %, WebP at 75 % … as the user likes them); a format
- * not used yet starts from the one quality kept before (or 92 %).
+ * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 1 to 100, which the
+ * Save window's field cannot give, from a damaged or hand-made settings file, is not used: Ctrl+S writes over the file
+ * with it.)
  */
-function qualityFor(fmt: Fmt): number {
-  const q = app.settings.quality as Partial<Record<Fmt, number>> | undefined;
-  return q?.[fmt] ?? app.settings.jpegQuality ?? 92;
+export function qualityFor(fmt: Fmt): number {
+  const q = app.settings.quality as Partial<Record<Fmt, unknown>> | undefined;
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 100;
+  for (const v of [q?.[fmt], app.settings.jpegQuality]) if (ok(v)) return v;
+  return 92;
 }
 function rememberQuality(fmt: Fmt, v: number) {
   app.settings.quality = { ...(app.settings.quality || {}), [fmt]: v };
@@ -465,7 +468,10 @@ function flattenedFor(d: Doc, fmt: Fmt): HTMLCanvasElement {
   return c;
 }
 
-/** Encode the document; `size` (export) scales the flattened picture with the sharp resampler. */
+/**
+ * Encode the document; `size` (export) scales the flattened picture with the sharp resampler. `keepExif`: a JPEG
+ * with the picture's EXIF (a PSD, the file the work is kept in, always has it).
+ */
 export async function encode(d: Doc, fmt: Fmt, quality: number, keepExif: boolean, size?: { w: number; h: number }): Promise<Blob> {
   if (fmt === 'psd') return new Blob([docToPsd(d)], { type: MIME.psd });
   let c = flattenedFor(d, fmt);
@@ -584,6 +590,30 @@ async function askToWrite(target: any) {
  * App.historyGo), so a picture still at the step it was written from has nothing more to save.
  */
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
+/**
+ * What a picture being written is noted by, to tell once the file is written whether it is still the picture that
+ * was written: its history step, and its guides as moved by hand (no step of their own; a PSD keeps them).
+ */
+const savedMark = (d: Doc) => ({ step: savedStep(d), guides: d.guideEdits });
+const stillAt = (d: Doc, m: ReturnType<typeof savedMark>) => savedStep(d) === m.step && d.guideEdits === m.guides;
+
+/**
+ * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
+ * over its own file, the one written for another tab of the same file a moment before, asks first instead of
+ * replacing that version unseen (its tab, and its History, are gone by then). Null outside such a run.
+ */
+let runWrites: any[] | null = null;
+/** `job` closes several pictures in turn: see runWrites. */
+export async function savingInOneRun<T>(job: () => Promise<T>): Promise<T> {
+  const outer = runWrites;
+  runWrites = outer ?? [];
+  try { return await job(); }
+  finally { runWrites = outer; }
+}
+async function writtenInThisRun(target: any): Promise<boolean> {
+  for (const w of runWrites ?? []) if (await sameFile(w, target)) return true;
+  return false;
+}
 
 /** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
 const flattenAgreed = new WeakSet<Doc>();
@@ -609,17 +639,17 @@ function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> 
  * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
  * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
  * PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window, which offers a
- * copy, until it is saved there. Resolves true once saved, false if not.
+ * copy, until it is saved there. Resolves true once saved, false if not. `d`: the document saved, the one shown unless
+ * another is given (a tab closing while the one shown has a tool's work under way, see App.saveBeforeClosing).
  */
-export async function saveDoc(asNew: boolean): Promise<boolean> {
-  const d = app.doc;
+export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<boolean> {
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
   if (!asNew && d.fileHandle && d.fileName && fmt && !d.psdLosses.length) {
     if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
-      if (a === 'saveAs') return fileDialog(true);
+      if (a === 'saveAs') return fileDialog(true, d);
       flattenAgreed.add(d);
     }
     const handle = d.fileHandle, name = d.fileName;
@@ -628,18 +658,18 @@ export async function saveDoc(asNew: boolean): Promise<boolean> {
       // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
       // once written only if it is still at that step: a change made, or undone, while the file is being written is
       // one more to save)
-      const step = savedStep(d);
+      const mark = savedMark(d);
       // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
       const blob = await encode(d, fmt, qualityFor(fmt), true);
       await writeTarget(handle, blob, name);
-      if (savedStep(d) === step) d.dirty = false;
+      if (stillAt(d, mark)) d.dirty = false;
     });
     rememberRecent(handle);
     toast(t('app.saved'));
     app.update('tabs');
     return true;
   }
-  return fileDialog(true);
+  return fileDialog(true, d);
 }
 
 export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
@@ -650,8 +680,7 @@ export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
  */
-function fileDialog(saveAs: boolean): Promise<boolean> {
-  const d = app.doc;
+function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> {
   if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered
@@ -666,7 +695,7 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   // a PSD with what PhotoPane does not keep (adjustment layers, 16 bits…): what would be lost, and a copy offered
   // (the original's own name and format still write over it)
   const losses = saveAs ? d.psdLosses : [];
-  const baseValue = baseName(d.fileName || d.name);
+  const baseValue = saveBaseName(d);
   const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('app.compareCopy', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
   nameInput.addEventListener('keydown', e => e.stopPropagation());
   const extEl = el('span', { class: 'muted mono' }, EXT[fmt]);
@@ -675,11 +704,12 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
   const dimsEl = el('span', { class: 'muted' });
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
-  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseName(d.name)) + EXT[fmt];
+  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseValue) + EXT[fmt];
   // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
   // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
   const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);
   // a JPEG written over its own file keeps the metadata it has, as Ctrl+S does: the box is for new files and Export
+  // (a PSD, the file the work is kept in, is always written with it: see encode)
   const exifKept = () => keepExif || (fmt === 'jpeg' && !!ownFile(targetName()));
   let seq = 0;
   const updateSize = debounce(async () => {
@@ -708,12 +738,12 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
     renderExif();
   };
   // metadata only when the source had any (a disabled box with a note only took room); over the picture's own
-  // JPEG, a note that the file keeps it instead of the box
+  // JPEG, and for a PSD, a note that the file keeps it instead of the box
   let exifOwn = false;
   const renderExif = () => {
     exifOwn = !!ownFile(targetName());
     exifRow.innerHTML = '';
-    if (fmt === 'jpeg' && d.exif) exifRow.append(el('label', {}, ''), exifOwn
+    if ((fmt === 'jpeg' || fmt === 'psd') && d.exif) exifRow.append(el('label', {}, ''), exifOwn || fmt === 'psd'
       ? el('span', { class: 'muted sm' }, t('dlg.exifKeptOwn'))
       : checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
     exifRow.style.display = exifRow.childElementCount ? '' : 'none';
@@ -763,19 +793,29 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
       app.settings.keepExif = keepExif;
       app.saveSettings();
       const name = targetName();
-      const own = ownFile(name);
-      const withExif = exifKept();
+      let own = ownFile(name);
+      let withExif = exifKept();
+      // (its own file, just written for another tab of it in this run: Save As… picks another file in the system's
+      // window, which asks itself before replacing one; Cancel comes back here)
+      if (own && runWrites && (await writtenInThisRun(own))) {
+        if (!(await confirmDialog(t('dlg.sameFile.text', name), t('dlg.flatten.saveAs')))) return false;
+        own = undefined;
+        withExif = keepExif;
+      }
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
       const f = fmt, q = quality, sz = saveAs ? undefined : size;
       try {
         // the file is picked at once, the picture read and written in its turn (see inTurn)
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
+        // (the picture's own JPEG picked in the system's window keeps its metadata too, as Ctrl+S over it does)
+        if (f === 'jpeg' && !withExif && (await pickedOwnFile(h, d.fileHandle))) withExif = true;
         await askToWrite(h);
         await inTurn(async () => {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)
-          const step = savedStep(d);
+          const mark = savedMark(d);
           await writeTarget(h, await encode(d, f, q, withExif, sz), name);
+          if (runWrites && h !== 'download') runWrites.push(h);
           if (!saveAs) return;
           if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
           // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
@@ -787,7 +827,9 @@ function fileDialog(saveAs: boolean): Promise<boolean> {
           if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
           // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
           if (f === 'jpeg' && !withExif) d.exif = null;
-          if (savedStep(d) === step) d.dirty = false;
+          if (stillAt(d, mark)) d.dirty = false;
+          // (guides moved while a PSD, which keeps them, was being written: one more change to save)
+          else if (f === 'psd' && d.guideEdits !== mark.guides) d.dirty = true;
         });
       } catch (err: any) {
         // (the window stays open: another name, format or folder can be tried, or the window cancelled)

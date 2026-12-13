@@ -3,8 +3,8 @@ import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd/dist/index.js';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor, ReadOptions } from 'ag-psd/dist/index.js';
 import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
 import { largeAdditionalInfoKeys } from 'ag-psd/dist/helpers.js';
-import { Doc } from '../core/document';
-import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, MAX_OF_KIND, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
+import { Doc, PsdGuides, sameGuideColor } from '../core/document';
+import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, KeptGradient, keptGradient, MAX_OF_KIND, listedEffects, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
 import { createCanvas, ctx2d, uid } from '../core/util';
@@ -13,6 +13,7 @@ import type { FontNeed } from '../core/fonts';
 import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
 import { validPpi } from './resolution';
 import { rgbIcc } from '../core/colormgmt';
+import { exifFromTiff, exifToTiff } from './exif';
 
 /* ---------------- blend modes ---------------- */
 const FROM_PSD: Partial<Record<PsdBlend, BlendMode>> = {
@@ -42,8 +43,8 @@ const blendFrom = (b?: string): BlendMode => {
  * over the file: the keys of their names (psd.loss.*), in the order they are listed.
  */
 const LOSSES = ['flat', 'pixels', 'adjustment', 'fill', 'shape', 'vectorMask', 'smart', 'smartData', 'textData', 'blend', 'blendIf',
-  'fx', 'glowGradient', 'textWarp', 'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray',
-  'indexed', 'bitmap', 'unread'] as const;
+  'fx', 'textWarp', 'textVertical', 'maskEdge', 'linkOff', 'artboard', 'alpha', 'bits16', 'bits32', 'cmyk', 'gray',
+  'indexed', 'bitmap', 'exif', 'unread'] as const;
 type PsdLoss = typeof LOSSES[number];
 /** What the document being imported loses (see LOSSES). */
 let losses = new Set<PsdLoss>();
@@ -97,16 +98,33 @@ const units = (u: { value: number } | undefined, def: number) => (u ? u.value : 
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 const first = <T,>(v: T | T[] | undefined): T | undefined => (Array.isArray(v) ? v[0] : v);
 const pct = (v: number | undefined, def: number) => (v ?? def) * 100;
-/** A glow's color: its own, or the first color of the gradient it is drawn with (the gradient itself is lost). */
-function glowColor(g: { color?: PsdColor; gradient?: any }, def: RGB): RGB {
-  if (g.color) return colorFrom(g.color, def);
-  if (g.gradient) lose('glowGradient');
-  const stop = g.gradient?.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
-  return colorFrom(stop?.color, def);
+/**
+ * A glow's color: its own, or the first color of the gradient it is drawn with. The gradient itself is not drawn: it
+ * is kept with the glow as the file has it, and written back while the glow still has that color (see glowFillTo).
+ */
+function glowFillFrom(g: { color?: PsdColor; gradient?: any; interpolationMethod?: string }, def: RGB): { color: RGB; fileGradient?: KeptGradient } {
+  if (g.color || !g.gradient) return { color: colorFrom(g.color, def) };
+  const stop = g.gradient.type === 'solid' ? g.gradient.colorStops?.[0] : undefined;
+  const color = colorFrom(stop?.color, def);
+  // (a copy of plain values, as the history and a duplicated layer keep it)
+  const gradient = JSON.parse(JSON.stringify(g.gradient)) as Record<string, unknown>;
+  return { color, fileGradient: { gradient, ...(g.interpolationMethod ? { method: g.interpolationMethod } : {}), shown: { ...color } } };
+}
+/** What a glow is drawn with, for the file: the gradient it came with, while the glow is still of its color; or its color. */
+function glowFillTo(g: { color: RGB; fileGradient?: KeptGradient }) {
+  const k = keptGradient(g);
+  return k ? { gradient: k.gradient as any, ...(k.method ? { interpolationMethod: k.method as any } : {}) } : { color: colorTo(g.color) };
 }
 /** The linear contour, written with the glows and shadows as their files have it. */
 const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
 const isLinear = (c: { curve: { x: number; y: number }[] }) => c.curve.length === 2 && c.curve.every(p => p.x === p.y) && c.curve[0].x === 0 && c.curve[1].x === 255;
+/**
+ * What a glow's settings have that it is not drawn or written with (always linear, with no noise, jitter or
+ * anti-aliasing): another contour, noise, jitter (of a gradient's colors) or anti-aliasing, lost by saving over it.
+ */
+function glowExtras(g: { contour?: { curve: { x: number; y: number }[] }; noise?: number; jitter?: number; antialiased?: boolean }) {
+  if ((g.contour?.curve && !isLinear(g.contour)) || (g.noise ?? 0) > 0 || (g.jitter ?? 0) > 0 || g.antialiased) lose('fx');
+}
 
 /* ---------------- gradients ---------------- */
 /** An effect of a file on, or off: turned off with its eye (still listed) when it is there but not on. */
@@ -149,9 +167,9 @@ function listFrom<T extends FxState, F>(v: T | T[] | undefined, from: (x: T) => 
 
 function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   const fx = defaultEffects();
-  // (effects turned off all together, a pattern overlay or a stroke of a pattern in use are not kept)
-  if (e && (e.disabled || used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
-  if (!e || e.disabled) return fx;
+  // (a pattern overlay or a stroke of a pattern in use are not kept)
+  if (e && (used(e.patternOverlay) || (Array.isArray(e.stroke) ? e.stroke : [e.stroke]).some(st => used(st) && st?.fillType === 'pattern'))) lose('fx');
+  if (!e) return fx;
   fx.dropShadow = listFrom(e.dropShadow, ds => ({
     ...defaultEffect('dropShadow'),
     ...onOf(ds), color: colorFrom(ds.color, BLACK), opacity: ds.opacity ?? 0.75, angle: ds.useGlobalLight ? globalLight.angle : (ds.angle ?? 120),
@@ -165,13 +183,13 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     choke: units(is.choke, 0), blend: blendFrom(is.blendMode),
   }), () => defaultEffect('innerShadow'));
   const ow = e.outerGlow;
-  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => ({
-    ...onOf(ow), color: glowColor(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
+  if (ow) Object.assign(fx.outerGlow, readFx(ow, ow => (glowExtras(ow), {
+    ...onOf(ow), ...glowFillFrom(ow, fx.outerGlow.color), opacity: ow.opacity ?? 0.75, size: units(ow.size, 5),
     spread: units(ow.choke, 0), range: pct(ow.range, 0.5), technique: ow.technique === 'precise' ? 'precise' : 'softer', blend: blendFrom(ow.blendMode),
   })));
   const ig = e.innerGlow;
-  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => ({
-    ...onOf(ig), color: glowColor(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
+  if (ig) Object.assign(fx.innerGlow, readFx(ig, ig => (glowExtras(ig), {
+    ...onOf(ig), ...glowFillFrom(ig, fx.innerGlow.color), opacity: ig.opacity ?? 0.75, size: units(ig.size, 5),
     choke: units(ig.choke, 0), range: pct(ig.range, 0.5), technique: ig.technique === 'precise' ? 'precise' : 'softer',
     source: ig.source === 'center' ? 'center' : 'edge', blend: blendFrom(ig.blendMode),
   })));
@@ -189,7 +207,7 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
   if (sa) Object.assign(fx.satin, readFx(sa, sa => ({
     ...onOf(sa), color: colorFrom(sa.color, BLACK), opacity: sa.opacity ?? 0.5, angle: sa.angle ?? 19,
     distance: units(sa.distance, 11), size: units(sa.size, 14), invert: !!sa.invert, blend: blendFrom(sa.blendMode),
-    ...(sa.contour && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
+    ...(sa.contour && sa.contour.curve?.length >= 2 && !isLinear(sa.contour) ? { contour: sa.contour } : {}),
   })));
   const bv = first(e.bevel as any) as typeof e.bevel;
   if (bv && typeof bv === 'object') Object.assign(fx.bevel, readFx(bv, bv => ({
@@ -209,6 +227,10 @@ function effectsFrom(e: LayerEffectsInfo | undefined): LayerEffects {
     ...defaultEffect('gradientOverlay'), ...onOf(go), opacity: go.opacity ?? 1, blend: blendFrom(go.blendMode),
     ...gradientFrom(go.gradient, go.type, go.angle, go.scale, go.reverse),
   }), () => defaultEffect('gradientOverlay'));
+  // effects turned off all together are read so, each with its own state (see LayerEffects.disabled)
+  if (e.disabled && listedEffects(fx)) fx.disabled = true;
+  // (a scale of all of a layer's effects other than 100 % is not kept: they are drawn and written at their own sizes)
+  if (e.scale !== undefined && Math.abs(e.scale - 1) > 1e-6 && listedEffects(fx)) lose('fx');
   return fx;
 }
 
@@ -223,7 +245,11 @@ const shown = (f: FxBase) => ({ enabled: f.enabled, present: f.enabled || !!f._h
 function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const e: LayerEffectsInfo = {};
   const ds = toWrite(fx.dropShadow);
-  if (ds.length) e.dropShadow = ds.map(d => ({ ...shown(d), color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance), size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false, layerConceals: d.knockout, antialiased: false }));
+  if (ds.length) e.dropShadow = ds.map(d => ({
+    ...shown(d), color: colorTo(d.color), opacity: d.opacity, angle: d.angle, distance: px(d.distance),
+    size: px(d.size), choke: px(d.spread), blendMode: TO_PSD[d.blend], useGlobalLight: false, layerConceals: d.knockout,
+    antialiased: false, contour: LINEAR,
+  }));
   const is = toWrite(fx.innerShadow);
   if (is.length) e.innerShadow = is.map(s => ({
     ...shown(s), color: colorTo(s.color), opacity: s.opacity, angle: s.angle, distance: px(s.distance),
@@ -231,12 +257,12 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   }));
   const [ow] = toWrite([fx.outerGlow]);
   if (ow) e.outerGlow = {
-    ...shown(ow), color: colorTo(ow.color), opacity: ow.opacity, size: px(ow.size), choke: px(ow.spread),
+    ...shown(ow), ...glowFillTo(ow), opacity: ow.opacity, size: px(ow.size), choke: px(ow.spread),
     range: ow.range / 100, technique: ow.technique, blendMode: TO_PSD[ow.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
   };
   const [ig] = toWrite([fx.innerGlow]);
   if (ig) e.innerGlow = {
-    ...shown(ig), color: colorTo(ig.color), opacity: ig.opacity, size: px(ig.size), choke: px(ig.choke),
+    ...shown(ig), ...glowFillTo(ig), opacity: ig.opacity, size: px(ig.size), choke: px(ig.choke),
     range: ig.range / 100, technique: ig.technique, source: ig.source, blendMode: TO_PSD[ig.blend], noise: 0, jitter: 0, antialiased: false, contour: LINEAR,
   };
   const st = toWrite(fx.stroke);
@@ -251,7 +277,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const [sa] = toWrite([fx.satin]);
   if (sa) e.satin = {
     ...shown(sa), color: colorTo(sa.color), opacity: sa.opacity, angle: sa.angle, distance: px(sa.distance), size: px(sa.size),
-    invert: sa.invert, blendMode: TO_PSD[sa.blend], antialiased: false, contour: sa.contour ?? LINEAR,
+    invert: sa.invert, blendMode: TO_PSD[sa.blend], antialiased: false, contour: sa.contour && sa.contour.curve.length >= 2 ? sa.contour : LINEAR,
   };
   const [b] = toWrite([fx.bevel]);
   if (b) e.bevel = {
@@ -260,6 +286,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
     technique: 'smooth', direction: b.direction, useGlobalLight: false,
     highlightColor: colorTo(b.highlightColor), highlightOpacity: b.highlightOpacity, highlightBlendMode: TO_PSD[b.highlightBlend],
     shadowColor: colorTo(b.shadowColor), shadowOpacity: b.shadowOpacity, shadowBlendMode: TO_PSD[b.shadowBlend],
+    contour: LINEAR, antialiasGloss: false, useShape: false, useTexture: false,
   };
   const co = toWrite(fx.colorOverlay);
   if (co.length) e.solidFill = co.map(c => ({ ...shown(c), color: colorTo(c.color), opacity: c.opacity, blendMode: TO_PSD[c.blend] }));
@@ -268,7 +295,10 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
     ...shown(g), opacity: g.opacity, angle: g.angle, type: g.type, reverse: g.reverse, scale: g.scale / 100,
     blendMode: TO_PSD[g.blend], align: true, gradient: gradientTo(g),
   }));
-  return Object.keys(e).length ? e : undefined;
+  if (!Object.keys(e).length) return undefined;
+  // (all turned off together: the file's switch for all of a layer's effects)
+  if (fx.disabled) e.disabled = true;
+  return e;
 }
 
 /* ---------------- text ---------------- */
@@ -779,6 +809,23 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
   if (res) d.ppi = res;
   d.missingFonts = importNeeds;
   importNeeds = [];
+  // (the picture's pixels are upright in a PSD: the orientation its EXIF states is not applied, and is set to normal)
+  d.exif = exifFromTiff(psd.imageResources?.exifData);
+  // (EXIF that cannot be kept with the picture, longer than a JPEG segment holds or not a TIFF structure, is not
+  // written back)
+  if (!d.exif && psd.imageResources?.exifData?.length) lose('exif');
+  const gg = psd.imageResources?.gridAndGuidesInformation;
+  if (gg) {
+    const guides = (gg.guides ?? []).filter(g => Number.isFinite(g.location));
+    d.psdGuides = { ...(gg.grid ? { grid: { ...gg.grid } } : {}), guides: guides.map(g => ({ ...g })) };
+    const ofDir = (dir: 'horizontal' | 'vertical') => guides.filter(g => g.direction === dir);
+    const h = ofDir('horizontal'), v = ofDir('vertical');
+    d.guides = { h: h.map(g => g.location), v: v.map(g => g.location) };
+    d.guideColors = {
+      h: h.map(g => (g.color ? { ...g.color } : undefined)),
+      v: v.map(g => (g.color ? { ...g.color } : undefined)),
+    };
+  }
   // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
   if (psd.bitsPerChannel === 16) lose('bits16');
   if (psd.bitsPerChannel === 32) lose('bits32');
@@ -845,11 +892,76 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
   return p;
 }
 
+/**
+ * The document's guides for the file (in pixels: the file keeps them to 1/32 of one), with the grid of the PSD it
+ * was opened from. A guide still where that file has it keeps its color and id. When every guide of that file has an
+ * id, a new or moved guide gets a new one: the file keeps the ids only when every guide has one. A new id is kept
+ * with the document's guides from the file (Doc.psdGuides, taken to be the guides as written), so that the guide keeps
+ * it at the next save. Nothing for a document that has no guides and did not come from a PSD.
+ */
+function guidesTo(d: Doc): PsdGuides | undefined {
+  const of = (axis: 'h' | 'v', direction: 'horizontal' | 'vertical') =>
+    d.guides[axis]
+      .map((location, i) => ({ location, direction, color: d.guideColors[axis][i] }))
+      .filter(g => Number.isFinite(g.location));
+  const now = [...of('v', 'vertical'), ...of('h', 'horizontal')];
+  const file = d.psdGuides;
+  if (!file && !now.length) return undefined;
+  // the file's guides by direction and place, each list in the file's order: a guide takes the first one left there
+  // (looked for through a list, tens of thousands of guides kept Ctrl+S waiting for seconds)
+  const left = new Map<string, NonNullable<typeof file>['guides']>();
+  const at = (g: { direction: string; location: number }) => `${g.direction}:${g.location}`;
+  for (const f of file?.guides ?? []) {
+    const list = left.get(at(f));
+    if (list) list.push(f); else left.set(at(f), [f]);
+  }
+  const next = new Map<string, number>();
+  const withIds = !!file?.guides.length && file.guides.every(g => g.id);
+  const taken = new Set(file?.guides.map(g => g.id));
+  const upper = withIds && file!.guides.every(g => g.id === g.id!.toUpperCase());
+  const freshId = () => {
+    let id: string;
+    do id = guid(upper); while (taken.has(id));
+    taken.add(id);
+    return id;
+  };
+  let fresh = false;
+  const guides = now.map(g => {
+    const k = at(g), list = left.get(k), i = next.get(k) ?? 0;
+    if (list && i < list.length && (!g.color || sameGuideColor(g.color, list[i].color))) {
+      next.set(k, i + 1);
+      return list[i];
+    }
+    const base: PsdGuides['guides'][number] = g.color
+      ? { location: g.location, direction: g.direction, color: { ...g.color } }
+      : { location: g.location, direction: g.direction };
+    if (!withIds) return base;
+    fresh = true;
+    return { ...base, id: freshId() };
+  });
+  const out = { ...(file?.grid ? { grid: file.grid } : {}), guides };
+  // (a new object: a duplicate of the document shares the old one)
+  if (fresh) d.psdGuides = { ...(file?.grid ? { grid: { ...file.grid } } : {}), guides: guides.map(g => ({ ...g })) };
+  return out;
+}
+
+/** A random GUID (8-4-4-4-12 hex digits), as a PSD names its guides. */
+function guid(upper: boolean): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(v => v.toString(16).padStart(2, '0')).join('');
+  const s = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  return upper ? s.toUpperCase() : s;
+}
+
+/** The document as a PSD, with its guides and the EXIF kept with the picture. */
 export function docToPsd(d: Doc): ArrayBuffer {
   // the link groups in force, numbered from 1 (the file keeps them in 16 bits; a layer left alone in one is not linked)
   const ids = new Map<number, number>();
   for (const id of linkGroups(d.layers).keys()) ids.set(id, ids.size + 1);
   const link = (l: Layer) => ids.get(l.link) ?? 0;
+  const exif = exifToTiff(d.exif);
+  const guides = guidesTo(d);
   const psd: Psd = {
     width: d.width, height: d.height,
     children: d.root.children.map(l => layerTo(l, link)),
@@ -860,6 +972,8 @@ export function docToPsd(d: Doc): ArrayBuffer {
         horizontalResolution: d.ppi, horizontalResolutionUnit: 'PPI', widthUnit: 'Inches',
         verticalResolution: d.ppi, verticalResolutionUnit: 'PPI', heightUnit: 'Inches',
       },
+      ...(guides ? { gridAndGuidesInformation: guides } : {}),
+      ...(exif ? { exifData: exif } : {}),
     },
   };
   return writePsd(psd, { generateThumbnail: true, noBackground: true, invalidateTextLayers: true });

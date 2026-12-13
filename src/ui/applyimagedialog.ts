@@ -12,14 +12,10 @@ import { select, checkbox } from './controls';
 import { sliderRow } from './adjustdialogs';
 import { previews } from '../core/render';
 import type { Doc } from '../core/document';
-import { ApplyImageGpu, ApplyParams, ApplyChannel, ApplyMode, APPLY_MODES, applyImageCpu } from '../core/applyimage';
+import { ApplyImageGpu, ApplyParams, ApplyChannel, ApplyMode, APPLY_MODES, APPLY_DEFAULTS, APPLY_RANGES, applyImageCpu } from '../core/applyimage';
+import { checkedParams } from '../io/settingsfile';
 import { maskPicture, putMaskPixels } from '../core/maskpixels';
 
-/**
- * Normal blending at first: the window shows its result at once, and Multiply with the
- * merged picture darkened the whole image the moment the window opened, which read as the window dimming it.
- */
-const DEFAULTS: ApplyParams = { channel: 'rgb', invert: false, mode: 'normal', opacity: 1, scale: 1, offset: 0, preserveTransparency: true };
 /** The settings last confirmed with OK (a new key: the old one may still hold Multiply from the first version). */
 const SETTINGS_KEY = 'applyImageLast';
 
@@ -31,8 +27,8 @@ export function applyImageDialog() {
   if (!mask && (l.isGroup || l.kind === 'text')) { toast(t('ai.needRaster'), 'error'); return; }
   const W = d.width, H = d.height;
   delete app.settings.applyImage;
-  const p: ApplyParams = { ...DEFAULTS, ...(app.settings[SETTINGS_KEY] || {}) };
-  if (!APPLY_MODES.includes(p.mode as any)) p.mode = DEFAULTS.mode;
+  // (each value of its kind and within its range, else the default: one from an imported file may be anything)
+  const p: ApplyParams = checkedParams(APPLY_DEFAULTS, app.settings[SETTINGS_KEY], APPLY_RANGES);
 
   // the active layer and this document's merged picture as they are now (before the preview changes them); what is
   // blended onto: the layer, or the mask's greys

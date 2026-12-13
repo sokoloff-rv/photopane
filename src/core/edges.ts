@@ -295,13 +295,39 @@ export function edgesOf(
   if (!l.isGroup) { const own = pixelBounds(l, doc, mode); return o.leaf ? o.leaf(l, own) : own; }
   let u: Rect | null = null;
   for (const c of l.children) if (c.visible) u = rectUnion(u, edgesOf(c, doc, o));
+  if (!u) return u;
+  const r = groupReveal(l, u, doc, mode);
+  return r === undefined ? u : r && rectIntersect(u, r);
+}
+
+/**
+ * The box around what a group's mask reveals, as far as it cuts the box `u` (around what the group's layers show, or
+ * around what one of them shows): null when it reveals nothing of it, undefined when the group has no mask turned on.
+ * A mask that reveals all beyond its canvas reveals the part of `u` past it, besides what it reveals within it.
+ * `exact`: what it reveals within `u` is read from its pixels there (a hole inside the mask, over all of `u`, leaves
+ * the box around everything it reveals as it is); otherwise that box is taken.
+ */
+export function groupReveal(l: Layer, u: Rect, doc: Changes, mode: EdgeMode = 'normal', exact = false): Rect | null | undefined {
   const m = l.mask;
-  if (!u || !m?.enabled) return u;
-  // (a mask revealing all beyond its canvas restricts nothing that reaches past it)
-  const mr = m.bounds();
-  if (m.fill === 255 && !(u.x >= mr.x && u.y >= mr.y && u.x + u.w <= mr.x + mr.w && u.y + u.h <= mr.y + mr.h)) return u;
+  if (!m?.enabled) return undefined;
   const r = revealedBounds(l, m, doc, mode);
-  return r && rectIntersect(u, r);
+  if (!exact) return m.fill === 255 ? rectUnion(r && rectIntersect(u, r), beyond(u, m.bounds())) : r;
+  const part = r && rectIntersect(u, r);
+  const shown = part && scanBounds((x, y, w, h) => readPixels(m.canvas, x - m.x, y - m.y, w, h).data, part);
+  return m.fill === 255 ? rectUnion(shown, beyond(u, m.bounds())) : shown;
+}
+
+/** The box around the part of `u` that is not within `c`; null when all of it is. */
+function beyond(u: Rect, c: Rect): Rect | null {
+  const x1 = u.x + u.w, y1 = u.y + u.h, cx1 = c.x + c.w, cy1 = c.y + c.h;
+  // (the strips of u left, right, above and below c)
+  const strips: Rect[] = [
+    { x: u.x, y: u.y, w: Math.min(x1, c.x) - u.x, h: u.h }, { x: Math.max(u.x, cx1), y: u.y, w: x1 - Math.max(u.x, cx1), h: u.h },
+    { x: u.x, y: u.y, w: u.w, h: Math.min(y1, c.y) - u.y }, { x: u.x, y: Math.max(u.y, cy1), w: u.w, h: y1 - Math.max(u.y, cy1) },
+  ];
+  let b: Rect | null = null;
+  for (const s of strips) if (s.w > 0 && s.h > 0) b = rectUnion(b, s);
+  return b;
 }
 
 /**

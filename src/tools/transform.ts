@@ -1,28 +1,52 @@
 import { app } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
-import { maskCanvas, maskContentBounds } from '../core/maskpixels';
+import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, transformMask, warpMask } from '../core/maskpixels';
 import { Selection } from '../core/selection';
-import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels } from '../core/util';
+import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
 import { previews } from '../core/render';
 import { layerBounds } from '../core/ops';
-import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, drawMesh, H } from '../core/geom';
+import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, H } from '../core/geom';
+import { Tile, RipMap, foldedTiles, meshTiles, drawTiles, deviceBox, canvasToPicture, exactPlan, meshLimits } from '../core/meshwarp';
+import { hasSurface, marginBounds, quadWarp, QuadWarp, withMargins } from '../core/quadwarp';
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
 import { transformText } from '../core/text';
 import { docSizeProblem } from '../ui/docdialogs';
-import { collectTargets, snapRect, snapPointTo, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
+import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, tol, Scene } from '../core/snap';
+import { sideTargets, snapHints } from '../core/snapgeometry';
 import type { Doc } from '../core/document';
 import { withLinked } from '../core/links';
+import { Affine, scaleMode, scaleBox, scaleQuad, affineQuad, flipQuad, quadCenter, perspectiveQuad, perspectiveSide, distortQuad, landingOutline, landsWhole, shapeApplies } from './transformgeometry';
+import type { CtxItem } from '../ui/contextmenu';
+import { arrowBadgeCursor } from '../ui/icons';
+import type { Viewport } from '../ui/viewport';
 
-/** `maskFloat`: the piece of the mask edited that is transformed (see beginMask). */
-interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat' }
-interface Affine { cx: number; cy: number; sx: number; sy: number; rot: number }
-
-const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M5 12a7 7 0 1 1 7 7" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M2 9l3 4 3-4" fill="#fff" stroke="#000" stroke-width="1"/></svg>')}") 12 12, crosshair`;
+/**
+ * `maskFloat`: the piece of the mask edited that is transformed (see beginMask). `held`: for a layer's mask, where it
+ * differs from its value beyond its own area, piece by piece (empty: nowhere), once found (see heldOf).
+ */
+interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect[] }
+/**
+ * What a handle dragged does: it scales the box ('free': the ordinary transform), or, chosen with the options bar's
+ * buttons or the right-click menu, it distorts it ('distort': a corner or a side moves on its own) or changes its
+ * perspective ('perspective': a corner moves along a side of the box and the corner at that side's other end the
+ * opposite way). In every mode Ctrl held does what Distort does and Ctrl+Alt+Shift what Perspective does.
+ */
+type Mode = 'free' | 'distort' | 'perspective';
 
 const HANDLES: [number, number][] = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
+
+/** The most tiles a distorted box's preview takes while it is dragged (see drawDistorted). */
+const QUICK_TILES = 3000;
+/** The squares (pixels of the canvas drawn on) the tiles worked out exactly are gathered by (see drawExact). */
+const EXACT_SQUARE = 128;
+/** While dragged: tiles this far off (pixels of the canvas) are drawn as they are, those farther off worked out within DRAFT_MOST pixels. */
+const DRAFT_ERR = 2;
+/** Once let go: tiles not fine enough but no farther off than this (pixels of the canvas) are drawn as they are. */
+const EXACT_ERR = 1;
+const DRAFT_MOST = 40_000;
 
 /** The longest side a canvas holds (Chromium); with MAX_DOC_AREA, the most a transformed layer or mask may cover. */
 const MAX_CANVAS_SIDE = 32767;
@@ -41,8 +65,18 @@ export class TransformTool extends Tool {
   private selOnly = false;
   private items: Item[] = [];
   private B: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  /**
+   * The box around what the transformed layers show, before the transform (within B, the box around all their
+   * pixels): it is what sticks to the other layers (View → Snap). A photo clipped to a frame and transformed with it
+   * counts by the frame, not by its own hidden edges. Null: the same as B.
+   */
+  private V: Rect | null = null;
+  /** The layers V is still to be found for, on the first press that sticks (see findV): the transform begins reading no other layer. */
+  private vDue: ReadonlySet<Layer> | null = null;
   private quad: Quad = rectQuad({ x: 0, y: 0, w: 1, h: 1 });
   private aff: Affine | null = null;
+  /** see Mode; chosen for one transform: the next one begins as the ordinary one */
+  private mode: Mode = 'free';
   /** The layers whose selected pixels are lifted and transformed: each one's pixels as they were (at bx, by). */
   private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number }[] = [];
   /** The selection the pixels were lifted with (transformed with them). */
@@ -70,11 +104,25 @@ export class TransformTool extends Tool {
   private asking = false;
   private drag: {
     kind: 'move' | 'rotate' | 'handle'; h?: number; start: P; quad: Quad; aff: Affine | null; ctrl: boolean; perspective: boolean;
+    /**
+     * the last pointer event of the drag: a key pressed or let go applies to it at once (see keyChanged); null till the
+     * pointer moves (a key pressed while a handle is only held changes nothing)
+     */
+    last: PEvent | null;
     /** what the box sticks to while moved or scaled (View → Snap): null while turned, or with snapping off */
-    targets: Targets | null;
+    scene: Scene | null;
+    /** Corner paired with the one being dragged, once the direction of a perspective drag is clear. */
+    partner?: number;
   } | null = null;
 
-  constructor() { super({}); }
+  constructor() {
+    super({});
+    // (the window losing the keyboard while an arrow key is held: its keyup never comes, see letGoKeys)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', this.letGoKeys);
+      document.addEventListener('visibilitychange', this.letGoKeys);
+    }
+  }
 
   /** Prepare a transform of the active layer or selection. Returns false if nothing to transform. */
   begin(selOnly = false): boolean {
@@ -89,11 +137,16 @@ export class TransformTool extends Tool {
     this.maskStates = [];
     this.selOnly = selOnly;
     this.textLayer = null;
+    this.mode = 'free';
+    this.drag = null;
+    this.V = null;
+    this.vDue = null;
+    this.letGoPixels();
+    this.nudging = false;
     if (selOnly) {
       if (!d.selection) return false;
       this.items.push({ layer: d.root, surface: null, src: d.selection.mask, sx: 0, sy: 0, kind: 'sel' });
       this.B = { ...d.selection.bounds };
-      app.hideSelection = true;
     } else if (!l) return false;
     // Several layers selected in the Layers panel are transformed together, in one box (a mask chosen is then left
     // out: it is one layer's). With a selection, the selected pixels of each of them that has pixels (a group stands
@@ -153,6 +206,9 @@ export class TransformTool extends Tool {
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
+      // (found on the first press that drags with View → Snap on, with the masks, off for the preview, on again for
+      // the moment: findV; the box shown, typed sizes, flips and arrow keys need no other layer)
+      this.vDue = new Set(tops);
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
       for (const x of tops) this.addWhole(x);
     }
@@ -162,6 +218,10 @@ export class TransformTool extends Tool {
     this.aff = { cx: B.x + B.w / 2, cy: B.y + B.h / 2, sx: 1, sy: 1, rot: 0 };
     this.quad = this.quadFromAffine(this.aff);
     this.active = true;
+    // the selection's outline is not drawn while the box is: the box is the selection's frame (Transform Selection),
+    // or goes around what is taken from it, and the outline would stay behind where the pixels were. It is back, as
+    // the selection then is, once the transform is applied or dropped (apply, drop)
+    app.hideSelection = d.selection ? d : null;
     this.installPreview();
     this.redraw('overlay');
     return true;
@@ -240,12 +300,15 @@ export class TransformTool extends Tool {
       // distorted: as it will be applied (warp). The quick mesh a layer's preview is drawn with has triangles that
       // overlap a little to hide their seams; on a mask, whose values add up there, they showed as a grid of lines
       // (a large one is shown at a reduced size, about half a million pixels, while it is changed: at full size a step
-      // took half a second on a large mask)
-      const q = rectIntersect(now, m.bounds());
+      // took half a second on a large mask). Use the same mapping for the pixels and their coverage.
+      const q = hasSurface(this.quad) && rectIntersect(this.landing(this.doc ?? app.doc!, it.src, it.sx, it.sy, true).r, m.bounds());
       if (q) {
-        const inv = homography(this.quad, rectQuad(this.B)), k = Math.min(1, Math.sqrt(5e5 / (q.w * q.h)));
+        const { inv, near } = this.mapping(), k = Math.min(1, Math.sqrt(5e5 / (q.w * q.h)));
         const [pp, cp] = mi.px ??= [readPixels(it.src, 0, 0, it.src.width, it.src.height), readPixels(mi.cov, 0, 0, mi.cov.width, mi.cov.height)];
-        const piece = warp(pp, it.sx, it.sy, inv, q, k), cov = warp(cp, it.sx, it.sy, inv, q, k);
+        this.read.set(it.src, pp); this.read.set(mi.cov, cp);
+        // While a handle is dragged or an arrow key held, use the quick preview.
+        const quick = !!this.drag?.last || this.nudging;
+        const piece = warp(pp, it.sx, it.sy, inv, q, k, near, quick), cov = warp(cp, it.sx, it.sy, inv, q, k, near, quick);
         g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
         g.globalCompositeOperation = 'destination-out';
         g.drawImage(cov, q.x - m.x, q.y - m.y, q.w, q.h);
@@ -293,29 +356,27 @@ export class TransformTool extends Tool {
     app.update('canvas', ...also);
   }
 
-  private quadFromAffine(a: Affine): Quad {
-    const ex = { x: Math.cos(a.rot), y: Math.sin(a.rot) }, ey = { x: -Math.sin(a.rot), y: Math.cos(a.rot) };
-    const W = this.B.w * a.sx / 2, Hh = this.B.h * a.sy / 2;
-    const pt = (u: number, v: number) => ({ x: a.cx + ex.x * u * W + ey.x * v * Hh, y: a.cy + ex.y * u * W + ey.y * v * Hh });
-    return [pt(-1, -1), pt(1, -1), pt(1, 1), pt(-1, 1)];
-  }
+  private quadFromAffine(a: Affine): Quad { return affineQuad(a, this.B.w, this.B.h); }
 
   private matrix(): DOMMatrix {
     const a = this.aff!, B = this.B;
     return new DOMMatrix().translate(a.cx, a.cy).rotate(a.rot * 180 / Math.PI).scale(a.sx, a.sy).translate(-B.w / 2, -B.h / 2).translate(-B.x, -B.y);
   }
 
-  /** Neither scaled nor turned (a flip is fine): the box maps pixels one to one. */
-  private wholeShift(a: Affine) { return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && a.rot === 0; }
   /** Not scaled, turned by whole quarter turns or not at all (a flip is fine): pixels map one to one once the corners are on whole pixels. */
   private quarterTurn(a: Affine) {
     const k = a.rot / (Math.PI / 2);
     return Math.abs(a.sx) === 1 && Math.abs(a.sy) === 1 && Math.abs(k - Math.round(k)) < 1e-9;
   }
-  /** How far the box has moved from where it began (its centre then: the layer's bounds' centre). */
-  private shift(a: Affine): P { return { x: a.cx - this.B.x - this.B.w / 2, y: a.cy - this.B.y - this.B.h / 2 }; }
 
   private hom(): H { return homography(rectQuad(this.B), this.quad); }
+
+  /** The same destination-to-source map for the preview, Enter, masks and selections. */
+  private mapping(): { inv: H | QuadWarp; near?: P } {
+    const B = this.B, folded = quadWarp(B, this.quad);
+    if (folded) return { inv: folded };
+    return { inv: homography(this.quad, rectQuad(B)), near: applyH(this.hom(), B.x + B.w / 2, B.y + B.h / 2) };
+  }
 
   /** An item transformed onto g, in document coordinates (g's own transform maps them to its pixels, see render.ts). */
   private drawItem(g: CanvasRenderingContext2D, it: Item) {
@@ -325,9 +386,166 @@ export class TransformTool extends Tool {
       const m = this.matrix().translate(it.sx, it.sy);
       g.transform(m.a, m.b, m.c, m.d, m.e, m.f);
       g.drawImage(it.src, 0, 0);
-    } else drawMesh(g, it.src, it.sx, it.sy, this.hom(), 14);
+    } else {
+      // (only what is within the box: a layer's canvas may reach far beyond its pixels, past where the perspective
+      // turns over, and a mesh over all of it was coarse over the pixels themselves)
+      const part = rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
+      if (part && hasSurface(this.quad)) this.drawDistorted(g, it, part);
+    }
     g.restore();
   }
+
+  /**
+   * A distorted box's item (its pixels within the box, `part`) drawn onto g as Enter makes it, at g's own size: in
+   * tiles of g's pixels, each fine enough that no point shows the picture more than a quarter of a pixel of the screen
+   * from where Enter puts it (see meshwarp.ts), from reduced copies where it is squeezed (thin details are averaged in,
+   * as Enter averages them), on the picture's pixels where g has them (the full picture, or zoomed in). The same while
+   * a handle or the box is dragged (`quick`: up to half a pixel off), so the preview is as sharp then as once let go
+   * and after Enter. Where that would take too many tiles (by the line where the perspective turns over), the picture
+   * is worked out exactly, as Enter does, there and only as far as g reaches, unless quick. What lands is kept to where
+   * Enter keeps it (see landing), and nothing of the far side of that line is drawn.
+   */
+  private drawDistorted(g: CanvasRenderingContext2D, it: Item, part: Rect) {
+    const d = this.doc ?? app.doc!, T = g.getTransform();
+    const s = Math.sqrt(Math.abs(T.a * T.d - T.b * T.c)) || 1, cw = g.canvas.width, ch = g.canvas.height;
+    const quick = !!this.drag?.last || this.nudging;
+    const clip = rectIntersect(this.landing(d, it.src, it.sx, it.sy, true).r, deviceBox(T.inverse(), { x: 0, y: 0, w: cw, h: ch }));
+    const box = clip && rectIntersect(deviceBox(T, clip), { x: 0, y: 0, w: cw, h: ch });
+    if (!box) return;
+    // how far a point may show the picture from its place, in pixels of g: a quarter of a pixel of the screen (two
+    // tiles side by side then differ by half a pixel at most) where it is in view; a pixel of g elsewhere on the
+    // picture at its full size (drawn again once zoomed in or moved, see viewChanged)
+    const v = app.viewport, shown = v.doc === d, z = shown ? d.zoom * v.dpr : s, fine = 0.25 * s / z;
+    let tolOf: (t: Rect) => number = () => fine, inView: Rect | null = null;
+    const full = cw === d.width && ch === d.height && T.isIdentity;
+    if (s >= 0.999 && shown) {
+      const seen = viewRect(v, d), coarse = Math.max(fine, 1), iv = inView = deviceBox(T, seen);
+      tolOf = t => (rectIntersect(t, iv) ? fine : coarse);
+      if (full) this.fine = { z, seen };
+    }
+    const { inv, near } = this.mapping();
+    // Small folds fit in the exact budget. Once the pointer is up, render at the
+    // destination resolution so even detail at the crease is sampled as for Enter.
+    if (!quick && !Array.isArray(inv) && box.w * box.h <= meshLimits.exact) {
+      this.drawExact(g, it, [{ box, rs: [box] }], inv, near, 1, false);
+      if (full) this.tileCounts = { ok: 0, exact: [box], warped: box.w * box.h };
+      return;
+    }
+    const rip = this.ripOf(it, part);
+    // (while dragged, at most QUICK_TILES: a frame takes no longer than the plain mesh it was drawn with before)
+    const opts = {
+      // Near a fold, even a small error on a zoomed-out screen can move a fine line
+      // across several source pixels. Keep the settled tiles accurate in document pixels too.
+      tol: (t: Rect) => quick ? 2 * tolOf(t) : Array.isArray(inv) ? tolOf(t) : Math.min(tolOf(t), 0.25),
+      part: rip.part, most: quick ? QUICK_TILES : undefined,
+      near: near && { x: T.a * near.x + T.c * near.y + T.e, y: T.b * near.x + T.d * near.y + T.f },
+    };
+    const tiles = Array.isArray(inv) ? meshTiles(canvasToPicture(inv, T, it.sx, it.sy), box, opts)
+      : foldedTiles(inv, this.quad, T, it.sx, it.sy, box, opts);
+    // The tiles not fine enough (beyond the most tiles, or by the line where the perspective turns over): a pixel or so
+    // off (DRAFT_ERR while dragged, EXACT_ERR once let go), drawn as they are; farther off, they showed another part of
+    // the picture, and are worked out as Enter works them out instead where they are in view, by squares of g (not one
+    // box over the whole picture), at the screen's size (coarser, if that is more than meshLimits.exact pixels; while
+    // dragged, quickly, one sample a pixel, within DRAFT_MOST pixels). Out of view (the picture at its full size), a
+    // tile far off is left out until it comes into view (see viewChanged).
+    const scale = Math.min(1, z / s);
+    const off = (t: Tile) => !t.ok && (t.crossed || t.err > (quick ? DRAFT_ERR : EXACT_ERR));
+    const exact = new Set(tiles.filter(t => off(t) && (quick || !inView || rectIntersect(t, inView))));
+    drawTiles(g, rip, tiles.filter(t => !exact.has(t) && !off(t)), !quick);
+    const plan = exactPlan([...exact], quick ? 2 * EXACT_SQUARE : EXACT_SQUARE, scale, quick ? DRAFT_MOST : meshLimits.exact);
+    if (exact.size) this.drawExact(g, it, plan.groups, inv, near, plan.scale, quick);
+    if (full) this.tileCounts = { ok: tiles.length - exact.size, exact: [...exact].map(t => ({ x: t.x, y: t.y, w: t.w, h: t.h })), warped: exact.size ? plan.pixels : 0 };
+    if (!quick) this.readSoon();
+  }
+
+  /** For the tests: the tiles of the last drawing of the picture at its full size (see drawDistorted). */
+  private tileCounts: { ok: number; exact: Rect[]; warped: number } | null = null;
+
+  /** Reading the pixels Enter warps (see read), due once the box has stood still a moment. */
+  private reading = 0;
+  /**
+   * The box stands still: in a moment, unless it is changed meanwhile, the pixels Enter warps are read, so that Enter
+   * takes no longer than when the preview itself read them.
+   */
+  private readSoon() {
+    if (this.reading || typeof window === 'undefined') return;
+    this.reading = window.setTimeout(() => {
+      this.reading = 0;
+      if (!this.active || this.aff || this.drag || this.nudging) return;
+      for (const it of this.items) if ((it.kind === 'content' || it.kind === 'float') && !this.read.has(it.src)) this.read.set(it.src, readPixels(it.src, 0, 0, it.src.width, it.src.height));
+    }, 400);
+  }
+
+  /**
+   * Parts of g that tiles could not draw (gathered by squares, see exactPlan), worked out as Enter works them out, at
+   * `scale` of g's size, each square only where its parts are (`inv`, `near`: see warp; `quick`: one sample a pixel).
+   */
+  private drawExact(g: CanvasRenderingContext2D, it: Item, groups: { box: Rect; rs: Rect[] }[], inv: H | QuadWarp, near: P | undefined, scale: number, quick: boolean) {
+    const T = g.getTransform();
+    let px = this.read.get(it.src);
+    if (!px) this.read.set(it.src, px = readPixels(it.src, 0, 0, it.src.width, it.src.height));
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.imageSmoothingEnabled = true;
+    for (const { box: D, rs } of groups) {
+      // (g's transform only scales and moves: the box of whole pixels of g, in the document)
+      const at = { x: (D.x - T.e) / T.a, y: (D.y - T.f) / T.d, w: D.w / T.a, h: D.h / T.d };
+      const c = warp(px, it.sx, it.sy, inv, at, T.a * scale, near, quick);
+      g.save();
+      g.beginPath();
+      for (const t of rs) g.rect(t.x, t.y, t.w, t.h);
+      g.clip();
+      g.drawImage(c, D.x, D.y, D.w, D.h);
+      g.restore();
+    }
+    g.restore();
+  }
+
+  /** The reduced copies of an item's pixels within the box (see RipMap), made once for the transform. */
+  private rips = new Map<HTMLCanvasElement, RipMap>();
+  private ripOf(it: Item, part: Rect): RipMap {
+    const x = Math.floor(part.x - it.sx), y = Math.floor(part.y - it.sy);
+    const r = { x, y, w: Math.ceil(part.x + part.w - it.sx) - x, h: Math.ceil(part.y + part.h - it.sy) - y };
+    let m = this.rips.get(it.src);
+    if (m && (m.part.x !== r.x || m.part.y !== r.y || m.part.w !== r.w || m.part.h !== r.h)) { m.drop(); m = undefined; }
+    if (!m) this.rips.set(it.src, m = new RipMap(it.src, r));
+    return m;
+  }
+
+  /**
+   * The picture at its full size was last drawn with the distorted box fine enough for this zoom (screen pixels per
+   * picture pixel) where this part of it (document coordinates) was in view: zoomed in further or moved, it is drawn
+   * again (see viewChanged).
+   */
+  private fine: { z: number; seen: Rect } | null = null;
+
+  viewChanged() {
+    const f = this.fine, d = this.doc, v = app.viewport;
+    if (!f || !this.active || this.aff || !d || v.doc !== d) return;
+    if (d.zoom * v.dpr <= f.z * 1.001 && within(viewRect(v, d), f.seen)) return;
+    this.fine = null;
+    app.update('canvas');
+  }
+
+  /** What the transform has read or made of the pixels (see read), let go. */
+  private letGoPixels() {
+    if (this.reading) { clearTimeout(this.reading); this.reading = 0; }
+    this.read.clear();
+    for (const m of this.rips.values()) m.drop();
+    this.rips.clear();
+    this.tileCounts = null;
+    this.fine = null;
+  }
+
+  /**
+   * Pixels read during this transform, by the canvas they were read from (once the box stands still, see readSoon,
+   * or for the parts of the preview worked out exactly, see drawExact): apply warps them instead of reading them again
+   * (and the warp's reduced copies of them are made once, see warp). Let go when the transform ends, applied or not
+   * (with their copies, a large picture's are some hundreds of megabytes).
+   */
+  private read = new Map<HTMLCanvasElement, ImageData>();
+  /** An arrow key held down, its repeats moving the box: the preview quick, as while a handle is dragged (see keyup). */
+  private nudging = false;
 
   private installPreview() {
     const byLayer = new Map<Layer, Item[]>();
@@ -361,8 +579,10 @@ export class TransformTool extends Tool {
 
   /** The box around a rectangle (document coordinates) taken through the transform. */
   private mapRect(r: Rect): Rect {
-    const M = this.aff ? this.matrix() : null, h = M ? null : this.hom();
-    const q = rectQuad(r).map(p => (M ? new DOMPoint(p.x, p.y).matrixTransform(M) : applyH(h!, p.x, p.y))) as Quad;
+    const M = this.aff ? this.matrix() : null, fold = M ? null : quadWarp(this.B, this.quad);
+    if (fold) return exactBounds(fold.outline(r), 0, 0);
+    const h = M ? null : this.hom();
+    const q = rectQuad(r).map(p => (M ? new DOMPoint(p.x, p.y).matrixTransform(M) : applyH(h!, p.x, p.y)));
     return exactBounds(q, 0, 0);
   }
 
@@ -404,8 +624,10 @@ export class TransformTool extends Tool {
       a.cx += Math.round(b.x) - b.x; a.cy += Math.round(b.y) - b.y;
       this.quad = this.quadFromAffine(a);
     }
-    // larger than a canvas holds, a layer would come out empty: not applied, the box stays to be made smaller
-    const why = this.sizeProblem(d);
+    // Keep a box with no area, or too large for a canvas, editable.
+    // Each layer checked for disappearing at a fold is reused in xform.
+    const made = new Map<HTMLCanvasElement, { r: Rect; c: HTMLCanvasElement }>();
+    const why = this.shapeProblem() ?? this.sizeProblem(d) ?? this.lossProblem(made);
     if (why) {
       toast(why, 'error', 6000);
       if (leaving) this.cancel();
@@ -421,13 +643,17 @@ export class TransformTool extends Tool {
       // the layer mask (if any) is transformed as pixels
       for (const it of this.items) {
         if (it.kind !== 'mask' || !it.surface) continue;
-        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, d);
-        it.surface.replace(r.c, r.x, r.y);
+        const m = it.surface;
+        const corners = rectQuad({ x: m.x, y: m.y, w: m.w, h: m.h }).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
+        let r = quadBounds(corners);
+        if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        m.replace(transformMask(m, M, r, exact), r.x, r.y);
         it.layer.touch();
       }
       this.items = [];
       this.textLayer = null;
-      app.hideSelection = false;
+      this.letGoPixels(); this.nudging = false;
+      app.hideSelection = null;
       app.commit('cmd.freeTransform', d);
       if (pop) app.popTool();
       return;
@@ -440,17 +666,17 @@ export class TransformTool extends Tool {
     this.removePreview();
     const affine = !!this.aff;
     const M = affine ? this.matrix() : null;
-    const hInv = affine ? null : homography(this.quad, rectQuad(this.B));
+    const mapping = affine ? null : this.mapping();
     /** `inPicture`: only the part over the picture is needed (a selection's mask) */
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false): { c: HTMLCanvasElement; x: number; y: number } => {
-      const corners = rectQuad({ x: sx, y: sy, w: src.width, h: src.height });
-      const dq = affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y));
-      let r = quadBounds(dq);
-      if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out); see landing */
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, inPicture = false, boxed = false): { c: HTMLCanvasElement; x: number; y: number } => {
+      let { r } = this.landing(d, src, sx, sy, boxed);
       if (inPicture) {
         const x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0);
         r = { x: x0, y: y0, w: Math.max(1, Math.min(r.x + r.w, d.width) - x0), h: Math.max(1, Math.min(r.y + r.h, d.height) - y0) };
       }
+      const ready = made.get(src);
+      if (ready) return { c: ready.c, x: ready.r.x, y: ready.r.y };
       let c: HTMLCanvasElement;
       if (affine) {
         c = createCanvas(r.w, r.h);
@@ -460,22 +686,16 @@ export class TransformTool extends Tool {
         g.imageSmoothingQuality = 'high';
         g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M!).translate(sx, sy));
         g.drawImage(src, 0, 0);
-      } else c = warp(src, sx, sy, hInv!, r);
-      if (fill === 255) {
-        // revealed area outside the transformed mask
-        const w = createCanvas(r.w, r.h), g = ctx2d(w);
-        g.fillStyle = '#fff'; g.fillRect(0, 0, r.w, r.h);
-        g.globalCompositeOperation = 'destination-out';
-        g.beginPath(); dq.forEach((p, i) => (i ? g.lineTo(p.x - r.x, p.y - r.y) : g.moveTo(p.x - r.x, p.y - r.y))); g.closePath(); g.fill();
-        g.globalCompositeOperation = 'source-over';
-        g.drawImage(c, 0, 0);
-        c = w;
+      } else {
+        let { inv, near } = mapping!;
+        if (!boxed && !Array.isArray(inv)) inv = this.extend(inv, src, sx, sy);
+        c = warp(this.read.get(src) ?? src, sx, sy, inv, r, 1, near);
       }
       return { c, x: r.x, y: r.y };
     };
     for (const it of this.items) {
       if (it.kind === 'sel') {
-        const res = xform(it.src, 0, 0, 0, true);
+        const res = xform(it.src, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(res.c, res.x, res.y);
         d.selection = Selection.fromMask(m);
@@ -484,7 +704,7 @@ export class TransformTool extends Tool {
       if (it.kind === 'maskFloat') {
         // the rest, then the transformed piece over it (the mask grows to hold it), and the selection with it
         const mi = this.maskInfo!, m = mi.m;
-        const res = xform(it.src, it.sx, it.sy, 0), cov = xform(mi.cov, it.sx, it.sy, 0);
+        const res = xform(it.src, it.sx, it.sy, false, true), cov = xform(mi.cov, it.sx, it.sy, false, true);
         m.replace(mi.rest, m.x, m.y);
         m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         const g = m.ctx, at = { x: cov.x, y: cov.y, w: cov.c.width, h: cov.c.height };
@@ -500,13 +720,29 @@ export class TransformTool extends Tool {
         if (mi.sel) d.selection = Selection.fromPiece({ mask: cov.c, x: cov.x, y: cov.y }, d.width, d.height);
       } else if (it.kind === 'float') {
         const fl = it.layer;
-        const res = xform(it.src, it.sx, it.sy, 0);
+        const res = xform(it.src, it.sx, it.sy, false, true);
         fl.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         fl.content.ctx.drawImage(res.c, res.x - fl.x, res.y - fl.y);
         fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
-      else if (it.surface) {
-        const res = xform(it.src, it.sx, it.sy, it.surface.fill);
+      else if (it.kind === 'mask' && it.surface) {
+        const ready = made.get(it.src);
+        if (ready) it.surface.replace(ready.c, ready.r.x, ready.r.y);
+        else {
+          const m = it.surface;
+          let r = this.landing(d, it.src, it.sx, it.sy, false, this.heldOf(it)).r;
+          if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+          let c: HTMLCanvasElement;
+          if (affine) c = transformMask(m, M!, r, exact);
+          else {
+            let { inv, near } = mapping!;
+            if (!Array.isArray(inv)) inv = this.extend(inv, it.src, it.sx, it.sy);
+            c = warpMask(m, inv, r, false, near);
+          }
+          m.replace(c, r.x, r.y);
+        }
+      } else if (it.surface) {
+        const res = xform(it.src, it.sx, it.sy, false, true);
         it.surface.replace(res.c, res.x, res.y);
       }
       it.layer.touch();
@@ -514,23 +750,23 @@ export class TransformTool extends Tool {
     // the selection the pixels were lifted with, transformed with them: past the picture's edges too (kept there, as a
     // move keeps it, so that moved back it comes back whole), unless that would be larger than a canvas holds
     if (this.floatSel) {
-      const sp = this.floatSel.piece(), corners = rectQuad({ x: sp.x, y: sp.y, w: sp.mask.width, h: sp.mask.height });
-      const r = quadBounds(affine ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M!)) : corners.map(p => applyH(this.hom(), p.x, p.y)));
+      const sp = this.floatSel.piece(), r = this.landing(d, sp.mask, sp.x, sp.y, false).r;
       if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) {
-        const res = xform(sp.mask, sp.x, sp.y, 0);
+        const res = xform(sp.mask, sp.x, sp.y);
         d.selection = Selection.fromPiece({ mask: res.c, x: res.x, y: res.y }, d.width, d.height);
       } else {
-        const sres = xform(this.floatSel.mask, 0, 0, 0, true);
+        const sres = xform(this.floatSel.mask, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(sres.c, sres.x, sres.y);
         d.selection = Selection.fromMask(m);
       }
     }
     this.items = [];
-    app.hideSelection = false;
+    app.hideSelection = null;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
-    // (a closed picture is not kept in memory by the tool)
+    // (a closed picture is not kept in memory by the tool, nor the pixels read)
     this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
+    this.letGoPixels(); this.nudging = false;
     if (pop) app.popTool();
   }
 
@@ -554,11 +790,9 @@ export class TransformTool extends Tool {
    * come out larger than a canvas holds. (A selection is only kept over the picture: never larger than it.)
    */
   private sizeProblem(d: Doc): string | null {
-    const M = this.aff ? this.matrix() : null, h = M ? null : this.hom();
     for (const it of this.items) {
       if (it.kind === 'sel') continue;
-      const corners = rectQuad({ x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
-      let r = quadBounds(M ? corners.map(p => new DOMPoint(p.x, p.y).matrixTransform(M)) : corners.map(p => applyH(h!, p.x, p.y)));
+      let r = this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask', this.heldOf(it)).r;
       if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
       // (a piece cut from a selection goes back into its layer, which grows to hold it)
       if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
@@ -568,6 +802,136 @@ export class TransformTool extends Tool {
       if (why) return why;
     }
     return null;
+  }
+
+  /** Why a distorted box cannot be applied as it is (said to the user), or null: see shapeApplies. */
+  private shapeProblem(): string | null {
+    if (this.aff) return null;
+    if (!hasSurface(this.quad)) return t('app.transformShape');
+    if (quadWarp(this.B, this.quad)) return null;
+    const src = rectQuad(this.B);
+    return shapeApplies(src, this.quad, this.hom(), homography(this.quad, src)) ? null : t('app.transformShape');
+  }
+
+  private extend(fold: QuadWarp, src: HTMLCanvasElement, sx: number, sy: number) {
+    const B = this.B;
+    if (!fold.margins || within({ x: sx, y: sy, w: src.width, h: src.height }, B)) return fold;
+    return withMargins(fold, homography(this.quad, rectQuad(B)), applyH(this.hom(), B.x + B.w / 2, B.y + B.h / 2));
+  }
+
+  /** A small layer or its mask could vanish at a fold. Check all affected layers at full resolution
+   * before changing any of them. Keep the results so that Enter only resamples once. */
+  private lossProblem(made: Map<HTMLCanvasElement, { r: Rect; c: HTMLCanvasElement }>): string | null {
+    if (this.aff) return null;
+    const B = this.B, fold = quadWarp(B, this.quad);
+    if (!fold) return null;
+    for (const it of this.items) {
+      if (it.kind === 'maskFloat') {
+        // With the thumbnail selected the mask itself is the live preview. Compare
+        // the lifted pixels and coverage with the full-size result, never the preview.
+        const { cov, m } = this.maskInfo!;
+        const { r } = this.landing(this.doc!, it.src, it.sx, it.sy, true);
+        const pixels = (c: HTMLCanvasElement) => this.read.get(c) ?? readPixels(c, 0, 0, c.width, c.height);
+        const bend = (src: HTMLCanvasElement) => {
+          const c = warp(this.read.get(src) ?? src, it.sx, it.sy, fold, r);
+          made.set(src, { r, c });
+          return c;
+        };
+        const piece = bend(it.src), coverage = bend(cov);
+        if (!maskPieceHasDetail(pixels(piece), pixels(coverage), m.fill) &&
+            maskPieceHasDetail(pixels(it.src), pixels(cov), m.fill)) return t('app.transformMaskLoss');
+        continue;
+      }
+      if (it.kind === 'mask') {
+        const { src, sx, sy } = it, held = this.heldOf(it), d = this.doc!;
+        const mask = it.surface!;
+        let { r } = this.landing(d, src, sx, sy, false, held);
+        if (mask.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        const c = warpMask(mask, this.extend(fold, src, sx, sy), r, !!held?.length);
+        if (!c) return t('app.transformMaskLoss');
+        made.set(src, { r, c });
+        continue;
+      }
+      if (it.kind !== 'content' && it.kind !== 'float') continue;
+      const own = alphaBounds(it.src), part = own && rectIntersect(B, { x: it.sx + own.x, y: it.sy + own.y, w: own.w, h: own.h });
+      if (!part) continue;
+      const { r } = this.landing(this.doc!, it.src, it.sx, it.sy, true);
+      const c = warp(this.read.get(it.src) ?? it.src, it.sx, it.sy, fold, r);
+      made.set(it.src, { r, c });
+      if (!alphaBounds(c)) return t('app.transformShape');
+    }
+    return null;
+  }
+
+  /** For a layer's mask: where it differs from its value beyond its own area (what it holds), found once; else undefined. */
+  private heldOf(it: Item): Rect[] | undefined {
+    if (it.kind !== 'mask' || !it.layer.mask) return undefined;
+    return it.held ??= maskContentParts(it.layer.mask);
+  }
+
+  /**
+   * Where a canvas at (sx, sy) lands when the transform is applied: its outline there (`poly`) and the box of whole
+   * pixels around it (`r`). Distorted or in perspective, only the part of the canvas that can land is taken. `boxed`
+   * (a layer's pixels, a piece cut out: all within the box B): the part within B, since a layer's canvas may reach far
+   * beyond its pixels, past the line where the perspective turns over, where its corners went nowhere near (the layer
+   * came out empty, or «too large» by many digits). Otherwise (a mask, the selection): all of it when all of it lands
+   * and a canvas holds that, else the part on the near side of that line, as far as it lands over the picture or the
+   * box, and as far as what a mask holds (`held`, see heldOf) lands (see below).
+   * A folded box keeps everything to the two wings or the inside of the bend. A narrow but still convex
+   * perspective also takes along the part of a selection or mask outside the box.
+   */
+  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, held?: Rect[]): { poly: P[]; r: Rect } {
+    const whole = { x: sx, y: sy, w: src.width, h: src.height };
+    if (this.aff) {
+      const M = this.matrix(), poly = rectQuad(whole).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
+      return { poly, r: quadBounds(poly) };
+    }
+    const B = this.B, fold = quadWarp(B, this.quad);
+    if (!fold) return this.projectedLanding(d, whole, boxed, held);
+    const part = rectIntersect(whole, B);
+    const poly = part ? fold.outline(part) : [];
+    let r = poly.length ? quadBounds(poly) : null;
+    if (!boxed && fold.margins && !within(whole, B)) {
+      // A mask can be partly inside the frame and partly outside it. Keep both pieces.
+      const margins = fold.margins;
+      r = rectUnion(r, this.projectedLanding(d, marginBounds(margins, whole), false, held?.map(p => marginBounds(margins, p))).r);
+    }
+    return { poly, r: r ?? { x: Math.floor(this.quad[0].x), y: Math.floor(this.quad[0].y), w: 1, h: 1 } };
+  }
+
+  private projectedLanding(d: Doc, whole: Rect, boxed: boolean, held?: Rect[]): { poly: P[]; r: Rect } {
+    const B = this.B, box = quadBounds(this.quad);
+    const h = this.hom(), part = boxed ? rectIntersect(whole, B) : whole;
+    const ref = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
+    // (what a mask holds that lands past the picture and the box is kept, not cut off there)
+    if (!boxed && landsWhole(rectQuad(whole), h, ref)) {
+      const poly = rectQuad(whole).map(p => applyH(h, p.x, p.y)), r = quadBounds(poly);
+      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) return { poly, r };
+    }
+    // A mask or selection can reach beyond the box. Keep at least what lands over the picture.
+    let reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    // (a mask whose value all around it crosses that line: what it holds is kept where it lands, past the picture and
+    // the box too, piece by piece, so that a piece beyond the line does not take the others with it; only the value
+    // around it is cut at the line. A piece that lands whole is kept whole, as far as a canvas holds; one the line
+    // crosses, within the picture's own width and height on each side of it (towards the line what lands goes ever
+    // farther off), and so is everything when the whole would be more than a canvas holds)
+    if (reach && held?.length) {
+      const near = unionRect(reach, { x: -d.width, y: -d.height, w: 3 * d.width, h: 3 * d.height });
+      const fits = (r: Rect) => !docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
+      let grown = reach;
+      for (const p of held) {
+        const q = rectQuad(p);
+        if (landsWhole(q, h, ref)) { grown = unionRect(grown, quadBounds(q.map(p => applyH(h, p.x, p.y)))); continue; }
+        const o = landingOutline(q, h, ref, near);
+        if (o.length) grown = unionRect(grown, rectIntersect(quadBounds(o), near) ?? grown);
+      }
+      if (!fits(grown)) grown = rectIntersect(grown, near) ?? reach;
+      if (fits(grown)) reach = grown;
+    }
+    const poly = part ? landingOutline(rectQuad(part), h, ref, reach) : [];
+    const r = !poly.length ? null : reach ? rectIntersect(quadBounds(poly), reach) : quadBounds(poly);
+    // (nothing lands: a pixel's worth of nothing, where the box is)
+    return { poly, r: r ?? { x: Math.floor(this.quad[0].x), y: Math.floor(this.quad[0].y), w: 1, h: 1 } };
   }
 
   /** The box is where it began: not moved, scaled, turned, flipped or distorted. */
@@ -602,7 +966,8 @@ export class TransformTool extends Tool {
     }
     this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
     this.items = [];
-    app.hideSelection = false;
+    this.letGoPixels(); this.nudging = false;
+    app.hideSelection = null;
     app.update('canvas', 'overlay');
   }
 
@@ -612,71 +977,109 @@ export class TransformTool extends Tool {
   busy() { return this.active; }
 
   /* ---------------- interaction ---------------- */
-  private handlePoints(): P[] {
-    const q = this.quad;
+  /** When two corners coincide, a new drag resumes with the one the user just moved. */
+  private lastCorner = 0;
+
+  private handlePoints(q = this.quad): P[] {
     const mid = (a: P, b: P) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     return [q[0], mid(q[0], q[1]), q[1], mid(q[1], q[2]), q[2], mid(q[2], q[3]), q[3], mid(q[3], q[0])];
   }
 
-  private hit(e: PEvent): { kind: 'handle'; h: number } | { kind: 'move' } | { kind: 'rotate' } {
+  private hit(e: Pick<PEvent, 'x' | 'y' | 'sx' | 'sy'>): { kind: 'handle'; h: number } | { kind: 'move' } | { kind: 'rotate' } {
     const v = app.viewport;
     const hp = this.handlePoints().map(p => v.toScreen(p.x, p.y));
-    for (let i = 0; i < hp.length; i++) if (Math.hypot(hp[i].x - e.sx, hp[i].y - e.sy) < 8) return { kind: 'handle', h: i };
+    // Take the nearest handle, with corners first on ties so a side pinched to a point can be pulled apart again.
+    let best = -1, bd = 8;
+    for (const i of [0, 2, 4, 6, 1, 3, 5, 7]) {
+      const d = Math.hypot(hp[i].x - e.sx, hp[i].y - e.sy);
+      if (d < bd || (best >= 0 && d === bd && i === this.lastCorner)) { best = i; bd = d; }
+    }
+    if (best >= 0) return { kind: 'handle', h: best };
     if (pointInPoly({ x: e.x, y: e.y }, this.quad)) return { kind: 'move' };
     return { kind: 'rotate' };
   }
 
-  hover(e: PEvent) {
-    if (!this.active) return;
+  /**
+   * The cursor at a picture point: what a press there would do, with the keys held now (the viewport asks again when
+   * a key is pressed or let go, or the mode changes, without the mouse moving). A drag keeps the cursor it began with.
+   */
+  cursorAt(e: PointerPosition): string {
+    if (!this.active) return 'default';
+    if (this.drag) return this.cursor;
     const h = this.hit(e);
     let c = 'default';
-    if (h.kind === 'move') c = 'move';
-    else if (h.kind === 'rotate') c = ROTATE_CURSOR;
+    if (h.kind !== 'handle') c = h.kind;
     else {
       const hp = this.handlePoints();
-      const center = { x: (this.quad[0].x + this.quad[2].x) / 2, y: (this.quad[0].y + this.quad[2].y) / 2 };
+      const center = quadCenter(this.quad);
       const p = hp[h.h];
       const ang = ((Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI + 360) % 180;
       c = ang < 22.5 || ang >= 157.5 ? 'ew-resize' : ang < 67.5 ? 'nwse-resize' : ang < 112.5 ? 'ns-resize' : 'nesw-resize';
-      // type is not distorted (it would stop being type): Ctrl on a corner of a type layer still scales
-      if (e.ctrl && !(this.textLayer && h.h % 2 === 0)) c = 'crosshair';
+      // type is not distorted (it would stop being type): Ctrl on a corner of a type layer still scales.
+      // A handle that moves on its own shows the arrow with the icon of what it does: a corner in perspective
+      // (the mode, Ctrl+Alt+Shift) Perspective's, any other (a corner distorted, a side moved: skewed) Distort's
+      const act = this.handleAction(h.h, e);
+      if (act !== 'scale') c = arrowBadgeCursor(act === 'perspective' && h.h % 2 === 0 ? 'perspective' : 'distort');
     }
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+    return c;
+  }
+
+  /**
+   * What dragging handle `hi` does, as the drag begins. The keys come first (Ctrl+Alt+Shift: perspective, Ctrl:
+   * distort), then the mode chosen. A type layer's corners only scale (no distort / perspective: it would stop being
+   * type); Ctrl on its side still skews, which stays affine.
+   */
+  private handleAction(hi: number, e: Pick<PEvent, 'shift' | 'alt' | 'ctrl'>): 'scale' | 'distort' | 'perspective' {
+    if (this.textLayer && hi % 2 === 0) return 'scale';
+    if (e.ctrl) return e.alt && e.shift ? 'perspective' : 'distort';
+    return this.mode === 'free' ? 'scale' : this.mode;
   }
 
   down(e: PEvent) {
     if (!this.active) return;
+    // (the cursor the drag keeps: the keys may have changed since the pointer last moved)
+    this.cursor = this.cursorAt(e);
     const h = this.hit(e);
-    // type layers: no distort / perspective on corners (Ctrl on a side handle still skews, which stays affine)
-    const noDistort = !!this.textLayer && h.kind === 'handle' && h.h % 2 === 0;
+    if (h.kind === 'handle' && h.h % 2 === 0) this.lastCorner = h.h;
+    // (a press while an arrow key repeats: the preview drawn as applied again now, its keyup may come later)
+    this.letGoKeys();
+    if (h.kind !== 'rotate' && snapEnabled()) this.findV();
+    const act = h.kind === 'handle' ? this.handleAction(h.h, e) : 'scale';
     this.drag = {
       kind: h.kind, h: h.kind === 'handle' ? h.h : undefined, start: { x: e.x, y: e.y },
       quad: this.quad.map(p => ({ ...p })) as Quad, aff: this.aff ? { ...this.aff } : null,
-      ctrl: e.ctrl && !noDistort, perspective: e.ctrl && e.alt && e.shift && !noDistort,
-      // the edges and centres of the other layers, the picture's and the guides (the layers being transformed are
-      // not among them; a selection being transformed sticks to every layer)
-      targets: h.kind !== 'rotate' && snapEnabled() ? collectTargets(this.selOnly ? null : new Set(this.items.map(it => it.layer)), true) : null,
+      ctrl: act !== 'scale', perspective: act === 'perspective', last: null,
+      // the edges and centres of what the other layers show, the picture's and the guides (the layers being
+      // transformed are not among them; a selection being transformed sticks to every layer)
+      scene: h.kind !== 'rotate' && snapEnabled() ? snapScene(this.selOnly ? null : new Set(this.items.map(it => it.layer)), this.doc ?? app.doc!).scene : null,
     };
   }
 
   move(e: PEvent) {
     const dr = this.drag;
-    if (!dr) return;
+    if (!dr || !this.doc) return;
+    dr.last = e;
     let dx = e.x - dr.start.x, dy = e.y - dr.start.y;
     // the box sticks to the targets as a layer dragged with the Move tool does; Ctrl moves or scales it freely
-    const snap = dr.targets && !e.ctrl ? dr.targets : null;
+    const snap = dr.scene && !e.ctrl ? dr.scene : null;
     clearSmart();
     if (dr.kind === 'move') {
-      if (snap) { const s = snapRect(exactBounds(dr.quad, dx, dy), snap); dx += s.dx; dy += s.dy; }
-      // a box only moved keeps to whole pixels, as a layer moved with the Move tool (the preview is what applies)
-      if (this.aff && dr.aff && this.wholeShift(dr.aff)) {
-        const o = this.shift(dr.aff);
+      // (what sticks is what the layers show; equal gaps are offered to a box that stands square to the picture: the
+      // gaps beside the corners of a turned one say little)
+      const gaps = isSquare(dr.quad);
+      // a box only moved, flipped or turned by quarter turns keeps to whole pixels, as a layer moved with the Move tool:
+      // its bounds' corner on a whole pixel, as apply puts it (the preview, its lines and gaps are what applies)
+      const whole = !!this.aff && !!dr.aff && this.quarterTurn(dr.aff);
+      if (snap) { const s = snapBox(this.shownBox(dr.quad, dx, dy), snap, { gaps, whole }); dx += s.dx; dy += s.dy; }
+      if (whole) {
+        const o = exactBounds(dr.quad, 0, 0);
         dx = Math.round(o.x + dx) - o.x; dy = Math.round(o.y + dy) - o.y;
       }
+      if (snap) showHints(this.shownBox(dr.quad, dx, dy), snap, { whole, gaps });
       this.quad = dr.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff && dr.aff) { this.aff.cx = dr.aff.cx + dx; this.aff.cy = dr.aff.cy + dy; }
     } else if (dr.kind === 'rotate') {
-      const c = dr.aff ? { x: dr.aff.cx, y: dr.aff.cy } : { x: (dr.quad[0].x + dr.quad[2].x) / 2, y: (dr.quad[0].y + dr.quad[2].y) / 2 };
+      const c = dr.aff ? { x: dr.aff.cx, y: dr.aff.cy } : quadCenter(dr.quad);
       let da = Math.atan2(e.y - c.y, e.x - c.x) - Math.atan2(dr.start.y - c.y, dr.start.x - c.x);
       if (dr.aff && this.aff) {
         let r = dr.aff.rot + da;
@@ -691,141 +1094,180 @@ export class TransformTool extends Tool {
     } else {
       const hi = dr.h!;
       const corner = hi % 2 === 0;
-      const qi = [0, -1, 1, -1, 2, -1, 3, -1][hi];
-      if (!this.aff && corner && this.textLayer) {
-        // type after a skew: scale the parallelogram from the opposite corner (stays affine)
-        const q = dr.quad.map(p => ({ ...p })) as Quad;
-        const o = q[(qi + 2) % 4], n1 = q[(qi + 1) % 4], n2 = q[(qi + 3) % 4];
-        const ux = n1.x - o.x, uy = n1.y - o.y, vx = n2.x - o.x, vy = n2.y - o.y;
-        const px = q[qi].x + dx - o.x, py = q[qi].y + dy - o.y;
-        const det = ux * vy - uy * vx;
-        if (Math.abs(det) > 1e-6) {
-          let s = (px * vy - py * vx) / det, tt = (ux * py - uy * px) / det;
-          if (!e.shift) { const m = (s + tt) / 2; s = tt = m; }
-          q[(qi + 1) % 4] = { x: o.x + ux * s, y: o.y + uy * s };
-          q[(qi + 3) % 4] = { x: o.x + vx * tt, y: o.y + vy * tt };
-          q[qi] = { x: o.x + ux * s + vx * tt, y: o.y + uy * s + vy * tt };
-          this.quad = q;
-        }
-      } else if (dr.ctrl || !this.aff) {
-        // distort / skew / perspective — free quad
+      if (dr.ctrl) {
+        const qi = Math.floor(hi / 2);
         this.aff = null;
-        const q = dr.quad.map(p => ({ ...p })) as Quad;
-        if (corner) {
-          if (dr.perspective) {
-            // move the neighbouring corner on the same edge in the opposite direction
-            const horiz = Math.abs(dx) > Math.abs(dy);
-            const nb = horiz ? [1, 0, 3, 2][qi] : [3, 2, 1, 0][qi];
-            q[qi] = { x: q[qi].x + (horiz ? dx : 0), y: q[qi].y + (horiz ? 0 : dy) };
-            q[nb] = { x: q[nb].x - (horiz ? dx : 0), y: q[nb].y - (horiz ? 0 : dy) };
-          } else {
-            // a corner dragged on its own sticks each way (a distort is begun with Ctrl: it sticks once Ctrl is let go)
-            const c = { x: q[qi].x + dx, y: q[qi].y + dy };
-            q[qi] = snap ? snapPointTo(c.x, c.y, snap) : c;
-          }
+        if (corner && dr.perspective) {
+          // Stay on the chosen side through the whole drag. Returning to the start lets the user change direction.
+          if (Math.hypot(dx, dy) * this.doc.zoom < 3) dr.partner = undefined;
+          else dr.partner ??= perspectiveSide(dr.quad, qi, dx, dy);
+          this.quad = perspectiveQuad(dr.quad, qi, dx, dy, dr.partner);
         } else {
-          const edge = [[0, 1], [1, 2], [2, 3], [3, 0]][(hi - 1) / 2];
-          for (const k of edge) q[k] = { x: q[k].x + dx, y: q[k].y + dy };
+          let q: Quad | undefined;
+          if (corner && snap) {
+            const p = dr.quad[qi], stuck = snapPointIn(p.x + dx, p.y + dy, snap);
+            const snapped = distortQuad(dr.quad, hi, stuck.x - p.x, stuck.y - p.y, e.shift, e.alt);
+            // Keep following the pointer when a snap would leave the whole box without area.
+            if (hasSurface(snapped)) {
+              q = snapped;
+              showHints({ x: stuck.x, y: stuck.y, w: 0, h: 0 }, snap, { gaps: false, x: ['min'], y: ['min'] });
+            }
+          }
+          this.quad = q ?? distortQuad(dr.quad, hi, dx, dy, e.shift, e.alt);
         }
-        this.quad = q;
       } else {
-        const proportional = (corner || keepRatio()) && !e.shift;
-        const anchor = this.scaleAffine(dr.aff!, HANDLES[hi], { x: e.x, y: e.y }, proportional, e.alt);
-        this.quad = this.quadFromAffine(this.aff);
-        if (snap) this.snapScale(snap, hi, anchor, proportional, e.alt);
+        // Keep the initial grab offset, including on small or overlapping handles.
+        const h = this.handlePoints(dr.quad)[hi], target = { x: h.x + dx, y: h.y + dy };
+        const { proportional, fromCenter } = scaleMode(corner, e.shift, e.alt, keepRatio());
+        if (this.aff && dr.aff) {
+          const s = scaleBox(dr.aff, this.B.w, this.B.h, HANDLES[hi], target, proportional, fromCenter);
+          this.aff = s.aff;
+          this.quad = this.quadFromAffine(this.aff);
+          if (snap) this.snapScale(snap, hi, s.anchor, proportional, fromCenter);
+        } else {
+          // a box already skewed or distorted is scaled as it looks (a type layer's after a skew too: it stays affine)
+          this.quad = scaleQuad(dr.quad, HANDLES[hi], target, proportional, fromCenter);
+        }
       }
     }
     this.redraw('options');
   }
 
-  /** Scale from a handle dragged to p; returns the point that stays (the opposite handle, or the centre). */
-  private scaleAffine(a0: Affine, [hx, hy]: [number, number], p: P, proportional: boolean, fromCenter: boolean): P {
-    const ex = { x: Math.cos(a0.rot), y: Math.sin(a0.rot) }, ey = { x: -Math.sin(a0.rot), y: Math.cos(a0.rot) };
-    const W = this.B.w * a0.sx, Hh = this.B.h * a0.sy;
-    const anchor = fromCenter ? { x: a0.cx, y: a0.cy }
-      : { x: a0.cx - ex.x * hx * W / 2 - ey.x * hy * Hh / 2, y: a0.cy - ex.y * hx * W / 2 - ey.y * hy * Hh / 2 };
-    const d = { x: p.x - anchor.x, y: p.y - anchor.y };
-    const lx = d.x * ex.x + d.y * ex.y, ly = d.x * ey.x + d.y * ey.y;
-    const f = fromCenter ? 2 : 1;
-    let W2 = W, H2 = Hh;
-    if (proportional) {
-      const hv = { x: hx * W / f, y: hy * Hh / f };
-      const k = (lx * hv.x + ly * hv.y) / (hv.x * hv.x + hv.y * hv.y || 1);
-      W2 = W * k; H2 = Hh * k;
-    } else {
-      if (hx) W2 = (f * lx) / hx;
-      if (hy) H2 = (f * ly) / hy;
-    }
-    if (Math.abs(W2) < 1) W2 = Math.sign(W2 || 1);
-    if (Math.abs(H2) < 1) H2 = Math.sign(H2 || 1);
-    const c = fromCenter ? anchor : { x: anchor.x + ex.x * hx * W2 / 2 + ey.x * hy * H2 / 2, y: anchor.y + ex.y * hx * W2 / 2 + ey.y * hy * H2 / 2 };
-    this.aff = { cx: c.x, cy: c.y, sx: W2 / this.B.w, sy: H2 / this.B.h, rot: a0.rot };
-    return anchor;
+  /**
+   * V, on the first press that sticks (View → Snap on, not a turn): found with the layers' masks on again for the moment
+   * (they are off for the preview), as they were when it began.
+   */
+  private findV() {
+    const due = this.vDue;
+    if (!due) return;
+    this.vDue = null;
+    for (const m of this.maskStates) m.s.mask!.enabled = m.enabled;
+    try { this.V = snapScene(due, this.doc ?? app.doc!).moved; } finally { for (const m of this.maskStates) m.s.mask!.enabled = false; }
+  }
+
+  /**
+   * The box around what the transformed layers show (see V), as the box `q`, moved by (dx, dy), places it: exact, not
+   * rounded to whole pixels.
+   */
+  private shownBox(q: Quad, dx = 0, dy = 0): Rect {
+    const B = this.B, V = this.V;
+    if (!V || !B.w || !B.h || (V.x === B.x && V.y === B.y && V.w === B.w && V.h === B.h)) return exactBounds(q, dx, dy);
+    const folded = quadWarp(B, q);
+    if (folded) return exactBounds(folded.outline(V), dx, dy);
+    const h = homography(rectQuad(B), q);
+    return exactBounds(rectQuad(V).map(p => applyH(h, p.x, p.y)) as Quad, dx, dy);
   }
 
   /**
    * A handle dragged on a box that is square to the picture (not turned, or by quarter turns): the edges it moves
-   * stick to the targets, as a moved layer's edges do (a corner's both ways, a side's one way, both opposite edges
-   * with Alt). In proportion the nearer one sets the size and the other way follows. The lines shown are the
-   * targets the moved edges then lie on.
+   * stick as a moved layer's do, to the lines of the scene and to the places where the gap beside the edge equals
+   * another (a corner's both ways, a side's one way, both opposite edges with Alt). The edges are those of what the
+   * layers show (see V). In proportion the nearer place sets the size and the other way follows. The hints shown are
+   * what then holds for the moved edges.
    */
-  private snapScale(t: Targets, hi: number, A: P, proportional: boolean, fromCenter: boolean) {
+  private snapScale(scene: Scene, hi: number, A: P, proportional: boolean, fromCenter: boolean) {
     const f = this.aff;
     if (!f) return;
     const cs = Math.cos(f.rot), sn = Math.sin(f.rot);
     if (Math.abs(cs * sn) > 1e-6) return;
-    /** the edges the handle moves, each way */
-    const moved = () => {
-      const h = this.handlePoints()[hi];
-      const xs: number[] = [], ys: number[] = [];
-      if (Math.abs(h.x - A.x) > 1e-6) { xs.push(h.x); if (fromCenter) xs.push(2 * A.x - h.x); }
-      if (Math.abs(h.y - A.y) > 1e-6) { ys.push(h.y); if (fromCenter) ys.push(2 * A.y - h.y); }
-      return { xs, ys };
-    };
-    const T = tol();
-    /** the nearest target within reach: d, how far the edge goes; m, by how much the size changes for it */
-    const nearest = (vals: number[], targets: number[], a: number) => {
+    const h = this.handlePoints()[hi];
+    /** the sides the handle moves, each way */
+    const sides = (hv: number, a: number): ('min' | 'max')[] => (Math.abs(hv - a) <= 1e-6 ? [] : fromCenter ? ['min', 'max'] : [hv > a ? 'max' : 'min']);
+    const sx = sides(h.x, A.x), sy = sides(h.y, A.y);
+    const T = tol(), b0 = this.shownBox(this.quad);
+    /** the nearest place within reach: d, how far the edge goes; m, by how much the size changes for it */
+    const nearest = (ax: 'x' | 'y', list: ('min' | 'max')[], a: number) => {
       let b: { d: number; m: number } | null = null;
-      for (const v of vals) for (const tt of targets) {
-        const d = tt - v, m = (tt - a) / (v - a);
-        if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
+      for (const side of list) {
+        const v = ax === 'x' ? (side === 'min' ? b0.x : b0.x + b0.w) : (side === 'min' ? b0.y : b0.y + b0.h);
+        if (Math.abs(v - a) <= 1e-6) continue;
+        for (const tt of sideTargets(b0, ax, side, scene, { tol: T, gaps: true, own: !fromCenter })) {
+          const d = tt - v, m = (tt - a) / (v - a);
+          if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
+        }
       }
       return b;
     };
-    const e0 = moved();
-    const bx = nearest(e0.xs, t.xs, A.x), by = nearest(e0.ys, t.ys, A.y);
-    if (!bx && !by) return;
-    let mx = bx?.m ?? 1, my = by?.m ?? 1;
-    if (proportional) mx = my = bx && (!by || Math.abs(bx.d) <= Math.abs(by.d)) ? bx.m : by!.m;
-    // (turned a quarter, the box's width runs along the picture's height)
-    const quarter = Math.abs(sn) > 0.5;
-    f.sx *= quarter ? my : mx; f.sy *= quarter ? mx : my;
-    f.cx = A.x + (f.cx - A.x) * mx; f.cy = A.y + (f.cy - A.y) * my;
-    this.quad = this.quadFromAffine(f);
-    const e1 = moved();
-    for (const v of e1.xs) { const x = t.xs.find(tt => Math.abs(tt - v) < 1e-3); if (x !== undefined) smartLines.push({ x }); }
-    for (const v of e1.ys) { const y = t.ys.find(tt => Math.abs(tt - v) < 1e-3); if (y !== undefined) smartLines.push({ y }); }
+    const bx = nearest('x', sx, A.x), by = nearest('y', sy, A.y);
+    if (bx || by) {
+      let mx = bx?.m ?? 1, my = by?.m ?? 1;
+      /** the ways whose place set the size */
+      const set = { x: !!bx, y: !!by };
+      if (proportional) {
+        const byX = !!bx && (!by || Math.abs(bx.d) <= Math.abs(by.d));
+        mx = my = byX ? bx!.m : by!.m;
+        set.x = byX; set.y = !byX;
+      }
+      const f0 = { ...f };
+      const put = () => {
+        Object.assign(f, f0);
+        // (turned a quarter, the box's width runs along the picture's height)
+        const quarter = Math.abs(sn) > 0.5;
+        f.sx *= quarter ? my : mx; f.sy *= quarter ? mx : my;
+        f.cx = A.x + (f.cx - A.x) * mx; f.cy = A.y + (f.cy - A.y) * my;
+        this.quad = this.quadFromAffine(f);
+      };
+      put();
+      // A gap the edge was put at may be gone where the box now lies (in proportion the other way changes too, and a
+      // neighbour can stop facing it): with nothing to say why, the edge is not stuck this time.
+      const h = snapHints(this.shownBox(this.quad), scene, { eps: 0.01, gaps: true, x: sx, y: sy });
+      const told = (ax: 'x' | 'y') => h.lines.some(l => l[ax] !== undefined) || h.gaps.some(g => g.axis === ax);
+      const lostX = set.x && !told('x'), lostY = set.y && !told('y');
+      if (lostX || lostY) {
+        if (proportional) mx = my = 1;
+        else { if (lostX) mx = 1; if (lostY) my = 1; }
+        put();
+      }
+    }
+    showHints(this.shownBox(this.quad), scene, { x: sx, y: sy });
   }
 
   up() {
     if (!this.drag) return;
+    const moved = !!this.drag.last;
     this.drag = null;
     clearSmart();
-    app.update('overlay');
-    // a free quad that is still a parallelogram can go back to affine mode — keep free for simplicity
-    if (!this.aff && isParallelogram(this.quad)) { /* stays free */ }
+    // (a distorted box drawn quickly while dragged is drawn as finely as Enter makes it once let go, see drawDistorted;
+    // a mask being transformed too, see showMask)
+    if (moved && !this.aff) this.redraw('overlay'); else app.update('overlay');
   }
 
   dblclick(e: PEvent) { if (this.active && pointInPoly({ x: e.x, y: e.y }, this.quad)) this.apply(); }
 
+  /**
+   * Shift, Alt or Ctrl pressed or let go while a handle or the box is dragged: the drag is worked out again where
+   * the pointer is, with the keys as they now are, without waiting for the mouse to move.
+   */
+  private keyChanged(e: KeyboardEvent) {
+    const dr = this.drag;
+    if (!this.active || !dr?.last || e.repeat || !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
+    this.move({ ...dr.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
+  }
+
+  keyup(e: KeyboardEvent) {
+    this.keyChanged(e);
+    if (e.key.startsWith('Arrow')) this.letGoKeys();
+  }
+
+  /** An arrow key held, let go (or the window lost the keyboard meanwhile): the preview drawn as applied again. */
+  private letGoKeys = () => {
+    if (!this.nudging) return;
+    this.nudging = false;
+    if (this.active) this.redraw('overlay');
+  };
+
   keydown(e: KeyboardEvent) {
     if (!this.active) return false;
+    this.keyChanged(e);
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { this.cancel(); return true; }
     const n = e.shiftKey ? 10 : 1;
     const dx = e.key === 'ArrowLeft' ? -n : e.key === 'ArrowRight' ? n : 0;
     const dy = e.key === 'ArrowUp' ? -n : e.key === 'ArrowDown' ? n : 0;
     if (dx || dy) {
+      // (held, its repeats move the box quickly: see nudging; a single press is drawn as applied)
+      this.nudging = e.repeat;
       this.quad = this.quad.map(p => ({ x: p.x + dx, y: p.y + dy })) as Quad;
       if (this.aff) { this.aff.cx += dx; this.aff.cy += dy; }
       this.redraw('overlay');
@@ -854,9 +1296,77 @@ export class TransformTool extends Tool {
       g.strokeStyle = 'rgba(0,0,0,0.7)'; g.lineWidth = 1;
       g.strokeRect(Math.round(p.x) - 3.5, Math.round(p.y) - 3.5, 7, 7);
     }
-    const c = v.toScreen((this.quad[0].x + this.quad[2].x) / 2, (this.quad[0].y + this.quad[2].y) / 2);
+    const pivot = quadCenter(this.quad), c = v.toScreen(pivot.x, pivot.y);
     g.beginPath(); g.arc(c.x, c.y, 3, 0, Math.PI * 2); g.strokeStyle = '#fff'; g.stroke();
     g.restore();
+  }
+
+  /**
+   * The status bar's hint says what the handles do now: by the mode, and by «Keep proportions» for the keys (a type
+   * layer on its own is not offered what it cannot take).
+   */
+  get hintKey() {
+    if (this.mode === 'distort') return 'hint.transformDistort';
+    if (this.mode === 'perspective') return 'hint.transformPerspective';
+    return (keepRatio() ? 'hint.transformRatio' : 'hint.transform') + (this.canDistort() ? '' : 'Type');
+  }
+
+  /** The transform under way, for the test access (testhooks.ts): its mode, its box, and whether one is dragged. */
+  state() {
+    return {
+      active: this.active, mode: this.mode, dragging: !!this.drag, aff: this.aff ? { ...this.aff } : null,
+      quad: this.quad.map(p => [p.x, p.y] as [number, number]),
+      // (the preview drawn quickly, an arrow key held: see nudging)
+      quick: this.nudging,
+      // (a distorted box: the tiles of the last drawing at the picture's full size, see drawDistorted)
+      tiles: this.tileCounts ? { ok: this.tileCounts.ok, exact: this.tileCounts.exact.map(r => ({ ...r })), warped: this.tileCounts.warped } : null,
+    };
+  }
+
+  /** How many pictures' pixels, or reduced copies of them, the transform keeps (none once it has ended: see read, rips). */
+  keptPixels() { return this.read.size + [...this.rips.values()].reduce((n, m) => n + m.size, 0); }
+
+  /**
+   * Distort and Perspective are not offered for a type layer on its own (its corners only scale: it would stop
+   * being type). Among several layers or in a group type is distorted with them, and asked about when applied.
+   */
+  private canDistort() { return !this.textLayer; }
+
+  /** The mode chosen (a button of the options bar, an item of the menu); chosen again, back to the ordinary one. */
+  private setMode(m: Mode) {
+    if (!this.active || (m !== 'free' && !this.canDistort())) return;
+    this.mode = this.mode === m ? 'free' : m;
+    app.update('options', 'overlay', 'status');
+  }
+
+  /** The box flipped in place, along its own width ('h') or height ('v'); a distorted one keeps its outline. */
+  private flip(axis: 'h' | 'v') {
+    if (!this.active) return;
+    if (this.aff) {
+      if (axis === 'h') this.aff.sx = -this.aff.sx; else this.aff.sy = -this.aff.sy;
+      this.quad = this.quadFromAffine(this.aff);
+    } else this.quad = flipQuad(this.quad, axis);
+    this.redraw('options', 'overlay');
+  }
+
+  /**
+   * The right-click menu while a transform is under way; none in the middle of a drag. A press that has not moved yet
+   * is not one: on a Mac a click with Ctrl held, which begins a drag as any press does, asks for the menu, so that
+   * drag is let go and the menu shown.
+   */
+  contextMenu(): CtxItem[] | null {
+    if (!this.active || app.doc !== this.doc) return null;
+    const dr = this.drag;
+    if (dr?.last && (dr.last.x !== dr.start.x || dr.last.y !== dr.start.y)) return null;
+    this.drag = null;
+    const off = !this.canDistort();
+    return [
+      { label: t('cmd.flipLayerH'), run: () => this.flip('h') },
+      { label: t('cmd.flipLayerV'), run: () => this.flip('v') },
+      '-',
+      { label: t('opt.distort'), checked: this.mode === 'distort', disabled: off, run: () => this.setMode('distort') },
+      { label: t('opt.perspective'), checked: this.mode === 'perspective', disabled: off, run: () => this.setMode('perspective') },
+    ];
   }
 
   options() {
@@ -878,7 +1388,10 @@ export class TransformTool extends Tool {
         f[axis] = s;
         this.quad = this.quadFromAffine(f);
         this.redraw();
-        if (fin) app.update('options');
+        // (the field shows what was taken, 0 as 0.1 %. Set in place: the bar drawn anew here, as the field is left
+        // for the next one, took that one away with the focus just put into it, and what was typed next went to the
+        // editor's own keys)
+        if (fin) (axis === 'sx' ? wField : hField).set(pct(s));
       };
       const wField = numberField({ label: 'W', value: pct(a.sx), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sx', v, fin) });
       const hField = numberField({ label: 'H', value: pct(a.sy), min: -10000, max: 10000, step: 0.1, unit: '%', width: 50, onChange: (v, fin) => scale('sy', v, fin) });
@@ -887,47 +1400,91 @@ export class TransformTool extends Tool {
         app.settings.transformKeepRatio = on;
         app.saveSettings();
         link.classList.toggle('on', on);
+        app.update('status');
       }, 'toggle' + (keepRatio() ? ' on' : ''));
       els.push(
         wField, link, hField,
         numberField({ label: t('opt.angle'), value: Math.round(a.rot * 1800 / Math.PI) / 10, min: -360, max: 360, step: 0.1, unit: '°', width: 44, onChange: v => { if (!this.aff) return; this.aff.rot = v * Math.PI / 180; this.quad = this.quadFromAffine(this.aff); this.redraw(); } }),
-        sep(),
-        iconButton('flipH', t('cmd.flipLayerH'), () => { if (!this.aff) return; this.aff.sx = -this.aff.sx; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
-        iconButton('flipV', t('cmd.flipLayerV'), () => { if (!this.aff) return; this.aff.sy = -this.aff.sy; this.quad = this.quadFromAffine(this.aff); this.redraw('options'); }),
       );
     } else {
-      els.push(span(t('opt.distortMode')));
+      // (a distorted box has no one width, height or angle to show)
+      els.push(span(t('opt.boxDistorted')));
     }
-    els.push(sep(), span(t('hint.transformKeys')));
+    const modeButton = (m: 'distort' | 'perspective'): HTMLElement => {
+      const tip = t(m === 'distort' ? 'opt.distortTip' : 'opt.perspectiveTip');
+      const b = iconButton(m, tip, () => this.setMode(m), 'toggle' + (this.mode === m ? ' on' : ''));
+      b.dataset.mode = m;
+      if (this.canDistort()) return b;
+      // unavailable: the tooltip says why (a disabled button takes no pointer, so what holds it shows the tooltip);
+      // the button keeps its name for screen readers
+      b.disabled = true;
+      b.removeAttribute('title');
+      b.setAttribute('aria-label', tip);
+      return el('span', { class: 'opt-off', title: t('opt.noDistortType') }, b);
+    };
+    els.push(
+      sep(),
+      iconButton('flipH', t('cmd.flipLayerH'), () => this.flip('h')),
+      iconButton('flipV', t('cmd.flipLayerV'), () => this.flip('v')),
+      sep(),
+      modeButton('distort'), modeButton('perspective'),
+    );
     els.push(endGroup(textButton(t('dlg.cancel'), () => this.cancel()), textButton(t('opt.apply'), () => this.apply(), true)));
     return els;
   }
 }
 
-/** Affine pixel transform of a surface canvas living at (sx, sy); masks (fill 255) keep white outside. */
-function transformPixels(src: HTMLCanvasElement, sx: number, sy: number, M: DOMMatrix, fill: 0 | 255, d: { width: number; height: number }) {
-  const corners = rectQuad({ x: sx, y: sy, w: src.width, h: src.height }).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
-  let r = quadBounds(corners);
-  if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
-  const c = createCanvas(r.w, r.h);
-  const g = ctx2d(c);
-  if (fill === 255) {
-    g.fillStyle = '#fff'; g.fillRect(0, 0, r.w, r.h);
-    g.globalCompositeOperation = 'destination-out';
-    g.beginPath(); corners.forEach((p, i) => (i ? g.lineTo(p.x - r.x, p.y - r.y) : g.moveTo(p.x - r.x, p.y - r.y))); g.closePath(); g.fill();
-    g.globalCompositeOperation = 'source-over';
-  }
-  g.imageSmoothingQuality = 'high';
-  g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M).translate(sx, sy));
-  g.drawImage(src, 0, 0);
-  return { c, x: r.x, y: r.y };
+/** The quad is a rectangle that stands square to the picture (not turned, skewed or distorted; flipped or turned by quarters it still is). */
+function isSquare(q: Quad): boolean {
+  const e = 1e-6;
+  const level = (a: P, b: P) => Math.abs(a.y - b.y) < e, upright = (a: P, b: P) => Math.abs(a.x - b.x) < e;
+  return (level(q[0], q[1]) && level(q[2], q[3]) && upright(q[1], q[2]) && upright(q[3], q[0]))
+    || (upright(q[0], q[1]) && upright(q[2], q[3]) && level(q[1], q[2]) && level(q[3], q[0]));
 }
 
 /** The quad's bounds moved by (dx, dy), exact (quadBounds rounds them out to whole pixels). */
-function exactBounds(q: Quad, dx: number, dy: number): Rect {
+function exactBounds(q: P[], dx: number, dy: number): Rect {
   const xs = q.map(p => p.x + dx), ys = q.map(p => p.y + dy);
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+/**
+ * Where a mask differs from its value beyond its own area (what it holds, see maskContentBounds), as the box around
+ * that within each square of a grid laid over the mask, empty squares left out: finer than one box around all of it,
+ * so that one thing it holds far off does not decide where all the others go (see landing).
+ */
+function maskContentParts(m: LayerMask): Rect[] {
+  const W = m.w, Hh = m.h, src = maskDetail(m);
+  const a = readPixels(src, 0, 0, W, Hh).data;
+  // (squares of 64 pixels, larger in a large mask: at most 64 of them each way)
+  const T = Math.max(64, Math.ceil(Math.max(W, Hh) / 64)), cols = Math.ceil(W / T), n = cols * Math.ceil(Hh / T);
+  const x0 = new Int32Array(n).fill(W), y0 = new Int32Array(n), x1 = new Int32Array(n).fill(-1), y1 = new Int32Array(n);
+  for (let y = 0, i = 3; y < Hh; y++) {
+    const row = Math.floor(y / T) * cols;
+    for (let x = 0; x < W; x++, i += 4) {
+      if (!a[i]) continue;
+      const k = row + Math.floor(x / T);
+      if (x1[k] < 0) y0[k] = y;
+      if (x < x0[k]) x0[k] = x;
+      if (x > x1[k]) x1[k] = x;
+      y1[k] = y;
+    }
+  }
+  const out: Rect[] = [];
+  for (let k = 0; k < n; k++) if (x1[k] >= 0) out.push({ x: x0[k] + m.x, y: y0[k] + m.y, w: x1[k] - x0[k] + 1, h: y1[k] - y0[k] + 1 });
+  return out;
+}
+
+/** The part of the picture in view in a pane (document coordinates; none: a point at its corner). */
+function viewRect(v: Viewport, d: Doc): Rect {
+  const a = v.toDoc(0, 0), b = v.toDoc(v.w, v.h);
+  return rectIntersect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }, { x: 0, y: 0, w: d.width, h: d.height }) ?? { x: 0, y: 0, w: 0, h: 0 };
+}
+
+/** Is a wholly within b? */
+function within(a: Rect, b: Rect): boolean {
+  return a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
 }
 
 function unionRect(a: Rect, b: Rect): Rect {

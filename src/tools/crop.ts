@@ -1,13 +1,16 @@
 import { app } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
-import { Layer, Surface } from '../core/layer';
+import { Layer } from '../core/layer';
+import { warpMask } from '../core/maskpixels';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
-import { snapPoint, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol } from '../core/snap';
+import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
+import { contentTargets, snapEdges } from '../core/contentbounds';
 import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
 import { span, spacer, endGroup, textButton } from './transform';
+import { convexQuad, cropCorner } from './transformgeometry';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
 import { openDialog } from '../ui/dialog';
@@ -139,6 +142,23 @@ export class CropTool extends Tool<CropOpts> {
   /** Is there a document; resets the frame when the document changed. `rect` may be null after Esc. */
   private ensure() { if (!app.doc) return false; if (this.docId !== app.doc.id) this.reset(); return true; }
 
+  /** The frame as it is now (document pixels), or null when there is none. */
+  frame(): Rect | null { return this.rect ? { ...this.rect } : null; }
+
+  /** What the frame's proportions follow: the preset's ratio or size in pixels, and the orientation. */
+  frameShape(): string {
+    const p = this.preset();
+    return JSON.stringify([p?.r ?? 0, p?.px ?? null, this.o.portrait]);
+  }
+
+  /**
+   * The options were replaced (settings imported) while the frame is up: when its proportions changed (`before` was
+   * frameShape then), the frame of the new ones, as on choosing the preset; the same ones keep the frame.
+   */
+  optionsReplaced(before: string) {
+    if (this.frameShape() !== before && this.rect) this.fitRatio();
+  }
+
   /** Remove the crop frame (Esc / Cancel); a new one can be drawn by dragging. */
   private clear() { this.rect = null; this.drag = null; this.swapped = null; app.update('overlay', 'options'); }
 
@@ -227,7 +247,7 @@ export class CropTool extends Tool<CropOpts> {
     return v;
   }
 
-  private handleAt(e: PEvent): [number, number] | null {
+  private handleAt(e: PointerPosition): [number, number] | null {
     const r = this.rect;
     if (!r) return null;
     const v = app.viewport;
@@ -239,13 +259,26 @@ export class CropTool extends Tool<CropOpts> {
     return null;
   }
 
-  hover(e: PEvent) {
-    if (!this.ensure()) return;
-    const h = this.handleAt(e);
+  cursorAt(e: PointerPosition) {
+    if (!this.ensure()) return this.cursor;
+    const h = this.drag ? this.drag.h : this.handleAt(e);
     const r = this.rect;
-    const inside = !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
-    const c = h ? (h[0] && h[1] ? (h[0] === h[1] ? 'nwse-resize' : 'nesw-resize') : h[0] ? 'ew-resize' : 'ns-resize') : inside ? 'move' : arrowBadgeCursor('crop');
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+    const inside = this.drag ? this.drag.mode === 'move' : !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
+    if (!h) return inside ? 'move' : this.cursor;
+    if (!h[0] || !h[1]) return h[0] ? 'ew-resize' : 'ns-resize';
+    return h[0] === h[1] ? 'nwse-resize' : 'nesw-resize';
+  }
+
+  /**
+   * What the frame's edges stick to: the picture's edges, its middle and the guides, and where the picture's content
+   * ends when it has transparent margins (the outermost pixels of all the visible layers together that are not
+   * transparent), so that the margins can be cut off exactly.
+   */
+  private targets(): Targets {
+    const tg = collectTargets();
+    if (!snapEnabled()) return tg;
+    const c = contentTargets(app.doc!);
+    return { xs: [...tg.xs, ...c.xs], ys: [...tg.ys, ...c.ys] };
   }
 
   down(e: PEvent) {
@@ -253,20 +286,33 @@ export class CropTool extends Tool<CropOpts> {
     const h = this.handleAt(e);
     const r = this.rect;
     const inside = !!r && e.x > r.x && e.y > r.y && e.x < r.x + r.w && e.y < r.y + r.h;
-    const start = h || inside ? { x: e.x, y: e.y } : snapPoint(e.x, e.y);
+    const start = h || inside ? { x: e.x, y: e.y } : snapPointTo(e.x, e.y, this.targets());
     this.drag = { mode: h ? 'handle' : inside ? 'move' : 'new', h: h || undefined, start, r: r ? { ...r } : { x: start.x, y: start.y, w: 0, h: 0 } };
   }
 
   move(e: PEvent) {
     const dr = this.drag;
-    if (!dr) return;
-    const p = snapPoint(e.x, e.y);
+    if (!dr || !app.doc) return;
+    const tg = this.targets();
+    const p = snapPointTo(e.x, e.y, tg);
     const ratio = this.ratio() || (e.shift ? (dr.mode === 'new' ? 1 : dr.r.w / dr.r.h) : 0);
     if (dr.mode === 'move') {
       // moved whole, the frame's edges (and middle) stick to the picture's edges, middle and guides within a few
       // screen pixels, so a frame as wide or as high as the picture is easy to place exactly; it can go past them
       const r0 = { ...dr.r, x: dr.r.x + e.x - dr.start.x, y: dr.r.y + e.y - dr.start.y };
-      const s = snapRect(r0, collectTargets(null, false));
+      const s = snapRect(r0, collectTargets());
+      // its edges (not its middle) stick to where the picture's content ends as well, each way to whichever is nearer
+      if (snapEnabled()) {
+        const c = snapEdges(r0, contentTargets(app.doc), tol());
+        for (const axis of ['x', 'y'] as const) {
+          const near = c[axis], key = axis === 'x' ? 'dx' : 'dy';
+          const i = smartLines.findIndex(l => l[axis] !== undefined);
+          if (!near || (i >= 0 && Math.abs(s[key]) <= Math.abs(near.d))) continue;
+          s[key] = near.d;
+          if (i >= 0) smartLines.splice(i, 1);
+          smartLines.push({ [axis]: near.t });
+        }
+      }
       this.rect = { ...dr.r, x: Math.round(r0.x + s.dx), y: Math.round(r0.y + s.dy) };
     } else if (dr.mode === 'new') {
       let w = p.x - dr.start.x, h = p.y - dr.start.y;
@@ -276,7 +322,7 @@ export class CropTool extends Tool<CropOpts> {
         // the edge the ratio sets sticks to the picture's edges, middle and guides too, as with a corner handle
         // (unless the pointer's own edge has stuck to something)
         if (snapEnabled() && !smartLines.some(s => s[byW ? 'x' : 'y'] !== undefined)) {
-          const T = tol(), tg = collectTargets(null, false);
+          const T = tol();
           const o = byW ? dr.start.y : dr.start.x, cur = byW ? h : w;
           let best: { d: number; t: number } | null = null;
           for (const t of byW ? tg.ys : tg.xs) {
@@ -318,7 +364,7 @@ export class CropTool extends Tool<CropOpts> {
         // lands on its target
         const dragAxis = byW ? 'x' : 'y';
         if (snapEnabled() && !smartLines.some(s => s[dragAxis] !== undefined)) {
-          const T = tol(), tg = collectTargets(null, false);
+          const T = tol();
           let best: { d: number; size: number; line: { x?: number; y?: number } } | null = null;
           const tryEdge = (edge: number, targets: number[], toSize: (t: number) => number, axis: 'x' | 'y', cur: number) => {
             for (const t of targets) {
@@ -417,7 +463,9 @@ export class CropTool extends Tool<CropOpts> {
     if (!r || r.w < 1 || r.h < 1) return;
     // pixel preset: the result is scaled to the exact size (portrait swaps width and height)
     const px = this.preset()?.px;
-    const W = px ? (this.o.portrait ? px.h : px.w) : d.width, H = px ? (this.o.portrait ? px.w : px.h) : d.height;
+    // (in whole pixels, at least one: a stored size of 640.5 × 0.5 gave the picture a size it could not be saved with)
+    const whole1 = (v: number) => Math.max(1, Math.round(v));
+    const W = px ? whole1(this.o.portrait ? px.h : px.w) : d.width, H = px ? whole1(this.o.portrait ? px.w : px.h) : d.height;
     // the frame is the whole image: nothing to cut, but a pixel preset still changes the size (4K → Full HD)
     const whole = r.x === 0 && r.y === 0 && r.w === d.width && r.h === d.height;
     // With Delete Cropped Pixels a whole frame still cuts away what layers have beyond the canvas (kept by
@@ -763,11 +811,15 @@ function roundRect(r: Rect): Rect {
 export class PerspCropTool extends Tool {
   readonly id = 'perspCrop';
   readonly iconName = 'perspCrop';
+  cursor = arrowBadgeCursor('perspCrop');
   private quad: Quad | null = null;
   private docId = -1;
+  /** The corner dragged (0 to 3), 4 for the whole frame, −1 for a new rectangle. */
   private drag: { i: number; start: P; quad: Quad } | null = null;
   /** Esc / Cancel removed the frame: no frame until a new one is dragged out (like the crop tool). */
   private cleared = false;
+  /** Where the press under way began on the screen, and whether it and the press before it were drags, not clicks. */
+  private press = { sx: 0, sy: 0, dragged: false, draggedBefore: false };
 
   constructor() { super({}); }
 
@@ -787,10 +839,26 @@ export class PerspCropTool extends Tool {
     else if (!this.quad && !this.cleared) this.reset();
     return !!this.quad;
   }
-  private clear() { this.quad = null; this.drag = null; this.cleared = true; this.docId = app.doc?.id ?? -1; app.update('overlay', 'options'); }
+  /** The frame's four corners as they are now (document pixels, clockwise from the top left), or null when there is none. */
+  corners(): P[] | null { return this.quad ? this.quad.map(p => ({ ...p })) : null; }
+  private clear() {
+    this.quad = null; this.drag = null; this.cleared = true; this.docId = app.doc?.id ?? -1;
+    app.update('overlay', 'options');
+    app.viewport.updateCursor();
+  }
+
+  /** The corner of the frame under the pointer (its number), or -1. */
+  private cornerAt(e: PointerPosition): number {
+    const v = app.viewport;
+    // (the nearest corner within reach: corners brought close together are each taken where they are)
+    let best = -1, bd = 10;
+    this.quad?.forEach((p, i) => { const s = v.toScreen(p.x, p.y), d = Math.hypot(s.x - e.sx, s.y - e.sy); if (d < bd) { best = i; bd = d; } });
+    return best;
+  }
 
   down(e: PEvent) {
     if (!app.doc) return;
+    this.press = { sx: e.sx, sy: e.sy, dragged: false, draggedBefore: this.press.dragged };
     if (!this.ensure()) {
       // no frame: drag out a new rectangle, its corners can then be moved
       this.quad = rectQuad({ x: e.x, y: e.y, w: 0, h: 0 });
@@ -798,15 +866,16 @@ export class PerspCropTool extends Tool {
       this.drag = { i: -1, start: { x: e.x, y: e.y }, quad: this.quad };
       return;
     }
-    const v = app.viewport;
     const q = this.quad!;
-    let idx = q.findIndex(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; });
+    let idx = this.cornerAt(e);
     if (idx < 0 && pointInPoly({ x: e.x, y: e.y }, q)) idx = 4;
     if (idx < 0) return;
     this.drag = { i: idx, start: { x: e.x, y: e.y }, quad: q.map(p => ({ ...p })) as Quad };
   }
 
   move(e: PEvent) {
+    // (further than a hand shakes during a click: a drag)
+    if (Math.hypot(e.sx - this.press.sx, e.sy - this.press.sy) > 3) this.press.dragged = true;
     const dr = this.drag;
     if (!dr) return;
     const dx = e.x - dr.start.x, dy = e.y - dr.start.y;
@@ -818,23 +887,39 @@ export class PerspCropTool extends Tool {
     }
     const q = dr.quad.map(p => ({ ...p })) as Quad;
     if (dr.i === 4) q.forEach(p => { p.x += dx; p.y += dy; });
-    else q[dr.i] = { x: q[dr.i].x + dx, y: q[dr.i].y + dy };
+    else {
+      q[dr.i] = cropCorner(dr.quad, dr.i, { x: q[dr.i].x + dx, y: q[dr.i].y + dy }, 1 / app.doc!.zoom);
+      if (!convexQuad(q)) return;
+    }
     this.quad = q;
     app.update('overlay');
   }
 
   up() {
-    // a click without dragging leaves no frame
-    if (this.drag?.i === -1 && this.quad && Math.abs(this.quad[2].x - this.quad[0].x) < 2) this.clear();
+    // a click without dragging leaves no frame, nor does a drag along a line (a frame flat as a line, no crop gives)
+    if (this.drag?.i === -1 && this.quad && (Math.abs(this.quad[2].x - this.quad[0].x) < 2 || Math.abs(this.quad[2].y - this.quad[0].y) < 2)) this.clear();
     this.drag = null;
   }
 
-  hover(e: PEvent) {
-    if (!this.ensure()) { const c = arrowBadgeCursor('perspCrop'); if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); } return; }
-    const v = app.viewport;
-    const onCorner = this.quad!.some(p => { const s = v.toScreen(p.x, p.y); return Math.hypot(s.x - e.sx, s.y - e.sy) < 10; });
-    const c = onCorner ? 'pointer' : pointInPoly({ x: e.x, y: e.y }, this.quad!) ? 'move' : arrowBadgeCursor('perspCrop');
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+  /**
+   * A double click inside the frame applies the crop, as Enter and the Apply button do. Nothing happens on a corner
+   * (corners are for moving), outside the frame, with no frame (the first click of the two never puts one), and when
+   * either press of the two was a drag: a frame just dragged out, moved or reshaped is not applied by the click
+   * that follows it at once.
+   */
+  dblclick(e: PEvent) {
+    const d = app.doc;
+    if (!d || this.docId !== d.id || !this.quad || this.drag) return;
+    if (this.press.dragged || this.press.draggedBefore) return;
+    if (this.cornerAt(e) >= 0 || !pointInPoly({ x: e.x, y: e.y }, this.quad)) return;
+    this.apply();
+  }
+
+  cursorAt(e: PointerPosition) {
+    if (!this.ensure()) return this.cursor;
+    if (this.drag) return this.drag.i === 4 ? 'move' : this.cursor;
+    const onCorner = this.cornerAt(e) >= 0;
+    return !onCorner && pointInPoly(e, this.quad!) ? 'move' : this.cursor;
   }
 
   keydown(e: KeyboardEvent) {
@@ -849,6 +934,9 @@ export class PerspCropTool extends Tool {
     if (!this.ensure()) return;
     const d = app.doc!;
     const q = this.quad!;
+    // three corners in a line, two in one place, a crossed or caved-in frame: no straightening gives it (the result
+    // would be sampled from a line, a transparent picture); said, the frame stays to be changed
+    if (!convexQuad(q)) { toast(t('app.perspCropShape'), 'error', 6000); return; }
     const len = (a: P, b: P) => Math.hypot(b.x - a.x, b.y - a.y);
     const W = Math.max(1, Math.round((len(q[0], q[1]) + len(q[3], q[2])) / 2));
     const H = Math.max(1, Math.round((len(q[0], q[3]) + len(q[1], q[2])) / 2));
@@ -860,13 +948,10 @@ export class PerspCropTool extends Tool {
     const c = app.viewport.toScreen((q[0].x + q[1].x + q[2].x + q[3].x) / 4, (q[0].y + q[1].y + q[2].y + q[3].y) / 4);
     const inv = homography(rectQuad({ x: 0, y: 0, w: W, h: H }), q); // dst -> src
     const dst = { x: 0, y: 0, w: W, h: H };
-    const conv = (s: Surface) => {
-      s.replace(warp(s.canvas, s.x, s.y, inv, dst), 0, 0);
-    };
     const walk = (l: Layer) => {
       if (l.kind === 'text') { l.kind = 'raster'; l.text = null; }
-      if (!l.isGroup) conv(l.content);
-      if (l.mask) conv(l.mask);
+      if (!l.isGroup) l.content.replace(warp(l.canvas, l.x, l.y, inv, dst), 0, 0);
+      if (l.mask) l.mask.replace(warpMask(l.mask, inv, dst), 0, 0);
       l.children.forEach(walk);
       l.touch();
     };

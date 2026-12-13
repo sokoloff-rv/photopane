@@ -1,6 +1,6 @@
 import { app } from '../app';
 import { t } from '../i18n';
-import { Tool, PEvent } from './tool';
+import { Tool, PEvent, type PointerPosition } from './tool';
 import { AdjustSession } from '../core/adjust';
 import { gaussianBlur, smoothstep } from '../core/filters';
 import { createCanvas, ctx2d, clamp, el, cloneCanvas, readPixels } from '../core/util';
@@ -57,8 +57,6 @@ export class BlurGalleryTool extends Tool {
   private iris = { cx: 0, cy: 0, rx: 100, ry: 100, feather: 0.5, blur: 15 };
   private tilt = { cx: 0, cy: 0, angle: 0, focus: 100, trans: 150, blur: 15 };
   private drag: { what: string; start: { x: number; y: number }; snap: any; angle?: number; turned?: number; blur0?: number } | null = null;
-  /** The ring under the pointer (shown highlighted, with the value). */
-  private ringHover: string | null = null;
   /** GPU renderer of the on-screen proxy (null: CPU). */
   private gpu: GpuBlur | null = null;
   private timer = 0;
@@ -327,7 +325,7 @@ export class BlurGalleryTool extends Tool {
     this.proxy = null;
     this.gpu?.dispose();
     this.gpu = null;
-    this.ringHover = null;
+    this.drag = null;
     this.applying = false;
     // the layer copy and the session are large on big photos: not kept after the tool is done
     this.s = null;
@@ -372,7 +370,9 @@ export class BlurGalleryTool extends Tool {
     return this.pins.map((p, i) => ({ id: 'pin' + i, x: p.x, y: p.y }));
   }
 
-  private hit(e: PEvent) {
+  private hit(e: Pick<PointerPosition, 'sx' | 'sy'>) {
+    const sh = this.splitHandle();
+    if (sh && Math.hypot(e.sx - sh.x, e.sy - sh.y) < 14) return 'split';
     const hs = this.handles();
     for (const h of hs) { const s = this.scr(h.x, h.y); if (Math.hypot(s.x - e.sx, s.y - e.sy) < 10) return h.id; }
     // the ring around a pin / the centre: drag along it to change the blur
@@ -400,13 +400,13 @@ export class BlurGalleryTool extends Tool {
     return Math.atan2(e.sx - s.x, -(e.sy - s.y));
   }
 
-  hover(e: PEvent) {
-    if (!this.active) return;
-    const h = this.hit(e);
-    const ring = h?.startsWith('ring:') ? h.slice(5) : null;
-    if (ring !== this.ringHover) { this.ringHover = ring; app.update('overlay'); }
-    const c = h ? (ring ? 'grab' : h === 'center' || h.startsWith('pin') ? 'move' : 'pointer') : this.mode === 'field' ? 'copy' : 'default';
-    if (c !== this.cursor) { this.cursor = c; app.viewport.updateCursor(); }
+  cursorAt(e: PointerPosition) {
+    const h = this.drag?.what ?? this.hit(e);
+    if (!h) return this.mode === 'field' ? 'copy' : 'default';
+    if (h === 'split' || h === 'rx') return 'ew-resize';
+    if (h === 'ry') return 'ns-resize';
+    if (h.startsWith('ring:')) return this.drag ? 'grabbing' : 'grab';
+    return h === 'center' || h.startsWith('pin') ? 'move' : 'pointer';
   }
 
   /** The before/after handle: a knob at the bottom of the view on the line. */
@@ -418,9 +418,8 @@ export class BlurGalleryTool extends Tool {
 
   down(e: PEvent) {
     if (!this.active) return;
-    const sh = this.splitHandle();
-    if (sh && Math.hypot(e.sx - sh.x, e.sy - sh.y) < 14) { this.drag = { what: 'split', start: { x: e.x, y: e.y }, snap: null }; return; }
     let h = this.hit(e);
+    if (h === 'split') { this.drag = { what: h, start: { x: e.x, y: e.y }, snap: null }; return; }
     if (!h && this.mode === 'field') {
       this.pins.push({ x: e.x, y: e.y, blur: this.pins[this.selPin]?.blur ?? 15 });
       this.selPin = this.pins.length - 1;
@@ -433,7 +432,6 @@ export class BlurGalleryTool extends Tool {
       const id = h.slice(5);
       if (id.startsWith('pin')) { this.selPin = parseInt(id.slice(3)); app.update('options'); }
       this.drag = { what: h, start: { x: e.x, y: e.y }, snap: null, angle: this.ringAngle(id, e), turned: 0, blur0: this.getBlur(id) };
-      this.cursor = 'grabbing'; app.viewport.updateCursor();
       return;
     }
     if (h.startsWith('pin')) { this.selPin = parseInt(h.slice(3)); app.update('options'); }
@@ -478,10 +476,7 @@ export class BlurGalleryTool extends Tool {
     this.schedule();
   }
 
-  up() {
-    if (this.drag?.what.startsWith('ring:')) { this.cursor = 'grab'; app.viewport.updateCursor(); }
-    this.drag = null;
-  }
+  up() { this.drag = null; }
 
   keydown(e: KeyboardEvent) {
     if (!this.active) return false;
@@ -523,6 +518,7 @@ export class BlurGalleryTool extends Tool {
       g.moveTo(sh.x + 5, sh.y); g.lineTo(sh.x + 2, sh.y - 3); g.lineTo(sh.x + 2, sh.y + 3); g.closePath();
       g.fillStyle = '#fff'; g.fill();
     }
+    const hover = this.drag?.what ?? (v.pointer.inside ? this.hit(v.pointer) : null);
     for (const h of this.handles()) {
       const s = v.toScreen(h.x, h.y);
       const big = h.id === 'center' || h.id.startsWith('pin');
@@ -533,7 +529,7 @@ export class BlurGalleryTool extends Tool {
       if (big) {
         // the blur ring around a pin: drag along it to change the blur
         const blur = this.getBlur(h.id);
-        const active = this.ringHover === h.id || this.drag?.what === 'ring:' + h.id;
+        const active = hover === 'ring:' + h.id;
         const end = -Math.PI / 2 + Math.PI * 2 * Math.min(1, blur / RING_TURN);
         g.beginPath(); g.arc(s.x, s.y, 14, 0, Math.PI * 2);
         g.strokeStyle = active ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.25)'; g.lineWidth = 4; g.stroke();

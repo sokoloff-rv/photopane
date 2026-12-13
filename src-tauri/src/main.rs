@@ -6,9 +6,90 @@ use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
-/// File paths in a command line (a double-clicked .psd, "Open with"), without the program and flags.
-fn files_in(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    args.into_iter().skip(1).filter(|a| !a.starts_with('-')).collect()
+/// File paths in a command line (a double-clicked .psd, "Open with"), without the program and flags. A relative path
+/// (a file named in a terminal: `PhotoPane photo.png`) is made whole in `cwd`, the folder that launch was made in
+/// (none known, or empty: left as it is): the page reads the file by its path, copies it (Copy Path) and shows its
+/// folder (Show in Explorer) by it, long after, from another folder (a second launch hands its files to the first).
+/// A path with `..` in it (`../photo.png`) is given without them (without_steps_up): the page's file access refuses one.
+fn files_in(args: impl IntoIterator<Item = String>, cwd: Option<&std::path::Path>) -> Vec<String> {
+    let cwd = cwd.filter(|d| !d.as_os_str().is_empty());
+    args.into_iter()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| {
+            let path = std::path::Path::new(&a);
+            let whole = match cwd {
+                Some(dir) if !a.is_empty() && path.is_relative() => dir.join(path),
+                _ => path.to_path_buf(),
+            };
+            if a.is_empty() || !has_steps_up(&whole) {
+                return if whole.as_path() == path { a.clone() } else { whole.to_string_lossy().into_owned() };
+            }
+            without_steps_up(&whole).to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+/// Whether a path has a `..` in it.
+fn has_steps_up(path: &std::path::Path) -> bool {
+    path.components().any(|c| c == std::path::Component::ParentDir)
+}
+
+/// A whole path with `..` in it, without them: the file's own path as the system finds it where it is there (links
+/// followed, as the system reads the `..` after one), else each `..` taking off the folder before it (none above the
+/// root). Windows: without the `\\?\` the system's own path comes with (without_verbatim).
+fn without_steps_up(path: &std::path::Path) -> std::path::PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(found) => without_verbatim(found),
+        Err(_) => lexically_without_steps_up(path),
+    }
+}
+
+/// A path with each `..` taking off the folder before it, `.` dropped; a `..` at the root (or after a drive) is
+/// dropped too, and one at the start of a relative path kept.
+fn lexically_without_steps_up(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let last = out.components().next_back();
+                let folder = matches!(last, Some(Component::Normal(_)));
+                let root = matches!(last, Some(Component::RootDir | Component::Prefix(_)));
+                if folder {
+                    out.pop();
+                } else if !root {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Windows' own form of a whole path (`\\?\C:\…`, `\\?\UNC\server\share\…`, as canonicalize gives it) as paths
+/// are usually written (`C:\…`, `\\server\share\…`): the page shows and copies it. Any other path as it is.
+fn without_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    let Some(s) = path.to_str() else { return path };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+/// The folder PhotoPane was launched in, as it was then (see files_in).
+static LAUNCH_DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+fn launch_dir() -> Option<&'static std::path::Path> {
+    LAUNCH_DIR.get_or_init(|| std::env::current_dir().ok()).as_deref()
 }
 
 /// Files the system hands over while PhotoPane runs (a later launch, Windows: three files opened at once start it
@@ -48,7 +129,7 @@ fn startup_files(state: tauri::State<'_, OpenedFiles>) -> Vec<String> {
     let mut opened = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     opened.ready = true;
     let mut files: Vec<String> = Vec::new();
-    for f in files_in(std::env::args()).into_iter().chain(opened.waiting.drain(..)) {
+    for f in files_in(std::env::args(), launch_dir()).into_iter().chain(opened.waiting.drain(..)) {
         if !files.contains(&f) {
             files.push(f);
         }
@@ -319,7 +400,8 @@ extern "system" {
 }
 
 /// Windows: tells Explorer that file associations changed (associate_psd, forget_psd), opens an address in the
-/// system's program for it (shell_open), gives the app its taskbar identity (set_taskbar_id).
+/// system's program for it (shell_open), gives the app its taskbar identity (set_taskbar_id), shows a file in
+/// Explorer (shell_reveal).
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
@@ -333,9 +415,18 @@ extern "system" {
         show_cmd: i32,
     ) -> *mut std::ffi::c_void;
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    // (shell_reveal: a file's id in the shell made of its path, Explorer opened with that item selected, the id freed)
+    fn ILCreateFromPathW(path: *const u16) -> *mut std::ffi::c_void;
+    fn SHOpenFolderAndSelectItems(
+        folder: *const std::ffi::c_void,
+        count: u32,
+        items: *const *const std::ffi::c_void,
+        flags: u32,
+    ) -> i32;
+    fn ILFree(id: *mut std::ffi::c_void);
 }
 
-/// Windows: the COM apartment of the thread that opens an address (shell_open).
+/// Windows: the COM apartment of the thread that opens an address (shell_open) or shows a file (shell_reveal).
 #[cfg(windows)]
 #[link(name = "ole32")]
 extern "system" {
@@ -594,6 +685,110 @@ fn report_page(query: &str) -> Option<String> {
         .then(|| format!("https://photopane.net/report?{query}"))
 }
 
+/// A tab's menu, Show in Explorer (Reveal in Finder, Show in Folder): the system's file manager opened at the folder
+/// of a picture's file, the file selected in it (Linux: the folder opened). Only for a file that is there
+/// (revealed_file): for one that is not, the error is REVEAL_GONE, which the page tells apart from the file manager
+/// failing to show a file that is there (on Windows, a path longer than the shell takes). The path is never part of
+/// a command line: on Windows it is turned into the shell's own id of the file, on macOS and Linux it is one argument
+/// of the program started, as it is.
+#[tauri::command(async)]
+fn reveal_file(path: String) -> Result<(), String> {
+    let file = revealed_file(&path).ok_or(REVEAL_GONE)?;
+    #[cfg(windows)]
+    let r = shell_reveal(&file);
+    #[cfg(not(windows))]
+    let r = {
+        let (program, args) = reveal_command(&file, cfg!(target_os = "macos")).ok_or("the file has no folder")?;
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        launched(command, std::time::Duration::from_secs(2))
+    };
+    r
+}
+
+/// A program started (the file manager's launcher, `open` or `xdg-open`), and how it went as far as is known within
+/// `wait`: an error when it could not start or ended with a failure then (xdg-open with nothing to open folders with);
+/// still running then, it counts as done. It is waited for to the end on a thread of its own, whenever that is, so
+/// that no finished process is left behind unreaped.
+#[cfg(any(not(windows), test))]
+fn launched(mut command: std::process::Command, wait: std::time::Duration) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(wait) {
+        Ok(Ok(status)) if !status.success() => Err(format!("the file manager could not be opened ({status})")),
+        Ok(Err(e)) => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// reveal_file's error for a path that names no file on this computer (moved, renamed or deleted since it was opened):
+/// the page says so (tabs.ts).
+const REVEAL_GONE: &str = "gone";
+
+/// The file a path names, when it may be shown in the file manager: a whole path (not one read from the folder the
+/// app happens to run in), without a NUL, of a file that exists (not a folder, nor a file moved or deleted since).
+fn revealed_file(path: &str) -> Option<std::path::PathBuf> {
+    let file = std::path::Path::new(path);
+    (!path.contains('\0') && file.is_absolute() && file.is_file()).then(|| file.to_path_buf())
+}
+
+/// What shows a file in the file manager on macOS and Linux: the program and its arguments. macOS: Finder opens the
+/// folder with the file selected (`open -R`). Linux: the folder is opened in the program the system has for folders
+/// (nothing selects a file in every file manager). The path is an argument of its own, whatever characters it has.
+#[cfg(any(not(windows), test))]
+fn reveal_command(file: &std::path::Path, mac: bool) -> Option<(&'static str, Vec<std::ffi::OsString>)> {
+    if mac {
+        return Some(("open", vec!["-R".into(), file.as_os_str().to_os_string()]));
+    }
+    let folder = file.parent().filter(|p| !p.as_os_str().is_empty())?;
+    Some(("xdg-open", vec![folder.as_os_str().to_os_string()]))
+}
+
+/// Windows: Explorer opened at a file's folder, the file selected (SHOpenFolderAndSelectItems). The path goes to the
+/// shell as it is and comes back as the shell's id of the file, so nothing in it is read as a command line: spaces,
+/// commas, quotes, letters of any alphabet (`explorer.exe /select,` splits its argument at commas and quotes, and
+/// opens the Documents folder when it cannot read it). An Explorer window already open at that folder is used. On a
+/// thread of its own, its COM apartment set as the shell asks.
+#[cfg(windows)]
+fn shell_reveal(file: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    let path = shell_path(file.as_os_str().encode_wide());
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let item = ILCreateFromPathW(path.as_ptr());
+        let result = if item.is_null() {
+            Err("the file was not found".to_string())
+        } else {
+            // (no items listed: the id is the file's own, its folder is opened and it is the one selected)
+            let r = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+            ILFree(item);
+            if r >= 0 {
+                Ok(())
+            } else {
+                Err(format!("the folder could not be opened ({r:#010x})"))
+            }
+        };
+        if com >= 0 {
+            CoUninitialize();
+        }
+        result
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the folder could not be opened".into()))
+}
+
+/// A path as the Windows shell reads it: UTF-16 with backslashes only (a path given with `/` is not found), ended
+/// with a zero.
+#[cfg(any(windows, test))]
+fn shell_path(path: impl Iterator<Item = u16>) -> Vec<u16> {
+    path.map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).chain(Some(0)).collect()
+}
+
 /// Whether quitting would lose anything (a picture with unsaved changes, a tool's work under way), as the page says
 /// each time it changes (reportUnsaved in desktop.ts): macOS asks whether to quit and wants the answer at once
 /// (mac_quit).
@@ -719,6 +914,8 @@ fn main() {
             return;
         }
     }
+    // (the folder the launch was made in, before anything may change it: files named relative to it, see files_in)
+    let _ = launch_dir();
     let mut context = tauri::generate_context!();
     // The portable version: the app's folders (config, data and local data, its cache and logs below) are "PhotoPane
     // Data", and what resolves through them follows: the web view's storage (settings, downloaded AI models, fonts;
@@ -735,13 +932,13 @@ fn main() {
     tauri::Builder::default()
         .manage(OpenedFiles::default())
         // a second launch (a file opened from Explorer while PhotoPane runs) brings this window forward and
-        // opens the file here
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        // opens the file here (a relative path is the second launch's: made whole in the folder it was made in)
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-            open_files(app, files_in(args));
+            open_files(app, files_in(args, Some(std::path::Path::new(&cwd))));
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -788,7 +985,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -978,5 +1175,150 @@ mod tests {
             assert_eq!(psd_cleanup(Some(command), Some("PhotoPane.psd"), exe), none, "{command}");
         }
         assert_eq!(psd_cleanup(None, Some("PhotoPane.psd"), exe), none);
+    }
+
+    #[test]
+    fn only_a_file_that_is_there_is_shown_in_the_file_manager() {
+        // (the test's own program: a file that surely exists, by its whole path)
+        let exe = std::env::current_exe().unwrap();
+        let path = exe.to_str().unwrap();
+        assert_eq!(revealed_file(path), Some(exe.clone()));
+        let folder = exe.parent().unwrap().to_str().unwrap();
+        let gone = format!("{path}.no-such-file");
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let with_nul = format!("{path}\0.png");
+        for refused in ["", ".", name, "photo.png", "../photo.png", folder, gone.as_str(), with_nul.as_str()] {
+            assert_eq!(revealed_file(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_reported_gone_before_the_file_manager_is_asked() {
+        let exe = std::env::current_exe().unwrap();
+        let gone = format!("{}.no-such-file", exe.to_str().unwrap());
+        assert_eq!(reveal_file(gone), Err(REVEAL_GONE.to_string()));
+        assert_eq!(reveal_file("photo.png".into()), Err(REVEAL_GONE.to_string()));
+        assert_eq!(reveal_file(exe.parent().unwrap().to_str().unwrap().into()), Err(REVEAL_GONE.to_string()));
+    }
+
+    #[test]
+    fn a_file_named_by_a_relative_path_is_found_in_the_folder_the_launch_was_made_in() {
+        use std::path::Path;
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let dir = std::env::temp_dir();
+        assert!(dir.is_absolute());
+        let whole = dir.join("whole.png").to_string_lossy().into_owned();
+        let got = files_in(args(&["PhotoPane", "photo.png", "--flag", whole.as_str(), "sub/b c.psd"]), Some(dir.as_path()));
+        let expected = [dir.join("photo.png"), dir.join(&whole), dir.join("sub/b c.psd")].map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(got, expected);
+        assert!(got.iter().all(|f| Path::new(f).is_absolute()), "{got:?}");
+        // a whole path stays as it was given
+        assert_eq!(got[1], whole);
+        // no folder known, or an empty one: as given
+        assert_eq!(files_in(args(&["PhotoPane", "photo.png"]), None), ["photo.png"]);
+        assert_eq!(files_in(args(&["PhotoPane", "photo.png"]), Some(Path::new(""))), ["photo.png"]);
+        assert!(files_in(args(&["PhotoPane"]), Some(dir.as_path())).is_empty());
+
+        // the file so found is one the file manager can show (revealed_file wants a whole path)
+        let name = format!("photopane-relative-{}.png", std::process::id());
+        let file = dir.join(&name);
+        std::fs::write(&file, b"x").unwrap();
+        let found = files_in(args(&["PhotoPane", name.as_str()]), Some(dir.as_path()));
+        let shown = revealed_file(&found[0]);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(shown, Some(file));
+        assert_eq!(revealed_file(&name), None);
+    }
+
+    #[test]
+    fn a_path_with_steps_up_is_given_without_them_so_the_page_can_read_the_file() {
+        use std::path::{Component, Path};
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let dir = std::env::temp_dir().join(format!("photopane-up-{}", std::process::id()));
+        let child = dir.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let file = dir.join("photo.png");
+        std::fs::write(&file, b"x").unwrap();
+        let own = without_verbatim(std::fs::canonicalize(&file).unwrap());
+        let whole_up = child.join("..").join("photo.png").to_string_lossy().into_owned();
+        let got = files_in(args(&["PhotoPane", "../photo.png", "./../missing.png", whole_up.as_str(), "photo.png"]), Some(child.as_path()));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&child);
+        let _ = std::fs::remove_dir(&dir);
+        // a file that is there: its own path as the system gives it (on Windows without \\?\), relative or whole
+        assert_eq!(got[0], own.to_string_lossy());
+        assert_eq!(got[2], own.to_string_lossy());
+        assert!(!got[0].starts_with(r"\\?\"), "{got:?}");
+        // one that is not: each `..` takes off the folder before it
+        assert_eq!(got[1], dir.join("missing.png").to_string_lossy());
+        for f in &got[..3] {
+            assert!(Path::new(f).is_absolute(), "{f}");
+            assert!(!Path::new(f).components().any(|c| c == Component::ParentDir), "{f}");
+        }
+        // (a path without them as before)
+        assert_eq!(got[3], child.join("photo.png").to_string_lossy());
+    }
+
+    #[test]
+    fn steps_up_are_taken_off_the_folder_before_them_never_past_the_root() {
+        use std::path::Path;
+        let plain = |p: &str| lexically_without_steps_up(Path::new(p));
+        assert_eq!(plain("/a/b/../c"), Path::new("/a/c"));
+        assert_eq!(plain("/a/./b/../../c/./d"), Path::new("/c/d"));
+        assert_eq!(plain("/a/../../../c"), Path::new("/c"));
+        assert_eq!(plain("../a/../../b"), Path::new("../../b"));
+        assert_eq!(plain("a/.."), Path::new(""));
+        // Windows' own form of a path as it is usually written; any other path as it is
+        let written = |p: &str| without_verbatim(p.into()).to_string_lossy().into_owned();
+        assert_eq!(written(r"\\?\C:\Photos\a.png"), r"C:\Photos\a.png");
+        assert_eq!(written(r"\\?\UNC\server\share\a.png"), r"\\server\share\a.png");
+        assert_eq!(written(r"\\?\Volume{0}\a.png"), r"\\?\Volume{0}\a.png");
+        assert_eq!(written(r"C:\Photos\a.png"), r"C:\Photos\a.png");
+        assert_eq!(written("/home/me/a.png"), "/home/me/a.png");
+    }
+
+    #[test]
+    fn a_launcher_that_fails_at_once_is_an_error_one_still_running_is_not_waited_for() {
+        let shell = |script: &str| {
+            let mut c = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+            c.args(if cfg!(windows) { ["/C", script] } else { ["-c", script] });
+            c
+        };
+        let wait = std::time::Duration::from_secs(10);
+        assert_eq!(launched(shell("exit 0"), wait), Ok(()));
+        assert!(launched(shell("exit 3"), wait).is_err());
+        assert!(launched(std::process::Command::new("photopane-no-such-program"), wait).is_err());
+        // (one that goes on: done when the time is up, not when it ends)
+        let started = std::time::Instant::now();
+        let slow = if cfg!(windows) { "ping -n 6 127.0.0.1 >NUL" } else { "sleep 5" };
+        assert_eq!(launched(shell(slow), std::time::Duration::from_millis(200)), Ok(()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    }
+
+    #[test]
+    fn the_file_shown_is_one_argument_whatever_its_name() {
+        use std::path::Path;
+        // spaces, a comma, quotes, an ampersand, a name that starts like an option, Cyrillic: all in one argument
+        let file = Path::new("/home/me/Мои фото, 2026/-R \"best\" & $HOME; rm.png");
+        let (program, args) = reveal_command(file, true).unwrap();
+        assert_eq!(program, "open");
+        assert_eq!(args, [std::ffi::OsString::from("-R"), file.as_os_str().to_os_string()]);
+        // Linux: the folder alone, the file's name not passed on
+        let (program, args) = reveal_command(file, false).unwrap();
+        assert_eq!(program, "xdg-open");
+        assert_eq!(args, [Path::new("/home/me/Мои фото, 2026").as_os_str().to_os_string()]);
+        // (a bare name has no folder to open)
+        assert_eq!(reveal_command(Path::new("photo.png"), false), None);
+        assert!(reveal_command(Path::new("photo.png"), true).is_some());
+    }
+
+    #[test]
+    fn the_shell_gets_the_path_whole_with_backslashes_and_a_zero_at_the_end() {
+        let wide = |s: &str| shell_path(s.encode_utf16());
+        let expected = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let path = r"C:\Users\me\Мои фото, 2026\a b, c & d (1).png";
+        assert_eq!(wide(path), expected(path));
+        assert_eq!(wide("C:/Users/me/Мои фото/a.png"), expected(r"C:\Users\me\Мои фото\a.png"));
+        assert_eq!(wide(""), [0]);
     }
 }

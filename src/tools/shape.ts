@@ -1,18 +1,26 @@
 import { app, PaintTarget } from '../app';
 import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { RGB, css } from '../core/color';
+import { css } from '../core/color';
 import { newRasterLayer, numberedName } from '../core/layer';
-import { snapPoint, clearSmart } from '../core/snap';
+import { snapScene, snapPointIn, snapCornerIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { keepExtent } from '../core/snapgeometry';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
-import { snap45 } from './select';
+import { snap45, EDGES } from './select';
 import { applyBuffer } from './paint';
 import { createCanvas, ctx2d } from '../core/util';
 
 type ShapeKind = 'rect' | 'ellipse' | 'triangle' | 'line';
 const SHAPE_ICONS: Record<ShapeKind, string> = { rect: 'square', ellipse: 'circle', triangle: 'shapeTriangle', line: 'line' };
-/** `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one */
-interface ShapeOpts { kind: ShapeKind; fill: boolean; fillColor: RGB; strokeWidth: number; strokeColor: RGB; radius: number; layer: 'current' | 'new' }
+/**
+ * `layer`: where a shape is drawn, the layer selected in the Layers panel (drawn in pixels) or a new one. The colours
+ * are not the tool's own: a shape is filled with the foreground colour and stroked with the background colour (a line
+ * is drawn in the foreground colour), so the options and the toolbar's squares are the same two colours.
+ */
+interface ShapeOpts { kind: ShapeKind; fill: boolean; strokeWidth: number; radius: number; layer: 'current' | 'new' }
+
+/** A shape this big is drawn (2 pixels or more either way); a smaller one is a click, which draws nothing. */
+const big = (k: { x0: number; y0: number; x1: number; y1: number }) => Math.abs(k.x1 - k.x0) >= 2 || Math.abs(k.y1 - k.y0) >= 2;
 
 export class ShapeTool extends Tool<ShapeOpts> {
   readonly id = 'shape';
@@ -21,31 +29,109 @@ export class ShapeTool extends Tool<ShapeOpts> {
   get iconName() { return SHAPE_ICONS[this.o.kind] ?? 'shape'; }
   private a: { x: number; y: number } | null = null;
   private b: { x: number; y: number } | null = null;
+  /** where the shape was pressed: as the pointer was, and as it stuck (the same until it sticks) */
+  private pressed = { raw: { x: 0, y: 0 }, stuck: { x: 0, y: 0 } };
   private live = { shift: false, alt: false };
+  /**
+   * what the shape's edges stick to while it is drawn (View → Snap): the canvas, the guides and what the layers show;
+   * found, and the press stuck to it, once the shape is big enough to be drawn (see big; a click, though the pointer
+   * wobbled, reads no layer): undefined till then
+   */
+  private scene: Scene | null | undefined = null;
+  /** Ctrl was held at the press: where it was pressed does not stick */
+  private ctrlAtStart = false;
+  /** Ctrl is held: drawn freely for the moment */
+  private free = false;
+  /** the drag's last pointer event: Ctrl pressed or let go applies to it at once */
+  private last: PEvent | null = null;
 
   constructor() {
-    super({ kind: 'rect', fill: true, fillColor: { r: 10, g: 132, b: 255 }, strokeWidth: 0, strokeColor: { r: 0, g: 0, b: 0 }, radius: 0, layer: 'current' });
+    super({ kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'current' });
   }
 
+  /** (the tool's own fill and stroke colours of earlier versions are dropped: the shape takes the toolbar's two) */
+  override loadOptions(saved: any) {
+    if (!saved) return;
+    const rest = { ...saved };
+    delete rest.fillColor; delete rest.strokeColor;
+    super.loadOptions(rest);
+  }
+
+  /** The options show the two colours. */
+  override colorsChanged(_fg: boolean) { app.update('options'); }
+
   down(e: PEvent) {
-    const p = snapPoint(e.x, e.y);
-    this.a = p; this.b = { ...p };
+    this.scene = undefined;
+    this.free = this.ctrlAtStart = e.ctrl;
+    this.last = null;
+    this.a = { x: e.x, y: e.y }; this.b = { ...this.a };
+    this.pressed = { raw: { ...this.a }, stuck: { ...this.a } };
   }
 
   move(e: PEvent) {
     if (!this.a) return;
+    this.last = e;
     this.live = { shift: e.shift, alt: e.alt };
-    this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : snapPoint(e.x, e.y);
+    this.free = e.ctrl;
+    if (this.scene === undefined) {
+      this.b = this.o.kind === 'line' && e.shift ? snap45(this.a, { x: e.x, y: e.y }) : { x: e.x, y: e.y };
+      if (big(this.geom())) {
+        this.scene = snapEnabled() ? snapScene(null).scene : null;
+        if (this.scene && !this.ctrlAtStart) this.pressed.stuck = snapPointIn(this.pressed.raw.x, this.pressed.raw.y, this.scene);
+      }
+    }
+    const snap = this.scene && !e.ctrl ? this.scene : null;
+    const a = this.pressed.stuck;
+    if (this.o.kind === 'line' && e.shift) { this.a = a; this.b = snap45(a, { x: e.x, y: e.y }); }
+    else {
+      const target = snap
+        ? (this.o.kind === 'line' || this.live.alt ? snapPointIn(e.x, e.y, snap) : snapCornerIn(a, e, snap))
+        : { x: e.x, y: e.y };
+      // (a narrow shape across an edge, both its sides stuck to it, is not squeezed flat, nor a line to a point: see keepExtent)
+      const k = keepExtent(this.pressed.raw, e, a, target, this.o.kind === 'line');
+      this.a = k.a; this.b = k.b;
+    }
+    this.hints();
     app.update('overlay');
   }
 
-  /** Alt (from the centre) and Shift (square/circle) pressed or released mid-drag apply at once, without moving. */
+  /**
+   * The lines the shape's edges lie on, and equal gaps / margins for its moving edges, as it comes out (held square or
+   * drawn from its centre, not every edge is where the pointer is); a line's, those its end lies on.
+   */
+  private hints() {
+    clearSmart();
+    if (!this.scene || this.free || !this.a || !this.b) return;
+    if (this.o.kind === 'line') { showHints({ x: this.b.x, y: this.b.y, w: 0, h: 0 }, this.scene, { gaps: false, x: ['min'], y: ['min'] }); return; }
+    const k = this.geom();
+    const gapX = !this.live.alt && this.b.x !== this.a.x ? [this.b.x > this.a.x ? 'max' : 'min'] as const : [];
+    const gapY = !this.live.alt && this.b.y !== this.a.y ? [this.b.y > this.a.y ? 'max' : 'min'] as const : [];
+    showHints({ x: k.x0, y: k.y0, w: k.x1 - k.x0, h: k.y1 - k.y0 }, this.scene, { gaps: !this.live.alt, x: EDGES, y: EDGES, gapX, gapY });
+  }
+
+  /**
+   * Alt (from the centre) and Shift (square/circle) pressed or released mid-drag apply at once, without moving; so does
+   * Ctrl (drawn freely or stuck again where the pointer is).
+   */
   keydown(e: KeyboardEvent) {
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; app.update('overlay'); return true; }
+    this.ctrlChanged(e);
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) {
+      if (this.last) this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+      else { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+      return true;
+    }
     return false;
   }
   keyup(e: KeyboardEvent) {
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; app.update('overlay'); }
+    this.ctrlChanged(e);
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) {
+      if (this.last) this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+      else { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+    }
+  }
+  private ctrlChanged(e: KeyboardEvent) {
+    if (!this.a || !this.last || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;
+    this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
   }
 
   /** Geometry in document coordinates. */
@@ -81,12 +167,12 @@ export class ShapeTool extends Tool<ShapeOpts> {
     if (o.kind === 'line') {
       g.lineWidth = Math.max(1, o.strokeWidth || 2);
       g.lineCap = 'round';
-      g.strokeStyle = css(o.strokeWidth ? o.strokeColor : o.fillColor);
+      g.strokeStyle = css(app.fg);
       g.stroke();
       return;
     }
-    if (o.fill) { g.fillStyle = css(o.fillColor); g.fill(); }
-    if (o.strokeWidth > 0) { g.lineWidth = o.strokeWidth; g.lineJoin = 'round'; g.strokeStyle = css(o.strokeColor); g.stroke(); }
+    if (o.fill) { g.fillStyle = css(app.fg); g.fill(); }
+    if (o.strokeWidth > 0) { g.lineWidth = o.strokeWidth; g.lineJoin = 'round'; g.strokeStyle = css(app.bg); g.stroke(); }
   }
 
   up() {
@@ -95,8 +181,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
     this.a = null;
     clearSmart();
     const d = app.doc!;
-    const big = Math.abs(k.x1 - k.x0) >= 2 || Math.abs(k.y1 - k.y0) >= 2;
-    if (!big) { app.update('overlay'); return; }
+    if (!big(k)) { app.update('overlay'); return; }
     const pad = Math.ceil((this.o.kind === 'line' ? Math.max(1, this.o.strokeWidth || 2) : this.o.strokeWidth) / 2) + 2;
     const x = Math.floor(Math.min(k.x0, k.x1)) - pad, y = Math.floor(Math.min(k.y0, k.y1)) - pad;
     const w = Math.ceil(Math.abs(k.x1 - k.x0)) + pad * 2 + 1, h = Math.ceil(Math.abs(k.y1 - k.y0)) + pad * 2 + 1;
@@ -113,9 +198,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
       const buf = createCanvas(w, h), bg = ctx2d(buf);
       bg.translate(-x, -y);
       this.paint(bg, k);
-      // (on a mask the shape's colour stands for its grey: the fill's, or the stroke's for a line or an outline)
-      const o = this.o;
-      const color = kind === 'line' ? (o.strokeWidth ? o.strokeColor : o.fillColor) : (o.fill ? o.fillColor : o.strokeColor);
+      // (on a mask the shape's colour stands for its grey: the fill's, a line's, or the stroke's for an outline)
+      const color = kind === 'line' || this.o.fill ? app.fg : app.bg;
       applyBuffer(target, buf, x, y, 1, color);
       // (the changed part, for History: unmarked, its step kept the layer as it was before)
       target.surface.markDirtyDoc({ x, y, w, h });
@@ -132,7 +216,7 @@ export class ShapeTool extends Tool<ShapeOpts> {
     app.commit('tool.shape');
   }
 
-  cancel() { this.a = null; app.update('overlay'); }
+  cancel() { this.a = null; clearSmart(); app.update('overlay'); }
 
   overlay(g: CanvasRenderingContext2D) {
     if (!this.a || !this.b) return;
@@ -158,12 +242,13 @@ export class ShapeTool extends Tool<ShapeOpts> {
         { value: 'current', label: t('opt.shapeCurrent') }, { value: 'new', label: t('opt.shapeNew') },
       ], o.layer, v => this.set('layer', v), 'fit'),
       sep(),
+      // (the swatches are the toolbar's squares: a colour picked here is the foreground or background colour)
       o.kind !== 'line' ? checkbox(t('opt.fill'), o.fill, v => this.set('fill', v)) : null,
-      colorSwatch(o.fillColor, t('opt.fill'), c => this.set('fillColor', c)),
+      colorSwatch(app.fg, t(o.kind === 'line' ? 'opt.lineColor' : 'opt.fillColor'), c => app.setColor('fg', c)),
       sep(),
       // (on the brush size's scale too: on an even one, 1–3 px lines could not be set with the slider)
       numberField({ label: o.kind === 'line' ? t('opt.lineWidth') : t('opt.stroke'), value: o.strokeWidth, min: 0, max: 500, unit: 'px', log: true, onChange: v => this.set('strokeWidth', v) }),
-      colorSwatch(o.strokeColor, t('opt.stroke'), c => this.set('strokeColor', c)),
+      o.kind !== 'line' ? colorSwatch(app.bg, t('opt.strokeColor'), c => app.setColor('bg', c)) : null,
       o.kind === 'rect' ? sep() : null,
       // (the corner radius on the brush size's scale: on an even one, each pixel of the slider was 13 px of radius)
       o.kind === 'rect' ? numberField({ label: t('opt.radius'), value: o.radius, min: 0, max: 2000, unit: 'px', log: true, onChange: v => this.set('radius', v) }) : null,

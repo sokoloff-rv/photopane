@@ -1,7 +1,9 @@
 /**
  * Edit → Settings (Ctrl+K): the editor's own settings, in one list under group headings. Each one applies at once
  * and is kept with the others (app.settings in localStorage; the language under its own key). The last group is
- * the AI settings (local models, cloud services); a missing API key opens the window on its field.
+ * the AI settings (local models, cloud services); a missing API key opens the window on its field. Fonts: whether
+ * fonts may be downloaded from Google (the answer to the question asked before the first download, fontconsent.ts).
+ * Below them, Transfer Settings: the settings exported into a file and imported from one (settingstransfer.ts).
  */
 import { app } from '../app';
 import { el, setGpuAllowed } from '../core/util';
@@ -12,13 +14,15 @@ import { openDialog, confirmDialog, toast, resetDialogPositions } from './dialog
 import { resetPanelLayout } from './panels/panel';
 import { checkbox, select, numberField } from './controls';
 import { aiSettingsPane } from './aidialogs';
-import type { Service } from '../ai/cloud';
+import { keyOf, type Service } from '../ai/cloud';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
 import { getTheme, setTheme, resetTheme, THEMES } from './theme';
 import { getTextSize, setTextSize, resetTextSize, TEXT_SIZES } from './textsize';
 import { CHECKER_TONES, checkerTone, setCheckerTone, checkerColors } from './checker';
+import { googleConsent, setGoogleConsent } from '../core/gfonts';
+import { exportSettings, importSettings } from './settingstransfer';
 
 let isOpen = false;
 
@@ -92,6 +96,15 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     return group(t('prefs.workspace'), row(t('prefs.checker'), checker), over, wheel);
   };
 
+  const fonts = () => {
+    // (on: the consent to downloading from Google, as "Allow" in the question gives it; off: none, and the question
+    // is put before each download)
+    const google = checkbox(t('prefs.googleFonts'), googleConsent() === 'yes', setGoogleConsent);
+    const g = group(t('prefs.fonts'), google, el('div', { class: 'prefs-note muted sm' }, t('prefs.googleFontsNote')));
+    g.classList.add('prefs-fonts');
+    return g;
+  };
+
   const performance = () => {
     // (the steps beyond a lowered number go when the window closes: a number typed by mistake or a slider passing
     // through a low value takes none away)
@@ -114,12 +127,29 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     return group(t('prefs.performance'), row(t('prefs.history'), steps), gpu);
   };
 
+  const transfer = () => {
+    const out = el('button', { class: 'btn sm', type: 'button' }, t('xfer.exportBtn'));
+    out.addEventListener('click', () => void exportSettings());
+    const into = el('button', { class: 'btn sm', type: 'button' }, t('xfer.importBtn'));
+    into.addEventListener('click', () => void importSettings(() => {
+      build();
+      // (the key fields show the keys the settings have now: imported, or the ones kept; filled first, the balances
+      // are asked for with them)
+      for (const s of ['stability', 'topaz'] as Service[]) ai.keyField(s).value = keyOf(s) || '';
+      ai.refresh(true);
+    }));
+    const g = group(t('xfer.title'), el('div', { class: 'prefs-buttons' }, out, into),
+      el('div', { class: 'prefs-note muted sm' }, t('xfer.note')));
+    g.classList.add('prefs-transfer');
+    return g;
+  };
+
   const aiGroup = el('section', { class: 'prefs-group' }, aiHead, ai.el);
   /** Drawn anew in the current language and with the current values (the AI group is kept: it may be downloading). */
   const build = () => {
     aiHead.textContent = t('prefs.ai');
     const top = body.scrollTop;
-    body.replaceChildren(general(), workspace(), performance(), aiGroup);
+    body.replaceChildren(general(), workspace(), fonts(), performance(), aiGroup, transfer());
     body.scrollTop = top;
   };
   build();
@@ -234,8 +264,9 @@ function viewLimitsChanged() {
  * downloaded AI models, the recent colours, the recent files and the record of cloud spending (they are the user's,
  * not settings).
  * Reset: the options of every tool, the colours, the remembered values of the windows, the view's toggles
- * (rulers, guides, snapping), this window's settings, the language, the theme, the text size, and where windows and
- * panels were put.
+ * (rulers, guides, snapping), this window's settings, the language, the theme, the text size, where windows and
+ * panels were put, and the answer about downloading fonts from Google (asked again before the next download; the
+ * fonts already downloaded stay).
  */
 function resetAllSettings() {
   const s = app.settings;

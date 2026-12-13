@@ -1,7 +1,7 @@
 import { app } from '../../app';
 import { el } from '../../core/util';
 import { t } from '../../i18n';
-import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, LayerColor, LABEL_COLORS } from '../../core/layer';
+import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, removeEffect, LayerColor, LABEL_COLORS } from '../../core/layer';
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
@@ -19,6 +19,8 @@ const TW = 40, TH = 30;
 const MANY_DROP = new Set(['groupLayers', 'duplicate', 'deleteLayer']);
 /** The tooltips of the chains at the ends of the rows (see chainRows). */
 const CHAIN_TIPS = { selected: 'layers.linked', moves: 'layers.linkedMoves', inside: 'layers.linkedInside' };
+/** How far the rows of a layer's effects stand in from its «Effects» row (px): one group step. */
+const FX_NEST = 14;
 
 export class LayersPanel extends Panel {
   private list: HTMLElement;
@@ -28,11 +30,21 @@ export class LayersPanel extends Panel {
   /** Layers whose effects list is expanded (shown under the layer). */
   private fxOpen = new Set<number>();
   private fxSeen = new Set<number>();
+  /**
+   * Layers whose effects are folded under their «Effects» row (its arrow): that row alone is shown. Kept while the
+   * whole list is folded with the fx button; the panel's state for the session, not the document's.
+   */
+  private fxFolded = new Set<number>();
   private dragId = -1;
   /** A layer's name being typed in its row (rename): the field is kept through a redraw of the list. */
   private renaming: { id: number; input: HTMLInputElement } | null = null;
   /** (the list is being drawn again: its field taken out of the page for that is not done with) */
   private redrawing = false;
+  /**
+   * When an effect was last deleted with the cross of its row, or a further click of that double click was swallowed
+   * (0: the click after it has been let through).
+   */
+  private fxDeleted = 0;
 
   constructor() {
     super('panel.layers', 'layers');
@@ -43,6 +55,13 @@ export class LayersPanel extends Panel {
     this.list.addEventListener('dragover', e => this.onDragOver(e));
     this.list.addEventListener('drop', e => this.onDrop(e));
     this.list.addEventListener('dragleave', () => this.clearDrop());
+    // the further clicks of a double (or triple) click on an effect's cross do nothing: they would land on what moved
+    // under the pointer after the deletion (the next effect's cross, or the next layer's row, selecting it)
+    this.list.addEventListener('click', e => {
+      if (!this.fxDeleted) return;
+      if (e.detail > 1 && performance.now() - this.fxDeleted < 500) { e.stopPropagation(); this.fxDeleted = performance.now(); return; }
+      this.fxDeleted = 0;
+    }, true);
   }
 
   /** Layers selected in the panel (always includes the active one), in stack order. */
@@ -289,7 +308,8 @@ export class LayersPanel extends Panel {
       // expanded by default the first time a layer with effects is shown
       if (!this.fxSeen.has(l.id)) { this.fxSeen.add(l.id); this.fxOpen.add(l.id); }
       const open = this.fxOpen.has(l.id);
-      fx = el('button', { class: 'lrow-fx', title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
+      // (dimmed while the effects are all turned off with the eye of their «Effects» row, as the rows are)
+      fx = el('button', { class: 'lrow-fx' + (l.effects.disabled ? ' off' : ''), title: t('layers.fxHint') }, el('span', {}, 'fx'), icon(open ? 'chevronDown' : 'chevronRight', 11));
       fx.addEventListener('click', e => {
         e.stopPropagation();
         if (open) this.fxOpen.delete(l.id); else this.fxOpen.add(l.id);
@@ -327,18 +347,59 @@ export class LayersPanel extends Panel {
       this.activate(d, l, e, d.editMask && l.id === d.activeId);
     });
     r.addEventListener('dragstart', e => { this.dragId = l.id; e.dataTransfer!.effectAllowed = 'copyMove'; e.dataTransfer!.setData('text/x-layer', String(l.id)); });
-    r.addEventListener('dragend', () => { this.dragId = -1; this.clearDrop(); });
+    // (cancelled over the tab bar, with Esc: its mark goes)
+    r.addEventListener('dragend', () => { this.dragEnded(); app.tabs.markDrop(null); });
     return r;
   }
 
-  /** Effects listed under a layer: eye toggles an effect, double click opens Layer Style on it. */
+  /**
+   * Effects listed under a layer: the eye of the «Effects» row turns them all off and on again together (each keeps its
+   * own state: one hidden with its own eye stays hidden), an effect's eye toggles that effect, the cross at the end of
+   * its row (shown on the row pointed at) deletes it; a double click opens Layer Style on it. The effects' rows stand
+   * one step in from the «Effects» row, nested in it; the arrow after its label folds them and unfolds them again (the
+   * «Effects» row stays).
+   */
   private fxRows(d: Doc, l: Layer, depth: number) {
     const indent = depth * 14 + 34;
-    const head = el('div', { class: 'lfx-row head' }, el('span', { style: { width: indent + 'px' } }), el('span', { class: 'lfx-label' }, t('layers.effects')));
+    // (the effects' eyes one group step in, under the beginning of the «Effects» label)
+    const nested = indent + FX_NEST;
+    const folded = this.fxFolded.has(l.id);
+    // (the space before the eye keeps its width, so the eyes stay in their column in a narrow panel)
+    const pad = (w: number) => el('span', { class: 'lfx-pad', style: { width: w + 'px' } });
+    // a name cut short in a narrow panel shows whole in its tooltip
+    const label = (text: string) => {
+      const s = el('span', { class: 'lfx-label' }, text);
+      s.addEventListener('pointerover', () => { if (s.scrollWidth > s.clientWidth) s.dataset.tip = text; else delete s.dataset.tip; });
+      return s;
+    };
+    const allOff = !!l.effects.disabled;
+    // (the layer's own: on a screen without a pointer to hover, its effects' crosses are shown, styles.css)
+    const own = l.id === d.activeId || d.picked.has(l.id) ? ' act' : '';
+    // (their state for screen readers too: pressed while the effects are shown, expanded while the list is unfolded)
+    const master = el('button', { class: 'lrow-eye sm', title: t('layers.fxAll'), 'aria-pressed': String(!allOff) }, icon(allOff ? 'eyeOff' : 'eye', 13));
+    master.addEventListener('click', e => {
+      // (not a click of the row: two quick clicks on the eye are not a double click opening Layer Style)
+      e.stopPropagation();
+      if (!this.finishTool(l, true)) return;
+      // (the state now, not as drawn: two clicks before the list is drawn again turn them off and on)
+      if (l.effects.disabled) delete l.effects.disabled; else l.effects.disabled = true;
+      l.touch();
+      app.commit('h.layerProps');
+    });
+    // (UI state only: no step, the picture is not drawn again; not a click of the row, so two quick clicks on it are no
+    // double click opening Layer Style)
+    const fold = el('button', { class: 'lfx-fold', title: t('layers.fxFold'), 'aria-expanded': String(!folded) }, icon(folded ? 'chevronRight' : 'chevronDown', 11));
+    fold.addEventListener('click', e => {
+      e.stopPropagation();
+      if (this.fxFolded.has(l.id)) this.fxFolded.delete(l.id); else this.fxFolded.add(l.id);
+      app.update('layers');
+    });
+    const head = el('div', { class: 'lfx-row head' }, pad(indent - 26), master, label(t('layers.effects')), fold);
     // our own double click (isDouble), not the system one: two quick clicks on an effect's eye counted as a
     // double click on its row and opened Layer Style
     head.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}`, e)) this.openStyle(d, l); });
     this.list.append(head);
+    if (folded) return;
     for (const k of FX_KINDS) {
       // (several of a kind each have a row, the top one first)
       fxOf(l.effects, k).forEach((fxo, i) => {
@@ -347,14 +408,54 @@ export class LayersPanel extends Panel {
         const eye = el('button', { class: 'lrow-eye sm' }, icon(hidden ? 'eyeOff' : 'eye', 13));
         eye.addEventListener('click', e => {
           e.stopPropagation();
-          if (!this.finishTool(l)) return;
+          if (!this.finishTool(l, true)) return;
           // hidden effects keep their settings (each effect's eye only hides it, and shows it again as it was)
+          if (l.effects.disabled) {
+            // with them all turned off, this one's eye turns them on with this one alone shown (the others hidden with
+            // their own eyes), so that the eyes say what is drawn
+            delete l.effects.disabled;
+            for (const kk of FX_KINDS) for (const o of fxOf(l.effects, kk)) if (o.enabled || o._hidden) { o.enabled = false; o._hidden = true; }
+            fxo.enabled = true; delete fxo._hidden;
+          }
           // (the state now, not as drawn: two clicks before the list is drawn again turn it off and on)
-          if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
+          else if (!fxo.enabled) { fxo.enabled = true; delete fxo._hidden; } else { fxo.enabled = false; fxo._hidden = true; }
           l.touch();
           app.commit('h.layerProps');
         });
-        const row = el('div', { class: 'lfx-row' + (hidden ? ' off' : '') }, el('span', { style: { width: indent - 26 + 'px' } }), eye, el('span', { class: 'lfx-label' }, t('fx.' + k)));
+        // the effect deleted, as unchecked in Layer Style (one of several of its kind goes from the list); with all of
+        // them turned off, the others stay off
+        const del = el('button', { class: 'lfx-del', title: t('layers.fxDelete') }, icon('x', 12));
+        // a finger: the cross is not shown on another layer's rows (nothing hovered over it first, on a laptop with a
+        // touch screen too), so a tap there is a tap of the row (it deletes nothing). A pen hovers before it touches,
+        // as the mouse does: the cross it clicks was shown
+        let tapped = false;
+        del.addEventListener('pointerdown', e => { tapped = e.pointerType === 'touch'; });
+        del.addEventListener('click', e => {
+          const tap = tapped;
+          tapped = false;
+          if (tap && !own) return;
+          // (not a click of the row: two quick clicks on crosses are not a double click opening Layer Style)
+          e.stopPropagation();
+          // (a double click counts once)
+          if (e.detail > 1) return;
+          if (!this.finishTool(l, true)) return;
+          // (where it is now, not as drawn: a second click before the list is drawn again deletes nothing more)
+          const at = fxOf(l.effects, k).indexOf(fxo);
+          if (at < 0 || !(fxo.enabled || fxo._hidden)) return;
+          removeEffect(l.effects, k, at);
+          l.touch();
+          this.fxDeleted = performance.now();
+          app.commit('h.deleteFx');
+        });
+        // Delete or Backspace on the cross reached with the keyboard deletes its effect, not the layer
+        del.addEventListener('keydown', e => {
+          if ((e.key !== 'Delete' && e.key !== 'Backspace') || e.ctrlKey || e.metaKey || e.altKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          del.click();
+        });
+        // (dimmed when hidden with its own eye, or with all of them)
+        const row = el('div', { class: 'lfx-row' + own + (hidden || allOff ? ' off' : '') }, pad(nested - 26), eye, label(t('fx.' + k)), del);
         row.addEventListener('click', e => { if (this.isDouble(`fx:${l.id}:${k}:${i}`, e)) this.openStyle(d, l, k, i); });
         this.list.append(row);
       });
@@ -364,11 +465,13 @@ export class LayersPanel extends Panel {
   /**
    * Before a change made here to layer l: a transform under way is applied first, as before a command (it turns the
    * layer masks off while it is shown, and a step made in the middle of it kept them off). What other tools have
-   * under way (a lasso's outline, typed text) stays. False: the transform is still under way, or l is gone.
+   * under way (a lasso's outline, typed text) stays, unless `all`: then it is finished too, as before a command (the
+   * effects' eyes and crosses: their step holds the whole picture, and text still being typed in it came back with
+   * Redo after it was erased). False: the tool's work is still under way, or l is gone.
    */
-  private finishTool(l: Layer): boolean {
+  private finishTool(l: Layer, all = false): boolean {
     const t = app.tool;
-    if (t.id === 'transform' && t.busy()) { t.finish(); if (t.busy()) return false; }
+    if ((all || t.id === 'transform') && t.busy()) { t.finish(); if (t.busy()) return false; }
     return !!app.doc?.find(l.id);
   }
 
@@ -410,6 +513,8 @@ export class LayersPanel extends Panel {
     // (Blending Options was a second way to the same Layer Style window: only Layer Style… stays)
     const items: CtxItem[] = [
       { cmd: 'layerStyle' },
+      { cmd: 'copyStyle' },
+      { cmd: 'pasteStyle' },
       { cmd: 'clearStyle' },
       '-',
       // (the key goes through Edit → Clear, which deletes the layers when there is no selection)
@@ -523,6 +628,13 @@ export class LayersPanel extends Panel {
 
   /* ---------- drag & drop reordering ---------- */
   private dropInfo: { target: Layer; where: 'above' | 'below' | 'into' } | null = null;
+
+  /** A row is being dragged (the browser's own drag and drop): the tab bar takes it too (ui/tabs.ts). */
+  get dragging(): boolean { return this.dragId >= 0; }
+  /** The layers the row dragged now takes along (see dragged); none when no row is dragged. */
+  draggedLayers(): Layer[] { const d = app.doc; return d && this.dragId >= 0 ? this.dragged(d) : []; }
+  /** The drag is over: let go on the tab bar, its row may be gone (another document shown) before the browser says so. */
+  dragEnded() { this.dragId = -1; this.clearDrop(); }
 
   private clearDrop() {
     this.list.querySelectorAll('.drop-above,.drop-below,.drop-into').forEach(n => n.classList.remove('drop-above', 'drop-below', 'drop-into'));

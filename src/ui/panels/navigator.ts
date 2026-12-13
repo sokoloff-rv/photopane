@@ -20,6 +20,9 @@ export class NavigatorPanel extends Panel {
     this.slider = el('input', { type: 'range', class: 'range', min: -460, max: 416, step: 1 }) as HTMLInputElement;
     this.pct = el('input', { class: 'nav-pct', title: t('nav.zoomHint') }) as HTMLInputElement;
     this.pct.addEventListener('focus', () => this.pct.select());
+    // (the press that gives the field the focus does not put the caret into its text: in Safari that undid the
+    // selection, and what was typed went into the old number; pressed again, the field is edited as usual)
+    this.pct.addEventListener('mousedown', e => { if (document.activeElement !== this.pct) { e.preventDefault(); this.pct.focus(); } });
     this.pct.addEventListener('keydown', e => {
       e.stopPropagation();
       if (e.key === 'Enter') this.pct.blur();
@@ -32,6 +35,27 @@ export class NavigatorPanel extends Panel {
     });
     this.pct.addEventListener('blur', () => setTimeout(() => this.render(), 0));
     this.slider.addEventListener('input', () => app.viewport.setDeviceZoom(Math.pow(2, +this.slider.value / 100)));
+    // A double click on the slider: the zoom a picture gets as it is opened, for the view as it is now (fitted into it,
+    // never past 100 %), and it follows the window's size again until it is changed by hand. The very call App.addDoc
+    // makes, so the two cannot differ. (Its two presses have moved the thumb and the zoom on the way: the fit comes last.)
+    const reset = () => { if (app.doc) app.viewport.fit(true); };
+    // where and when the slider was last pressed: a press that then moved is a drag of the thumb, no click and no tap
+    let press = { at: -1e9, x: 0, y: 0 };
+    this.slider.addEventListener('pointerdown', e => { press = { at: e.timeStamp, x: e.clientX, y: e.clientY }; });
+    // (a click on the slider and at once a drag from the same spot: the drag's release comes as a double click too,
+    // at the place it was let go; the zoom dragged to stays)
+    this.slider.addEventListener('dblclick', e => { if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 4) reset(); });
+    // A finger's taps on a slider move its thumb and are no clicks, so no double click comes of them: two taps close in
+    // time and place are one (a tap: let go soon after and where it was pressed, so not the end of a drag), after
+    // everything the second tap itself does to the slider.
+    let tap = { at: -1e9, x: 0, y: 0 };
+    this.slider.addEventListener('pointerup', e => {
+      if (e.pointerType === 'mouse') return;
+      const isTap = e.timeStamp - press.at < 300 && Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 10;
+      const second = isTap && e.timeStamp - tap.at < 400 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 16;
+      tap = { at: isTap && !second ? e.timeStamp : -1e9, x: e.clientX, y: e.clientY };
+      if (second) setTimeout(reset, 0);
+    });
     const out = iconButton('zoomOut', t('cmd.zoomOut'), () => app.viewport.zoomStep(-1));
     const inn = iconButton('zoomIn', t('cmd.zoomIn'), () => app.viewport.zoomStep(1));
     this.body.append(el('div', { class: 'nav-view' }, this.canvas), el('div', { class: 'nav-zoom' }, out, this.slider, inn, this.pct));
@@ -98,6 +122,9 @@ export class NavigatorPanel extends Panel {
 
   render() {
     this.renderTitle();
+    // the slider's tooltip and its name in the language chosen now
+    const tip = t('nav.sliderHint');
+    if (this.slider.dataset.tip !== tip) { this.slider.dataset.tip = tip; this.slider.setAttribute('aria-label', t('nav.zoom')); }
     const d = app.doc;
     const view = this.canvas.parentElement!;
     const W = Math.max(40, view.clientWidth), H = Math.max(40, view.clientHeight);
@@ -138,7 +165,10 @@ export class NavigatorPanel extends Panel {
       g.restore();
     }
     const dz = app.viewport.deviceZoom();
-    if (document.activeElement !== this.slider) this.slider.value = String(Math.round(Math.log2(dz) * 100));
+    // (also while the slider has the focus, which a click leaves on it: the zoom set by its double click, by the window
+    // resized after it or by the wheel moves the thumb; while it is dragged this is the value it already has)
+    const sv = String(Math.round(Math.log2(dz) * 100));
+    if (this.slider.value !== sv) this.slider.value = sv;
     if (document.activeElement !== this.pct) this.pct.value = Math.round(dz * 1000) / 10 + '%';
   }
 }

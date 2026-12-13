@@ -1,7 +1,7 @@
 import { Layer, Surface, TILE, LayerKind, BlendMode, LayerEffects, TextData, LayerColor } from './layer';
 import { Selection } from './selection';
 import { createCanvas, ctx2d, uid, readPixels, clamp } from './util';
-import type { Doc } from './document';
+import { type Doc, type GuideColors, copyGuideColors } from './document';
 
 type Tile = ImageData | null;
 
@@ -30,6 +30,18 @@ interface DocSnap {
   ppi?: number;
   /** Doc.guides (a copy) */
   guides?: { h: number[]; v: number[] };
+  /** Doc.guideColors (a copy) */
+  guideColors?: GuideColors;
+}
+
+/**
+ * What a tool keeps with a step, for a copy of the document whose layers are `id`'s: the Move tool's pieces (see
+ * FloatSnap in tools/basic.ts) name their layers by `layerId`, and the copy's layers have ids of their own. (The pieces'
+ * canvases are shared: they are not drawn into once kept.)
+ */
+function floatFor(f: unknown, id: (n: number) => number): unknown {
+  const puts = (f as { puts?: { layerId: number }[] } | undefined)?.puts;
+  return puts ? { ...(f as object), puts: puts.map(u => ({ ...u, layerId: id(u.layerId) })) } : undefined;
 }
 
 /** (copied both ways: the guides of the document are changed in place as they are dragged) */
@@ -50,6 +62,8 @@ export class History {
   /** The version of its layer each surface had when its tiles in `cache` were taken or put back (see kept). */
   private vers = new WeakMap<Surface, number>();
   private newBytes = 0;
+  /** what a tool kept with the step forget() left the document at: the next step made takes it (see forget) */
+  private keptFloat: unknown;
 
   constructor(private doc: Doc) {}
 
@@ -60,6 +74,9 @@ export class History {
     this.newBytes = 0;
     const snap = this.snapshot();
     this.entries.splice(this.index + 1);
+    // (the first step after forget(): the pieces a move put down still float on it)
+    if (this.keptFloat !== undefined && !this.entries.length) snap.float = this.keptFloat;
+    this.keptFloat = undefined;
     this.entries.push({ label, snap, bytes: this.newBytes });
     this.index = this.entries.length - 1;
     // keep live selection objects only for recent steps (they hold document-sized canvases)
@@ -99,7 +116,8 @@ export class History {
 
   /**
    * Take over a copy of another document's history (Compare): the steps share their immutable tiles,
-   * layer ids are remapped so both documents stay independent, and the current step is restored here.
+   * layer ids are remapped so both documents stay independent, and the current step is restored here. The pieces a
+   * move put down float on in the copy too (moved again there, they are lifted off what they covered, see floatFor).
    */
   adopt(src: History) {
     const ids = new Map<number, number>();
@@ -109,7 +127,7 @@ export class History {
       label: e.label, bytes: e.bytes,
       snap: {
         ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
-        selObj: null, float: undefined,
+        selObj: null, float: floatFor(e.snap.float, id),
       },
     }));
     this.index = src.index;
@@ -117,16 +135,28 @@ export class History {
   }
 
   /**
-   * The guides were changed by hand (no step of their own): the current step and the ones next to it with the same
-   * guides take the new ones, so that undoing or redoing a step that left the guides as they were keeps them as they
-   * are now; a step that changed them (a crop, Image Size) still gives back its own.
+   * The steps are forgotten, the document left as it is now (a copy that starts its own history: the tab menu's
+   * Duplicate). What the steps knew of its layers' pixels stays, so that the first step made after shares them, and so
+   * do the pieces the move of the current step put down: they float on with that first step.
+   */
+  forget() {
+    this.keptFloat = this.entries[this.index]?.snap.float;
+    this.entries = [];
+    this.index = -1;
+  }
+
+  /**
+   * Update the guides on the current step (and neighbouring steps with the same guides) without adding a step of
+   * their own — used when a guide changes while a tool holds an uncommitted preview.
    */
   guidesChanged() {
     const e = this.entries, i = this.index;
     if (i < 0) return;
-    const was = JSON.stringify(e[i].snap.guides), now = copyGuides(this.doc.guides);
-    for (let k = i; k >= 0 && JSON.stringify(e[k].snap.guides) === was; k--) e[k].snap.guides = now;
-    for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
+    const was = JSON.stringify(e[i].snap.guides), wasC = JSON.stringify(e[i].snap.guideColors ?? null);
+    const now = copyGuides(this.doc.guides), nowC = copyGuideColors(this.doc.guideColors);
+    const same = (k: number) => JSON.stringify(e[k].snap.guides) === was && JSON.stringify(e[k].snap.guideColors ?? null) === wasC;
+    for (let k = i; k >= 0 && same(k); k--) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
+    for (let k = i + 1; k < e.length && same(k); k++) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
   }
 
   /**
@@ -238,6 +268,7 @@ export class History {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
       activeId: d.activeId, editMask: d.editMask, picked: [...d.picked], sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
       guides: copyGuides(d.guides),
+      guideColors: copyGuideColors(d.guideColors),
     };
   }
 
@@ -306,7 +337,10 @@ export class History {
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
-    if (snap.guides) d.guides = copyGuides(snap.guides);
+    if (snap.guides) {
+      d.guides = copyGuides(snap.guides);
+      if (snap.guideColors) d.guideColors = copyGuideColors(snap.guideColors);
+    }
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;

@@ -451,6 +451,17 @@ Hugging Face only when requested by the user:
   https://github.com/advimman/lama
 
 ================================================================================
+Google Fonts (font names in the font list; fonts downloaded separately by the user)
+https://github.com/google/fonts
+================================================================================
+
+The font list shows the names of the Google Fonts catalog families drawn with
+the fonts themselves (outlines of the names only). No font files are included in
+PhotoPane: a font is downloaded from Google Fonts only when the user asks for it.
+The fonts belong to their authors and are each licensed under the SIL Open Font
+License 1.1, the Apache License 2.0, or the Ubuntu Font Licence 1.0.
+
+================================================================================
 Apache License, Version 2.0 (full text for Apache-2.0 components above)
 ================================================================================
 

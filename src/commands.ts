@@ -11,7 +11,7 @@ import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
-import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog } from './ui/docdialogs';
+import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog, newGuideDialog } from './ui/docdialogs';
 import { fillDialog, strokeDialog } from './ui/filldialogs';
 import { batchDialog } from './ui/batchdialog';
 import { printDoc } from './io/print';
@@ -23,7 +23,7 @@ import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
 import { versionLabel } from './version';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
-import { upscaleDialog, removeBackground, selectSubject } from './ui/aidialogs';
+import { upscaleDialog, enhanceQualityDialog, removeBackground, selectSubject } from './ui/aidialogs';
 import { settingsDialog } from './ui/settings';
 import {
   motionBlurDialog, radialBlurDialog, surfaceBlurDialog, highPassDialog, dehazeDialog, denoiseDialog, glowDialog,
@@ -34,7 +34,7 @@ import { enhanceDialog, levelsDialog, curvesDialog, gaussianDialog, unsharpDialo
 import { instantAdjust, invert, desaturate, autoTone, autoContrast, autoColor } from './core/adjust';
 import { blurGalleryTool } from './tools/blurgallery';
 import { layerStyleDialog, clearLayerStyle } from './ui/layerstyle';
-import { hasEffects } from './core/layer';
+import { hasStyle, copyStyle, copiedStyle, pasteStyle } from './core/stylecopy';
 import { linkAction, toggleLinks, withLinked, ungroupLinks } from './core/links';
 import { drawNode } from './core/render';
 
@@ -223,9 +223,18 @@ export function registerCommands(app: App) {
     if (app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.' + id))); return; }
     return run();
   };
+  const hasSelectedRaster = () => {
+    const has = (l: Layer): boolean => (l.isGroup ? l.children.some(has) : l.kind !== 'text');
+    return app.layersPanel.selected().some(has);
+  };
   R('enhance', () => enhanceDialog(false), ['Ctrl+U'], editable);
   R('upscale', () => upscaleDialog(), [], hasDoc);
-  R('removeBg', () => removeBackground(), [], () => hasPixelLayer() && oneLayer());
+  // (works on the active layer's pixels or across all selected raster layers; for one layer a mask has only greys)
+  R('enhanceQuality', () => {
+    if (!app.layersPanel.several() && app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.enhanceQuality'))); return; }
+    return enhanceQualityDialog();
+  }, [], () => (oneLayer() ? hasPixels() : hasSelectedRaster()));
+  R('removeBg', () => removeBackground(), [], () => (oneLayer() ? hasPixelLayer() : hasSelectedRaster()));
   R('selectSubject', () => selectSubject(), [], hasDoc);
   R('motionBlur', () => motionBlurDialog(), [], editable);
   R('radialBlur', () => radialBlurDialog(), [], editable);
@@ -407,13 +416,22 @@ export function registerCommands(app: App) {
   });
   R('layerStyle', () => layerStyleDialog(), [], () => hasLayer() && oneLayer());
   // (these act on every layer selected in the panel that they apply to, as one step; available when there is one)
-  const styled = (l: Layer) => hasEffects(l.effects) || l.fillOpacity !== 1;
+  // (a style is what the panel lists under a layer, effects hidden with their eye included, or a fill below 100 %:
+  // the same for Copy and Clear)
+  const styled = hasStyle;
   R('clearStyle', () => {
     const ls = app.layersPanel.selected().filter(styled);
     if (!ls.length) return;
     for (const l of ls) clearLayerStyle(l);
     done('cmd.clearStyle');
   }, [], () => app.layersPanel.selected().some(styled));
+  // the style of the layer whose menu it is (the active one), kept for the session for pasting in any tab; the
+  // picture is as it was, not a History step
+  R('copyStyle', () => { copyStyle(A()); }, [], () => hasLayer() && hasStyle(A()));
+  // the style copied, in place of the whole style of each layer selected, as one step
+  R('pasteStyle', () => {
+    if (pasteStyle(app.layersPanel.selected()).length) done('cmd.pasteStyle');
+  }, [], () => hasLayer() && !!copiedStyle());
   R('rasterize', () => {
     const ls = app.layersPanel.selected().filter(l => l.kind === 'text');
     if (!ls.length) return;
@@ -598,7 +616,8 @@ export function registerCommands(app: App) {
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });
-  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; d.history.guidesChanged(); app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
+  R('newGuide', () => newGuideDialog(), [], hasDoc);
+  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.guidesEdited(d, 'cmd.clearGuides'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);

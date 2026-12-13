@@ -115,9 +115,18 @@ export class Selection {
   /**
    * A selection from a piece (a mask over its own bounds, at x, y in a document of w × h) that may reach past the
    * document's edges: its part inside is selected, the rest kept to come back when moved back (see translate); null
-   * when nothing of it is inside. The piece's canvas must not be modified afterwards.
+   * when nothing of it is inside. The piece's canvas must not be modified afterwards. The piece is first cut to what it
+   * holds (a turned shape's has empty corners): the part kept outside is the selection's extent, what its outline
+   * sticks by and what it is cropped to once moved back in.
    */
   static fromPiece(p: { mask: HTMLCanvasElement; x: number; y: number }, w: number, h: number): Selection | null {
+    const t = alphaBounds(p.mask, 0);
+    if (!t) return null;
+    if (t.x || t.y || t.w !== p.mask.width || t.h !== p.mask.height) {
+      const m = createCanvas(t.w, t.h);
+      ctx2d(m).drawImage(p.mask, -t.x, -t.y);
+      p = { mask: m, x: p.x + t.x, y: p.y + t.y };
+    }
     const c = createCanvas(w, h);
     ctx2d(c).drawImage(p.mask, p.x, p.y);
     const s = Selection.fromMask(c);
@@ -140,6 +149,35 @@ export class Selection {
     const s = Selection.fromRle(o.rle, o.w, o.h);
     if (s) { this.outside = { mask: s.mask, x: o.x, y: o.y }; this._outRle = o; }
     return this;
+  }
+
+  /** The bounds of the whole selection, the part beyond the document's edges included (see piece). */
+  extent(): Rect {
+    const o = this.outside;
+    return o ? { x: o.x, y: o.y, w: o.mask.width, h: o.mask.height } : { ...this.bounds };
+  }
+
+  /**
+   * The box of the marching ants of the whole selection (the part beyond the document's edges included): the pixels of
+   * strength 128 or more, as `contains` counts them. A feathered selection's is smaller than its extent, which takes
+   * in its faint outer edge too; the extent when no pixel is that strong.
+   */
+  outlineBox(): Rect {
+    const o = this.outside;
+    if (o) {
+      const t = alphaBounds(o.mask, 127);
+      return t ? { x: o.x + t.x, y: o.y + t.y, w: t.w, h: t.h } : this.extent();
+    }
+    const a = this.alpha(), w = this.width, b = this.bounds;
+    let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+    for (let y = b.y; y < b.y + b.h; y++) {
+      for (let x = b.x, i = y * w + x; x < b.x + b.w; x++, i++) {
+        if (a[i] < 128) continue;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; maxY = y;
+      }
+    }
+    return maxX < 0 ? this.extent() : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
   }
 
   /** The whole selection, the part beyond the document's edges included, as a mask over its bounds and where that lies. */

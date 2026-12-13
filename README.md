@@ -29,7 +29,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 ## What it can do
 
-**Layers & typography.** Work freely with layer groups, layer masks, clipping masks, 17 blend modes, opacity, and locked transparency. Add live layer styles — drop shadow, stroke, bevel and emboss, color and gradient overlays — that update as you edit. Free Transform includes distortion and perspective, and text layers stay editable with system fonts and Google Fonts.
+**Layers & typography.** Work freely with layer groups, layer masks, clipping masks, 17 blend modes, opacity, and locked transparency. Add live layer styles — drop shadow, stroke, bevel and emboss, color and gradient overlays — that update as you edit. Free Transform includes distortion and perspective, and text layers stay editable with system fonts and Google Fonts. As you arrange layers, they snap to each other's edges and centers and to equal gaps, with the matching spacing marked in pixels.
 
 **Light and color.** A single **Adjust** window brings together light, color, skin tone, clarity, grain, and vignette — complete with an Auto button and custom presets. For finer control, open Levels, Curves, the HSL Mixer, or Toning. Every adjustment previews live as you move the sliders, and several windows can stay open at once.
 
@@ -49,13 +49,13 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 **Files & color profiles.** Open PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files. Save PSD with layers, masks, styles, and editable text, or export to JPEG, PNG, WebP, and PDF with a live file-size preview as you choose the quality. Batch-process folders or groups of files in one go, and work accurately across sRGB, Display P3, and Adobe RGB color profiles.
 
-**Optional AI.** Upscale images 2x or 4x offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
+**Optional AI.** Upscale images 2x or 4x offline with a built-in local model, or connect Topaz Labs and Stability AI using your own API keys (PhotoPane picks the right Topaz model for your photo automatically). Enhance Quality cleans noise and compression marks from a layer with the same models, without changing the image size. Remove backgrounds onto a non-destructive mask, select subjects, or extend images while cropping — with upfront size checks, key balances, per-operation cost previews, and local spending tracking.
 
 **Learn as you go.** Open **Help → Learn PhotoPane** (`F1`) for a searchable, plain-language guide to every tool, adjustment, and filter in a floating window that stays beside your work.
 
 ![The built-in Help → Learn PhotoPane window open beside the canvas](docs/screenshots/en/learn.jpg)
 
-The interface is available in English and Russian, with the keyboard shortcuts you already know from Photoshop.
+The interface is available in English and Russian, with the keyboard shortcuts you already know from Photoshop. Your settings, tool options, and presets can be exported to a file and imported on another computer (**Edit → Settings → Transfer Settings**).
 
 ## Download
 
@@ -72,7 +72,7 @@ Grab the latest release from the [Releases](https://github.com/sokoloff-rv/photo
 
 ## Privacy
 
-PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts are downloaded only the first time you pick a font. Cloud AI features (Stability AI and Topaz Labs) send your active image using your own API key only when you explicitly start them; the keys themselves are stored only on your device.
+PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts come from Google's servers, and nothing is sent there until you agree: the font list is built into the app and makes no network requests. Once you agree (PhotoPane asks before the first download), picking a font, clicking Download all, or agreeing to download the fonts of a PSD you open sends Google your IP address and the name of the font. Downloaded fonts are kept on your device and work offline, and you can turn font downloads off again in Settings. Cloud AI features (Stability AI and Topaz Labs) send your active image using your own API key only when you explicitly start them; the keys themselves are stored only on your device. A settings export leaves them out unless you choose to include them, and then they're encrypted with a password you set; the file never holds a key in plain text.
 
 <details>
 <summary><b>Building from source</b></summary>

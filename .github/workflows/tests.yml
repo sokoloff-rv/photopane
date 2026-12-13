@@ -23,8 +23,9 @@ jobs:
     # a pull request from a branch of this repository is checked by its push already: only those from forks run here
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    # (the browser tests in two browsers take most of it: about 15 minutes in December 2026)
-    timeout-minutes: 30
+    # (the browser tests in two browsers take most of it: about 45 minutes by mid-December 2026, with the large
+    # pictures of the Free Transform tests)
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

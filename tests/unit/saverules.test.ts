@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, baseName } from '../../src/io/saverules';
+import { describe, expect, it, vi } from 'vitest';
+import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName, sameFile } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -19,6 +19,18 @@ describe('the format a file name is written in', () => {
   it('drops only the last extension from a name', () => {
     expect(baseName('a.b.png')).toBe('a.b');
     expect(baseName('noextension')).toBe('noextension');
+  });
+});
+
+describe('the name the save window offers', () => {
+  it('is the file\'s name without its extension', () => {
+    expect(saveBaseName({ fileName: 'Poster.v2.psd', name: 'Poster.v2' })).toBe('Poster.v2');
+    expect(saveBaseName({ fileName: 'photo.JPG', name: 'photo' })).toBe('photo');
+  });
+  it('with no file (a new picture, a copy), is the document\'s name as it is, a dot in it no extension', () => {
+    expect(saveBaseName({ fileName: null, name: 'Poster.v2 (copy)' })).toBe('Poster.v2 (copy)');
+    expect(saveBaseName({ fileName: null, name: 'logo.final' })).toBe('logo.final');
+    expect(saveBaseName({ fileName: null, name: 'Untitled' })).toBe('Untitled');
   });
 });
 
@@ -71,5 +83,106 @@ describe('a name in the save window that is the picture\'s own file', () => {
     expect(isOwnFile({ fileHandle: null, fileName: 'photo.jpg' }, 'jpeg', 'photo.jpg')).toBe(false);
     expect(isOwnFile({ fileHandle: {}, fileName: null }, 'jpeg', 'photo.jpg')).toBe(false);
     expect(isOwnFile({ fileHandle: {}, fileName: 'anim.gif' }, 'png', 'anim.png')).toBe(false);
+  });
+});
+
+describe('whether two files written to are one', () => {
+  it('is one handle, or one path in the desktop app (a Windows path in any case, with either slash)', async () => {
+    const h = { name: 'a.png' };
+    expect(await sameFile(h, h)).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/a.png', name: 'a.png' }, { tauriPath: '/home/me/a.png', name: 'a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/a.png' }, { tauriPath: '/home/me/A.png' })).toBe(false);
+    expect(await sameFile({ tauriPath: 'C:\\Photos\\a.png' }, { tauriPath: 'c:/photos/A.PNG' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\Photos\\a.png' }, { tauriPath: 'C:\\Photos\\b.png' })).toBe(false);
+  });
+
+  it('is one path written with "." and ".." in it, or a doubled slash (a file opened as C:\\work\\.\\Shot.psd)', async () => {
+    expect(await sameFile({ tauriPath: 'C:\\work\\.\\Shot.psd' }, { tauriPath: 'C:\\work\\Shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\work\\old\\..\\Shot.psd' }, { tauriPath: 'c:/WORK/shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: 'C:\\work\\\\Shot.psd' }, { tauriPath: 'C:\\work\\Shot.psd' })).toBe(true);
+    expect(await sameFile({ tauriPath: '\\\\server\\share\\.\\a.png' }, { tauriPath: '\\\\server\\share\\a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '/home/me/./x/../a.png' }, { tauriPath: '/home/me/a.png' })).toBe(true);
+    // (".." never climbs above the drive or the share)
+    expect(await sameFile({ tauriPath: 'C:\\..\\a.png' }, { tauriPath: 'C:\\a.png' })).toBe(true);
+    expect(await sameFile({ tauriPath: '\\\\server\\share\\..\\a.png' }, { tauriPath: '\\\\server\\a.png' })).toBe(false);
+    // (other files stay other files)
+    expect(await sameFile({ tauriPath: 'C:\\work\\x\\..\\Shot.psd' }, { tauriPath: 'C:\\work\\x\\Shot.psd' })).toBe(false);
+    expect(await sameFile({ tauriPath: '/home/me/../a.png' }, { tauriPath: '/home/me/a.png' })).toBe(false);
+  });
+
+  it('on a Mac is one path in any case (its disks tell no case apart), a letter with its accent apart too; elsewhere not', async () => {
+    const shot = { tauriPath: '/Users/me/Shots/Shot.png' }, lower = { tauriPath: '/users/me/shots/shot.png' };
+    expect(await sameFile(shot, lower, true)).toBe(true);
+    expect(await sameFile({ tauriPath: '/Users/me/Shots/./Old/../SHOT.PNG' }, lower, true)).toBe(true);
+    // («й» as one character, and as «и» with its mark apart)
+    expect(await sameFile({ tauriPath: '/Users/me/\u0419.png' }, { tauriPath: '/Users/me/\u0438\u0306.png' }, true)).toBe(true);
+    expect(await sameFile(shot, { tauriPath: '/Users/me/Shots/Shot2.png' }, true)).toBe(false);
+    // (Linux tells case apart)
+    expect(await sameFile(shot, lower, false)).toBe(false);
+  });
+
+  it('by default follows the system it runs on: case does not count on a Mac, it does elsewhere', async () => {
+    const shot = { tauriPath: '/Users/me/Shot.png' }, lower = { tauriPath: '/Users/me/shot.png' };
+    const onSystem = async (platform: string) => {
+      vi.resetModules();
+      const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+      try { return (await import('../../src/io/saverules')).sameFile(shot, lower); }
+      finally { spy.mockRestore(); }
+    };
+    expect(await onSystem('MacIntel')).toBe(true);
+    expect(await onSystem('Linux x86_64')).toBe(false);
+  });
+
+  it('asks a browser\'s handles whether they are of one file (the same file opened twice)', async () => {
+    const handle = (path: string) => ({ path, isSameEntry: async (o: any) => o?.path === path });
+    expect(await sameFile(handle('x'), handle('x'))).toBe(true);
+    expect(await sameFile(handle('x'), handle('y'))).toBe(false);
+    // (a handle that cannot tell, or refuses to: not the same)
+    expect(await sameFile({ name: 'a.png' }, { name: 'a.png' })).toBe(false);
+    expect(await sameFile({ isSameEntry: async () => { throw new Error('gone'); } }, {})).toBe(false);
+  });
+
+  it('is never a download, nothing, or a path against a handle', async () => {
+    expect(await sameFile('download', 'download')).toBe(false);
+    expect(await sameFile(null, null)).toBe(false);
+    expect(await sameFile({ tauriPath: 'C:\\a.png' }, { name: 'a.png', isSameEntry: async () => true })).toBe(false);
+  });
+});
+
+describe('the picture\'s own file picked in the system\'s save window (its metadata kept)', () => {
+  const onSystem = async <T>(platform: string, run: (m: typeof import('../../src/io/saverules')) => Promise<T>) => {
+    vi.resetModules();
+    const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    try { return await run(await import('../../src/io/saverules')); }
+    finally { spy.mockRestore(); }
+  };
+  const onMac = <T>(run: (m: typeof import('../../src/io/saverules')) => Promise<T>) => onSystem('MacIntel', run);
+  const own = { tauriPath: '/Users/me/Pics/Portrait.jpg', name: 'Portrait.jpg' };
+
+  it('on a Mac, a name differing only in case is another file (a disk telling case apart), not the own one', async () => {
+    const picked = { tauriPath: '/Users/me/Pics/portrait.jpg', name: 'portrait.jpg' };
+    expect(await onMac(m => m.pickedOwnFile(picked, own))).toBe(false);
+    // (while a file just written in this run is still the same one in any case there: asked about once more)
+    expect(await onMac(m => m.sameFile(picked, own))).toBe(true);
+  });
+
+  it('on a Mac, the own name with a letter written with its accent apart (or not) is the own file; elsewhere not', async () => {
+    // («é» as one character in the file opened, as «e» and its accent in the file picked, and the other way round)
+    const nfc = { tauriPath: '/Users/me/Pics/Caf\u00e9.jpg' }, nfd = { tauriPath: '/Users/me/Pics/Cafe\u0301.jpg' };
+    expect(await onMac(m => m.pickedOwnFile(nfd, nfc))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile(nfc, nfd))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/./Old/../Cafe\u0301.jpg' }, nfc))).toBe(true);
+    // (in another case, still another file)
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/cafe\u0301.jpg' }, nfc))).toBe(false);
+    // (Linux tells the two forms apart: two files)
+    expect(await onSystem('Linux x86_64', m => m.pickedOwnFile(nfd, nfc))).toBe(false);
+  });
+
+  it('is the own file under its own path, the same handle, or a Windows path in any case', async () => {
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/./Portrait.jpg' }, own))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile(own, own))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: 'C:\\Pics\\portrait.JPG' }, { tauriPath: 'c:/pics/Portrait.jpg' }))).toBe(true);
+    expect(await onMac(m => m.pickedOwnFile({ tauriPath: '/Users/me/Pics/Other.jpg' }, own))).toBe(false);
+    expect(await onMac(m => m.pickedOwnFile('download', own))).toBe(false);
   });
 });

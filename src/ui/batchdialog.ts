@@ -1,6 +1,7 @@
 /**
- * File → Batch Processing, read from top to bottom: the files; what is done to them (AI upscaling, background
- * removal, the long side, a correction); how they are saved. Then processed one by one with progress.
+ * File → Batch Processing, read from top to bottom: the files; what is done to them (AI quality enhancement or
+ * upscaling, background removal, the long side, a correction); how they are saved. Then processed one by one with
+ * progress.
  */
 import { app } from '../app';
 import { el } from '../core/util';
@@ -8,13 +9,16 @@ import { t, tn } from '../i18n';
 import { openDialog, toast } from './dialog';
 import { checkbox, select, segmented } from './controls';
 import { icon } from './icons';
-import { busy, collectSpending, keySettings, upscaleCanvas, upscaleProblem, upscaleTooBig, upscaleModelId, isLocalUpscale, subjectMatte } from './aidialogs';
+import {
+  busy, collectSpending, keySettings, upscaleCanvas, upscaleProblem, upscaleTooBig, upscaleModelId, isLocalUpscale, subjectMatte,
+  enhanceWith, enhanceProblem,
+} from './aidialogs';
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
 import { BatchAi, BatchOps, BatchSource, BatchFormat, batchOps, pickSource, runBatch } from '../io/batch';
 import { Balance, NAME, STABILITY_PRICE, Service, SubjectEngine, UpscaleEngine, accountBalance, hasKey, keyOf, within } from '../ai/cloud';
-import { LOCAL_MODELS, ModelId, fetchModelBytes, isModelCached, modelSizeMb } from '../ai/models';
-import { isAbortError } from '../ai/ortclient';
+import { LOCAL_MODELS, ModelId, downloadModel, isModelDownloaded, modelSizeMb } from '../ai/models';
+import { isAbortError, modelJob } from '../ai/ortclient';
 import { confirmModelDownloads } from './modeldownload';
 
 const subjectModel = (e: SubjectEngine): ModelId => (e === 'local' ? 'birefnet' : 'isnet');
@@ -22,16 +26,20 @@ const subjectModel = (e: SubjectEngine): ModelId => (e === 'local' ? 'birefnet' 
 /** The local models the chosen steps run. */
 function localModels(ops: BatchOps): ModelId[] {
   const ids: ModelId[] = [];
+  if (ops.enhance && isLocalUpscale(ops.enhanceEngine)) ids.push(upscaleModelId(ops.enhanceEngine, 2));
   if (ops.upscale && isLocalUpscale(ops.upscaleEngine)) ids.push(upscaleModelId(ops.upscaleEngine, ops.scale));
   if (ops.removeBg && ops.bgEngine !== 'stability') ids.push(subjectModel(ops.bgEngine));
-  return ids;
+  return [...new Set(ids)];
 }
 
 /** The cloud services the chosen steps send the pictures to, with Stability's price for a file (Topaz: by its size). */
 function cloudUse(ops: BatchOps): Map<Service, number | null> {
   const use = new Map<Service, number | null>();
-  if (ops.upscale && ops.upscaleEngine === 'stability') use.set('stability', STABILITY_PRICE.upscale);
-  if (ops.upscale && ops.upscaleEngine === 'topaz') use.set('topaz', null);
+  // (the enhancement is an upscaling scaled back: the same request, at the same price)
+  for (const e of [ops.enhance ? ops.enhanceEngine : null, ops.upscale ? ops.upscaleEngine : null]) {
+    if (e === 'stability') use.set('stability', (use.get('stability') ?? 0) + STABILITY_PRICE.upscale);
+    if (e === 'topaz') use.set('topaz', null);
+  }
   if (ops.removeBg && ops.bgEngine === 'stability') use.set('stability', (use.get('stability') ?? 0) + STABILITY_PRICE.removeBg);
   return use;
 }
@@ -77,14 +85,16 @@ export function batchDialog() {
   filesBtn.addEventListener('click', () => pick('files'));
 
   /* ----- processing ----- */
+  const engines = (value: UpscaleEngine, set: (v: UpscaleEngine) => void) => select<UpscaleEngine>([
+    { value: 'local', label: 'Real-ESRGAN' },
+    { value: 'localPhoto', label: 'RealPLKSR' },
+    { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
+    { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
+  ], value, v => { set(v); update(); });
+  const enhOpts = opts(engines(ops.enhanceEngine, v => { ops.enhanceEngine = v; }));
   const upOpts = opts(
     select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], String(ops.scale), v => { ops.scale = +v as 2 | 4; }),
-    select<UpscaleEngine>([
-      { value: 'local', label: 'Real-ESRGAN' },
-      { value: 'localPhoto', label: 'RealPLKSR' },
-      { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
-      { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
-    ], ops.upscaleEngine, v => { ops.upscaleEngine = v; update(); }));
+    engines(ops.upscaleEngine, v => { ops.upscaleEngine = v; }));
   const bgOpts = opts(select<SubjectEngine>([
     { value: 'local', label: 'BiRefNet Lite' },
     { value: 'localFast', label: 'IS-Net' },
@@ -92,7 +102,11 @@ export function batchDialog() {
   ], ops.bgEngine, v => { ops.bgEngine = v; update(); }));
   /** the format chosen before background removal switched it to PNG (put back when it is turned off again) */
   let formatBefore: BatchFormat | null = null;
-  const upRow = row(checkbox(t('batch.upscale'), ops.upscale, v => { ops.upscale = v; update(); }), upOpts);
+  // quality enhancement or upscaling, one of the two: both enlarge the picture with the same models, and the
+  // upscaling keeps what the enhancement scales back (turning one on turns the other off)
+  const tick = (r: HTMLElement, on: boolean) => { r.querySelector<HTMLInputElement>('.check input')!.checked = on; };
+  const enhRow: HTMLElement = row(checkbox(t('batch.enhance'), ops.enhance, v => { ops.enhance = v; if (v && ops.upscale) { ops.upscale = false; tick(upRow, false); } update(); }), enhOpts);
+  const upRow: HTMLElement = row(checkbox(t('batch.upscale'), ops.upscale, v => { ops.upscale = v; if (v && ops.enhance) { ops.enhance = false; tick(enhRow, false); } update(); }), upOpts);
   const bgRow = row(checkbox(t('batch.removeBg'), ops.removeBg, v => {
     ops.removeBg = v;
     // a transparent background needs PNG (or WebP): JPEG, or the format of JPEG files, is switched to it
@@ -166,6 +180,7 @@ export function batchDialog() {
     cloud.style.display = cloud.childElementCount ? '' : 'none';
   };
   const update = () => {
+    enable(enhOpts, ops.enhance);
     enable(upOpts, ops.upscale);
     enable(bgOpts, ops.removeBg);
     enable(longOpts, ops.resize);
@@ -189,7 +204,7 @@ export function batchDialog() {
     group(t('batch.files'),
       el('div', { class: 'batch-row' }, el('div', { class: 'batch-src' }, folderBtn, filesBtn), srcInfo)),
     group(t('batch.processing'),
-      upRow, bgRow, cloud,
+      enhRow, upRow, bgRow, cloud,
       longRow, enlarge,
       adjustRow),
     group(t('batch.save'),
@@ -201,7 +216,7 @@ export function batchDialog() {
     title: t('cmd.batch'), body, width: 640, okLabel: t('batch.run'), autoFocus: false,
     onOk: async () => {
       if (!src) { toast(t('batch.noSource'), 'error'); return false; }
-      if (!ops.upscale && !ops.removeBg && !ops.resize && !ops.adjust && ops.format === 'same') { toast(t('batch.nothing'), 'error'); return false; }
+      if (!ops.enhance && !ops.upscale && !ops.removeBg && !ops.resize && !ops.adjust && ops.format === 'same') { toast(t('batch.nothing'), 'error'); return false; }
       // a cloud service without its key: the settings at its field, and this window shows the price once it is given
       for (const s of cloudUse(ops).keys()) if (!hasKey(s)) {
         toast(t('ai.needKey', NAME[s]), 'error', 4000);
@@ -226,16 +241,19 @@ async function run(src: BatchSource, ops: BatchOps) {
   const b = busy(t('batch.preparing'), () => { stop = true; ac.abort(); });
   // the cloud charges summed up at the end, not said (with the balance asked) after each file
   const spending = collectSpending();
+  // the models of this batch stay as they are until its end: the worker is not let go between two pictures, and a
+  // model the browser would not keep is not downloaded again for each of them
+  const jobOver = modelJob(localModels(ops));
   try {
     // (the separate folder first: the browser asks where it goes only just after a click)
     const out = ops.overwrite ? null : await src.openOutput();
     // the models agreed to, downloaded before the first file (a failed download stops here, not at every file)
     for (const id of localModels(ops)) {
-      if (await isModelCached(id)) continue;
+      if (await isModelDownloaded(id)) continue;
       const label = t('ai.downloadingMb', modelSizeMb(id));
       b.note(LOCAL_MODELS[id].title);
       b.set(label, 0);
-      await fetchModelBytes(id, p => b.set(label, p), ac.signal);
+      await downloadModel(id, p => b.set(label, p), ac.signal);
     }
     b.note('');
     // the file being made on the first line, the step of it on the second; the bar for the whole batch, the
@@ -246,6 +264,12 @@ async function run(src: BatchSource, ops: BatchOps) {
     const step = { set: (text: string, p?: number) => { b.note(text); if (p !== undefined) show(p); }, note: () => {}, close: () => {} };
     // (cancelled meanwhile, e.g. while a cloud upscale was out: the next step sends nothing, the file is left)
     const ai: BatchAi = {
+      enhance: async c => {
+        if (stop) return null;
+        const why = enhanceProblem(ops.enhanceEngine, c.width, c.height);
+        if (why) throw new Error(why);
+        return enhanceWith(c, ops.enhanceEngine, step, () => stop, ac.signal);
+      },
       upscale: async c => {
         if (stop) return null;
         const why = upscaleProblem(ops.upscaleEngine, c.width, c.height) ?? (upscaleTooBig(c.width, c.height, ops.scale) ? t('ai.tooBig') : null);
@@ -281,5 +305,5 @@ async function run(src: BatchSource, ops: BatchOps) {
     b.close();
     if (stop || isAbortError(e)) { if (stop) toast(t('ai.cancelled')); return; }
     toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000);
-  }
+  } finally { jobOver(); }
 }

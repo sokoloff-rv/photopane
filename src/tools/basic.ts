@@ -12,14 +12,16 @@ import { previews } from '../core/render';
 import { numberField, checkbox, segmented, select, sep } from '../ui/controls';
 import { applyBuffer, compositeStroke, sampleColor } from './paint';
 import { snap45 } from './select';
-import { iconCursor, arrowBadgeCursor } from '../ui/icons';
-import { collectTargets, snapRect, clearSmart, Targets, snapEnabled } from '../core/snap';
-import { layerBounds, cloneLayer } from '../core/ops';
+import { arrowBadgeCursor } from '../ui/icons';
+import { eyedropper } from '../ui/cursors';
+import { snapScene, shownBounds, snapBox, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { layerBounds } from '../core/ops';
+import { copiesForOtherDoc, placeCopies } from '../core/layerdoc';
 import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
-import { withLinked, relinkCopies } from '../core/links';
+import { withLinked } from '../core/links';
 import { iconButton } from '../ui/controls';
-import { Rect } from '../core/util';
-import { canvasBounds, pixelsChanged } from '../core/edges';
+import { Rect, rectIntersect } from '../core/util';
+import { canvasBounds, edgesOf, groupReveal, pixelBounds, pixelsChanged } from '../core/edges';
 
 /* ---------------- Move ---------------- */
 interface MoveOpts { autoSelect: boolean }
@@ -125,17 +127,98 @@ function unionRect(a: Rect | null, b: Rect): Rect {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 
-export function pickLayerAt(x: number, y: number): Layer | null {
-  const d = app.doc!;
-  const all = d.layers.filter(l => !l.isGroup && l.effectiveVisible).reverse();
-  for (const l of all) {
-    const lx = Math.floor(x - l.x), ly = Math.floor(y - l.y);
-    if (lx < 0 || ly < 0 || lx >= l.canvas.width || ly >= l.canvas.height) continue;
-    const a = readPixels(l.canvas, lx, ly, 1, 1).data[3];
-    if (a > 10) return l;
+/** Whether document point (x, y) falls inside rectangle `r`. */
+function inRect(r: Rect | null | undefined, x: number, y: number): boolean {
+  return !!r && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+/**
+ * Topmost visible leaf layer whose visible bounding box covers document point (x, y), respecting masks, group masks,
+ * clipping masks and opacity. Uses the same cached bounding boxes as Show Layer Edges so transparent holes or gaps
+ * between text glyphs do not drop the layer under the pointer.
+ */
+function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, clip: Rect | null): Layer | null {
+  const stacks: { base: Layer; clips: Layer[] }[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const base = children[i];
+    let j = i + 1;
+    while (j < children.length && children[j].clipped) j++;
+    stacks.push({ base, clips: children.slice(i + 1, j) });
+    i = j - 1;
+  }
+  const clipByGroup = (g: Layer, outer: Rect | null): Rect | null => {
+    const gb = edgesOf(g, d);
+    if (!gb) return null;
+    const vis = outer ? rectIntersect(gb, outer) : gb;
+    if (!vis) return null;
+    const rev = groupReveal(g, vis, d, 'normal', true);
+    return rev === undefined ? vis : rev && rectIntersect(vis, rev);
+  };
+  for (let s = stacks.length - 1; s >= 0; s--) {
+    const { base, clips } = stacks[s];
+    if (!base.visible || base.opacity <= 0) continue;
+    if (!clips.length) {
+      if (base.isGroup) {
+        const gvis = clipByGroup(base, clip);
+        if (!inRect(gvis, x, y)) continue;
+        const hit = pickIn(base.children, x, y, d, gvis);
+        if (hit) return hit;
+      } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
+        const b = pixelBounds(base, d);
+        const vis = b && (clip ? rectIntersect(b, clip) : b);
+        if (inRect(vis, x, y)) return base;
+      }
+      continue;
+    }
+    let baseHit: Layer | null = null;
+    let baseVis: Rect | null = null;
+    let clipsAllowed = false;
+    if (base.isGroup) {
+      const gvis = clipByGroup(base, clip);
+      if (inRect(gvis, x, y)) {
+        baseHit = pickIn(base.children, x, y, d, gvis);
+        if (baseHit) { baseVis = gvis; clipsAllowed = true; }
+      }
+    } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
+      const b = pixelBounds(base, d);
+      const vis = b && (clip ? rectIntersect(b, clip) : b);
+      if (inRect(vis, x, y)) {
+        baseHit = base;
+        baseVis = vis;
+        clipsAllowed = base.fillOpacity > 0;
+      }
+    }
+    if (!baseHit || !baseVis) continue;
+    if (clipsAllowed) {
+      for (let k = clips.length - 1; k >= 0; k--) {
+        const c = clips[k];
+        if (!c.visible || c.opacity <= 0) continue;
+        if (c.isGroup) {
+          const gvis = clipByGroup(c, baseVis);
+          if (!inRect(gvis, x, y)) continue;
+          const hit = pickIn(c.children, x, y, d, gvis);
+          if (hit) return hit;
+        } else if (c.fillOpacity > 0 || hasEffects(c.effects)) {
+          const b = pixelBounds(c, d);
+          const vis = b && rectIntersect(b, baseVis);
+          if (inRect(vis, x, y)) return c;
+        }
+      }
+    }
+    return baseHit;
   }
   return null;
 }
+
+export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | null {
+  if (!d || x < 0 || y < 0 || x >= d.width || y >= d.height) return null;
+  return pickIn(d.root.children, x, y, d, null);
+}
+
+/** Delay (ms) before the first hover boundary appears so sweeping across the canvas does not flicker. */
+const HOVER_DELAY = 180;
+/** Grace period (ms) over empty space before resetting the first-boundary delay. */
+const HOVER_GRACE = 250;
 
 export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
@@ -157,18 +240,104 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private moved = false;
   /** the layers being moved: all those selected in the Layers panel (the active one among them) */
   private layers: Layer[] = [];
+  /** the box around what is moved, as it lay when the drag began: it is what sticks (View → Snap) */
   private startBounds: Rect | null = null;
-  private targets: Targets | null = null;
+  /** what it sticks to: the canvas, the guides and what the layers that stay show */
+  private scene: Scene | null = null;
+  /** the drag's last pointer event: Ctrl or Shift pressed or let go applies to it at once (see keyChanged) */
+  private last: PEvent | null = null;
+  /** the layer currently under the pointer on the canvas (highlighted before dragging when Auto-Select is active) */
+  private hoverLayer: Layer | null = null;
+  /** whether the first hover boundary has appeared after the initial pause */
+  private hoverShown = false;
+  private hoverTimer = 0;
+  private graceTimer = 0;
 
-  constructor() { super({ autoSelect: false }); }
+  constructor() { super({ autoSelect: true }); }
+
+  private clearHover() {
+    clearTimeout(this.hoverTimer); this.hoverTimer = 0;
+    clearTimeout(this.graceTimer); this.graceTimer = 0;
+    this.hoverLayer = null;
+    this.hoverShown = false;
+  }
+
+  hoverLeave() { this.clearHover(); }
+
+  hover(e: PEvent) {
+    const d = app.doc;
+    if (!d || this.start || !(this.o.autoSelect || e.ctrl) || app.viewport.overGuideOrRuler()) {
+      this.clearHover();
+      return;
+    }
+    const hit = pickLayerAt(e.x, e.y, d);
+    this.hoverLayer = hit;
+    if (!hit) {
+      clearTimeout(this.hoverTimer); this.hoverTimer = 0;
+      if (this.hoverShown && !this.graceTimer) {
+        this.graceTimer = window.setTimeout(() => { this.graceTimer = 0; this.hoverShown = false; }, HOVER_GRACE);
+      }
+      return;
+    }
+    clearTimeout(this.graceTimer); this.graceTimer = 0;
+    // Once the first boundary is visible (or Ctrl explicitly peeks while Auto-Select is off), follow immediately.
+    if (this.hoverShown || (!this.o.autoSelect && e.ctrl)) {
+      this.hoverShown = true;
+      return;
+    }
+    clearTimeout(this.hoverTimer);
+    this.hoverTimer = window.setTimeout(() => {
+      this.hoverTimer = 0;
+      if (!this.start && this.hoverLayer && app.viewport.pointer.inside) {
+        this.hoverShown = true;
+        app.update('overlay');
+      }
+    }, HOVER_DELAY);
+  }
+
+  /**
+   * The layer(s) whose boundary is highlighted on canvas hover before dragging: what a drag at the pointer will move.
+   * Always null while a drag is under way so the user can align the layer cleanly without the frame in the way.
+   */
+  hoverLayers(d: Doc): Layer[] | null {
+    const v = app.viewport;
+    if (!this.hoverShown || this.start || app.doc !== d || !v.pointer.inside || app.colorPick || v.isPanTool() || v.draggingGuide || v.isLocked || v.overGuideOrRuler()) return null;
+    if (!(this.o.autoSelect || v.ctrlHeld)) return null;
+    const hit = this.hoverLayer;
+    if (!hit || d.find(hit.id) !== hit || !hit.effectiveVisible) return null;
+    const sel = app.layersPanel.selected();
+    const inSel = sel.some(s => { for (let p: Layer | null = hit; p; p = p.parent) if (p === s) return true; return false; });
+    const base = inSel ? (sel.length ? sel : [hit]) : [hit];
+    return d.selection ? base : withLinked(base, d.layers);
+  }
+
+  /** Refresh canvas hover under a stationary pointer when Ctrl toggles Auto-Select while the option is off. */
+  private refreshHover(ctrl: boolean) {
+    const d = app.doc, v = app.viewport;
+    if (this.start || this.o.autoSelect || !d || !v.pointer.inside) return;
+    if (!ctrl || app.colorPick || v.isPanTool() || v.draggingGuide || v.isLocked || v.overGuideOrRuler()) {
+      const was = this.hoverShown && !!this.hoverLayer;
+      this.clearHover();
+      if (was) app.update('overlay');
+      return;
+    }
+    const p = v.toDoc(v.pointer.sx, v.pointer.sy);
+    const next = pickLayerAt(p.x, p.y, d);
+    const changed = next !== this.hoverLayer || !this.hoverShown;
+    this.hoverLayer = next;
+    this.hoverShown = !!next;
+    if (changed) app.update('overlay');
+  }
 
   down(e: PEvent) {
     const d = app.doc!;
+    const hadHover = this.hoverShown && !!this.hoverLayer;
+    this.clearHover();
     // a move left unfinished (its release never came) is finished first: a new one took its lifted pixels' place
     if (this.start) this.up();
     // (not for an arrow key, which has no place: it picked the layer in the corner)
     if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
-      const hit = pickLayerAt(e.x, e.y);
+      const hit = pickLayerAt(e.x, e.y, d);
       // grabbing one of the layers selected in the panel moves them all
       const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
       // (another layer taken: its pixels move, as after a click on its row, not its mask, though another layer's mask
@@ -176,7 +345,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); d.editMask = false; app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
     }
     const l = d.active;
-    if (!l) return;
+    if (!l) { if (hadHover) app.update('overlay'); return; }
     this.start = { x: e.x, y: e.y };
     this.moved = false;
     (this as any)._d = null;
@@ -219,7 +388,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
         const ab = b.w * b.h <= 4e6 ? alphaBounds(f.canvas) : { x: 0, y: 0, w: b.w, h: b.h };
         if (ab) sb = unionRect(sb, { x: b.x + ab.x, y: b.y + ab.y, w: ab.w, h: ab.h });
       }
-      for (const x of texts) { const r = layerBounds(x); if (r) sb = unionRect(sb, r); }
+      const tb = texts.length && e.button >= 0 && snapEnabled() ? shownBounds(texts) : null;
+      if (tb) sb = unionRect(sb, tb);
       this.startBounds = sb;
     } else {
       // every layer selected in the panel moves together (Ctrl/Shift+click there), and so do the layers linked with
@@ -228,20 +398,23 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const sel = app.layersPanel.selected();
       this.layers = withLinked(sel.length ? sel : [l], d.layers);
       this.items = this.layers.flatMap(movable);
-      let b: Rect | null = null;
-      if (e.button >= 0 && snapEnabled()) for (const x of this.layers) {
-        const r = layerBounds(x);
-        if (!r) continue;
-        if (!b) { b = r; continue; }
-        const x0 = Math.min(b.x, r.x), y0 = Math.min(b.y, r.y);
-        b = { x: x0, y: y0, w: Math.max(b.x + b.w, r.x + r.w) - x0, h: Math.max(b.y + b.h, r.y + r.h) - y0 };
-      }
-      this.startBounds = b;
+      this.startBounds = null;
     }
-    this.targets = this.startBounds ? collectTargets(new Set(this.layers), true) : null;
+    // What sticks is what the eye sees move: the box around what the moved layers show (a photo clipped to a frame
+    // counts by the frame, not by its own hidden edges), over the boxes of what the other layers show. (Not for an
+    // arrow key, which moves by exact steps.)
+    this.scene = null;
+    this.last = null;
+    if (e.button >= 0 && snapEnabled()) {
+      const s = snapScene(new Set(this.layers), d);
+      if (!this.floats.length && !this.mfloat) this.startBounds = s.moved;
+      if (this.startBounds) this.scene = s.scene;
+    } else this.startBounds = null;
     // dragged onto another document's tab, the layers are copied there (layerdrag.ts); a piece of a mask is not a
     // layer: it stays in this document, and no tab takes it
     if (e.button === 0 && !this.mfloat) dragLayersToTabs(d, this);
+    // hide any hover boundary immediately when the drag starts
+    if (hadHover) app.update('overlay');
   }
 
   /**
@@ -261,36 +434,20 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const pieces = out.length;
     const whole = this.wholeLayers();
     this.cancel();
-    for (const l of whole) out.push({ src: l, copy: cloneLayer(l) });
-    // (layers linked with each other stay linked there, in a link group of their own)
-    relinkCopies(out.slice(pieces).map(o => [o.src, o.copy]));
-    const order = d.layers;
-    out.sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
-    // a clipped layer stays clipped only when the layer its clipping rests on (the nearest unclipped one below it)
-    // comes along, below it
-    const base = (l: Layer) => { const s = l.parent!.children; let k = s.indexOf(l) - 1; while (k > 0 && s[k].clipped) k--; return s[k]; };
-    out.forEach((o, i) => { if (o.copy.clipped && !out.slice(0, i).some(p => p.src === base(o.src))) o.copy.clipped = false; });
-    return out.length ? { layers: out.map(o => o.copy), label: pieces ? 'h.paste' : 'cmd.duplicate' } : null;
+    // (in their order; layers linked with each other stay linked there, in a link group of their own; a clipped layer
+    // stays clipped only when the layer its clipping rests on comes along: copiesForOtherDoc)
+    const layers = copiesForOtherDoc(d, whole, out);
+    return layers.length ? { layers, label: pieces ? 'h.paste' : 'cmd.duplicate' } : null;
   }
 
-  /** The copies into the current document, above its active layer: centred, or at the same place (Shift); one step. */
-  placeCopies(copies: Layer[], samePlace: boolean, label: string) {
+  /**
+   * The copies (of layers of `from`) into the current document, above its active layer: centred, or at the same place
+   * (Shift); one step. See placeCopies in layerdoc.ts.
+   */
+  placeCopies(copies: Layer[], samePlace: boolean, label: string, from: Doc) {
     const d = app.doc;
     if (!d) return;
-    if (!samePlace) {
-      let b: Rect | null = null;
-      for (const c of copies) { const r = layerBounds(c); if (r) b = unionRect(b, r); }
-      const dx = b ? Math.round((d.width - b.w) / 2 - b.x) : 0, dy = b ? Math.round((d.height - b.h) / 2 - b.y) : 0;
-      if (dx || dy) for (const c of copies) { for (const it of movable(c)) { it.s.x = it.x + dx; it.s.y = it.y + dy; } touchAll(c); }
-    }
-    // (each next one right above the one before: an open group among them takes nothing in)
-    copies.forEach((c, i) => {
-      if (!i) { d.add(c); return; }
-      const prev = copies[i - 1], p = prev.parent!;
-      p.children.splice(p.children.indexOf(prev) + 1, 0, c);
-      c.parent = p;
-      d.setActive(c);
-    });
+    placeCopies(d, copies, samePlace, from);
     // (several: all of them selected, to be moved on together)
     if (copies.length > 1) app.layersPanel.setSelected(d, copies); else app.layersPanel.clearMulti();
     app.commit(label);
@@ -298,16 +455,34 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
 
   move(e: PEvent) {
     if (!this.start) return;
+    this.last = e;
     let dx = Math.round(e.x - this.start.x), dy = Math.round(e.y - this.start.y);
     if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-    if (this.startBounds && this.targets && !e.ctrl) {
+    clearSmart();
+    // (Ctrl held: moved freely for the moment)
+    if (this.startBounds && this.scene && !e.ctrl) {
       const b = this.startBounds;
-      const s = snapRect({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.targets);
-      if (!(e.shift && dx === 0)) dx += Math.round(s.dx);
-      if (!(e.shift && dy === 0)) dy += Math.round(s.dy);
+      // with Shift the move is held to one direction: it sticks along it only
+      const fx = !(e.shift && dx === 0), fy = !(e.shift && dy === 0);
+      const s = snapBox({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.scene, { x: fx, y: fy, whole: true });
+      // (a layer lies on whole pixels: a line half a pixel off, as the middle of an odd width is, is met as nearly as they allow)
+      dx += Math.round(s.dx); dy += Math.round(s.dy);
+      showHints({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, this.scene, { whole: true, x: fx ? undefined : [], y: fy ? undefined : [] });
     }
     if (dx || dy) this.moved = true;
     this.apply(dx, dy);
+  }
+
+  /** Ctrl or Shift pressed or let go during a drag: the move is worked out again where the pointer is, at once. */
+  private keyChanged(e: KeyboardEvent) {
+    if (!this.start || !this.last || e.repeat || !['Shift', 'Control', 'Meta'].includes(e.key)) return;
+    this.move({ ...this.last, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+    app.update('overlay');
+  }
+
+  keyup(e: KeyboardEvent) {
+    this.keyChanged(e);
+    if (!this.start && (e.key === 'Control' || e.key === 'Meta')) this.refreshHover(e.ctrlKey || e.metaKey);
   }
 
   private apply(dx: number, dy: number) {
@@ -591,11 +766,13 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   busy() { return !!this.start; }
 
   // another tool taken during a drag that left for another document's tab: nothing is copied
-  deactivate() { stopLayerDrag(); super.deactivate(); }
+  deactivate() { this.clearHover(); stopLayerDrag(); super.deactivate(); }
 
   keydown(e: KeyboardEvent) {
     const k = e.key;
     const arrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k);
+    this.keyChanged(e);
+    if (!this.start && !e.repeat && (k === 'Control' || k === 'Meta')) this.refreshHover(e.ctrlKey || e.metaKey);
     // during a drag: Esc puts everything back; an arrow waits for the release (it lifted the dragged pixels
     // again, into an empty piece, and they were lost)
     if (this.start) {
@@ -609,7 +786,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const dx = k === 'ArrowLeft' ? -n : k === 'ArrowRight' ? n : 0;
     const dy = k === 'ArrowUp' ? -n : k === 'ArrowDown' ? n : 0;
     this.down({ x: 0, y: 0, sx: 0, sy: 0, shift: false, alt: false, ctrl: false, button: -1, pressure: 1, pen: false });
-    this.startBounds = null; this.targets = null;
+    this.startBounds = null; this.scene = null;
     this.moved = true;
     this.apply(dx, dy);
     this.up();
@@ -619,7 +796,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   options() {
     const al = (k: AlignKind, ico: string, key: string) => iconButton(ico, t(key), () => alignLayers(k));
     return [
-      checkbox(t('opt.autoSelect'), this.o.autoSelect, v => this.set('autoSelect', v)),
+      checkbox(t('opt.autoSelect'), this.o.autoSelect, v => { this.set('autoSelect', v); if (!v) this.clearHover(); app.update('overlay'); }),
       sep(),
       al('left', 'layAlignL', 'opt.alLeft'), al('cx', 'layAlignCX', 'opt.alCX'), al('right', 'layAlignR', 'opt.alRight'),
       al('top', 'layAlignT', 'opt.alTop'), al('cy', 'layAlignCY', 'opt.alCY'), al('bottom', 'layAlignB', 'opt.alBottom'),
@@ -711,7 +888,7 @@ export class EyedropperTool extends Tool<EyeOpts> {
   readonly id = 'eyedropper';
   readonly iconName = 'eyedropper';
   readonly key = 'I';
-  cursor = iconCursor('eyedropper', 2, 22);
+  cursor = eyedropper;
   private active = false;
   private which: 'fg' | 'bg' = 'fg';
   private preview: RGB | null = null;

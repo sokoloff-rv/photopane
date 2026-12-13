@@ -3,9 +3,62 @@
  * chosen in the Layers panel (Doc.maskEdited). A mask keeps its values (0: the layer hidden … 255: shown) as the
  * alpha of white pixels over its own area, and its `fill` beyond it; a selection's mask has the same form.
  */
-import type { LayerMask } from './layer';
+import type { LayerMask, Surface } from './layer';
 import { Selection } from './selection';
+import { warp, type H, type P } from './geom';
+import type { QuadWarp } from './quadwarp';
 import { alphaBounds, createCanvas, ctx2d, Rect } from './util';
+
+/** The selected piece is already multiplied by the selection. A white background
+ * therefore has the selection's alpha, including at a feathered edge. */
+export function maskPieceHasDetail(piece: ImageData, coverage: ImageData, fill: 0 | 255): boolean {
+  const a = piece.data, b = coverage.data;
+  for (let i = 3; i < a.length; i += 4) if (fill ? a[i] < b[i] : a[i] > 0) return true;
+  return false;
+}
+
+/** What differs from the background, as alpha over transparency. On a white
+ * mask these are the holes. A black mask already stores the visible areas. */
+export function maskDetail(m: Surface): HTMLCanvasElement {
+  if (m.fill === 0) return m.canvas;
+  const holes = createCanvas(m.w, m.h), g = ctx2d(holes);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, m.w, m.h);
+  g.globalCompositeOperation = 'destination-out';
+  g.drawImage(m.canvas, 0, 0);
+  return holes;
+}
+
+function invertWhite(c: HTMLCanvasElement) {
+  const g = ctx2d(c);
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'xor';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.restore();
+}
+
+/** Resample only the deviations from the mask's fill. A sample beyond the
+ * stored area then contributes the correct background even along soft edges. */
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect?: false, near?: P): HTMLCanvasElement;
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect: boolean, near?: P): HTMLCanvasElement | null;
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect = false, near?: P) {
+  const c = warp(maskDetail(m), m.x, m.y, inv, dst, 1, near);
+  if (protect && !alphaBounds(c)) return null;
+  if (m.fill === 255) invertWhite(c);
+  return c;
+}
+
+/** Affine transform of a mask relative to its fill (same edge handling as warpMask). */
+export function transformMask(m: Surface, M: DOMMatrix, dst: Rect, exact = false): HTMLCanvasElement {
+  const c = createCanvas(dst.w, dst.h);
+  const g = ctx2d(c);
+  g.imageSmoothingEnabled = !exact;
+  g.imageSmoothingQuality = 'high';
+  g.setTransform(new DOMMatrix().translate(-dst.x, -dst.y).multiply(M).translate(m.x, m.y));
+  g.drawImage(maskDetail(m), 0, 0);
+  if (m.fill === 255) invertWhite(c);
+  return c;
+}
 
 /** The mask's values over document rectangle r drawn on g (an empty canvas of r's size), as the alpha of white. */
 function drawMask(g: CanvasRenderingContext2D, m: LayerMask, r: Rect) {

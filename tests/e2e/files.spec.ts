@@ -1,5 +1,6 @@
 import { test, expect, expectColor, quartersFile, QUARTERS, pixel, pixels, difference, memoryFile, waitForWrites, decode, dialog, b64, unb64, clickAt } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
+import { psdEffects } from '../helpers/psd';
 
 test.describe('opening and saving', () => {
   test('a PNG opens as one layer and Ctrl+S writes it back in place, with its pixels and resolution', async ({ app }) => {
@@ -105,6 +106,57 @@ test.describe('opening and saving', () => {
     expect((await app.evaluate(() => window.__photopane.fileNames())).sort()).toEqual(['copy.jpg', 'photo.jpg']);
   });
 
+  test('a JPEG\'s own file picked in the system\'s save window keeps its metadata, also after Close Others asks about it', async ({ app }) => {
+    const src = withSegment(unb64(await quartersFile(app, 64, 48, 'image/jpeg')), exifSegment({ orientation: 1 }));
+    // photo.jpg opened twice (one file, two tabs), a different change in each, Keep after them; the box unticked
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      const one = await pp.openFile(b, 'photo.jpg');
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
+      await pp.openFile(b, 'photo.jpg', { file: false });
+      const d1 = pp.app.docs.find(d => d.id === one.id)!, d2 = pp.app.doc!;
+      d2.fileHandle = d1.fileHandle; d2.fileName = d1.fileName; d2.exif = d1.exif;
+      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#10e0a0');
+      await pp.newDocument({ width: 80, height: 60, name: 'Keep' });
+      // (the system's save window: the user picks photo.jpg itself in it)
+      (window as any).showSaveFilePicker = async () => d1.fileHandle;
+    }, b64(src));
+    const tabName = (name: string) => app.locator('.tab-name', { hasText: new RegExp(`^${name}( •)?$`) });
+    await tabName('Keep').click({ button: 'right' });
+    await app.locator('.ctx-menu .menu-item', { hasText: 'Close Others' }).click();
+    const question = () => dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "photo" before closing?' });
+    const saveOver = async () => {
+      await question().getByRole('button', { name: 'Save', exact: true }).click();
+      const save = dialog(app, 'Save As');
+      await save.getByRole('button', { name: 'JPEG', exact: true }).click();
+      await expect(save.locator('input.text-input')).toHaveValue('photo');
+      await save.getByRole('button', { name: 'Save', exact: true }).click();
+    };
+    await saveOver();
+    await waitForWrites(app, 'photo.jpg');
+    await saveOver();
+    // the same-file question, then Save As…: the file picked in the system's window is photo.jpg again
+    const warn = dialog(app, 'PhotoPane').filter({ hasText: '"photo.jpg" has just been saved from another tab.' });
+    await warn.getByRole('button', { name: 'Save As…', exact: true }).click();
+    await waitForWrites(app, 'photo.jpg', 2);
+    const saved = (await memoryFile(app, 'photo.jpg'))!.bytes;
+    expect(findExif(saved), 'written over its own file, the JPEG keeps its EXIF').not.toBeNull();
+    expect(readExifSegment(findExif(saved)!).make).toBe('PhotoPane Test Camera');
+    expectColor((await decode(app, saved, [[12, 12]])).colors[0], [16, 224, 160, 255], 24);
+    await expect.poll(() => app.evaluate(() => window.__photopane.documents().map(d => d.name))).toEqual(['Keep']);
+  });
+
+  test('a stored save quality out of range or not a whole number is not used: the format\'s default is', async ({ app }) => {
+    const got = await app.evaluate(() => {
+      const pp = window.__photopane, files = pp.internals.files as unknown as { qualityFor(f: string): number };
+      const at = (q: unknown, jpegQuality?: unknown) => { pp.app.settings.quality = { jpeg: q }; pp.app.settings.jpegQuality = jpegQuality; return files.qualityFor('jpeg'); };
+      return [at(80), at(4294967297), at(5), at(1), at(100), at(0), at(101), at('90'), at(90.5), at(undefined, 70), at(-1, 300)];
+    });
+    // (1 to 100, as the Save window's field takes it)
+    expect(got).toEqual([80, 92, 5, 1, 100, 92, 92, 92, 92, 70, 92]);
+  });
+
   test('a PSD keeps layers, groups, masks, blend modes and layer styles through a save and reopen', async ({ app }) => {
     const before = await app.evaluate(async () => {
       const pp = window.__photopane;
@@ -133,6 +185,16 @@ test.describe('opening and saving', () => {
       const psd = pp.base64(await pp.exportBytes('psd'));
       return { psd, layers: pp.layers(), px: Array.from(pp.pixels().data) };
     });
+    // every effect that carries a contour is written with a valid curve (not an empty one)
+    const linear = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
+    const writtenFx = psdEffects(unb64(before.psd), 'Styled')!;
+    expect(writtenFx.dropShadow?.[0].contour).toEqual(linear);
+    expect(writtenFx.innerShadow?.[0].contour).toEqual(linear);
+    expect(writtenFx.outerGlow?.contour).toEqual(linear);
+    expect(writtenFx.innerGlow?.contour).toEqual(linear);
+    expect(writtenFx.satin?.contour).toEqual(linear);
+    expect(writtenFx.bevel?.contour).toEqual(linear);
+
     const d = await app.evaluate(b => window.__photopane.openFile(b, 'layers.psd'), before.psd);
     expect(d).toMatchObject({ width: 120, height: 90, ppi: 150, psdLosses: [], dirty: false });
     const after = await app.evaluate(() => window.__photopane.layers());
@@ -161,6 +223,7 @@ test.describe('opening and saving', () => {
     await expect(app.locator('.dlg')).toHaveCount(0);
     const saved = (await memoryFile(app, 'layers.psd'))!.bytes;
     expect(String.fromCharCode(...saved.subarray(0, 4))).toBe('8BPS');
+    expect(psdEffects(saved, 'Styled')?.dropShadow?.[0].contour).toEqual(linear);
     const reopened = await app.evaluate(b => window.__photopane.openFile(b, 'reopened.psd'), b64(saved));
     expect(reopened.layerCount).toBe(after.length);
   });
@@ -227,5 +290,75 @@ test.describe('opening and saving', () => {
     expect(['RIFF', '\x89PNG']).toContain(String.fromCharCode(...w.subarray(0, 4)));
     expect(String.fromCharCode(...p.subarray(0, 8))).toBe('%PDF-1.4');
     expect(Buffer.from(p).toString('latin1')).toContain('/Width 64 /Height 48');
+  });
+});
+
+test.describe('Save As in the desktop app on a Mac: the file picked in the system\'s save window', () => {
+  type Page = import('@playwright/test').Page;
+  /**
+   * The page as the Mac app has it: the system a Mac, its desktop bridge faked with a disk in memory (read, written
+   * through a temporary file and a rename, as safewrite does) and the system's save window giving `__pick`.
+   */
+  async function macDesktop(app: Page, files: Record<string, string>) {
+    await app.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+      Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined, configurable: true });
+    });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(files => {
+      const w = window as any;
+      w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice()]));
+      w.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+        transformCallback: () => 0,
+        invoke: async (cmd: string, args: any, options?: { headers?: Record<string, string> }) => {
+          if (cmd === 'plugin:fs|read_file') return w.__disk[args.path].slice().buffer;
+          if (cmd === 'plugin:dialog|save') return w.__pick;
+          if (cmd === 'plugin:fs|write_file') { w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice(); return undefined; }
+          if (cmd === 'plugin:fs|rename') { w.__disk[args.newPath] = w.__disk[args.oldPath]; delete w.__disk[args.oldPath]; return undefined; }
+          if (cmd === 'plugin:fs|remove') { delete w.__disk[args.path]; return undefined; }
+          return undefined;
+        },
+      };
+    }, files);
+  }
+  const disk = async (app: Page, path: string) => {
+    const b = await app.evaluate(p => { const f = (window as any).__disk[p]; return f ? window.__photopane.base64(f) : null; }, path);
+    return b ? unb64(b) : null;
+  };
+  /** Save As with the Keep metadata box left unticked, under a name of the app's window, then `picked` in the system's. */
+  async function saveAs(app: Page, path: string, name: string, picked: string) {
+    await app.evaluate(p => { (window as any).__pick = p; return window.__photopane.internals.desktop.openPaths([p]); }, path);
+    await expect.poll(() => app.evaluate(() => window.__photopane.document()?.hasExif)).toBe(true);
+    await app.evaluate(p => { (window as any).__pick = p; }, picked);
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    const dlg = dialog(app, 'Save');
+    await dlg.locator('.seg-btn', { hasText: 'JPEG' }).click();
+    await dlg.locator('input.text-input').fill(name);
+    await expect(dlg.locator('input[type=checkbox]')).not.toBeChecked();
+    await dlg.locator('.btn.primary').click();
+    await expect.poll(() => disk(app, picked).then(b => !!b)).toBe(true);
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    return (await disk(app, picked))!;
+  }
+
+  test('its own JPEG, named with a letter\'s accent written apart, is written with its metadata; a name only in another case is a new file, without it', async ({ app }) => {
+    const src = withSegment(unb64(await quartersFile(app, 64, 48, 'image/jpeg')), exifSegment({ orientation: 1 }));
+    const cafe = '/Users/me/Pics/Café.jpg', photo = '/Users/me/Pics/Photo.jpg';
+    await macDesktop(app, { [cafe]: b64(src), [photo]: b64(src) });
+
+    // «Café.jpg» opened with «é» as one character, picked in the system's window as «e» and its accent: one file on
+    // every Mac disk, written over with its EXIF as Save does
+    const own = await saveAs(app, cafe, 'Cafe draft', '/Users/me/Pics/Café.jpg');
+    expect(findExif(own), 'written over its own file, the JPEG keeps its EXIF').not.toBeNull();
+    expect(readExifSegment(findExif(own)!).make).toBe('PhotoPane Test Camera');
+    await app.evaluate(() => window.__photopane.closeAll());
+
+    // «photo.jpg» picked for «Photo.jpg»: on a disk telling case apart a new file, written as the box says
+    const other = await saveAs(app, photo, 'photo draft', '/Users/me/Pics/photo.jpg');
+    expect(findExif(other), 'a new file, the box unticked: no EXIF').toBeNull();
+    expect((await app.evaluate(() => window.__photopane.document())).hasExif).toBe(false);
+    expect(findExif((await disk(app, photo))!), 'the original is left as it was').not.toBeNull();
   });
 });

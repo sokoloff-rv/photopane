@@ -288,7 +288,8 @@ export function chromatic(src: Buf, dst: Buf, w: number, h: number, amount: numb
 /* ---------------- stylize ---------------- */
 /** Mosaic: average colour per square cell (hide faces, plates, private data). */
 export function pixelate(src: Buf, dst: Buf, w: number, h: number, cell: number) {
-  const c = Math.max(2, Math.round(cell));
+  // (a cell that is not a number is the smallest: left NaN, no cell would be written and the layer would be erased)
+  const c = Math.max(2, Math.round(cell) || 0);
   for (let y0 = 0; y0 < h; y0 += c) for (let x0 = 0; x0 < w; x0 += c) {
     let r = 0, g = 0, b = 0, a = 0, n = 0;
     const x1 = Math.min(w, x0 + c), y1 = Math.min(h, y0 + c);

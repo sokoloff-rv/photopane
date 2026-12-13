@@ -1,4 +1,5 @@
 import { app } from '../app';
+import type { CtxItem } from '../ui/contextmenu';
 
 export interface PEvent {
   x: number; y: number;      // document coordinates (float)
@@ -10,7 +11,7 @@ export interface PEvent {
   cancelled?: boolean;
 }
 
-export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>;
+export type PointerPosition = Pick<PEvent, 'x' | 'y' | 'sx' | 'sy' | 'shift' | 'alt' | 'ctrl'>;
 
 export abstract class Tool<O extends Record<string, any> = Record<string, any>> {
   abstract readonly id: string;
@@ -46,15 +47,38 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   move(_e: PEvent) {}
   up(_e: PEvent) {}
   hover(_e: PEvent) {}
+  hoverLeave() {}
   dblclick(_e: PEvent) {}
   keydown(_e: KeyboardEvent): boolean { return false; }
   keyup(_e: KeyboardEvent) {}
   /** Draw overlay, `g` is in viewport css-pixel space. */
   overlay(_g: CanvasRenderingContext2D) {}
   options(): (HTMLElement | null)[] { return []; }
+  /** The tool's own menu for a right click in the canvas, shown in place of the usual one; null: the usual one. */
+  contextMenu(): CtxItem[] | null { return null; }
   activate() {}
+  /**
+   * The user has changed the foreground or background colour (app.setColor, X, D…); `fg`: the foreground colour was
+   * set (perhaps to the colour it had).
+   */
+  colorsChanged(_fg: boolean) {}
+  /**
+   * What a colour picked in the colour picker opened now is for, taken as the picker opens (ui/colorpicker.ts
+   * pickTarget): the tool's work under way then (the text being edited); null when there is none.
+   */
+  colorTarget(): unknown { return null; }
+  /**
+   * What had taken the keyboard from the tool has closed with nothing picked: the colour picker (Cancel, Esc, its ×),
+   * a popup or a menu (ui/contextmenu.ts: the font menu, a tool button's menu, the hidden tools' list…).
+   */
+  keyboardBack() {}
   /** Called after the view was panned/zoomed. */
   viewChanged() {}
+  /**
+   * The picture is shown in another view now (Compare ended with the right pane's picture kept: it goes on in the one
+   * view left), with what the tool has under way in it.
+   */
+  paneMoved() {}
   deactivate() { this.cancel(); }
   cancel() {}
   /**

@@ -15,6 +15,7 @@ import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
 import { panLimits } from './panlimits';
+import { pictureBounds, type PictureBounds } from './picturebounds';
 import { drawLayerEdges } from './layeredges';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
@@ -360,6 +361,16 @@ export class Viewport {
   private drawn: { doc: number; zoom: number; panX: number; panY: number; w: number; h: number; dpr: number } | null = null;
   private paintPart: HTMLCanvasElement | null = null;
 
+  /** Clip to whole device pixels. Only the transparency grid's square size is in CSS pixels. */
+  private drawChecker(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+    g.beginPath(); g.rect(x, y, w, h); g.clip();
+    const k = this.dpr;
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.fillStyle = checkerPattern(g, 8);
+    g.fillRect(x / k, y / k, w / k, h / k);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   /**
    * Redraw only the part of the picture a brush changed (document rect `r`), on top of what is on screen.
    * Falls back to a full render when the view itself changed or when zoomed in (then little is visible anyway).
@@ -375,11 +386,8 @@ export class Viewport {
     if (this.active) app.tool.viewChanged();
     const comp = d.displayComposite();
     const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    // the picture's size on the screen as drawPicture draws it: rounded below 100 %, exact above
+    const { x: dx, y: dy, w: dw, h: dh, sx: sc, sy: sv } = pictureBounds(d, k);
     const up = dz > 1 + 1e-6;
-    const dw = up ? d.width * dz : Math.max(1, Math.round(d.width * dz)), dh = up ? d.height * dz : Math.max(1, Math.round(d.height * dz));
-    const sc = dw / d.width, sv = dh / d.height;
     // the changed area in device pixels (whole pixels, a little margin for the filter), inside the picture
     const x0 = Math.max(dx, Math.floor(dx + r.x * sc) - 2), y0 = Math.max(dy, Math.floor(dy + r.y * sv) - 2);
     const x1 = Math.min(dx + dw, Math.ceil(dx + (r.x + r.w) * sc) + 2), y1 = Math.min(dy + dh, Math.ceil(dy + (r.y + r.h) * sv) + 2);
@@ -387,11 +395,7 @@ export class Viewport {
     const g = this.main.getContext('2d')!;
     g.save();
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
-    g.setTransform(k, 0, 0, k, 0, 0);
-    g.fillStyle = checkerPattern(g, 8);
-    g.fillRect(d.panX, d.panY, d.width * d.zoom, d.height * d.zoom);
-    g.setTransform(1, 0, 0, 1, 0, 0);
+    this.drawChecker(g, x0, y0, x1 - x0, y1 - y0);
     // (pixels are drawn square from 200 % on, as in drawPicture)
     g.imageSmoothingEnabled = !up || dz < 2; g.imageSmoothingQuality = 'high';
     // The same mapping as the full draw (picture at dx, dy, dw × dh), only the changed part of it. The part is
@@ -431,42 +435,40 @@ export class Viewport {
     this.renderWelcome();
     if (this.active) app.tool.viewChanged();
     const g = this.main.getContext('2d')!;
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.clearRect(0, 0, this.w, this.h);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.main.width, this.main.height);
     const d = this.doc;
     if (!d) { this.previewing = false; return; }
     this.relayout(d);
-    const live = this.livePicture(d);
+    const bounds = pictureBounds(d, this.dpr);
+    const live = this.livePicture(d, bounds);
     this.previewing = !!live;
     const comp = live ? null : d.displayComposite();
     // (a brush's part is drawn over the exact picture only)
     this.drawn = live ? null : { doc: d.id, zoom: d.zoom, panX: d.panX, panY: d.panY, w: this.w, h: this.h, dpr: this.dpr };
     if (!live) d.dropPreview();
-    const x = d.panX, y = d.panY, w = d.width * d.zoom, h = d.height * d.zoom;
+    const { x, y, w, h } = bounds;
     // shadow
     g.save();
     g.shadowColor = 'rgba(0,0,0,0.35)';
     g.shadowBlur = 16;
     g.shadowOffsetY = 2;
-    // (in the grid's own grey: no white along the picture's edges, where the grid is drawn over it half covering a pixel)
     g.fillStyle = checkerColors()[0];
     g.fillRect(x, y, w, h);
     g.restore();
-    // the transparency grid, in the tone chosen in Settings
     g.save();
-    g.beginPath(); g.rect(x, y, w, h); g.clip();
-    g.fillStyle = checkerPattern(g, 8);
-    g.fillRect(x, y, w, h);
-    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d);
+    this.drawChecker(g, x, y, w, h);
+    if (live) this.drawLive(g, live, d); else this.drawPicture(g, comp!, d, bounds);
     // pixel grid at high zoom
     if (d.zoom * this.dpr >= 12) {
       g.strokeStyle = 'rgba(128,128,128,0.25)';
-      g.lineWidth = 1 / this.dpr;
+      g.lineWidth = 1;
       g.beginPath();
-      const x0 = Math.max(0, Math.floor(-x / d.zoom)), x1 = Math.min(d.width, Math.ceil((this.w - x) / d.zoom));
-      const y0 = Math.max(0, Math.floor(-y / d.zoom)), y1 = Math.min(d.height, Math.ceil((this.h - y) / d.zoom));
-      for (let i = x0; i <= x1; i++) { const sx = Math.round(x + i * d.zoom) + 0.5 / this.dpr; g.moveTo(sx, y + y0 * d.zoom); g.lineTo(sx, y + y1 * d.zoom); }
-      for (let j = y0; j <= y1; j++) { const sy = Math.round(y + j * d.zoom) + 0.5 / this.dpr; g.moveTo(x + x0 * d.zoom, sy); g.lineTo(x + x1 * d.zoom, sy); }
+      const { sx, sy } = bounds;
+      const x0 = Math.max(0, Math.floor(-x / sx)), x1 = Math.min(d.width, Math.ceil((this.main.width - x) / sx));
+      const y0 = Math.max(0, Math.floor(-y / sy)), y1 = Math.min(d.height, Math.ceil((this.main.height - y) / sy));
+      for (let i = x0; i <= x1; i++) { const px = Math.round(x + i * sx) + 0.5; g.moveTo(px, y); g.lineTo(px, y + h); }
+      for (let j = y0; j <= y1; j++) { const py = Math.round(y + j * sy) + 0.5; g.moveTo(x, py); g.lineTo(x + w, py); }
       g.stroke();
     }
     g.restore();
@@ -484,31 +486,30 @@ export class Viewport {
    * mouse move made all of these lag. The full composite follows once the changes rest and no button is held
    * (sharpLater). Returns the preview and where it goes on the canvas (physical pixels), or null for the full picture.
    */
-  private livePicture(d: Doc): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+  private livePicture(d: Doc, bounds: PictureBounds): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
     if (!d.compositeStale) return null;
     const now = performance.now();
     const busy = pointerHeld() || now - this.lastStale < 250 || !!d.holdPreview?.();
     this.lastStale = now;
     if (!busy) return null;
-    const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
+    const dz = d.zoom * this.dpr;
+    const { x: dx, y: dy, w: dw, h: dh, sx, sy } = bounds;
     const cw = this.main.width, ch = this.main.height;
     let sp: Space, x: number, y: number, w: number, h: number;
     if (dz < 1 - 1e-6) {
       // the picture where drawPicture puts it (dx, dy, dw × dh), the part of it on the canvas
-      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
       const x0 = Math.max(0, dx), y0 = Math.max(0, dy), x1 = Math.min(cw, dx + dw), y1 = Math.min(ch, dy + dh);
       if (x1 <= x0 || y1 <= y0) return null;
-      sp = { w: x1 - x0, h: y1 - y0, sx: dw / d.width, sy: dh / d.height, ox: dx - x0, oy: dy - y0 };
+      sp = { w: x1 - x0, h: y1 - y0, sx, sy, ox: dx - x0, oy: dy - y0 };
       x = x0; y = y0; w = sp.w; h = sp.h;
     } else {
       // the picture's pixels in view, and one more around for the smoothing at the edges, drawn as drawPicture draws
-      const rx = Math.max(0, Math.floor(-dx / dz) - 1), ry = Math.max(0, Math.floor(-dy / dz) - 1);
-      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / dz) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / dz) + 1);
+      const rx = Math.max(0, Math.floor(-dx / sx) - 1), ry = Math.max(0, Math.floor(-dy / sy) - 1);
+      const rx1 = Math.min(d.width, Math.ceil((cw - dx) / sx) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / sy) + 1);
       if (rx1 <= rx || ry1 <= ry) return null;
       sp = { w: rx1 - rx, h: ry1 - ry, sx: 1, sy: 1, ox: -rx, oy: -ry };
       const e = dz >= 2 ? 1 / 64 : 0;
-      x = dx + rx * dz + e; y = dy + ry * dz + e; w = sp.w * dz; h = sp.h * dz;
+      x = dx + rx * sx + e; y = dy + ry * sy + e; w = sp.w * sx; h = sp.h * sy;
     }
     this.sharpLater();
     return { c: d.previewComposite(sp), x, y, w, h };
@@ -517,30 +518,24 @@ export class Viewport {
   /** The preview of livePicture in its place: 1:1, or the part in view scaled up as drawPicture scales the picture. */
   private drawLive(g: CanvasRenderingContext2D, p: { c: HTMLCanvasElement; x: number; y: number; w: number; h: number }, d: Doc) {
     const dz = d.zoom * this.dpr;
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
     if (dz <= 1 + 1e-6) g.drawImage(p.c, p.x, p.y);
     else {
       g.imageSmoothingEnabled = dz < 2;
       g.imageSmoothingQuality = 'high';
       g.drawImage(p.c, p.x, p.y, p.w, p.h);
     }
-    g.restore();
   }
 
   /**
    * Draw the picture in physical pixels: exactly 1:1 at 100%, sharp bicubic below 100%
    * (the browser's own filter is bilinear and softens the image), smooth/pixelated above.
    */
-  private drawPicture(g: CanvasRenderingContext2D, comp: HTMLCanvasElement, d: Doc) {
-    const k = this.dpr, dz = d.zoom * k;
-    const dx = Math.round(d.panX * k), dy = Math.round(d.panY * k);
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
+  private drawPicture(g: CanvasRenderingContext2D, comp: HTMLCanvasElement, d: Doc, bounds: PictureBounds) {
+    const dz = d.zoom * this.dpr;
+    const { x: dx, y: dy, w: dw, h: dh } = bounds;
     if (Math.abs(dz - 1) < 1e-6) {
       g.drawImage(comp, dx, dy);
     } else if (dz < 1) {
-      const dw = Math.max(1, Math.round(d.width * dz)), dh = Math.max(1, Math.round(d.height * dz));
       let s = this.scaled;
       if (!s || s.doc !== d || s.ver !== d.version || s.w !== dw || s.h !== dh) {
         // while the picture keeps changing (painting, sliders, filter previews) the sharp resampling of the
@@ -556,7 +551,6 @@ export class Viewport {
           if (sharpAvailable()) this.sharpLater();
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
           g.drawImage(comp, dx, dy, dw, dh);
-          g.restore();
           return;
         }
         const canvas = s?.canvas ?? document.createElement('canvas');
@@ -573,9 +567,8 @@ export class Viewport {
       g.imageSmoothingQuality = 'high';
       // (from 200 % on nudged by 1/64 px, as renderPaint draws a changed part)
       const e = dz >= 2 ? 1 / 64 : 0;
-      g.drawImage(comp, dx + e, dy + e, d.width * dz, d.height * dz);
+      g.drawImage(comp, dx + e, dy + e, dw, dh);
     }
-    g.restore();
   }
 
   renderOverlay() {

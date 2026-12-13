@@ -5,6 +5,7 @@ import type { Doc } from '../core/document';
 import { edgesOf, hasRough, refineRough, roughStamp, EdgeMode } from '../core/edges';
 import { pointerHeld } from './viewport';
 import type { Viewport } from './viewport';
+import { pictureBounds } from './picturebounds';
 
 /*
  * View → Show Layer Edges: a thin frame around the pixels of each layer selected in the Layers panel, and one in a
@@ -71,12 +72,8 @@ export function shownEdges(d: Doc | null = app.doc): { r: Rect; hover: boolean }
 
 /** Where a document point lies on the overlay, in its pixels (the device's), as the picture is drawn there. */
 export function toDevice(v: Viewport, d: Doc, x: number, y: number): { x: number; y: number } {
-  const k = v.dpr, dz = d.zoom * k;
-  // (as Viewport.drawPicture places the picture: its corner on a whole pixel, its size rounded below 100 %)
-  const up = dz > 1 + 1e-6;
-  const sx = up ? dz : Math.max(1, Math.round(d.width * dz)) / d.width;
-  const sy = up ? dz : Math.max(1, Math.round(d.height * dz)) / d.height;
-  return { x: Math.round(Math.round(d.panX * k) + x * sx), y: Math.round(Math.round(d.panY * k) + y * sy) };
+  const b = pictureBounds(d, v.dpr);
+  return { x: Math.round(b.x + x * b.sx), y: Math.round(b.y + y * b.sy) };
 }
 
 /** The frames on the overlay `g` of viewport v (in its CSS pixels; drawn in the device's own, so they stay sharp). */

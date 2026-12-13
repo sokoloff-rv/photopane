@@ -7,6 +7,39 @@ const { red, green, blue, yellow } = QUARTERS, clear = [0, 0, 0, 0];
 const folded = [blue, green, red, yellow, clear, clear];
 const settle = (app: Page) => app.evaluate(() => window.__photopane.settle());
 
+for (const [w, h, to, zoom] of [[1800, 1200, 1200, 0.5], [900, 601, 451, 1]]) {
+  test(`a solid fold at ${w} × ${h} has no missing tiles or transparent line after Enter`, async ({ app }) => {
+    await app.evaluate(async ([width, height, zoom]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width, height, background: null });
+      await pp.addLayer({ name: 'Solid', fill: '#fa2222' });
+      await pp.setTool('move');
+      pp.app.viewport.setZoom(zoom);
+      await pp.settle();
+    }, [w, h, zoom]);
+    await perspective(app);
+    await drag(app, [0, 0], [0, to], 9);
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.transform()!.quad)).toEqual([[0, to], [w, 0], [w, h], [0, h - to]]);
+    // Stay a few pixels away from the two sloping edges and their intersection.
+    const holes = () => app.evaluate(([w, h, to]) => {
+      const data = window.__photopane.pixels().data;
+      let missing = 0;
+      for (let x = 0; x < w; x++) {
+        const half = Math.abs(to - h / 2 - to * (x + 0.5) / w);
+        for (let y = Math.ceil(h / 2 - half + 5); y < h / 2 + half - 5; y++) {
+          if (data[4 * (y * w + x) + 3] < 128) missing++;
+        }
+      }
+      return missing;
+    }, [w, h, to]);
+    const shown = await holes();
+    await apply(app);
+    expect(await holes(), 'applied pixels').toBe(0);
+    expect(shown, 'settled preview').toBe(0);
+  });
+}
+
 async function quarters(app: Page) {
   await app.evaluate(async () => {
     const pp = window.__photopane;

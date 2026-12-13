@@ -2,7 +2,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent, type PointerPosition } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
-import { maskCanvas, maskContentBounds, maskPieceHasDetail } from '../core/maskpixels';
+import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, warpMask } from '../core/maskpixels';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
 import { previews } from '../core/render';
@@ -838,19 +838,12 @@ export class TransformTool extends Tool {
         continue;
       }
       if (it.kind === 'mask') {
-        // Work on the part that differs from the mask's background. On a white mask
-        // these are holes, which must be checked before turning the alpha back over.
         const { src, sx, sy } = it, held = this.heldOf(it), d = this.doc!;
-        const white = it.surface!.fill === 255;
+        const mask = it.surface!;
         let { r } = this.landing(d, src, sx, sy, false, held);
-        if (white) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
-        const content = white ? maskHoles(src) : src;
-        const c = warp(content, sx, sy, this.extend(fold, src, sx, sy), r);
-        if (held?.length && !alphaBounds(c)) return t('app.transformMaskLoss');
-        if (white) {
-          const g = ctx2d(c);
-          g.save(); g.globalCompositeOperation = 'xor'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.restore();
-        }
+        if (mask.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        const c = warpMask(mask, this.extend(fold, src, sx, sy), r, !!held?.length);
+        if (!c) return t('app.transformMaskLoss');
         made.set(src, { r, c });
         continue;
       }
@@ -1471,22 +1464,13 @@ function exactBounds(q: P[], dx: number, dy: number): Rect {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 
-/** A white mask's hidden areas as alpha over transparency. */
-function maskHoles(src: HTMLCanvasElement): HTMLCanvasElement {
-  const holes = createCanvas(src.width, src.height), g = ctx2d(holes);
-  g.fillStyle = '#fff'; g.fillRect(0, 0, holes.width, holes.height);
-  g.globalCompositeOperation = 'destination-out';
-  g.drawImage(src, 0, 0);
-  return holes;
-}
-
 /**
  * Where a mask differs from its value beyond its own area (what it holds, see maskContentBounds), as the box around
  * that within each square of a grid laid over the mask, empty squares left out: finer than one box around all of it,
  * so that one thing it holds far off does not decide where all the others go (see landing).
  */
 function maskContentParts(m: LayerMask): Rect[] {
-  const W = m.w, Hh = m.h, src = m.fill === 255 ? maskHoles(m.canvas) : m.canvas;
+  const W = m.w, Hh = m.h, src = maskDetail(m);
   const a = readPixels(src, 0, 0, W, Hh).data;
   // (squares of 64 pixels, larger in a large mask: at most 64 of them each way)
   const T = Math.max(64, Math.ceil(Math.max(W, Hh) / 64)), cols = Math.ceil(W / T), n = cols * Math.ceil(Hh / T);

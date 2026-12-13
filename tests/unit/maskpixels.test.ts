@@ -7,7 +7,7 @@ import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
 import {
   alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
-  putMaskPixels, maskContentBounds, maskPieceHasDetail,
+  putMaskPixels, maskContentBounds, maskPieceHasDetail, warpMask,
 } from '../../src/core/maskpixels';
 import { floodMask } from '../../src/core/fill';
 
@@ -42,6 +42,18 @@ const selection = (w: number, h: number, a: number[]) => Selection.fromAlphaArra
 const row = (m: LayerMask, y: number, w: number) => greys(maskGrayPixels(m, { x: 0, y, w, h: 1 }).data);
 
 describe('mask pixels', () => {
+  it('warps both mask backgrounds and blends the stored edge with the correct fill', () => {
+    const dst = { x: 0, y: 0, w: 5, h: 1 };
+    for (const fill of [0, 255] as const) {
+      const m = mask(2, 0, 2, 1, fill, 95);
+      const c = warpMask(m, [1, 0, 0.5, 0, 1, 0, 0, 0], dst);
+      const edge = Math.round((fill + 95) / 2);
+      const a = c.getContext('2d')!.getImageData(0, 0, 5, 1).data;
+      expect([a[3], a[7], a[11], a[15], a[19]]).toEqual([fill, edge, 95, edge, fill]);
+      expect(row(m, 0, 5)).toEqual([fill, fill, 95, 95, fill]);
+    }
+  });
+
   it('detects the last visible pixel or hole relative to selection coverage', () => {
     const values = (...a: number[]) => new ImageData(Uint8ClampedArray.from(a.flatMap(v => [255, 255, 255, v])), a.length, 1);
     const coverage = values(0, 128, 255);

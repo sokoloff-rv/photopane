@@ -7,7 +7,7 @@
  * toBlob gives a stand-in file of the asked type, with the canvas size in it, not an encoded picture.
  */
 
-type Op = 'source-over' | 'copy' | 'destination-in' | 'destination-out' | 'destination-over' | 'source-atop' | 'lighter';
+type Op = 'source-over' | 'copy' | 'destination-in' | 'destination-out' | 'destination-over' | 'source-atop' | 'lighter' | 'xor';
 
 function parseColor(s: string): [number, number, number, number] {
   s = s.trim();
@@ -65,6 +65,7 @@ class FakeContext {
       case 'copy': fs = 1; fd = 0; break;
       case 'destination-in': fs = 0; fd = sa; break;
       case 'destination-out': fs = 0; fd = 1 - sa; break;
+      case 'xor': fs = 1 - da; fd = 1 - sa; break;
       case 'destination-over': fs = 1 - da; fd = 1; break;
       case 'source-atop': fs = da; fd = 1 - sa; break;
       case 'lighter': fs = 1; fd = 1; break;

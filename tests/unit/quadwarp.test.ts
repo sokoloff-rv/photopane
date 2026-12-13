@@ -22,6 +22,26 @@ const cases: [string, Quad][] = [
 ];
 
 describe('Free Transform across the point where a side closes', () => {
+  it('keeps the centre line of both wings when a second algebraic root collapses to the crossing', () => {
+    for (const [w, h, y] of [[1800, 1200, 1200], [1920, 1080, 810], [900, 601, 451]]) {
+      const q = corners([0, y, w, 0, w, h, 0, h - y]);
+      for (const quad of [q, [q[1], q[2], q[3], q[0]]] as Quad[]) {
+        const map = quadWarp(box, quad)!, uv = new Float64Array(6);
+        const crossing = w * (2 * y - h) / (2 * y);
+        let missing = 0, worst = 0;
+        // Whole coordinates at the corners of preview tiles, half pixels when applying.
+        for (let x = 0.5; x < w; x += 0.5) {
+          if (Math.abs(x - crossing) < 1e-6) continue;
+          if (!map.inverse(x, h / 2, uv)) { missing++; continue; }
+          const p = map.forward(uv[0], uv[1]);
+          worst = Math.max(worst, Math.hypot(p.x - x, p.y - h / 2));
+        }
+        expect(missing, `${w} × ${h}`).toBe(0);
+        expect(worst).toBeLessThan(1e-6);
+      }
+    }
+  });
+
   it('distinguishes a folded box with zero signed area from one with no surface at all', () => {
     expect(hasSurface(side(-1))).toBe(true);
     expect(hasSurface(side(0))).toBe(true);

@@ -1,6 +1,46 @@
 import { test, expect, expectColor, pixel, pixels, difference, drag, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
+test('Perspective Crop keeps a copy on the revealed side of an offset layer mask', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 400, height: 300, background: null });
+    await pp.addLayer({ name: 'Object', fill: '#ed652f' });
+    await pp.run('maskReveal');
+    pp.app.doc!.editMask = false;
+    await pp.setTool('move');
+    await pp.run('snap');
+    pp.app.viewport.setZoom(1);
+    await pp.settle();
+  });
+  await drag(app, [100, 150], [250, 150]);
+  await app.evaluate(() => window.__photopane.select({ rect: [200, 100, 80, 100] }));
+  await app.keyboard.down('Alt');
+  await drag(app, [240, 150], [100, 150]);
+  await app.keyboard.up('Alt');
+  await app.keyboard.press('Control+d');
+  const checkCopy = async (x: number, y: number) => {
+    const sample = await app.evaluate(([x, y]) => {
+      const pp = window.__photopane;
+      const p = pp.pixels({ x: x - 40, y: y - 50, w: 80, h: 100 });
+      let opaque = 0;
+      for (let i = 3; i < p.data.length; i += 4) if (p.data[i] === 255) opaque++;
+      return { mask: pp.maskValue(x, y), opaque };
+    }, [x, y]);
+    expect(sample).toEqual({ mask: 255, opaque: 8000 });
+    expectColor(await pixel(app, x, y), [237, 101, 47, 255]);
+  };
+  await app.evaluate(() => window.__photopane.settle());
+  await checkCopy(100, 150);
+  await app.evaluate(() => window.__photopane.setTool('perspCrop'));
+  await app.keyboard.press('Enter');
+  await expect.poll(() => size(app)).toEqual([320, 240]);
+  await checkCopy(60, 120);
+  await app.keyboard.press('Control+z');
+  await expect.poll(() => size(app)).toEqual([400, 300]);
+  await checkCopy(100, 150);
+});
+
 // Perspective Crop: a double click inside the frame applies the crop, as Enter and the Apply button do.
 
 /** A 160 × 120 picture of four quarters with the Perspective Crop tool chosen: its frame is 16 and 12 px in from the edges. */

@@ -164,6 +164,8 @@ export function quadWarp(box: Rect, q: Quad): QuadWarp | null {
   // Each piece has its own linear terms. Eliminating v by taking a cross product
   // gives a quadratic in u (linear for a triangular half).
   const parts = split ? (limit < 1 ? 3 : 2) : 1;
+  // Residuals below are in destination pixels multiplied by a homogeneous weight.
+  const tolerance = largest * 1e-7;
   const inverse = (x: number, y: number, out: Float64Array) => {
     const ax = wa * (a.x - x), ay = wa * (a.y - y), bx = wb * (b.x - x), by = wb * (b.y - y);
     const cx = wc * (c.x - x), cy = wc * (c.y - y), dx = wd * (d.x - x), dy = wd * (d.y - y);
@@ -188,8 +190,13 @@ export function quadWarp(box: Rect, q: Quad): QuadWarp | null {
         const u = i ? root / A : C / root;
         if (!(u >= -1e-10 && u <= 1 + 1e-10)) continue;
         const vx = qx + u * tx, vy = qy + u * ty;
-        const v = Math.abs(vx) > Math.abs(vy) ? -(ox + u * px) / vx : -(oy + u * py) / vy;
+        const rx = ox + u * px, ry = oy + u * py, useX = Math.abs(vx) > Math.abs(vy);
+        const v = useX ? -rx / vx : -ry / vy;
         if (!(v >= -1e-10 && v <= 1 + 1e-10)) continue;
+        // At a fold a whole source line can land on one point. Its u is a root of
+        // the cross product even away from that point. Check the unused equation
+        // before counting it, or roundoff can cancel the true root of either wing.
+        if (Math.abs(useX ? ry + v * vy : rx + v * vx) > tolerance) continue;
         if (split) {
           const region = limit < 1 && gap(u, v) > ramp(u, v) + 1e-10 ? 2 : +(u > (diagonal ? 1 - v : v) + 1e-10);
           if (region !== part) continue;

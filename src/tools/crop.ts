@@ -3,7 +3,8 @@ import { t } from '../i18n';
 import { Tool, PEvent, type PointerPosition } from './tool';
 import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
-import { Layer, Surface } from '../core/layer';
+import { Layer } from '../core/layer';
+import { warpMask } from '../core/maskpixels';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
 import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import { contentTargets, snapEdges } from '../core/contentbounds';
@@ -947,13 +948,10 @@ export class PerspCropTool extends Tool {
     const c = app.viewport.toScreen((q[0].x + q[1].x + q[2].x + q[3].x) / 4, (q[0].y + q[1].y + q[2].y + q[3].y) / 4);
     const inv = homography(rectQuad({ x: 0, y: 0, w: W, h: H }), q); // dst -> src
     const dst = { x: 0, y: 0, w: W, h: H };
-    const conv = (s: Surface) => {
-      s.replace(warp(s.canvas, s.x, s.y, inv, dst), 0, 0);
-    };
     const walk = (l: Layer) => {
       if (l.kind === 'text') { l.kind = 'raster'; l.text = null; }
-      if (!l.isGroup) conv(l.content);
-      if (l.mask) conv(l.mask);
+      if (!l.isGroup) l.content.replace(warp(l.canvas, l.x, l.y, inv, dst), 0, 0);
+      if (l.mask) l.mask.replace(warpMask(l.mask, inv, dst), 0, 0);
       l.children.forEach(walk);
       l.touch();
     };

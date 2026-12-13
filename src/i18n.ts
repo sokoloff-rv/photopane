@@ -982,7 +982,7 @@ const D: Record<string, [string, string]> = {
   'tools.hideMove': ['«Перемещение» скрыть нельзя', 'Move cannot be hidden'],
   'tools.return': ['Вернуть на панель инструментов', 'Return to Toolbar'],
   'tools.help': ['Показать справку', 'Show Help'],
-  'tools.showAll': ['Показать все инструменты', 'Show All Tools'],
+  'tools.showAll': ['Восстановить значения по умолчанию', 'Restore Defaults'],
   'tools.hidden': ['Скрытые инструменты', 'Hidden tools'],
 
   'hint.move': ['Перетаскивайте слой. Щелчок с Ctrl выбирает слой под курсором, Ctrl при перетаскивании отключает привязку. Стрелки сдвигают на 1 px (с Shift — на 10)', 'Drag to move the layer. Click with Ctrl to pick the layer under the cursor; hold Ctrl while dragging to turn snapping off. Arrow keys nudge 1 px (Shift: 10)'],

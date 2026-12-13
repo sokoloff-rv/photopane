@@ -117,7 +117,7 @@ test.describe('hiding tools from the toolbar', () => {
     expect(await tool(app), 'showing a tool does not choose it').toBe('stamp');
     // a right click on a row: the same menu as the button of a hidden tool that is on, and Show All Tools
     await popup(app).locator('.ht-item', { hasText: 'Clone Stamp' }).click({ button: 'right' });
-    await expect(menuItems(app)).toHaveText(['Return to Toolbar', 'Show Help', 'Show All Tools']);
+    await expect(menuItems(app)).toHaveText(['Return to Toolbar', 'Show Help', 'Restore Defaults']);
     await menuItems(app).filter({ hasText: 'Return to Toolbar' }).click();
     await expect(button(app, 'Clone Stamp')).toBeVisible();
     // the chosen tool shown again is lit on its own button; the button under ••• goes
@@ -135,7 +135,7 @@ test.describe('hiding tools from the toolbar', () => {
     expect(await remembered(app)).toBeUndefined();
   });
 
-  test('Show All Tools, from the list and from a button\'s menu; Move cannot be hidden', async ({ app }) => {
+  test('Restore Defaults, from the list and from a button\'s menu; Move cannot be hidden', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 120 }));
     const all = await wholeToolbar(app);
     // the tool that is on, hidden: it stays on, its button now under •••
@@ -155,14 +155,14 @@ test.describe('hiding tools from the toolbar', () => {
     expect((await toolbar(app)).slice(-4)).toEqual(['Dodge', 'Burn', '•••', '[Eraser]']);
     expect((await toolbar(app)).slice(0, 3)).toEqual(['Move', '-', 'Lasso']);
     await more(app).click();
-    await popup(app).locator('.menu-item', { hasText: 'Show All Tools' }).click();
+    await popup(app).locator('.menu-item', { hasText: 'Restore Defaults' }).click();
     await expect.poll(() => toolbar(app)).toEqual(all);
     await expect(more(app)).toHaveCount(0);
 
     await hide(app, 'Smudge');
     await hide(app, 'Eyedropper');
     await button(app, 'Brush').click({ button: 'right' });
-    await app.locator('.ctx-menu .menu-item', { hasText: 'Show All Tools' }).click();
+    await app.locator('.ctx-menu .menu-item', { hasText: 'Restore Defaults' }).click();
     await expect.poll(() => toolbar(app)).toEqual(all);
 
     // Move: its item is there, but not available
@@ -456,7 +456,7 @@ test.describe('hiding tools from the toolbar', () => {
     // with a tool hidden, Show All Tools follows them
     await hide(app, 'Eraser');
     await button(app, 'Brush').click({ button: 'right' });
-    await expect(menuItems(app)).toHaveText(['Hide from Toolbar', 'Show Help', 'Show All Tools']);
+    await expect(menuItems(app)).toHaveText(['Hide from Toolbar', 'Show Help', 'Restore Defaults']);
     await app.keyboard.press('Escape');
   });
 

@@ -10,7 +10,7 @@ function cursor(body: string, fallback: string, x = 12, y = 12) {
 
 const arrow = '<path d="M1.5 1.5V17l4-3.6 2.6 5.8 2.6-1.2-2.6-5.6h5.5Z"/>';
 const hand = (path: string, fallback: string, x = 12, y = 12) =>
-  cursor(`<path fill="#fff" stroke="#111" d="${path}"/>`, fallback, x, y);
+  cursor(`<path d="${path}"/>`, fallback, x, y);
 
 function resize(degrees: number, fallback: string) {
   return cursor(`<path transform="rotate(${degrees} 12 12)" d="M1 12l6-5v3.5h10V7l6 5-6 5v-3.5H7V17Z"/>`, fallback);

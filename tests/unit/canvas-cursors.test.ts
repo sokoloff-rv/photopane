@@ -15,6 +15,7 @@ describe('custom pointers', () => {
       expect(match, name).not.toBeNull();
       const svg = decodeURIComponent(match![1]);
       expect(svg).toContain('width="24" height="24" viewBox="0 0 24 24"');
+      expect(svg, name).not.toContain('fill="#fff"');
       expect(match![4]).toBe(name);
       expect([+match![2], +match![3]]).toEqual(centered.includes(name) ? [12, 12] : name === 'pointer' ? [10, 1] : [1, 1]);
       images.add(svg);

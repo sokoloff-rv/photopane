@@ -1,5 +1,5 @@
 import { test, expect, clickAt } from './helpers';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { cursorCss, eyedropper as eye } from '../../src/ui/cursors';
 
 const canvas = (page: Page) => page.locator('.vp-overlay').first();
@@ -92,6 +92,39 @@ test('Color Overlay keeps the eyedropper over the picture and guides with Move s
   await point(app, 64, 236);
   await expect(canvas(app)).toHaveCSS('cursor', /, ew-resize$/);
   expect(await app.evaluate(() => window.__photopane.app.doc!.guides.v)).toEqual([64]);
+});
+
+test('the open hand, dragging hand and link pointer have a dark palm with a white outline', async ({ app }) => {
+  const checkHand = async (target: Locator, name: string) => {
+    await expect(target).toHaveCSS('cursor', cursorCss(name));
+    const colors = await target.evaluate(async el => {
+      const image = new Image();
+      image.src = /url\("([^"]+)"\)/.exec(getComputedStyle(el).cursor)![1];
+      await image.decode();
+      const c = document.createElement('canvas');
+      c.width = c.height = 48;
+      const g = c.getContext('2d')!;
+      g.drawImage(image, 0, 0, 48, 48);
+      const row = g.getImageData(0, 28, 48, 1).data;
+      const white = row.some((v, i) => i % 4 === 0 && v > 220 && row[i + 3] > 200);
+      return { palm: [...row.slice(24 * 4, 25 * 4)], white };
+    });
+    expect(Math.max(...colors.palm.slice(0, 3))).toBeLessThan(40);
+    expect(colors.palm[3]).toBeGreaterThan(240);
+    expect(colors.white).toBe(true);
+  };
+  await picture(app, 'hand');
+  await point(app, 450, 240);
+  await checkHand(canvas(app), 'grab');
+  await app.mouse.down();
+  await point(app, 500, 260);
+  await checkHand(canvas(app), 'grabbing');
+  await app.mouse.up();
+  await expect(canvas(app)).toHaveCSS('cursor', cursorCss('grab'));
+  await app.evaluate(() => window.__photopane.run('about'));
+  const link = app.locator('.about a, .about-link').first();
+  await link.hover();
+  await checkHand(link, 'pointer');
 });
 
 test('a picker opened with Hand selected samples the picture instead of panning it', async ({ app }) => {

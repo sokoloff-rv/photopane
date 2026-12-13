@@ -14,6 +14,21 @@ export interface PsdGuides {
   guides: { location: number; direction: 'horizontal' | 'vertical'; color?: RGB; id?: string }[];
 }
 
+/** Default colour of a guide on screen (matches the cyan line drawn when no custom colour is chosen). */
+export const DEFAULT_GUIDE_COLOR: RGB = { r: 0, g: 212, b: 255 };
+
+/** Per-guide custom colours parallel to Doc.guides (`undefined`: default colour). */
+export type GuideColors = { h: (RGB | undefined)[]; v: (RGB | undefined)[] };
+
+export function sameGuideColor(a: RGB | undefined, b: RGB | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.r === b.r && a.g === b.g && a.b === b.b;
+}
+
+export function copyGuideColors(c: GuideColors): GuideColors {
+  return { h: c.h.map(x => (x ? { ...x } : undefined)), v: c.v.map(x => (x ? { ...x } : undefined)) };
+}
+
 export class Doc {
   id = uid();
   name: string;
@@ -56,13 +71,35 @@ export class Doc {
   psdLosses: string[] = [];
   dirty = false;
   /** Where the guides are, in the picture's pixels (fractions and places outside the picture are fine). */
-  guides: { h: number[]; v: number[] } = { h: [], v: [] };
+  private _guides: { h: number[]; v: number[] } = { h: [], v: [] };
+  /** Custom colour of each guide parallel to `guides` (`undefined`: default cyan). */
+  guideColors: GuideColors = { h: [], v: [] };
+  get guides(): { h: number[]; v: number[] } { return this._guides; }
+  set guides(g: { h: number[]; v: number[] }) {
+    this._guides = g;
+    this.guideColors = { h: new Array(g.h.length), v: new Array(g.v.length) };
+  }
+  /** Add a guide along `axis` at `pos` with an optional colour, returning its index. */
+  addGuide(axis: 'h' | 'v', pos: number, color?: RGB): number {
+    this._guides[axis].push(pos);
+    this.guideColors[axis].push(color && !sameGuideColor(color, DEFAULT_GUIDE_COLOR) ? { ...color } : undefined);
+    return this._guides[axis].length - 1;
+  }
+  /** Remove the guide at `index` along `axis`. */
+  removeGuide(axis: 'h' | 'v', index: number) {
+    this._guides[axis].splice(index, 1);
+    this.guideColors[axis].splice(index, 1);
+  }
+  /** Colour of the guide at `index` along `axis` (default cyan when none was set). */
+  guideColor(axis: 'h' | 'v', index: number): RGB {
+    return this.guideColors[axis][index] ?? DEFAULT_GUIDE_COLOR;
+  }
   /**
    * The grid and guides of the PSD the document was opened from, as the file has them (the grid's spacing, each
    * guide's color and id): written back to a PSD with the guides that are still where they were (see docToPsd).
    */
   psdGuides: PsdGuides | null = null;
-  /** How many times the guides were changed by hand (see App.guidesEdited): such a change is no step in History. */
+  /** How many times the guides were changed by hand (see App.guidesEdited). */
   guideEdits = 0;
 
   private _composite: HTMLCanvasElement | null = null;
@@ -407,6 +444,7 @@ export function cloneDoc(src: Doc, name: string): Doc {
   d.exif = src.exif;
   d.missingFonts = src.missingFonts.map(f => ({ ...f }));
   d.guides = { h: [...src.guides.h], v: [...src.guides.v] };
+  d.guideColors = copyGuideColors(src.guideColors);
   d.psdGuides = src.psdGuides;
   if (src.iccProfile) d.setIccProfile(src.iccProfile);
   d.dirty = true;

@@ -378,6 +378,159 @@ export function snapPointTo(x: number, y: number, scene: Scene, tol: number, mid
   return { x: one(x, p.x), y: one(y, p.y) };
 }
 
+export interface GuideSnapResult {
+  pos: number;
+  snapped: boolean;
+  lines: { x?: number; y?: number }[];
+  gaps: GapMark[];
+}
+
+/**
+ * Where a dragged guide (`axis`: `'h'` along y, `'v'` along x) sticks:
+ *  - canvas edges & centre and visible objects' edges & centres (within `tol`, kinds 1..3),
+ *  - midpoints and repeated equal intervals between other guides on the same axis and canvas edges (within `guideTol`, kind 4),
+ *  - midpoints of gaps between facing visible objects (within `guideTol`, kind 5),
+ *  - symmetric margins from opposite canvas edges on the same axis, and matching outer margins from guides on the
+ *    perpendicular axis (within `guideTol`, kind 6).
+ * `scene.guides` must exclude the guide currently being dragged so it never snaps to itself.
+ */
+export function snapGuideTo(
+  axis: 'h' | 'v',
+  at: number,
+  cross: number,
+  scene: Scene,
+  tol: number,
+  guideTol = tol,
+): GuideSnapResult {
+  const p = prep(scene);
+  const ax: Axis = axis === 'v' ? 'x' : 'y';
+  const crossAx: Axis = axis === 'v' ? 'y' : 'x';
+  const P = p[ax];
+  const size = P.size, crossSize = P.cross;
+  const sameGuides = axis === 'v' ? scene.guides.v : scene.guides.h;
+  const crossGuides = axis === 'v' ? scene.guides.h : scene.guides.v;
+  const markCross = crossSize <= 48 ? crossSize / 2 : Math.max(24, Math.min(crossSize - 24, cross));
+
+  let bestPos = Math.round(at), bestAbs = Infinity, bestCls = Infinity;
+  let bestGaps: GapMark[] = [];
+  let snapped = false;
+
+  const take = (target: number, cls: number, maxDist: number, gaps: GapMark[]) => {
+    const d = Math.abs(target - at);
+    if (d > maxDist + EPS) return;
+    if (d < bestAbs - EPS || (d < bestAbs + EPS && cls < bestCls)) {
+      bestPos = Math.round(target);
+      bestAbs = d;
+      bestCls = cls;
+      bestGaps = gaps;
+      snapped = true;
+    }
+  };
+
+  // 1..3: canvas edges/middle and visible objects' edges/middles (never same-axis guides: kind 0 skipped).
+  // Primary lines always win over derived guide positions when one lies within reach.
+  for (const t of P.lines) {
+    if (t.kind === 0) continue;
+    take(t.v, t.kind, tol, []);
+  }
+  if (snapped) {
+    return { pos: bestPos, snapped: true, lines: [axis === 'v' ? { x: bestPos } : { y: bestPos }], gaps: [] };
+  }
+
+  // 4: equal intervals and midpoints between same-axis guides and canvas edges
+  const innerSame = sameGuides.filter(g => g > EPS && g < size - EPS).sort((a, b) => a - b);
+  const stops: number[] = [0];
+  for (const g of innerSame) if (g - stops[stops.length - 1] > EPS) stops.push(g);
+  if (size - stops[stops.length - 1] > EPS) stops.push(size);
+  const minMidSpan = Math.max(8, 2 * guideTol);
+
+  for (let k = 0; k < stops.length - 1; k++) {
+    const a = stops[k], b = stops[k + 1];
+    if (b - a >= minMidSpan && !(k === 0 && k + 1 === stops.length - 1)) {
+      const mid = (a + b) / 2;
+      if (Math.abs(mid - Math.round(mid)) < EPS) {
+        take(mid, 4, guideTol, [
+          { axis: ax, from: a, to: mid, at: markCross },
+          { axis: ax, from: mid, to: b, at: markCross },
+        ]);
+      }
+    }
+    if (k >= 1) {
+      const prev = stops[k - 1], step = a - prev, t = a + step;
+      if (step >= 1 && t < b - EPS && Math.abs(t - Math.round(t)) < EPS) {
+        take(t, 4, guideTol, [
+          { axis: ax, from: prev, to: a, at: markCross },
+          { axis: ax, from: a, to: t, at: markCross },
+        ]);
+      }
+    }
+    if (k + 2 < stops.length) {
+      const after = stops[k + 2], step = after - b, t = b - step;
+      if (step >= 1 && t > a + EPS && Math.abs(t - Math.round(t)) < EPS) {
+        take(t, 4, guideTol, [
+          { axis: ax, from: t, to: b, at: markCross },
+          { axis: ax, from: b, to: after, at: markCross },
+        ]);
+      }
+    }
+  }
+
+  // 5: midpoint of a gap between two facing visible objects
+  for (let i = 0; i < P.objs.length; i++) {
+    const o = P.objs[i];
+    for (const j of facing(o, P.objs, 1, 0, 1, i)) {
+      const n = P.objs[j], a = o.a1, b = n.a0;
+      if (b - a < minMidSpan) continue;
+      const mid = (a + b) / 2;
+      if (Math.abs(mid - Math.round(mid)) >= EPS) continue;
+      const cMid = (Math.max(o.c0, n.c0) + Math.min(o.c1, n.c1)) / 2;
+      take(mid, 5, guideTol, [
+        { axis: ax, from: a, to: mid, at: cMid },
+        { axis: ax, from: mid, to: b, at: cMid },
+      ]);
+    }
+  }
+
+  // 6: symmetric margins from opposite edges (same axis) and matching outer margins from perpendicular guides
+  const hasSameAt = (v: number) => innerSame.some(g => Math.abs(g - v) < 1);
+  for (const g of innerSame) {
+    if (Math.abs(g - size / 2) < 1) continue;
+    const t = size - g;
+    if (t <= EPS || t >= size - EPS || Math.abs(t - Math.round(t)) >= EPS || hasSameAt(t)) continue;
+    const gaps: GapMark[] = g < size / 2
+      ? [{ axis: ax, from: 0, to: g, at: markCross }, { axis: ax, from: t, to: size, at: markCross }]
+      : [{ axis: ax, from: 0, to: t, at: markCross }, { axis: ax, from: g, to: size, at: markCross }];
+    take(t, 6, guideTol, gaps);
+  }
+  for (const cg of crossGuides) {
+    if (cg <= EPS || cg >= crossSize - EPS || Math.abs(cg - crossSize / 2) < 1) continue;
+    const fromStart = cg < crossSize / 2;
+    const m = fromStart ? cg : crossSize - cg;
+    if (m < 1 || m >= size / 2 - EPS || Math.abs(m - Math.round(m)) >= EPS) continue;
+    const refAt = (t: number) => (size <= 48 ? size / 2 : Math.max(24, Math.min(size - 24, t)));
+    const refGap = (t: number): GapMark => ({
+      axis: crossAx,
+      from: fromStart ? 0 : cg,
+      to: fromStart ? cg : crossSize,
+      at: refAt(t),
+    });
+    if (!hasSameAt(m)) {
+      take(m, 6, guideTol, [refGap(m), { axis: ax, from: 0, to: m, at: markCross }]);
+    }
+    const far = size - m;
+    if (!hasSameAt(far)) {
+      take(far, 6, guideTol, [refGap(far), { axis: ax, from: far, to: size, at: markCross }]);
+    }
+  }
+
+  return {
+    pos: bestPos,
+    snapped,
+    lines: snapped ? [axis === 'v' ? { x: bestPos } : { y: bestPos }] : [],
+    gaps: snapped ? bestGaps : [],
+  };
+}
+
 type Pt = { x: number; y: number };
 
 /**

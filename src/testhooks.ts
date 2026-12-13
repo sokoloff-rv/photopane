@@ -12,7 +12,8 @@
  * its active layer when the id is left out. Methods that change the picture return once the screen has caught up.
  */
 import type { App } from './app';
-import { Doc } from './core/document';
+import { Doc, DEFAULT_GUIDE_COLOR } from './core/document';
+import type { RGB } from './core/color';
 import { Layer, LayerEffects, BlendMode, LayerColor, newRasterLayer, defaultEffect, defaultEffects, type FxKind } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas } from './core/util';
@@ -47,6 +48,7 @@ export interface DocInfo {
   editMask: boolean;
   selection: { x: number; y: number; w: number; h: number } | null;
   guides: { h: number[]; v: number[] };
+  guideColors: { h: RGB[]; v: RGB[] };
 }
 
 export interface LayerInfo {
@@ -129,6 +131,10 @@ export function installTestHooks(app: App) {
     layerCount: d.layers.length, activeLayer: d.activeId, zoom: d.zoom, editMask: !!d.maskEdited,
     selection: d.selection ? { ...d.selection.bounds } : null,
     guides: { h: [...d.guides.h], v: [...d.guides.v] },
+    guideColors: {
+      h: d.guides.h.map((_, i) => ({ ...(d.guideColors.h[i] ?? DEFAULT_GUIDE_COLOR) })),
+      v: d.guides.v.map((_, i) => ({ ...(d.guideColors.v[i] ?? DEFAULT_GUIDE_COLOR) })),
+    },
   });
   const layerInfo = (d: Doc, l: Layer): LayerInfo => {
     let depth = 0;

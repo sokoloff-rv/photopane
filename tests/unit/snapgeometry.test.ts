@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  snapMove, snapHints, snapPointTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes, keepExtent,
+  snapMove, snapHints, snapPointTo, snapGuideTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes, keepExtent,
   type Scene, type SnapNode,
 } from '../../src/core/snapgeometry';
 
@@ -675,5 +675,91 @@ describe('keepExtent: a frame drawn is not squeezed flat by sticking', () => {
     expect(keepExtent(p(96, 97), p(104, 103), p(100, 100), p(100, 100), true)).toEqual({ a: p(96, 97), b: p(104, 103) });
     // drawn straight, then stuck to a point
     expect(keepExtent(p(100, 96), p(100, 104), p(100, 100), p(100, 100), true)).toEqual({ a: p(100, 96), b: p(100, 104) });
+  });
+});
+
+describe('snapGuideTo: smart snapping for dragged guides', () => {
+  const GT = 6;
+
+  it('snaps to canvas edges/middle and object edges/middles, never onto another guide on the same axis', () => {
+    const s = scene([box(100, 100, 80, 60)], { guides: { v: [250], h: [] } });
+    // canvas middle (500)
+    expect(snapGuideTo('v', 496, 200, s, T, GT)).toMatchObject({ pos: 500, snapped: true, lines: [{ x: 500 }], gaps: [] });
+    // object edge (100) and middle (140)
+    expect(snapGuideTo('v', 103, 200, s, T, GT)).toMatchObject({ pos: 100, snapped: true, lines: [{ x: 100 }], gaps: [] });
+    expect(snapGuideTo('v', 137, 200, s, T, GT)).toMatchObject({ pos: 140, snapped: true, lines: [{ x: 140 }], gaps: [] });
+    // another guide on the same axis (250) is NOT a snap target
+    expect(snapGuideTo('v', 252, 200, s, T, GT)).toMatchObject({ pos: 252, snapped: false, lines: [], gaps: [] });
+  });
+
+  it('matches outer margins from guides on the perpendicular axis (both near and far canvas edges)', () => {
+    const s = scene([], { guides: { v: [], h: [60] } });
+    // near left edge (60)
+    const left = snapGuideTo('v', 63, 200, s, T, GT);
+    expect(left.pos).toBe(60);
+    expect(left.snapped).toBe(true);
+    expect(left.lines).toEqual([{ x: 60 }]);
+    expect(left.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['y', 0, 60], ['x', 0, 60]]);
+    // near right edge (1000 - 60 = 940)
+    const right = snapGuideTo('v', 937, 200, s, T, GT);
+    expect(right.pos).toBe(940);
+    expect(right.snapped).toBe(true);
+    expect(right.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['y', 0, 60], ['x', 940, 1000]]);
+    // bottom margin on horizontal guide (740 -> 60 from bottom) also matches vertical left/right 60
+    const sBot = scene([], { guides: { v: [], h: [740] } });
+    const botLeft = snapGuideTo('v', 57, 200, sBot, T, GT);
+    expect(botLeft.pos).toBe(60);
+    expect(botLeft.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['y', 740, 800], ['x', 0, 60]]);
+    // exact centre guide on perpendicular axis (400 on height 800) is not treated as an outer margin
+    const sMid = scene([], { guides: { v: [], h: [400] } });
+    expect(snapGuideTo('v', 402, 200, sMid, T, GT).snapped).toBe(false);
+  });
+
+  it('matches symmetric margin from the opposite canvas edge on the same axis', () => {
+    const s = scene([], { guides: { v: [60], h: [] } });
+    const r = snapGuideTo('v', 936, 200, s, T, GT);
+    expect(r.pos).toBe(940);
+    expect(r.snapped).toBe(true);
+    expect(r.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 0, 60], ['x', 940, 1000]]);
+  });
+
+  it('snaps to midpoints and repeated equal intervals between same-axis guides', () => {
+    // midpoint between guides at 100 and 300 -> 200
+    const sMid = scene([], { guides: { v: [100, 300], h: [] } });
+    const mid = snapGuideTo('v', 197, 200, sMid, T, GT);
+    expect(mid.pos).toBe(200);
+    expect(mid.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 100, 200], ['x', 200, 300]]);
+    // repeating forward step: guides at 100 and 200 -> 300
+    const sStep = scene([], { guides: { v: [100, 200], h: [] } });
+    const fwd = snapGuideTo('v', 304, 200, sStep, T, GT);
+    expect(fwd.pos).toBe(300);
+    expect(fwd.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 100, 200], ['x', 200, 300]]);
+    // repeating backward step: guides at 700 and 800 -> 600
+    const sBack = scene([], { guides: { v: [700, 800], h: [] } });
+    const bwd = snapGuideTo('v', 597, 200, sBack, T, GT);
+    expect(bwd.pos).toBe(600);
+    expect(bwd.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 600, 700], ['x', 700, 800]]);
+  });
+
+  it('snaps to the midpoint of a gap between two facing objects', () => {
+    const s = scene([box(100, 100, 100, 80), box(260, 100, 100, 80)]);
+    const r = snapGuideTo('v', 233, 200, s, T, GT);
+    expect(r.pos).toBe(230);
+    expect(r.snapped).toBe(true);
+    expect(r.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 200, 230], ['x', 230, 260]]);
+  });
+
+  it('prefers primary lines over derived guide targets and stays free beyond tolerance', () => {
+    // object edge at 60 and horizontal guide at 60: primary line wins (no redundant margin gap needed)
+    const s = scene([box(60, 100, 80, 60)], { guides: { v: [], h: [60] } });
+    const r = snapGuideTo('v', 62, 200, s, T, GT);
+    expect(r.pos).toBe(60);
+    expect(r.gaps).toEqual([]);
+    // object edge at 250 within tol beats an accidental midpoint at 252 between guide 104 and canvas right edge 400
+    const sMid = { width: 400, height: 300, guides: { v: [104], h: [] }, objects: [box(250, 80, 40, 40)] };
+    expect(snapGuideTo('v', 252, 200, sMid, T, GT)).toMatchObject({ pos: 250, snapped: true, gaps: [] });
+    // beyond guideTol (6 px) from cross-axis margin at 60: does not snap
+    const sOnly = scene([], { guides: { v: [], h: [60] } });
+    expect(snapGuideTo('v', 68, 200, sOnly, T, GT)).toMatchObject({ pos: 68, snapped: false, lines: [], gaps: [] });
   });
 });

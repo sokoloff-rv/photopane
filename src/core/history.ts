@@ -1,7 +1,7 @@
 import { Layer, Surface, TILE, LayerKind, BlendMode, LayerEffects, TextData, LayerColor } from './layer';
 import { Selection } from './selection';
 import { createCanvas, ctx2d, uid, readPixels, clamp } from './util';
-import type { Doc } from './document';
+import { type Doc, type GuideColors, copyGuideColors } from './document';
 
 type Tile = ImageData | null;
 
@@ -30,6 +30,8 @@ interface DocSnap {
   ppi?: number;
   /** Doc.guides (a copy) */
   guides?: { h: number[]; v: number[] };
+  /** Doc.guideColors (a copy) */
+  guideColors?: GuideColors;
 }
 
 /**
@@ -144,16 +146,17 @@ export class History {
   }
 
   /**
-   * The guides were changed by hand (no step of their own): the current step and the ones next to it with the same
-   * guides take the new ones, so that undoing or redoing a step that left the guides as they were keeps them as they
-   * are now; a step that changed them (a crop, Image Size) still gives back its own.
+   * Update the guides on the current step (and neighbouring steps with the same guides) without adding a step of
+   * their own — used when a guide changes while a tool holds an uncommitted preview.
    */
   guidesChanged() {
     const e = this.entries, i = this.index;
     if (i < 0) return;
-    const was = JSON.stringify(e[i].snap.guides), now = copyGuides(this.doc.guides);
-    for (let k = i; k >= 0 && JSON.stringify(e[k].snap.guides) === was; k--) e[k].snap.guides = now;
-    for (let k = i + 1; k < e.length && JSON.stringify(e[k].snap.guides) === was; k++) e[k].snap.guides = now;
+    const was = JSON.stringify(e[i].snap.guides), wasC = JSON.stringify(e[i].snap.guideColors ?? null);
+    const now = copyGuides(this.doc.guides), nowC = copyGuideColors(this.doc.guideColors);
+    const same = (k: number) => JSON.stringify(e[k].snap.guides) === was && JSON.stringify(e[k].snap.guideColors ?? null) === wasC;
+    for (let k = i; k >= 0 && same(k); k--) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
+    for (let k = i + 1; k < e.length && same(k); k++) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
   }
 
   /**
@@ -265,6 +268,7 @@ export class History {
       w: d.width, h: d.height, layers: d.root.children.map(l => this.snapLayer(l)),
       activeId: d.activeId, editMask: d.editMask, picked: [...d.picked], sel, selObj: d.selection, selOut, icc: d.iccProfile, scale: [d.scaleX, d.scaleY], ppi: d.ppi,
       guides: copyGuides(d.guides),
+      guideColors: copyGuideColors(d.guideColors),
     };
   }
 
@@ -333,7 +337,10 @@ export class History {
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
-    if (snap.guides) d.guides = copyGuides(snap.guides);
+    if (snap.guides) {
+      d.guides = copyGuides(snap.guides);
+      if (snap.guideColors) d.guideColors = copyGuideColors(snap.guideColors);
+    }
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;

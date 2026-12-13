@@ -195,6 +195,22 @@ describe('guides in a PSD', () => {
     expect(copy.guides).toEqual({ v: [10], h: [] });
     expect(psdGuides(save(copy))!.grid).toEqual({ horizontal: 320, vertical: 320 });
   });
+
+  it('a guide created with a custom colour saves that colour to PSD and opens back with it', () => {
+    const d = open(psdFile());
+    const coral = { r: 255, g: 80, b: 40 };
+    d.addGuide('v', 15, coral);
+    d.addGuide('h', 25);
+    const bytes = save(d);
+    const reopened = open(bytes);
+    expect(reopened.guides).toEqual({ v: [15], h: [25] });
+    expect(reopened.guideColor('v', 0)).toEqual(coral);
+    // dragging a coloured guide keeps its colour on save
+    reopened.guides.v[0] = 30;
+    const moved = open(save(reopened));
+    expect(moved.guides.v).toEqual([30]);
+    expect(moved.guideColor('v', 0)).toEqual(coral);
+  });
 });
 
 describe('EXIF in a PSD', () => {

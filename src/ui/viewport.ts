@@ -5,7 +5,7 @@ import { el, clamp } from '../core/util';
 import { t } from '../i18n';
 import { PEvent, Tool } from '../tools/tool';
 import { icon } from './icons';
-import { snapScene, snapPointIn, smartLines, clearSmart, snapEnabled } from '../core/snap';
+import { snapScene, snapGuideIn, clearSmart, snapEnabled } from '../core/snap';
 import type { Scene } from '../core/snap';
 import { drawSnapHints } from './snaphints';
 import { openCanvasContextMenu } from './contextmenu';
@@ -645,6 +645,7 @@ export class Viewport {
       g.restore();
     }
     if (app.settings.rulers) this.drawRulers(g);
+    if (this.active) this.drawGuideBadge(g);
   }
 
   pickAt(pe: PEvent) {
@@ -658,15 +659,67 @@ export class Viewport {
     g.save();
     g.lineWidth = 1;
     if (app.settings.showGuides !== false) {
-      g.strokeStyle = 'rgba(0, 212, 255, 0.9)';
-      g.beginPath();
-      for (const y of d.guides.h) { const sy = Math.round(y * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
-      for (const x of d.guides.v) { const sx = Math.round(x * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
-      g.stroke();
+      const byColor = new Map<string, { axis: 'h' | 'v'; pos: number }[]>();
+      const add = (axis: 'h' | 'v', pos: number, i: number) => {
+        const c = d.guideColor(axis, i);
+        const key = `rgba(${c.r}, ${c.g}, ${c.b}, 0.9)`;
+        let list = byColor.get(key);
+        if (!list) { list = []; byColor.set(key, list); }
+        list.push({ axis, pos });
+      };
+      for (let i = 0; i < d.guides.h.length; i++) add('h', d.guides.h[i], i);
+      for (let i = 0; i < d.guides.v.length; i++) add('v', d.guides.v[i], i);
+      for (const [stroke, list] of byColor) {
+        g.strokeStyle = stroke;
+        g.beginPath();
+        for (const item of list) {
+          if (item.axis === 'h') { const sy = Math.round(item.pos * d.zoom + d.panY) + 0.5; g.moveTo(0, sy); g.lineTo(this.w, sy); }
+          else { const sx = Math.round(item.pos * d.zoom + d.panX) + 0.5; g.moveTo(sx, 0); g.lineTo(sx, this.h); }
+        }
+        g.stroke();
+      }
     }
     g.restore();
     // what a dragged thing sticks to (in the view the drag is in)
     if (this.active) drawSnapHints(g, d, this.w, this.h);
+  }
+
+  /** Offset readout shown beside the pointer while a guide is dragged. */
+  get guideDragBadge(): string | null {
+    const gd = this.guideDrag, d = this.doc;
+    if (this.dragging !== 'guide' || !gd || !d) return null;
+    const pos = d.guides[gd.axis][gd.index];
+    if (!Number.isFinite(pos)) return null;
+    const val = Math.round(pos * 10) / 10;
+    return `${gd.axis === 'v' ? 'X' : 'Y'}: ${val} ${t('dlg.px')}`;
+  }
+
+  private drawGuideBadge(g: CanvasRenderingContext2D) {
+    const text = this.guideDragBadge;
+    if (!text) return;
+    const padX = 7, h = 20, offset = 16, margin = 6;
+    g.save();
+    g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    g.textBaseline = 'middle';
+    const tw = Math.ceil(g.measureText(text).width) + padX * 2;
+    const minX = (app.settings.rulers ? RB : 0) + margin;
+    const minY = (app.settings.rulers ? RB : 0) + margin;
+    let x = this.pointer.sx + offset;
+    let y = this.pointer.sy + offset;
+    if (x + tw + margin > this.w) x = this.pointer.sx - offset - tw;
+    if (y + h + margin > this.h) y = this.pointer.sy - offset - h;
+    x = Math.round(clamp(x, minX, Math.max(minX, this.w - tw - margin)));
+    y = Math.round(clamp(y, minY, Math.max(minY, this.h - h - margin)));
+    g.beginPath();
+    g.roundRect(x, y, tw, h, 6);
+    g.fillStyle = 'rgba(20, 20, 20, 0.82)';
+    g.fill();
+    g.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    g.lineWidth = 1;
+    g.stroke();
+    g.fillStyle = '#fff';
+    g.fillText(text, x + padX, y + h / 2 + 0.5);
+    g.restore();
   }
 
   private drawRulers(g: CanvasRenderingContext2D) {
@@ -718,21 +771,25 @@ export class Viewport {
 
   /**
    * Where the guide being dragged goes: under the pointer, on a whole pixel; with View → Snap it sticks to the edges
-   * and middles of what the layers show and of the canvas (Ctrl held: freely for the moment), which is how a layout
-   * is marked out. The line it sticks to is shown. With the pointer out of the picture (or over its ruler) it does not
-   * stick: let go there, it is removed (see onUp), so it is drawn where the pointer is, not on the edge it would stay on.
+   * and middles of what the layers show and of the canvas, as well as symmetric/matching margins and equal intervals
+   * with the other guides (Ctrl held: freely for the moment). The lines and gaps it sticks to are shown. With the
+   * pointer out of the picture (or over its ruler) it does not stick: let go there, it is removed (see onUp), so it
+   * is drawn where the pointer is, not on the edge it would stay on.
    */
   private guidePlace(pe: PEvent): number {
     const g = this.guideDrag!, d = this.doc!;
     const at = g.axis === 'h' ? pe.y : pe.x;
+    const cross = g.axis === 'h' ? pe.x : pe.y;
     clearSmart();
     if (pe.ctrl || !snapEnabled() || this.guideOut(pe)) return Math.round(at);
-    // (the other guides are no targets: a guide on a guide is one guide)
-    if (g.scene === undefined) g.scene = { ...snapScene(null, d).scene, guides: { v: [], h: [] } };
-    const p = snapPointIn(pe.x, pe.y, g.scene!, true);
-    const to = Math.round(g.axis === 'h' ? p.y : p.x);
-    if ((g.axis === 'h' ? p.y : p.x) !== at) smartLines.push(g.axis === 'h' ? { y: to } : { x: to });
-    return to;
+    if (g.scene === undefined) {
+      const otherGuides = {
+        h: d.guides.h.filter((_, i) => !(g.axis === 'h' && i === g.index)),
+        v: d.guides.v.filter((_, i) => !(g.axis === 'v' && i === g.index)),
+      };
+      g.scene = { ...snapScene(null, d).scene, guides: otherGuides };
+    }
+    return snapGuideIn(g.axis, at, cross, g.scene!).pos;
   }
 
   /** Ctrl pressed or let go while a guide is dragged: placed again where the pointer last was, sticking or not. */
@@ -859,15 +916,15 @@ export class Viewport {
     const axis = this.rulerAt(pe);
     if (axis) {
       if (app.settings.showGuides === false) { app.settings.showGuides = true; app.saveSettings(); }
-      d.guides[axis].push(axis === 'h' ? Math.round(pe.y) : Math.round(pe.x));
-      this.guideDrag = { axis, index: d.guides[axis].length - 1 };
+      const index = d.addGuide(axis, axis === 'h' ? Math.round(pe.y) : Math.round(pe.x));
+      this.guideDrag = { axis, index };
       this.dragging = 'guide';
       this.updateCursor();
       return;
     }
     if (app.tool.id === 'move') {
       const gh = this.guideAt(pe);
-      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index], press: gh.axis === 'h' ? pe.sy : pe.sx }; this.dragging = 'guide'; this.updateCursorStyle(); return; }
+      if (gh) { this.guideDrag = { ...gh, from: d.guides[gh.axis][gh.index], press: gh.axis === 'h' ? pe.sy : pe.sx }; this.dragging = 'guide'; this.updateCursorStyle(); this.renderOverlay(); return; }
     }
     this.dragging = 'tool';
     this.presses[1] = app.tool;
@@ -931,8 +988,10 @@ export class Viewport {
       // away too, as the pointer has moved).
       const outside = this.guideOut(pe);
       const moved = pos !== g.from || (g.press !== undefined && (g.axis === 'h' ? pe.sy : pe.sx) !== g.press);
-      if (outside && moved) d.guides[g.axis].splice(g.index, 1);
-      app.guidesEdited(d);
+      const removed = outside && moved;
+      if (removed) d.removeGuide(g.axis, g.index);
+      const label = g.from === undefined ? 'h.newGuide' : removed ? 'h.deleteGuide' : 'h.moveGuide';
+      app.guidesEdited(d, label);
       this.guideDrag = null;
       clearSmart();
       this.renderOverlay();

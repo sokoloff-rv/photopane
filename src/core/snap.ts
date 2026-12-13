@@ -4,7 +4,7 @@ import { Layer, hasEffects } from './layer';
 import { Rect } from './util';
 import { pixelBounds, groupReveal } from './edges';
 import {
-  Scene, GapMark, Anchor, MoveOptions, snapMove, snapHints, snapPointTo as pointToScene, visibleBoxes, sceneObjects, unionBoxes,
+  Scene, GapMark, Anchor, MoveOptions, GuideSnapResult, snapMove, snapHints, snapPointTo as pointToScene, snapGuideTo, visibleBoxes, sceneObjects, unionBoxes,
 } from './snapgeometry';
 
 /*
@@ -80,6 +80,19 @@ export function snapBox(box: Rect, scene: Scene, o: Omit<MoveOptions, 'tol'> = {
  */
 export function snapPointIn(x: number, y: number, scene: Scene, mids = false): { x: number; y: number } {
   return snapEnabled() ? pointToScene(x, y, scene, tol(), mids) : { x, y };
+}
+
+/** How near (in document pixels: 6 screen pixels) a dragged guide gently sticks to derived spacing / margin positions. */
+export const guideTol = () => 6 / (app.doc?.zoom || 1);
+
+/** Snap a dragged guide to canvas/object lines and derived guide layout positions, recording smart hints. */
+export function snapGuideIn(axis: 'h' | 'v', at: number, cross: number, scene: Scene): GuideSnapResult {
+  clearSmart();
+  if (!snapEnabled()) return { pos: Math.round(at), snapped: false, lines: [], gaps: [] };
+  const r = snapGuideTo(axis, at, cross, scene, tol(), guideTol());
+  smartLines.push(...r.lines);
+  smartGaps.push(...r.gaps);
+  return r;
 }
 
 /**

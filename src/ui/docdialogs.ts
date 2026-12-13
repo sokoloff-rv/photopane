@@ -1,16 +1,17 @@
 import { app } from '../app';
-import { Doc } from '../core/document';
+import { Doc, DEFAULT_GUIDE_COLOR, copyGuideColors } from '../core/document';
 import { Layer, Surface } from '../core/layer';
 import { Selection } from '../core/selection';
-import { createCanvas, ctx2d, el } from '../core/util';
-import { css } from '../core/color';
+import { createCanvas, ctx2d, el, clamp } from '../core/util';
+import { css, type RGB } from '../core/color';
 import { transformText } from '../core/text';
 import { cropDocument, transformLayer } from '../core/ops';
 import { scaledEffects } from '../core/effects';
 import { t, fmtNum } from '../i18n';
 import { openDialog, onDialogClose, toast, holdDialog } from './dialog';
 import { clipboardImageSize, clipboardImageSizeQuietly, type Size } from '../io/files';
-import { numberField, select, checkbox } from './controls';
+import { numberField, select, checkbox, segmented, colorSwatch } from './controls';
+import { evalNumber } from './numexpr';
 
 type Method = 'auto' | 'bicubic' | 'bilinear' | 'nearest';
 
@@ -78,7 +79,9 @@ export function resizeDocument(d: Doc, W: number, H: number, method: Method) {
     g.drawImage(d.selection.mask, 0, 0, W, H);
     d.selection = Selection.fromMask(c);
   }
+  const colors = copyGuideColors(d.guideColors);
   d.guides = { h: d.guides.h.map(y => y * sy), v: d.guides.v.map(x => x * sx) };
+  d.guideColors = colors;
   d.width = W; d.height = H;
   d.invalidate();
 }
@@ -397,4 +400,75 @@ export function rotateDocument(d: Doc, deg: number) {
   d.width = nw; d.height = nh;
   d.guides = { h: [], v: [] };
   d.invalidate();
+}
+
+let lastGuideAxis: 'v' | 'h' = 'v';
+
+/** View → Create Guide: choose orientation, pixel offset (empty means 0), and colour (defaults to cyan). */
+export function newGuideDialog() {
+  const d = app.doc;
+  if (!d) return;
+  let axis: 'v' | 'h' = lastGuideAxis;
+  let color: RGB = { ...DEFAULT_GUIDE_COLOR };
+  const orient = segmented(
+    [
+      { value: 'v', label: t('dlg.guide.vertical'), title: t('dlg.guide.vertical') },
+      { value: 'h', label: t('dlg.guide.horizontal'), title: t('dlg.guide.horizontal') },
+    ],
+    axis,
+    v => (axis = v),
+  );
+  const posInput = el('input', {
+    class: 'text-input',
+    type: 'text',
+    value: '',
+    placeholder: '0',
+    style: { width: 'calc(90px * var(--text-k, 1))' },
+  }) as HTMLInputElement;
+  let lastValid = '';
+  const stepBy = (delta: number) => {
+    const cur = posInput.value.trim() === '' ? 0 : (evalNumber(posInput.value) ?? 0);
+    const next = clamp(Math.round((cur + delta) * 100) / 100, -MAX_DOC_SIDE, MAX_DOC_SIDE);
+    posInput.value = String(next);
+    lastValid = posInput.value;
+  };
+  posInput.addEventListener('change', () => {
+    const raw = posInput.value.trim();
+    if (!raw) { posInput.value = ''; lastValid = ''; return; }
+    const v = evalNumber(raw);
+    if (v !== null) {
+      const clamped = clamp(Math.round(v * 100) / 100, -MAX_DOC_SIDE, MAX_DOC_SIDE);
+      posInput.value = String(clamped);
+      lastValid = posInput.value;
+    } else {
+      posInput.value = lastValid;
+    }
+  });
+  posInput.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      stepBy((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1));
+    }
+  });
+  const posWrap = el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, posInput, el('span', { class: 'num-unit' }, t('dlg.px')));
+  const body = el('div', { class: 'form' },
+    formRow(t('dlg.guide.type'), orient),
+    formRow(t('dlg.guide.position'), posWrap),
+    formRow(t('dlg.color'), colorSwatch(color, t('dlg.color'), c => (color = c))));
+  openDialog({
+    title: t('cmd.newGuide'),
+    body,
+    width: 380,
+    okLabel: t('dlg.create'),
+    focus: posInput,
+    onOk: () => {
+      const raw = posInput.value.trim();
+      const parsed = raw === '' ? 0 : evalNumber(raw);
+      const pos = parsed === null ? 0 : clamp(Math.round(parsed * 100) / 100, -MAX_DOC_SIDE, MAX_DOC_SIDE);
+      lastGuideAxis = axis;
+      if (app.settings.showGuides === false) { app.settings.showGuides = true; app.saveSettings(); }
+      d.addGuide(axis, pos, color);
+      app.guidesEdited(d, 'h.newGuide');
+    },
+  });
 }

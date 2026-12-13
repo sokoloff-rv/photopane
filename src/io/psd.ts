@@ -3,7 +3,7 @@ import { readPsd, writePsd, getCompositeCanvas } from 'ag-psd/dist/index.js';
 import type { Psd, Layer as PsdLayer, LayerEffectsInfo, BlendMode as PsdBlend, Color as PsdColor, ReadOptions } from 'ag-psd/dist/index.js';
 import { infoHandlers } from 'ag-psd/dist/additionalInfo.js';
 import { largeAdditionalInfoKeys } from 'ag-psd/dist/helpers.js';
-import { Doc, PsdGuides } from '../core/document';
+import { Doc, PsdGuides, sameGuideColor } from '../core/document';
 import { Layer, Surface, BlendMode, LayerEffects, FxBase, FxGradient, KeptGradient, keptGradient, MAX_OF_KIND, listedEffects, defaultEffect, defaultEffects, defaultGradient, TextData, defaultText, CharStyle, LAYER_COLORS } from '../core/layer';
 import { GRADIENT_STYLES, GradientStyle, opaque } from '../core/gradient';
 import { RGB, BLACK } from '../core/color';
@@ -813,8 +813,13 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
   if (gg) {
     const guides = (gg.guides ?? []).filter(g => Number.isFinite(g.location));
     d.psdGuides = { ...(gg.grid ? { grid: { ...gg.grid } } : {}), guides: guides.map(g => ({ ...g })) };
-    const at = (dir: 'horizontal' | 'vertical') => guides.filter(g => g.direction === dir).map(g => g.location);
-    d.guides = { h: at('horizontal'), v: at('vertical') };
+    const ofDir = (dir: 'horizontal' | 'vertical') => guides.filter(g => g.direction === dir);
+    const h = ofDir('horizontal'), v = ofDir('vertical');
+    d.guides = { h: h.map(g => g.location), v: v.map(g => g.location) };
+    d.guideColors = {
+      h: h.map(g => (g.color ? { ...g.color } : undefined)),
+      v: v.map(g => (g.color ? { ...g.color } : undefined)),
+    };
   }
   // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
   if (psd.bitsPerChannel === 16) lose('bits16');
@@ -890,8 +895,11 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
  * it at the next save. Nothing for a document that has no guides and did not come from a PSD.
  */
 function guidesTo(d: Doc): PsdGuides | undefined {
-  const of = (list: number[], direction: 'horizontal' | 'vertical') => list.filter(Number.isFinite).map(location => ({ location, direction }));
-  const now = [...of(d.guides.v, 'vertical'), ...of(d.guides.h, 'horizontal')];
+  const of = (axis: 'h' | 'v', direction: 'horizontal' | 'vertical') =>
+    d.guides[axis]
+      .map((location, i) => ({ location, direction, color: d.guideColors[axis][i] }))
+      .filter(g => Number.isFinite(g.location));
+  const now = [...of('v', 'vertical'), ...of('h', 'horizontal')];
   const file = d.psdGuides;
   if (!file && !now.length) return undefined;
   // the file's guides by direction and place, each list in the file's order: a guide takes the first one left there
@@ -915,10 +923,16 @@ function guidesTo(d: Doc): PsdGuides | undefined {
   let fresh = false;
   const guides = now.map(g => {
     const k = at(g), list = left.get(k), i = next.get(k) ?? 0;
-    if (list && i < list.length) { next.set(k, i + 1); return list[i]; }
-    if (!withIds) return g;
+    if (list && i < list.length && (!g.color || sameGuideColor(g.color, list[i].color))) {
+      next.set(k, i + 1);
+      return list[i];
+    }
+    const base: PsdGuides['guides'][number] = g.color
+      ? { location: g.location, direction: g.direction, color: { ...g.color } }
+      : { location: g.location, direction: g.direction };
+    if (!withIds) return base;
     fresh = true;
-    return { ...g, id: freshId() };
+    return { ...base, id: freshId() };
   });
   const out = { ...(file?.grid ? { grid: file.grid } : {}), guides };
   // (a new object: a duplicate of the document shares the old one)

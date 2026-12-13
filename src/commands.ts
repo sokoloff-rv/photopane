@@ -11,7 +11,7 @@ import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
-import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog } from './ui/docdialogs';
+import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog, newGuideDialog } from './ui/docdialogs';
 import { fillDialog, strokeDialog } from './ui/filldialogs';
 import { batchDialog } from './ui/batchdialog';
 import { printDoc } from './io/print';
@@ -609,7 +609,8 @@ export function registerCommands(app: App) {
   toggleSetting('snap', 'snap', true, ['Ctrl+Shift+;']);
   // (the blocks folded in the Adjust window unfold too)
   R('resetLayout', () => { resetDialogPositions(); resetPanelLayout(); unfoldAdjustBlocks(); app.update('all'); });
-  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.guidesEdited(d); app.update('overlay'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
+  R('newGuide', () => newGuideDialog(), [], hasDoc);
+  R('clearGuides', () => { const d = D(); d.guides = { h: [], v: [] }; app.guidesEdited(d, 'cmd.clearGuides'); }, [], () => !!app.doc && (app.doc.guides.h.length + app.doc.guides.v.length > 0));
 
   /* ---------- Help ---------- */
   R('guide', () => { void import('./ui/guide').then(m => m.openGuide()); }, ['F1']);

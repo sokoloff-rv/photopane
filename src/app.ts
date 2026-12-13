@@ -1,4 +1,4 @@
-import { Doc, cloneDoc, duplicateDoc, forgetLayerRead } from './core/document';
+import { Doc, cloneDoc, duplicateDoc, forgetLayerRead, sameGuideColor } from './core/document';
 import { RGB, BLACK, WHITE } from './core/color';
 import { Layer, Surface } from './core/layer';
 import { Selection } from './core/selection';
@@ -697,17 +697,27 @@ export class App {
   }
 
   /**
-   * The guides of a document were changed by hand (one dragged, added from a ruler, or all cleared): no step of
-   * their own in History (see History.guidesChanged). A PSD keeps its guides, so a picture kept in one has unsaved
-   * changes once its guides are not where they were.
+   * The guides of a document were changed by hand (added, moved, removed, or cleared): records a History step so
+   * Undo / Redo reverts them (unless a tool holds an uncommitted preview, in which case the current step is updated).
+   * A PSD keeps its guides, so a picture kept in one has unsaved changes once its guides change.
    */
-  guidesEdited(d: Doc) {
-    const was = d.history.entries[d.history.index]?.snap.guides;
-    d.history.guidesChanged();
-    const same = !!was && ['h', 'v'].every(k => String(was[k as 'h' | 'v']) === String(d.guides[k as 'h' | 'v']));
-    if (same) return;
+  guidesEdited(d: Doc, label = 'h.moveGuide') {
+    const snap = d.history.entries[d.history.index]?.snap;
+    const sameAxis = (k: 'h' | 'v') => {
+      const a = snap?.guides?.[k], b = d.guides[k];
+      if (!a || a.length !== b.length) return false;
+      const ac = snap?.guideColors?.[k], bc = d.guideColors[k];
+      for (let i = 0; i < b.length; i++) {
+        if (a[i] !== b[i] || !sameGuideColor(ac?.[i], bc?.[i])) return false;
+      }
+      return true;
+    };
+    if (sameAxis('h') && sameAxis('v')) return;
+    if (d === this.doc && this.tool.busy()) d.history.guidesChanged();
+    else d.history.push(label);
     d.guideEdits++;
-    if (d.fileName && /\.psd$/i.test(d.fileName)) { d.dirty = true; this.update('tabs'); }
+    if (d.fileName && /\.psd$/i.test(d.fileName)) d.dirty = true;
+    this.update('history', 'overlay', 'tabs');
   }
 
   /**
@@ -839,7 +849,7 @@ export class App {
   /** Commands that only change the view: available while correction/filter windows are open. */
   // (the settings too: the language changes with correction windows open, and a transform under way waits; and
   // clearing the recent files list, which touches no picture)
-  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'clearGuides', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
+  static readonly VIEW_COMMANDS = new Set(['zoomIn', 'zoomOut', 'fit', 'actual', 'rulers', 'showGuides', 'layerEdges', 'snap', 'resetLayout', 'shortcuts', 'about', 'reportProblem', 'settings', 'metadata', 'checkUpdates', 'clearRecent']);
   /** Correction and filter windows: different ones combine (the adjustment chain), each once. */
   static readonly CHAIN_COMMANDS = new Set([
     'enhance', 'levels', 'curves', 'hslMixer', 'toning', 'gaussian', 'unsharp', 'noise', 'motionBlur', 'radialBlur', 'surfaceBlur', 'highPass', 'dehaze',

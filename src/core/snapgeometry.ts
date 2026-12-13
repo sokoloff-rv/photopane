@@ -130,9 +130,13 @@ function facing(b: Iv, objs: Iv[], dir: 1 | -1, slack: number, max: number, skip
   return out;
 }
 
-/** Nothing stands between box b and the canvas edge on that side (nor reaches past b there, as what b lies on does). */
-function facesEdge(b: Iv, objs: Iv[], dir: 1 | -1, skip = -1, blocker?: Iv): boolean {
-  const past = (o: Iv) => overlap(o.c0, o.c1, b.c0, b.c1) > EPS && (dir < 0 ? o.a0 < b.a0 - EPS : o.a1 > b.a1 + EPS);
+/**
+ * Nothing stands between box b and the canvas edge on that side (nor reaches past b there, as a card b lies on does;
+ * a backdrop or strip spanning the whole canvas along this axis does not block either canvas edge).
+ */
+function facesEdge(b: Iv, objs: Iv[], dir: 1 | -1, size: number, skip = -1, blocker?: Iv): boolean {
+  const spansCanvas = (o: Iv) => o.a0 <= EPS && o.a1 >= size - EPS;
+  const past = (o: Iv) => !spansCanvas(o) && overlap(o.c0, o.c1, b.c0, b.c1) > EPS && (dir < 0 ? o.a0 < b.a0 - EPS : o.a1 > b.a1 + EPS);
   if (blocker && past(blocker)) return false;
   for (let i = 0; i < objs.length; i++) if (i !== skip && past(objs[i])) return false;
   return true;
@@ -154,7 +158,7 @@ function refsOf(p: Prep, n: number, m: Rect, out: Ref[]) {
         const o = P.objs[i], from = dir < 0 ? o.a1 : N.a1, to = dir < 0 ? N.a0 : o.a0;
         if (to - from >= MIN_GAP) out.push({ size: to - from, edge: false, mark: { axis: ax, from, to, at: mid(o) }, c0: Math.max(o.c0, N.c0), c1: Math.min(o.c1, N.c1) });
       }
-      if (facesEdge(N, P.objs, dir, n, M)) {
+      if (facesEdge(N, P.objs, dir, P.size, n, M)) {
         const from = dir < 0 ? 0 : N.a1, to = dir < 0 ? N.a0 : P.size;
         const at = (Math.max(N.c0, 0) + Math.min(N.c1, P.cross)) / 2;
         if (to - from >= MIN_GAP) out.push({ size: to - from, edge: true, mark: { axis: ax, from, to, at }, c0: N.c0, c1: N.c1 });
@@ -236,11 +240,23 @@ function gapRelations(m: Rect, p: Prep, ax: Axis, slack: number, sides: { min: b
   }
   // as far from an edge of the canvas as a neighbour is from one, along the same way
   const cAt = (Math.max(M.c0, 0) + Math.min(M.c1, P.cross)) / 2;
-  const toMin = sides.min && facesEdge(M, P.objs, -1), toMax = sides.max && facesEdge(M, P.objs, 1);
+  const toMin = sides.min && facesEdge(M, P.objs, -1, P.size), toMax = sides.max && facesEdge(M, P.objs, 1, P.size);
   if (toMin || toMax) for (const r of refs) {
     if (!r.edge || r.mark.axis !== ax) continue;
     if (toMin) { const d = r.size - M.a0; out.push({ d, cls: MARGIN, own: [{ axis: ax, from: 0, to: M.a0, at: cAt }], ref: r.mark }); }
     if (toMax) { const d = P.size - r.size - M.a1; out.push({ d, cls: MARGIN, own: [{ axis: ax, from: M.a1, to: P.size, at: cAt }], ref: r.mark }); }
+  }
+  // one side moves while its opposite side stays (drawing a frame or scaling a handle): equal margins from both canvas edges
+  if (sides.min !== sides.max && facesEdge(M, P.objs, -1, P.size) && facesEdge(M, P.objs, 1, P.size)) {
+    const fixed = sides.max ? M.a0 : P.size - M.a1;
+    if (fixed >= MIN_GAP && fixed < P.size / 2 - EPS) {
+      const d = P.size - M.a0 - M.a1;
+      out.push({
+        d, cls: MARGIN,
+        own: [{ axis: ax, from: 0, to: M.a0, at: cAt }, { axis: ax, from: M.a1, to: P.size, at: cAt }],
+        ref: null,
+      });
+    }
   }
   return out;
 }
@@ -565,12 +581,79 @@ export function sideTargets(m: Rect, ax: Axis, side: 'min' | 'max', scene: Scene
   return out;
 }
 
+/**
+ * The moving corner `cur` of a frame being drawn from `anchor` (a selection, a shape, a text box): each way sticks to
+ * the nearest line (edge targets) or, with `gaps`, an equal gap or canvas margin (including equal margins from opposite
+ * canvas edges when `own` is not false). Any gap or margin snap is verified against the final box so the corner never
+ * sticks where no hint says why.
+ */
+export function snapCornerTo(
+  anchor: Pt, cur: Pt, scene: Scene, o: { tol: number; gaps?: boolean; own?: boolean; whole?: boolean },
+): Pt {
+  const p = prep(scene);
+  const a: Pt = o.whole ? { x: Math.round(anchor.x), y: Math.round(anchor.y) } : anchor;
+  const pick = (ax: Axis, b: number, otherA: number, otherB: number): { v: number; line: number; byGap: boolean; side: 'min' | 'max' | null } => {
+    const P = p[ax];
+    const aV = a[ax];
+    let best = b, abs = Infinity, cls = Infinity;
+    const take = (target: number, c: number) => {
+      const d = Math.abs(target - b);
+      if (d > o.tol + EPS) return;
+      if (d < abs - EPS || (d < abs + EPS && c < cls)) { best = target; abs = d; cls = c; }
+    };
+    const near: number[] = [];
+    for (const t of P.lines) {
+      if (!fits(t, false)) continue;
+      take(t.v, t.kind);
+      if (Math.abs(t.v - b) <= 2 * o.tol + EPS) near.push(t.v - b);
+    }
+    const lineV = best;
+    let side: 'min' | 'max' | null = null;
+    if (o.gaps && Math.abs(b - aV) >= 1) {
+      side = b >= aV ? 'max' : 'min';
+      const x0 = ax === 'x' ? Math.min(aV, b) : Math.min(otherA, otherB);
+      const y0 = ax === 'y' ? Math.min(aV, b) : Math.min(otherA, otherB);
+      const w = ax === 'x' ? Math.abs(b - aV) : Math.abs(otherB - otherA);
+      const h = ax === 'y' ? Math.abs(b - aV) : Math.abs(otherB - otherA);
+      const m: Rect = { x: x0, y: y0, w, h };
+      const rels = gapRelations(m, p, ax, o.tol, { min: side === 'min', max: side === 'max' }, o.whole)
+        .filter(r => r.ref || o.own !== false);
+      for (const r of rels) if (r.cls === GAP) { take(b + r.d, GAP); near.push(r.d); }
+      for (const r of lastResort(rels, near, o.tol)) take(b + r.d, MARGIN);
+    }
+    return { v: best, line: lineV, byGap: abs < Infinity && cls >= GAP, side };
+  };
+  let rx = pick('x', cur.x, a.y, cur.y);
+  let ry = pick('y', cur.y, a.x, cur.x);
+  if (rx.byGap || ry.byGap) {
+    const check = () => {
+      const bx = o.whole ? Math.round(rx.v) : rx.v, by = o.whole ? Math.round(ry.v) : ry.v;
+      const box: Rect = { x: Math.min(a.x, bx), y: Math.min(a.y, by), w: Math.abs(bx - a.x), h: Math.abs(by - a.y) };
+      const h = snapHints(box, scene, {
+        eps: heldEps(o.whole), gaps: true,
+        x: rx.side ? [rx.side] : [], y: ry.side ? [ry.side] : [],
+      });
+      const told = (ax: Axis) => h.lines.some(l => l[ax] !== undefined) || h.gaps.some(g => g.axis === ax);
+      return { lostX: rx.byGap && !told('x'), lostY: ry.byGap && !told('y') };
+    };
+    for (let i = 0; i < 2; i++) {
+      const { lostX, lostY } = check();
+      if (!lostX && !lostY) break;
+      if (lostX) rx = { ...rx, v: rx.line, byGap: false };
+      if (lostY) ry = { ...ry, v: ry.line, byGap: false };
+    }
+  }
+  return { x: rx.v, y: ry.v };
+}
+
 export interface HintOptions {
   /** how far off a place may be and still count as held (half a pixel for what is kept on whole pixels) */
   eps: number;
   gaps?: boolean;
   /** which parts of the box are looked at, each way (all three by default; none: nothing that way) */
   x?: readonly Anchor[]; y?: readonly Anchor[];
+  /** which sides are looked at for equal gaps and margins (defaults to `x` / `y`) */
+  gapX?: readonly Anchor[]; gapY?: readonly Anchor[];
 }
 
 const ALL: readonly Anchor[] = ['min', 'mid', 'max'];
@@ -608,12 +691,17 @@ export function snapHints(m: Rect, scene: Scene, o: HintOptions): Hints {
     found.sort((a, b) => a.cls - b.cls || a.v - b.v);
     for (const f of found.slice(0, LINES_MAX)) lines.push(ax === 'x' ? { x: f.v, from: f.from, to: f.to } : { y: f.v, from: f.from, to: f.to });
     if (!o.gaps) continue;
-    const sides = { min: anchors.includes('min'), max: anchors.includes('max') };
+    const gapAnchors = (ax === 'x' ? o.gapX : o.gapY) ?? anchors;
+    const sides = { min: gapAnchors.includes('min'), max: gapAnchors.includes('max') };
     if (!sides.min && !sides.max) continue;
     // (a box kept on whole pixels is told so by eps: half a pixel)
     const all = gapRelations(m, p, ax, o.eps, sides, o.eps >= 0.5).filter(r => Math.abs(r.d) <= o.eps + EPS);
     let held = all.filter(r => r.cls === GAP);
-    if (!held.length && !found.length) held = all;
+    const lineOnGapSide = gapAnchors.some(a => {
+      const v = a === 'min' ? M.a0 : a === 'max' ? M.a1 : (M.a0 + M.a1) / 2;
+      return found.some(f => Math.abs(f.v - v) <= o.eps + EPS);
+    });
+    if (!held.length && !lineOnGapSide) held = all;
     for (const r of held) for (const g of r.own) addGap(g);
     // (of the gaps of other objects that they equal, one of each width: along the same way if there is such, the
     // nearest to the box)

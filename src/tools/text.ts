@@ -20,7 +20,7 @@ import { toast } from '../ui/dialog';
 import { pickTarget } from '../ui/colorpicker';
 import { loadLocalFontList, localFamilies, registerFamily, localFontsSupported } from '../core/fonts';
 import { clearFontCaches } from '../core/text';
-import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { snapScene, snapPointIn, snapCornerIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { EDGES } from './select';
 
 interface TextOpts { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; align: 'left' | 'center' | 'right'; leading: number; tracking: number; weight: number; strike: boolean; caps: boolean }
@@ -202,9 +202,14 @@ export class TextTool extends Tool<TextOpts> {
       }
       this.dragFar = far;
       const snap = far && this.scene && !e.ctrl ? this.scene : null;
-      this.dragCur = snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y };
+      const anchor = this.boxStart ?? s;
+      this.dragCur = snap ? snapCornerIn(anchor, e, snap) : { x: e.x, y: e.y };
       clearSmart();
-      if (snap) showHints(this.boxRect()!, snap, { gaps: false, x: EDGES, y: EDGES });
+      if (snap) {
+        const gapX = this.dragCur.x !== anchor.x ? [this.dragCur.x > anchor.x ? 'max' : 'min'] as const : [];
+        const gapY = this.dragCur.y !== anchor.y ? [this.dragCur.y > anchor.y ? 'max' : 'min'] as const : [];
+        showHints(this.boxRect()!, snap, { gaps: true, x: EDGES, y: EDGES, gapX, gapY });
+      }
       app.update('overlay');
     }
   }

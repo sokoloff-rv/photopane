@@ -4,7 +4,7 @@ import { Layer, hasEffects } from './layer';
 import { Rect } from './util';
 import { pixelBounds, groupReveal } from './edges';
 import {
-  Scene, GapMark, Anchor, MoveOptions, GuideSnapResult, snapMove, snapHints, snapPointTo as pointToScene, snapGuideTo, visibleBoxes, sceneObjects, unionBoxes,
+  Scene, GapMark, Anchor, MoveOptions, GuideSnapResult, snapMove, snapHints, snapPointTo as pointToScene, snapCornerTo, snapGuideTo, visibleBoxes, sceneObjects, unionBoxes,
 } from './snapgeometry';
 
 /*
@@ -82,6 +82,16 @@ export function snapPointIn(x: number, y: number, scene: Scene, mids = false): {
   return snapEnabled() ? pointToScene(x, y, scene, tol(), mids) : { x, y };
 }
 
+/**
+ * The moving corner of a frame being drawn from `anchor`: sticks to lines, equal gaps and canvas margins (including
+ * equal margins from opposite canvas edges).
+ */
+export function snapCornerIn(
+  anchor: { x: number; y: number }, cur: { x: number; y: number }, scene: Scene, o: { gaps?: boolean; own?: boolean; whole?: boolean } = {},
+): { x: number; y: number } {
+  return snapEnabled() ? snapCornerTo(anchor, cur, scene, { gaps: true, ...o, tol: tol() }) : { x: cur.x, y: cur.y };
+}
+
 /** How near (in document pixels: 6 screen pixels) a dragged guide gently sticks to derived spacing / margin positions. */
 export const guideTol = () => 6 / (app.doc?.zoom || 1);
 
@@ -100,10 +110,13 @@ export function snapGuideIn(axis: 'h' | 'v', at: number, cross: number, scene: S
  * box is kept on whole pixels, so a line or gap half a pixel off counts as held. `x`, `y`: the parts of the box that
  * were free to stick, each way (all by default; none: nothing shown that way).
  */
-export function showHints(box: Rect, scene: Scene, o: { whole?: boolean; gaps?: boolean; x?: readonly Anchor[]; y?: readonly Anchor[] } = {}) {
+export function showHints(
+  box: Rect, scene: Scene,
+  o: { whole?: boolean; gaps?: boolean; x?: readonly Anchor[]; y?: readonly Anchor[]; gapX?: readonly Anchor[]; gapY?: readonly Anchor[] } = {},
+) {
   clearSmart();
   if (!snapEnabled()) return;
-  const h = snapHints(box, scene, { eps: o.whole ? 0.5 : 0.01, gaps: o.gaps !== false, x: o.x, y: o.y });
+  const h = snapHints(box, scene, { eps: o.whole ? 0.5 : 0.01, gaps: o.gaps !== false, x: o.x, y: o.y, gapX: o.gapX, gapY: o.gapY });
   smartLines.push(...h.lines);
   smartGaps.push(...h.gaps);
 }

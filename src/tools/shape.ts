@@ -3,7 +3,7 @@ import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { css } from '../core/color';
 import { newRasterLayer, numberedName } from '../core/layer';
-import { snapScene, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { snapScene, snapPointIn, snapCornerIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { keepExtent } from '../core/snapgeometry';
 import { numberField, segmented, checkbox, colorSwatch, sep, select } from '../ui/controls';
 import { snap45, EDGES } from './select';
@@ -84,8 +84,11 @@ export class ShapeTool extends Tool<ShapeOpts> {
     const a = this.pressed.stuck;
     if (this.o.kind === 'line' && e.shift) { this.a = a; this.b = snap45(a, { x: e.x, y: e.y }); }
     else {
+      const target = snap
+        ? (this.o.kind === 'line' || this.live.alt ? snapPointIn(e.x, e.y, snap) : snapCornerIn(a, e, snap))
+        : { x: e.x, y: e.y };
       // (a narrow shape across an edge, both its sides stuck to it, is not squeezed flat, nor a line to a point: see keepExtent)
-      const k = keepExtent(this.pressed.raw, e, a, snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y }, this.o.kind === 'line');
+      const k = keepExtent(this.pressed.raw, e, a, target, this.o.kind === 'line');
       this.a = k.a; this.b = k.b;
     }
     this.hints();
@@ -93,15 +96,17 @@ export class ShapeTool extends Tool<ShapeOpts> {
   }
 
   /**
-   * The lines the shape's edges lie on, as it comes out (held square or drawn from its centre, not every edge is
-   * where the pointer is); a line's, those its end lies on.
+   * The lines the shape's edges lie on, and equal gaps / margins for its moving edges, as it comes out (held square or
+   * drawn from its centre, not every edge is where the pointer is); a line's, those its end lies on.
    */
   private hints() {
     clearSmart();
     if (!this.scene || this.free || !this.a || !this.b) return;
     if (this.o.kind === 'line') { showHints({ x: this.b.x, y: this.b.y, w: 0, h: 0 }, this.scene, { gaps: false, x: ['min'], y: ['min'] }); return; }
     const k = this.geom();
-    showHints({ x: k.x0, y: k.y0, w: k.x1 - k.x0, h: k.y1 - k.y0 }, this.scene, { gaps: false, x: EDGES, y: EDGES });
+    const gapX = !this.live.alt && this.b.x !== this.a.x ? [this.b.x > this.a.x ? 'max' : 'min'] as const : [];
+    const gapY = !this.live.alt && this.b.y !== this.a.y ? [this.b.y > this.a.y ? 'max' : 'min'] as const : [];
+    showHints({ x: k.x0, y: k.y0, w: k.x1 - k.x0, h: k.y1 - k.y0 }, this.scene, { gaps: !this.live.alt, x: EDGES, y: EDGES, gapX, gapY });
   }
 
   /**
@@ -110,12 +115,19 @@ export class ShapeTool extends Tool<ShapeOpts> {
    */
   keydown(e: KeyboardEvent) {
     this.ctrlChanged(e);
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); return true; }
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) {
+      if (this.last) this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+      else { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+      return true;
+    }
     return false;
   }
   keyup(e: KeyboardEvent) {
     this.ctrlChanged(e);
-    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+    if (this.a && (e.key === 'Alt' || e.key === 'Shift')) {
+      if (this.last) this.move({ ...this.last, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+      else { this.live = { shift: e.shiftKey, alt: e.altKey }; this.hints(); app.update('overlay'); }
+    }
   }
   private ctrlChanged(e: KeyboardEvent) {
     if (!this.a || !this.last || e.repeat || (e.key !== 'Control' && e.key !== 'Meta')) return;

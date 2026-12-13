@@ -1632,3 +1632,131 @@ test.describe('What things stick to is found only when something is dragged', ()
     await expect.poll(async () => (await layer(app, text)).x - x0).toBe(30);
   });
 });
+
+test.describe('Symmetric canvas margins when creating frames and scaling in Free Transform', () => {
+  test('marquee selection, shape, text box and Free Transform scale snap to equal margins from opposite canvas edges', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 400, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('marquee', { shape: 'rect', mode: 'new', feather: 0 });
+      await pp.settle();
+    });
+
+    // 1. Marquee started 70 px from left edge and 50 px from top edge, dragged near 70 px from right and 50 px from bottom
+    await press(app, 70, 50);
+    await dragTo(app, 527, 347);
+    expect(await gaps(app)).toEqual([
+      { axis: 'x', from: 0, to: 70, at: 200, size: 70 },
+      { axis: 'x', from: 530, to: 600, at: 200, size: 70 },
+      { axis: 'y', from: 0, to: 50, at: 300, size: 50 },
+      { axis: 'y', from: 350, to: 400, at: 300, size: 50 },
+    ]);
+    await release(app);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 70, y: 50, w: 460, h: 300 });
+    expect(await gaps(app)).toEqual([]);
+
+    // 2. Shape drawn right-to-left from 70 px off right edge snaps at 70 px from left edge
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select(null);
+      await pp.setColors({ fg: [20, 120, 220] });
+      await pp.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' });
+    });
+    await press(app, 530, 80);
+    await dragTo(app, 73, 240);
+    const shapeGaps = await gaps(app);
+    expect(shapeGaps).toHaveLength(2);
+    expect(shapeGaps[0].axis).toBe('x');
+    expect(shapeGaps[1].axis).toBe('x');
+    expect(shapeGaps[0].from).toBe(0);
+    expect(shapeGaps[1].to).toBe(600);
+    expect(shapeGaps[0].size).toBeCloseTo(shapeGaps[1].size, 2);
+    expect(Math.abs(shapeGaps[0].size - 70)).toBeLessThanOrEqual(0.5);
+    await release(app);
+    expect((await pixel(app, 72, 160)).slice(0, 3)).toEqual([20, 120, 220]);
+    expect((await pixel(app, 68, 160)).slice(0, 3)).toEqual([255, 255, 255]);
+
+    // 3. Text box started at x=85 on a clean canvas snaps at x=515 (equal 85 px margins)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 400, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('text');
+      await pp.settle();
+    });
+    await press(app, 85, 260);
+    await dragTo(app, 513, 330);
+    const textGaps = await gaps(app);
+    expect(textGaps).toHaveLength(2);
+    expect(textGaps[0].from).toBe(0);
+    expect(textGaps[1].to).toBe(600);
+    expect(textGaps[0].size).toBeCloseTo(textGaps[1].size, 2);
+    expect(Math.abs(textGaps[0].size - 85)).toBeLessThanOrEqual(0.5);
+    await release(app);
+    const box = await app.evaluate(() => { const t = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!; return { x: t.ax, w: t.box?.w }; });
+    expect(Math.abs(box.x - 85)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(box.x + box.w! - (600 - box.x))).toBeLessThanOrEqual(0.01);
+    await app.keyboard.press('Escape');
+
+    // 4. Free Transform right-side handle of a layer starting at x=70 snaps to x=530 (equal 70 px margins)
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 400, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.settings.transformKeepRatio = false;
+      const l = await pp.addLayer({ name: 'Box', x: 70, y: 120, width: 200, height: 100, fill: '#cc4444' });
+      await pp.setActiveLayer(l.id);
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+      await pp.settle();
+    });
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    // right-middle handle is at (270, 170); drag to (527, 170) -> snaps to 530
+    await press(app, 270, 170);
+    await dragTo(app, 527, 170);
+    expect((await app.evaluate(() => window.__photopane.transform()))!.quad[1][0]).toBeCloseTo(530, 1);
+    const tfGaps = await gaps(app);
+    expect(tfGaps).toHaveLength(2);
+    expect(tfGaps[0].axis).toBe('x');
+    expect(tfGaps[0].from).toBe(0);
+    expect(tfGaps[0].to).toBeCloseTo(70, 5);
+    expect(tfGaps[0].size).toBeCloseTo(70, 5);
+    expect(tfGaps[1].axis).toBe('x');
+    expect(tfGaps[1].from).toBeCloseTo(530, 5);
+    expect(tfGaps[1].to).toBe(600);
+    expect(tfGaps[1].size).toBeCloseTo(70, 5);
+    await release(app);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+  });
+
+  test('marquee selection snaps symmetrically to canvas edges even over a full-width partial-height backdrop layer', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 500, background: '#111111' });
+      // Full-width illustration that leaves top and bottom strips exposed (like a book cover artwork layer)
+      await pp.addLayer({ name: 'Artwork', x: 0, y: 60, width: 600, height: 380, fill: '#336699' });
+      await pp.addLayer({ name: 'Title', x: 120, y: 80, width: 360, height: 60, fill: '#ffcc44' });
+      await pp.addLayer({ name: 'Subtitle', x: 150, y: 380, width: 300, height: 30, fill: '#eeeeee' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('marquee', { shape: 'rect', mode: 'new', feather: 0 });
+      await pp.settle();
+    });
+
+    // Drag across the artwork between Title and Subtitle from x=70 to near x=530 (equal 70 px margins from canvas edges)
+    await press(app, 70, 200);
+    await dragTo(app, 527, 300);
+    const xGaps = (await gaps(app)).filter(g => g.axis === 'x');
+    expect(xGaps).toEqual([
+      { axis: 'x', from: 0, to: 70, at: 250, size: 70 },
+      { axis: 'x', from: 530, to: 600, at: 250, size: 70 },
+    ]);
+    await release(app);
+    expect((await app.evaluate(() => window.__photopane.document())).selection).toEqual({ x: 70, y: 200, w: 460, h: 100 });
+  });
+});

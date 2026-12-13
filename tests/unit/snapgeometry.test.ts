@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  snapMove, snapHints, snapPointTo, snapGuideTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes, keepExtent,
+  snapMove, snapHints, snapPointTo, snapCornerTo, snapGuideTo, sideTargets, visibleBoxes, sceneObjects, nearestBoxes, unionBoxes, keepExtent,
   type Scene, type SnapNode,
 } from '../../src/core/snapgeometry';
 
@@ -761,5 +761,61 @@ describe('snapGuideTo: smart snapping for dragged guides', () => {
     // beyond guideTol (6 px) from cross-axis margin at 60: does not snap
     const sOnly = scene([], { guides: { v: [], h: [60] } });
     expect(snapGuideTo('v', 68, 200, sOnly, T, GT)).toMatchObject({ pos: 68, snapped: false, lines: [], gaps: [] });
+  });
+});
+
+describe('snapCornerTo & sideTargets: symmetric canvas margins', () => {
+  it('snaps the far corner to match the fixed edge\'s margin from the opposite canvas edge, both ways and in both directions', () => {
+    const s = scene([]);
+    // left→right (start at x=70, y=90 on 1000×800): snaps to x=930, y=710
+    expect(snapCornerTo({ x: 70, y: 90 }, { x: 926, y: 714 }, s, { tol: T, gaps: true })).toEqual({ x: 930, y: 710 });
+    // right→left (start at x=930, y=710): snaps to x=70, y=90
+    expect(snapCornerTo({ x: 930, y: 710 }, { x: 73, y: 86 }, s, { tol: T, gaps: true })).toEqual({ x: 70, y: 90 });
+    // beyond tol: stays at pointer
+    expect(snapCornerTo({ x: 70, y: 90 }, { x: 920, y: 700 }, s, { tol: T, gaps: true })).toEqual({ x: 920, y: 700 });
+    // started past the canvas midpoint (x=600) and dragging right: no symmetric margin target
+    expect(snapCornerTo({ x: 600, y: 90 }, { x: 920, y: 200 }, s, { tol: T, gaps: true })).toEqual({ x: 920, y: 200 });
+  });
+
+  it('uses rounded anchor for whole-pixel frames so both margins come out exact integers', () => {
+    const s = scene([]);
+    // anchor 70.5 rounds to 71 -> symmetric right edge is 1000 - 71 = 929 (margins 71 and 71)
+    expect(snapCornerTo({ x: 70.5, y: 50 }, { x: 927, y: 300 }, s, { tol: T, gaps: true, whole: true })).toEqual({ x: 929, y: 300 });
+  });
+
+  it('sideTargets offers self-symmetric canvas margin only when own is not false, and lines still win over margins', () => {
+    const s = scene([]);
+    const m = box(70, 100, 856, 200);   // left margin 70, right edge 926 (4 px from 930)
+    expect(sideTargets(m, 'x', 'max', s, { tol: T, gaps: true })).toContain(930);
+    expect(sideTargets(m, 'x', 'max', s, { tol: T, gaps: true, own: false })).not.toContain(930);
+    // an object edge 2 px away from the symmetric margin suppresses the margin (lastResort)
+    const sLine = scene([box(928, 400, 40, 40)]);
+    expect(sideTargets(m, 'x', 'max', sLine, { tol: T, gaps: true })).not.toContain(930);
+    expect(snapCornerTo({ x: 70, y: 100 }, { x: 929, y: 300 }, sLine, { tol: T, gaps: true }).x).toBe(928);
+  });
+
+  it('snapHints shows both symmetric margin marks even when the fixed start edge lies on a guide', () => {
+    const s = scene([], { guides: { v: [70], h: [] } });
+    const h = snapHints(box(70, 100, 860, 200), s, { eps: 0.01, gaps: true, x: ['min', 'max'], y: ['min', 'max'], gapX: ['max'], gapY: ['max'] });
+    expect(h.lines).toEqual([{ x: 70, from: 0, to: 800 }]);
+    expect(h.gaps).toEqual([
+      { axis: 'x', from: 0, to: 70, at: 200 },
+      { axis: 'x', from: 930, to: 1000, at: 200 },
+    ]);
+  });
+
+  it('a full-width backdrop that does not fill the canvas height still allows horizontal symmetric canvas margins over it', () => {
+    // Full-width illustration (0..1000, y=100..700) on a 1000×800 canvas: not dropped as full-canvas,
+    // yet spans the entire width so it must not block horizontal canvas margins; a narrower card (20..980) still blocks.
+    const overBackdrop = scene([box(0, 100, 1000, 600)]);
+    expect(snapCornerTo({ x: 80, y: 250 }, { x: 917, y: 450 }, overBackdrop, { tol: T, gaps: true })).toEqual({ x: 920, y: 450 });
+    const h = snapHints(box(80, 250, 840, 200), overBackdrop, { eps: 0.01, gaps: true, x: ['max'], y: ['max'], gapX: ['max'], gapY: ['max'] });
+    expect(h.gaps).toEqual([
+      { axis: 'x', from: 0, to: 80, at: 350 },
+      { axis: 'x', from: 920, to: 1000, at: 350 },
+    ]);
+    // A narrower card (20..980) does not span the canvas width, so drawing inside it does not snap to canvas margins
+    const overCard = scene([box(20, 100, 960, 600)]);
+    expect(snapCornerTo({ x: 80, y: 250 }, { x: 917, y: 450 }, overCard, { tol: T, gaps: true })).toEqual({ x: 917, y: 450 });
   });
 });

@@ -5,7 +5,7 @@ import { Selection, SelMode } from '../core/selection';
 import { floodMask, GrayImage } from '../core/fill';
 import { numberField, checkbox, segmented, sep } from '../ui/controls';
 import { iconCursor, arrowBadgeCursor } from '../ui/icons';
-import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
+import { snapScene, snapBox, snapPointIn, snapCornerIn, showHints, clearSmart, snapEnabled, Scene } from '../core/snap';
 import { keepExtent } from '../core/snapgeometry';
 import type { Doc } from '../core/document';
 import type { HistoryEntry } from '../core/history';
@@ -217,12 +217,20 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
     }
     // (Ctrl held: drawn freely for the moment)
     const snap = this.scene && !e.ctrl ? this.scene : null;
+    const whole = this.o.shape === 'rect';
+    const target = snap
+      ? (this.live.alt ? snapPointIn(e.x, e.y, snap) : snapCornerIn(this.pressed.stuck, e, snap, { whole }))
+      : { x: e.x, y: e.y };
     // (a narrow frame across an edge, both its sides stuck to it, is not squeezed flat: see keepExtent)
-    const k = keepExtent(this.pressed.raw, e, this.pressed.stuck, snap ? snapPointIn(e.x, e.y, snap) : { x: e.x, y: e.y });
+    const k = keepExtent(this.pressed.raw, e, this.pressed.stuck, target);
     this.start = k.a; this.cur = k.b;
     clearSmart();
-    // the lines its edges lie on, as the frame comes out (held square or drawn from its centre, not every edge is where the pointer is)
-    if (snap) showHints(this.rect(), snap, { whole: this.o.shape === 'rect', gaps: false, x: EDGES, y: EDGES });
+    // the lines its edges lie on, and equal gaps / margins for the moving sides, as the frame comes out
+    if (snap) {
+      const gapX = !this.live.alt && k.b.x !== k.a.x ? [k.b.x > k.a.x ? 'max' : 'min'] as const : [];
+      const gapY = !this.live.alt && k.b.y !== k.a.y ? [k.b.y > k.a.y ? 'max' : 'min'] as const : [];
+      showHints(this.rect(), snap, { whole, gaps: !this.live.alt, x: EDGES, y: EDGES, gapX, gapY });
+    }
   }
 
   keydown(e: KeyboardEvent) { this.frameCtrl(e); return super.keydown(e); }

@@ -1,11 +1,12 @@
 import { app } from '../app';
-import { el, createCanvas, ctx2d, cloneCanvas, readPixels } from '../core/util';
+import { el, createCanvas, ctx2d, cloneCanvas, readPixels, Rect } from '../core/util';
 import { t, tn, fmtNum } from '../i18n';
 import { openDialog, toast, busy } from './dialog';
 export { busy };
 import { select, iconButton } from './controls';
 import { icon } from './icons';
-import { Layer, hasEffects } from '../core/layer';
+import { Layer, hasEffects, compositeOp } from '../core/layer';
+import { drawNode, applyMask } from '../core/render';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { convertPixels } from '../core/colorspace';
@@ -458,6 +459,8 @@ interface EngineWindow {
   size(engine: UpscaleEngine): { w: number; h: number };
   /** the picture as a cloud engine is sent it (Topaz picks its model by it) */
   sent(engine: UpscaleEngine): HTMLCanvasElement;
+  /** optional list of pictures when processing several layers at once (defaults to one from size/sent) */
+  items?(engine: UpscaleEngine): { w: number; h: number; sent: () => HTMLCanvasElement }[];
   /** the sizes before and after, under the choices */
   sizeLine?(scale: 2 | 4): string;
   /** what is said of a local engine: `mb`, its model's size, or null when it is downloaded already */
@@ -496,8 +499,10 @@ function engineWindow(w: EngineWindow) {
     return p;
   };
   let costSeq = 0;
-  // the Topaz request the price was said for: size, scale and model (OK sends only that one)
-  const quote = (m: string) => { const z = w.size(engine); return `${z.w}x${z.h}|${scale}|${m}`; };
+  const getItems = (e: UpscaleEngine) => w.items?.(e) ?? [{ ...w.size(e), sent: () => w.sent(e) }];
+  // the Topaz request(s) the price was said for: size, scale and model (OK sends only those)
+  const quote = (e: UpscaleEngine, picks: readonly ReturnType<typeof topazModelFor>[]) =>
+    getItems(e).map((z, i) => `${z.w}x${z.h}|${scale}|${picks[i]?.model ?? ''}`).join(';');
   let quoted = '';
   const showCost = async (why: string | null) => {
     const my = ++costSeq;
@@ -505,14 +510,17 @@ function engineWindow(w: EngineWindow) {
     const s = engine;
     if (isLocalUpscale(s) || why || (s === 'topaz' && !hasKey('topaz'))) { cost.style.display = 'none'; return; }
     cost.style.display = '';
-    let price: number | null = STABILITY_PRICE.upscale;
+    const list = getItems(s);
+    let price: number | null = STABILITY_PRICE.upscale * list.length;
     if (s === 'topaz') {
       cost.textContent = t('ai.costLoading');
       // (OK waits for the price: nothing paid is sent before it is said; the estimate gives up by itself)
       pricing = true; updateOk();
-      const asked = quote(topazPick!.model), z = w.size(s);
-      price = await topazEstimate(z.w, z.h, z.w * scale, z.h * scale, topazPick!.model).catch(() => null);
+      const picks = topazPicks!;
+      const asked = quote(s, picks);
+      const ests = await Promise.all(list.map((z, i) => topazEstimate(z.w, z.h, z.w * scale, z.h * scale, picks[i].model).catch(() => null)));
       if (my !== costSeq) return;
+      price = ests.every(p => p != null) ? ests.reduce<number>((a, b) => a + b!, 0) : null;
       quoted = asked;
       pricing = false; updateOk();
     }
@@ -527,7 +535,7 @@ function engineWindow(w: EngineWindow) {
   let okBtn: HTMLButtonElement | null = null;
   let blocked = false, pricing = false;
   const updateOk = () => { if (okBtn) okBtn.disabled = blocked || pricing; };
-  let topazPick: ReturnType<typeof topazModelFor> | undefined;
+  let topazPicks: ReturnType<typeof topazModelFor>[] | undefined;
   let noteSeq = 0;
   const refresh = () => {
     size.textContent = w.sizeLine?.(scale) ?? '';
@@ -547,8 +555,12 @@ function engineWindow(w: EngineWindow) {
     // (from the same pixels as are sent: as displayed, for a document in another colour profile; not prepared for a
     // picture the service cannot take, which may be too large to read at once)
     const picking = engine === 'topaz' && !why;
-    model.textContent = picking ? t('ai.topazModel.' + (topazPick ??= topazModelFor(w.sent(engine))).why) : '';
-    model.style.display = picking ? '' : 'none';
+    if (picking) {
+      topazPicks ??= getItems(engine).map(it => topazModelFor(it.sent()));
+      const sameWhy = topazPicks.length === 1 || topazPicks.every(p => p.why === topazPicks![0].why);
+      model.textContent = sameWhy && topazPicks.length ? t('ai.topazModel.' + topazPicks[0].why) : '';
+    } else model.textContent = '';
+    model.style.display = model.textContent ? '' : 'none';
     problem.textContent = why ?? '';
     problem.style.display = why ? '' : 'none';
     blocked = !!why; pricing = false; updateOk();
@@ -584,8 +596,8 @@ function engineWindow(w: EngineWindow) {
       // the picture changed since the price was said (a paste still being decoded, a step undone): the model
       // and the price are said anew first
       if (engine === 'topaz') {
-        const pick = topazModelFor(w.sent(engine));
-        if (quoted !== quote(pick.model)) { topazPick = pick; refresh(); return false; }
+        const picks = getItems(engine).map(it => topazModelFor(it.sent()));
+        if (quoted !== quote(engine, picks)) { topazPicks = picks; refresh(); return false; }
       }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
       // choice changed meanwhile, behind the question, it is asked anew)
@@ -793,80 +805,124 @@ function enhanceSource(d: Doc, l: Layer, engine: UpscaleEngine): EnhanceSource |
 }
 
 /**
- * Enhance Quality: the active layer's pixels enlarged 2× by the chosen engine and scaled back, in the same layer.
- * The picture's size, the layer's place and size, its transparency and its mask stay as they are; a selection
- * limits the change.
+ * Enhance Quality: the active layer's pixels (or every selected raster layer's pixels) enlarged 2× by the chosen engine
+ * and scaled back, in place. The picture's size, each layer's place and size, transparency and mask stay as they are;
+ * a selection limits the change.
  */
 export function enhanceQualityDialog() {
   const d = app.doc;
   if (!d) return;
-  // the layer's own pixels, as a filter takes them: a group says why not, a type layer asks to be rasterized first
-  const target = app.paintTarget();
-  if (!target || target.isMask) return;
-  const l = target.layer;
+  const several = app.layersPanel.several();
+  let targets: Layer[];
+  if (!several) {
+    // the layer's own pixels, as a filter takes them: a group says why not, a type layer asks to be rasterized first
+    const target = app.paintTarget();
+    if (!target || target.isMask) return;
+    targets = [target.layer];
+  } else {
+    targets = [];
+    const add = (x: Layer) => { if (x.isGroup) x.children.forEach(add); else if (x.kind !== 'text' && !targets.includes(x)) targets.push(x); };
+    app.layersPanel.selected().forEach(add);
+    if (!targets.length) return;
+  }
   const nothing = () => t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing');
   // (looked at anew when the picture or the selection has changed behind the window)
   // (and for each engine: a cloud service may be given a narrower margin, see enhanceSource)
-  let memo: { step: unknown; selection: unknown; engine: UpscaleEngine; src: EnhanceSource | null } | null = null;
-  const source = (engine: UpscaleEngine) => {
+  type LayerSource = { layer: Layer; src: EnhanceSource };
+  let memo: { step: unknown; selection: unknown; engine: UpscaleEngine; list: LayerSource[] } | null = null;
+  const sources = (engine: UpscaleEngine): LayerSource[] => {
     const step = d.history.entries[d.history.index];
-    if (!memo || memo.step !== step || memo.selection !== d.selection || memo.engine !== engine) memo = { step, selection: d.selection, engine, src: d.find(l.id) && !l.isGroup && l.kind !== 'text' ? enhanceSource(d, l, engine) : null };
-    return memo.src;
+    if (!memo || memo.step !== step || memo.selection !== d.selection || memo.engine !== engine) {
+      const list: LayerSource[] = [];
+      for (const l of targets) {
+        if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
+        const src = enhanceSource(d, l, engine);
+        if (src) list.push({ layer: l, src });
+      }
+      memo = { step, selection: d.selection, engine, list };
+    }
+    return memo.list;
   };
-  if (!source(defaultEnhanceEngine())) { toast(nothing(), 'error'); return; }
+  if (!sources(defaultEnhanceEngine()).length) { toast(nothing(), 'error'); return; }
+  const sentOf = (s: EnhanceSource) => toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile);
   engineWindow({
     title: t('cmd.enhanceQuality'), d, engine: defaultEnhanceEngine(), scales: false,
     lead: t('ai.enhanceLead') + (d.selection ? ' ' + t('ai.enhanceSelection') : ''),
-    size: engine => { const s = source(engine); return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
+    size: engine => { const s = sources(engine)[0]?.src; return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
     // (the same pixels as the service gets: only what is selected, opaque, in sRGB)
-    sent: engine => { const s = source(engine); return s ? toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile) : createCanvas(1, 1); },
+    sent: engine => { const s = sources(engine)[0]?.src; return s ? sentOf(s) : createCanvas(1, 1); },
+    items: engine => sources(engine).map(({ src }) => ({ w: src.crop.width, h: src.crop.height, sent: () => sentOf(src) })),
     localNote: (engine, mb) => {
       const cpuHint = engine === 'localPhoto' && !hasWebGpu() ? ' ' + t('ai.realplksrCpuNote') : '';
       return `${t('ai.enhanceDesc.' + engine)} ${mb == null ? t('ai.subjectLocalCached') : t('ai.subjectLocalNote', mb)}${cpuHint}`;
     },
     cloudNote: engine => t('ai.enhanceSend', NAME[engine]),
-    problem: engine => { const s = source(engine); return s ? enhanceProblem(engine, s.crop.width, s.crop.height) : nothing(); },
+    problem: engine => {
+      const list = sources(engine);
+      if (!list.length) return nothing();
+      for (const { src } of list) {
+        const why = enhanceProblem(engine, src.crop.width, src.crop.height);
+        if (why) return why;
+      }
+      return null;
+    },
     run: engine => {
       aiSettings().enhanceEngine = engine;
       app.saveSettings();
-      void runEnhanceQuality(d, l, engine);
+      void runEnhanceQuality(d, targets, engine);
     },
   });
 }
 
-async function runEnhanceQuality(d: Doc, l: Layer, engine: UpscaleEngine) {
-  if (!app.docs.includes(d) || !d.find(l.id) || l.isGroup || l.kind === 'text') return;
+async function runEnhanceQuality(d: Doc, layers: Layer[], engine: UpscaleEngine) {
+  if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
   let stop = false;
   const ac = new AbortController();
   const ui = busy(t('ai.preparing'), () => { stop = true; ac.abort(); });
   try {
-    const src = enhanceSource(d, l, engine);
-    if (!src) { toast(t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing'), 'error'); return; }
-    const why = enhanceProblem(engine, src.crop.width, src.crop.height);
-    if (why) { toast(why, 'error', 6000); return; }
+    const items: { l: Layer; src: EnhanceSource }[] = [];
+    for (const l of layers) {
+      if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
+      const src = enhanceSource(d, l, engine);
+      if (src) items.push({ l, src });
+    }
+    if (!items.length) { toast(t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing'), 'error'); return; }
+    for (const { src } of items) {
+      const why = enhanceProblem(engine, src.crop.width, src.crop.height);
+      if (why) { toast(why, 'error', 6000); return; }
+    }
     const local = isLocalUpscale(engine);
-    if (local) ui.note(LOCAL_MODELS[upscaleModelId(engine, 2)].title);
+    const modelTitle = local ? LOCAL_MODELS[upscaleModelId(engine, 2)].title : '';
     // (the current History step: a change made meanwhile adds one)
     const step0 = d.history.entries[d.history.index];
-    const res = await guarded(() => enhanceWith(src.crop, engine, ui, () => stop, ac.signal, { sel: src.sel, profile: d.colorProfile }));
-    if (!res || stop) { if (stop) toast(t('ai.cancelled')); return; }
+    const results: { l: Layer; src: EnhanceSource; res: HTMLCanvasElement }[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const { l, src } = items[i];
+      if (local) ui.note(items.length > 1 ? `${modelTitle} · ${t('ai.layerOf', i + 1, items.length)}` : modelTitle);
+      else if (items.length > 1) ui.note(t('ai.layerOf', i + 1, items.length));
+      const res = await guarded(() => enhanceWith(src.crop, engine, ui, () => stop, ac.signal, { sel: src.sel, profile: d.colorProfile }));
+      if (!res || stop) { if (stop) toast(t('ai.cancelled')); return; }
+      results.push({ l, src, res });
+    }
     // (Cancel pressed after the last tile: a click waiting in the queue is taken first)
     await new Promise(r => setTimeout(r, 0));
     if (stop) { toast(t('ai.cancelled')); return; }
-    // (closed, or changed meanwhile: the result, made from the layer as it was, is not put on another)
-    if (!app.docs.includes(d) || !d.find(l.id)) return;
+    // (closed, or changed meanwhile: the result, made from the layers as they were, is not put on another)
+    if (!app.docs.includes(d) || results.some(r => !d.find(r.l.id))) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    // into the layer's own pixels, where they were taken from: nothing else of it changes
-    const g = l.content.ctx;
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
-    g.clearRect(src.x, src.y, res.width, res.height);
-    g.drawImage(res, src.x, src.y);
-    g.restore();
-    l.content.markDirty({ x: src.x, y: src.y, w: res.width, h: res.height });
-    l.touch();
+    // into each layer's own pixels, where they were taken from: nothing else changes
+    for (const { l, src, res } of results) {
+      const g = l.content.ctx;
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      g.clearRect(src.x, src.y, res.width, res.height);
+      g.drawImage(res, src.x, src.y);
+      g.restore();
+      l.content.markDirty({ x: src.x, y: src.y, w: res.width, h: res.height });
+      l.touch();
+    }
     app.commit('cmd.enhanceQuality', d);
     // (no «Done» after a cloud service: the charge is said as it is made, with what is left)
     if (local) toast(t('ai.done'));
@@ -899,11 +955,12 @@ export async function subjectMatte(
   busyLabel: string,
   ui: ReturnType<typeof busy>,
   signal?: AbortSignal,
+  note?: string,
 ): Promise<HTMLCanvasElement | null> {
   if (engine !== 'stability') {
     const model: MattingModel = engine === 'local' ? 'birefnet' : 'isnet';
     const mb = modelSizeMb(model);
-    ui.note(t(LOCAL_MODELS[model].nameKey));
+    ui.note(note ?? t(LOCAL_MODELS[model].nameKey));
     const { localSubjectAlpha } = await import('../ai/matting');
     return localSubjectAlpha(
       src, model,
@@ -923,15 +980,15 @@ export async function subjectMatte(
 }
 
 /** The same for a document: a missing key opens the settings, errors become a toast (null then). */
-const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: string, ui: ReturnType<typeof busy>, signal?: AbortSignal) =>
-  guarded(() => subjectMatte(src, engine, busyLabel, ui, signal));
+const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: string, ui: ReturnType<typeof busy>, signal?: AbortSignal, note?: string) =>
+  guarded(() => subjectMatte(src, engine, busyLabel, ui, signal, note));
 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or
  * Stability AI, showing the one-time download size (or cached status) or the cloud cost and balance
  * before anything starts. Remembers the last choice.
  */
-function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectEngine) => void) {
+function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectEngine) => void, count = 1) {
   let engine: SubjectEngine = defaultSubjectEngine();
   const note = el('div', { class: 'muted sm' });
   const cost = el('div', { class: 'muted sm' });
@@ -951,7 +1008,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     if (engine === 'stability') {
       note.textContent = t('ai.stabilitySendNote');
       cost.style.display = '';
-      const price = STABILITY_PRICE.removeBg;
+      const price = STABILITY_PRICE.removeBg * count;
       const priceText = costText(price);
       cost.textContent = priceText;
       if (!hasKey('stability')) return;
@@ -1000,58 +1057,235 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
   });
 }
 
-/** Remove Background: the active layer gets a mask that hides the background (non-destructive). */
-export function removeBackground() {
-  const d = app.doc, l = d?.active;
-  if (!d || !l) return;
-  if (l.isGroup || l.kind === 'text') { toast(t('ai.needRaster'), 'error'); return; }
-  subjectDialog(t('cmd.removeBg'), !!l.mask, engine => { void runRemoveBackground(d, l, engine); });
+/** Bounding box of non-transparent pixels on a canvas (read through CPU scratch to keep GPU canvases fast). */
+function canvasContentBox(c: HTMLCanvasElement): Rect | null {
+  if (!c.width || !c.height) return null;
+  const img = readPixels(c, 0, 0, c.width, c.height);
+  return contentBounds(img.data, img.width, img.height);
 }
 
-async function runRemoveBackground(d: Doc, l: Layer, engine: SubjectEngine) {
-  if (!app.docs.includes(d) || !d.find(l.id)) return;
+/** Remove Background: each selected raster layer gets a mask that hides its background (non-destructive). */
+export function removeBackground() {
+  const d = app.doc;
+  if (!d) return;
+  let targets: Layer[];
+  if (!app.layersPanel.several()) {
+    const l = d.active;
+    if (!l) return;
+    if (l.isGroup || l.kind === 'text') { toast(t('ai.needRaster'), 'error'); return; }
+    targets = [l];
+  } else {
+    targets = [];
+    const add = (x: Layer) => { if (x.isGroup) x.children.forEach(add); else if (x.kind !== 'text' && !targets.includes(x)) targets.push(x); };
+    app.layersPanel.selected().forEach(add);
+    if (!targets.length) { toast(t('ai.needRaster'), 'error'); return; }
+  }
+  const nonEmpty = targets.filter(l => !!canvasContentBox(l.canvas));
+  if (!nonEmpty.length) { toast(t('app.emptyArea'), 'error'); return; }
+  subjectDialog(
+    t('cmd.removeBg'),
+    nonEmpty.some(l => !!l.mask),
+    engine => { void runRemoveBackground(d, targets, engine); },
+    nonEmpty.length,
+  );
+}
+
+async function runRemoveBackground(d: Doc, layers: Layer[], engine: SubjectEngine) {
+  if (!app.docs.includes(d)) return;
+  if (app.doc === d) app.tool.cancel();
+  const items: { l: Layer; b: Rect }[] = [];
+  for (const l of layers) {
+    if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
+    const b = canvasContentBox(l.canvas);
+    if (b) items.push({ l, b });
+  }
+  if (!items.length) { toast(t('app.emptyArea'), 'error'); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
   const ui = busy(t('ai.removingBg'), engine === 'stability' ? undefined : () => ac.abort());
-  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg));
+  const modelName = engine === 'stability' ? '' : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
+  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg * items.length));
   try {
-    const src = createCanvas(d.width, d.height);
-    ctx2d(src).drawImage(l.canvas, l.x, l.y);
-    const alpha = await subjectAlpha(src, engine, t('ai.removingBg'), ui, ac.signal);
-    if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
-    if (!alpha || !app.docs.includes(d) || !d.find(l.id)) return;
+    const results: { l: Layer; b: Rect; alpha: HTMLCanvasElement }[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const { l, b } = items[i];
+      const crop = createCanvas(b.w, b.h);
+      ctx2d(crop).drawImage(l.canvas, -b.x, -b.y);
+      const src = toSrgb(crop, d.colorProfile);
+      let note: string | undefined;
+      if (items.length > 1) {
+        const of = t('ai.layerOf', i + 1, items.length);
+        if (engine === 'stability') ui.note(`${costText(STABILITY_PRICE.removeBg * items.length)} · ${of}`);
+        else note = `${modelName} · ${of}`;
+      }
+      const alpha = await subjectAlpha(src, engine, t('ai.removingBg'), ui, ac.signal, note);
+      if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
+      if (!alpha) return;
+      results.push({ l, b, alpha });
+    }
+    if (!app.docs.includes(d) || results.some(r => !d.find(r.l.id))) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    l.mask = null;
-    const m = l.addMask(d.width, d.height, 0);
-    m.ctx.clearRect(0, 0, m.w, m.h);
-    m.ctx.drawImage(alpha, -m.x, -m.y);
-    m.markDirty();
-    l.touch();
+    for (const { l, b, alpha } of results) {
+      l.mask = null;
+      const m = l.addMask(d.width, d.height, 0);
+      m.ctx.clearRect(0, 0, m.w, m.h);
+      m.ctx.drawImage(alpha, l.x + b.x - m.x, l.y + b.y - m.y);
+      m.markDirty();
+      l.touch();
+    }
     app.commit('cmd.removeBg', d);
     if (engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
-/** Select Subject: selection of the main subject of the visible image. */
+/**
+ * Render only the selected layers into a document-sized canvas, preserving stack order, visibility,
+ * masks, ancestor group masks/opacity, and clipping mask bases.
+ */
+function renderSelectedLayers(d: Doc, targets: Layer[]): HTMLCanvasElement {
+  const W = d.width, H = d.height;
+  const out = createCanvas(W, H), og = ctx2d(out);
+  const picked = new Set(targets);
+  const hasPicked = (l: Layer): boolean => picked.has(l) || (l.isGroup && l.children.some(hasPicked));
+  const drawSelNode = (l: Layer, g: CanvasRenderingContext2D) => {
+    if (!l.visible) return;
+    if (picked.has(l)) { drawNode(l, g, W, H, false); return; }
+    const t = createCanvas(W, H), tg = ctx2d(t);
+    drawSelChildren(l.children, tg);
+    if (l.mask?.enabled) applyMask(tg, l, W, H);
+    g.save();
+    g.globalAlpha = l.opacity;
+    g.globalCompositeOperation = l.blend === 'pass-through' ? 'source-over' : compositeOp(l.blend);
+    g.drawImage(t, 0, 0);
+    g.restore();
+  };
+  const drawSelChildren = (children: Layer[], g: CanvasRenderingContext2D) => {
+    for (let i = 0; i < children.length; i++) {
+      const base = children[i];
+      let j = i + 1;
+      while (j < children.length && children[j].clipped) j++;
+      const clips = children.slice(i + 1, j).filter(c => c.visible);
+      i = j - 1;
+      if (!base.visible || base.opacity <= 0) continue;
+      const basePicked = picked.has(base);
+      const baseHas = !basePicked && hasPicked(base);
+      const selClips = clips.filter(hasPicked);
+      if (!basePicked && !baseHas && !selClips.length) continue;
+      if (!selClips.length) { drawSelNode(base, g); continue; }
+      const shape = createCanvas(W, H);
+      drawNode(base, ctx2d(shape), W, H, true, true);
+      const t = createCanvas(W, H), tg = ctx2d(t);
+      if (basePicked || baseHas) drawSelNode(base, tg);
+      for (const c of selClips) {
+        const ct = createCanvas(W, H);
+        drawSelNode(c, ctx2d(ct));
+        tg.globalCompositeOperation = (basePicked || baseHas) ? 'source-atop' : 'source-over';
+        tg.drawImage(ct, 0, 0);
+      }
+      tg.globalCompositeOperation = 'destination-in';
+      tg.drawImage(shape, 0, 0);
+      tg.globalCompositeOperation = 'source-over';
+      g.drawImage(t, 0, 0);
+    }
+  };
+  drawSelChildren(d.root.children, og);
+  return out;
+}
+
+/** Group selected targets into independent subject units (keeping layers clipped to a selected base with that base). */
+function subjectUnits(targets: Layer[]): Layer[][] {
+  const picked = new Set(targets);
+  const clipBaseOf = (l: Layer): Layer | null => {
+    if (!l.clipped || !l.parent) return null;
+    const ch = l.parent.children;
+    for (let i = ch.indexOf(l) - 1; i >= 0; i--) if (!ch[i].clipped) return ch[i];
+    return null;
+  };
+  const units: Layer[][] = [];
+  const byBase = new Map<Layer, Layer[]>();
+  for (const l of targets) {
+    const base = clipBaseOf(l);
+    if (base && picked.has(base)) {
+      byBase.get(base)!.push(l);
+      continue;
+    }
+    const unit = [l];
+    units.push(unit);
+    if (!l.clipped) byBase.set(l, unit);
+  }
+  return units;
+}
+
+/** Per-unit cropped pictures Select Subject works on, limited by any existing canvas selection. */
+function selectSubjectItems(d: Doc, targets: Layer[]): { items: { crop: HTMLCanvasElement; b: Rect }[]; selMask: HTMLCanvasElement | null } {
+  const live = targets.filter(l => !!d.find(l.id));
+  if (!live.length) return { items: [], selMask: null };
+  const selMask = d.selection ? cloneCanvas(d.selection.mask) : null;
+  const items: { crop: HTMLCanvasElement; b: Rect }[] = [];
+  for (const unit of subjectUnits(live)) {
+    const comp = renderSelectedLayers(d, unit);
+    if (selMask) {
+      const cg = ctx2d(comp);
+      cg.globalCompositeOperation = 'destination-in';
+      cg.drawImage(selMask, 0, 0);
+      cg.globalCompositeOperation = 'source-over';
+    }
+    const b = canvasContentBox(comp);
+    if (!b) continue;
+    const crop = createCanvas(b.w, b.h);
+    ctx2d(crop).drawImage(comp, -b.x, -b.y);
+    items.push({ crop, b });
+  }
+  return { items, selMask };
+}
+
+/** Select Subject: selection of the main subject on each selected layer (and within any existing selection). */
 export function selectSubject() {
   const d = app.doc;
   if (!d) return;
-  subjectDialog(t('cmd.selectSubject'), false, engine => { void runSelectSubject(d, engine); });
+  const sel = app.layersPanel.selected();
+  const targets = sel.length ? sel : (d.active ? [d.active] : []);
+  const { items } = selectSubjectItems(d, targets);
+  if (!items.length) { toast(t('ai.subjectNotFound')); return; }
+  subjectDialog(t('cmd.selectSubject'), false, engine => { void runSelectSubject(d, targets, engine); }, items.length);
 }
 
-async function runSelectSubject(d: Doc, engine: SubjectEngine) {
+async function runSelectSubject(d: Doc, targets: Layer[], engine: SubjectEngine) {
   if (!app.docs.includes(d)) return;
+  if (app.doc === d) app.tool.cancel();
+  const { items, selMask } = selectSubjectItems(d, targets);
+  if (!items.length) { toast(t('ai.subjectNotFound')); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
   const ui = busy(t('ai.selecting'), engine === 'stability' ? undefined : () => ac.abort());
-  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg));
+  const modelName = engine === 'stability' ? '' : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
+  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg * items.length));
   try {
-    const src = d.colorProfile ? d.displayComposite() : d.composite();
-    const alpha = await subjectAlpha(src, engine, t('ai.selecting'), ui, ac.signal);
-    if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
-    if (!alpha || !app.docs.includes(d)) return;
+    const results: { b: Rect; alpha: HTMLCanvasElement }[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const { crop, b } = items[i];
+      const src = toSrgb(crop, d.colorProfile);
+      let note: string | undefined;
+      if (items.length > 1) {
+        const of = t('ai.layerOf', i + 1, items.length);
+        if (engine === 'stability') ui.note(`${costText(STABILITY_PRICE.removeBg * items.length)} · ${of}`);
+        else note = `${modelName} · ${of}`;
+      }
+      const alpha = await subjectAlpha(src, engine, t('ai.selecting'), ui, ac.signal, note);
+      if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
+      if (!alpha) return;
+      results.push({ b, alpha });
+    }
+    if (!app.docs.includes(d)) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    const sel = Selection.fromMask(alpha);
+    const full = createCanvas(d.width, d.height), fg = ctx2d(full);
+    for (const { b, alpha } of results) fg.drawImage(alpha, b.x, b.y);
+    if (selMask) {
+      fg.globalCompositeOperation = 'destination-in';
+      fg.drawImage(selMask, 0, 0);
+      fg.globalCompositeOperation = 'source-over';
+    }
+    const sel = Selection.fromMask(full);
     if (!sel) { toast(t('ai.subjectNotFound')); return; }
     applySelection(sel, 'new', 0, d);
     if (engine !== 'stability') toast(t('ai.done'));

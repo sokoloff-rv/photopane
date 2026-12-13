@@ -329,7 +329,7 @@ test.describe('with several layers selected, what works on one layer is unavaila
   const FILTERS = ['gaussian', 'motionBlur', 'radialBlur', 'surfaceBlur', 'fieldBlur', 'irisBlur', 'tiltShift', 'unsharp', 'highPass',
     'dehaze', 'denoise', 'noise', 'glow', 'chromatic', 'emboss', 'findEdges', 'pixelate', 'halftone', 'desaturate', 'sepia', 'invert',
     'posterize', 'threshold', 'gradientMap', 'lut', 'invertNow', 'desaturateNow'];
-  const IMAGE = ['enhance', 'levels', 'curves', 'hslMixer', 'toning', 'applyImage', 'removeBg'];
+  const IMAGE = ['enhance', 'levels', 'curves', 'hslMixer', 'toning', 'applyImage'];
   const EDIT = ['cut', 'clear', 'fill', 'fillBg', 'fillDialog', 'strokeSel', 'layerViaCut', 'layerViaCopy'];
   const LAYER = ['layerStyle', 'maskReveal', 'maskHide', 'maskFromSel', 'maskHideSel'];
   const enabled = (app: Page, ids: string[]) => app.evaluate(ids => window.__photopane.commands().filter(c => ids.includes(c.id)).map(c => [c.id, c.enabled]), ids);
@@ -341,8 +341,10 @@ test.describe('with several layers selected, what works on one layer is unavaila
     await choose(app, 'A', 'C');
     const ids = [...FILTERS, ...IMAGE, ...EDIT, ...LAYER];
     expect((await enabled(app, ids)).sort()).toEqual(all(ids, false).sort());
-    // Copy and Select Layer Pixels stay
-    expect((await enabled(app, ['copy', 'selectLayerPixels'])).sort()).toEqual([['copy', true], ['selectLayerPixels', true]]);
+    // Copy, Select Layer Pixels and multi-layer AI commands stay
+    expect((await enabled(app, ['copy', 'selectLayerPixels', 'enhanceQuality', 'removeBg', 'selectSubject'])).sort()).toEqual([
+      ['copy', true], ['enhanceQuality', true], ['removeBg', true], ['selectLayerPixels', true], ['selectSubject', true],
+    ]);
 
     // the Filters menu: every item grey
     await app.locator('.menu-btn', { hasText: 'Filters' }).click();

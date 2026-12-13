@@ -223,11 +223,18 @@ export function registerCommands(app: App) {
     if (app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.' + id))); return; }
     return run();
   };
+  const hasSelectedRaster = () => {
+    const has = (l: Layer): boolean => (l.isGroup ? l.children.some(has) : l.kind !== 'text');
+    return app.layersPanel.selected().some(has);
+  };
   R('enhance', () => enhanceDialog(false), ['Ctrl+U'], editable);
   R('upscale', () => upscaleDialog(), [], hasDoc);
-  // (the current layer's pixels, as a filter: one layer, and nothing for a mask's greys to gain)
-  R('enhanceQuality', colorOnly('enhanceQuality', () => enhanceQualityDialog()), [], editable);
-  R('removeBg', () => removeBackground(), [], () => hasPixelLayer() && oneLayer());
+  // (works on the active layer's pixels or across all selected raster layers; for one layer a mask has only greys)
+  R('enhanceQuality', () => {
+    if (!app.layersPanel.several() && app.doc?.maskEdited) { toast(t('app.maskNoColor', t('cmd.enhanceQuality'))); return; }
+    return enhanceQualityDialog();
+  }, [], () => (oneLayer() ? hasPixels() : hasSelectedRaster()));
+  R('removeBg', () => removeBackground(), [], () => (oneLayer() ? hasPixelLayer() : hasSelectedRaster()));
   R('selectSubject', () => selectSubject(), [], hasDoc);
   R('motionBlur', () => motionBlurDialog(), [], editable);
   R('radialBlur', () => radialBlurDialog(), [], editable);

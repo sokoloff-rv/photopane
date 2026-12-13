@@ -210,7 +210,7 @@ test.describe('Enhance Quality (AI)', () => {
     }
   });
 
-  test('unavailable for several layers and for a group; on a mask it says why; a type layer asks to be rasterized first', async ({ app }) => {
+  test('available for several layers (enhances each selected raster layer in one step), unavailable for a group; on a mask it says why; a type layer asks to be rasterized first', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 200, height: 100 });
@@ -219,12 +219,23 @@ test.describe('Enhance Quality (AI)', () => {
     });
     await stub(app);
     expect(await enabled(app, 'enhanceQuality')).toBe(true);
-    // several layers selected: grey in the menu
+    // several layers selected: available in the menu and enhances both selected layers in one History step
     await app.evaluate(() => { const pp = window.__photopane, d = pp.app.doc!; pp.app.layersPanel.setSelected(d, d.layers.filter(l => l.name === 'A' || l.name === 'B')); pp.app.update('all'); });
-    expect(await enabled(app, 'enhanceQuality')).toBe(false);
+    expect(await enabled(app, 'enhanceQuality')).toBe(true);
     await app.getByRole('button', { name: 'Image', exact: true }).click();
-    await expect(app.locator('.menu.open .menu-item', { hasText: 'Enhance Quality (AI)' })).toHaveClass(/disabled/);
+    await expect(app.locator('.menu.open .menu-item', { hasText: 'Enhance Quality (AI)' })).not.toHaveClass(/disabled/);
     await app.keyboard.press('Escape');
+    const beforeA = await layerPixels(app, 'A'), beforeB = await layerPixels(app, 'B');
+    const win = await openWindow(app);
+    await runLocal(app, win, { download: true });
+    expectColor(at(await layerPixels(app, 'A'), 10, 10), [...ENHANCED_RED, 255], 3, 'A enhanced');
+    expect(at(await layerPixels(app, 'B'), 10, 10)).not.toEqual([40, 180, 40, 255]);
+    // unselected background stays untouched
+    expect(await app.evaluate(() => window.__photopane.pixel(5, 5, { layer: window.__photopane.layers()[0].id }))).toEqual([255, 255, 255, 255]);
+    // one Undo restores both layers
+    await app.evaluate(() => window.__photopane.undo());
+    expect((await layerPixels(app, 'A')).data).toEqual(beforeA.data);
+    expect((await layerPixels(app, 'B')).data).toEqual(beforeB.data);
     // a group
     await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'B')!.id); await pp.run('newGroup'); });
     expect((await app.evaluate(() => window.__photopane.layer())).kind).toBe('group');
@@ -258,7 +269,8 @@ test.describe('Enhance Quality (AI)', () => {
     await expect(dialog(app, 'Enhance Quality (AI)')).toBeVisible();
     expect((await app.evaluate(() => window.__photopane.layer())).kind).toBe('raster');
     expect((await history(app)).steps.at(-1)).toBe('cmd.rasterize');
-    expect((await stats(app)).runs).toBe(0);
+    // only the earlier two-layer run ran the model; rasterizing the type layer has not started a new run
+    expect((await stats(app)).runs).toBe(2);
   });
 
   test('a cloud service: its price and the balance are said first, the layer is sent once, and the result is put into the layer', async ({ app }) => {

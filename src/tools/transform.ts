@@ -2,7 +2,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent, type PointerPosition } from './tool';
 import { Layer, LayerMask, Surface } from '../core/layer';
-import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, warpMask } from '../core/maskpixels';
+import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, transformMask, warpMask } from '../core/maskpixels';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
 import { previews } from '../core/render';
@@ -643,8 +643,11 @@ export class TransformTool extends Tool {
       // the layer mask (if any) is transformed as pixels
       for (const it of this.items) {
         if (it.kind !== 'mask' || !it.surface) continue;
-        const r = transformPixels(it.src, it.sx, it.sy, M, it.surface.fill, d);
-        it.surface.replace(r.c, r.x, r.y);
+        const m = it.surface;
+        const corners = rectQuad({ x: m.x, y: m.y, w: m.w, h: m.h }).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
+        let r = quadBounds(corners);
+        if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        m.replace(transformMask(m, M, r, exact), r.x, r.y);
         it.layer.touch();
       }
       this.items = [];
@@ -665,11 +668,9 @@ export class TransformTool extends Tool {
     const M = affine ? this.matrix() : null;
     const mapping = affine ? null : this.mapping();
     /** `inPicture`: only the part over the picture is needed (a selection's mask) */
-    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out); `held`: what a mask holds; see landing */
-    const xform = (src: HTMLCanvasElement, sx: number, sy: number, fill: 0 | 255, inPicture = false, boxed = false, held?: Rect[]): { c: HTMLCanvasElement; x: number; y: number } => {
-      const { poly: dq, r: r0 } = this.landing(d, src, sx, sy, boxed, held);
-      let r = r0;
-      if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+    /** `boxed`: the pixels are all within the box (a layer's, a piece cut out); see landing */
+    const xform = (src: HTMLCanvasElement, sx: number, sy: number, inPicture = false, boxed = false): { c: HTMLCanvasElement; x: number; y: number } => {
+      let { r } = this.landing(d, src, sx, sy, boxed);
       if (inPicture) {
         const x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0);
         r = { x: x0, y: y0, w: Math.max(1, Math.min(r.x + r.w, d.width) - x0), h: Math.max(1, Math.min(r.y + r.h, d.height) - y0) };
@@ -690,21 +691,11 @@ export class TransformTool extends Tool {
         if (!boxed && !Array.isArray(inv)) inv = this.extend(inv, src, sx, sy);
         c = warp(this.read.get(src) ?? src, sx, sy, inv, r, 1, near);
       }
-      if (fill === 255) {
-        // revealed area outside the transformed mask
-        const w = createCanvas(r.w, r.h), g = ctx2d(w);
-        g.fillStyle = '#fff'; g.fillRect(0, 0, r.w, r.h);
-        g.globalCompositeOperation = 'destination-out';
-        g.beginPath(); dq.forEach((p, i) => (i ? g.lineTo(p.x - r.x, p.y - r.y) : g.moveTo(p.x - r.x, p.y - r.y))); g.closePath(); g.fill();
-        g.globalCompositeOperation = 'source-over';
-        g.drawImage(c, 0, 0);
-        c = w;
-      }
       return { c, x: r.x, y: r.y };
     };
     for (const it of this.items) {
       if (it.kind === 'sel') {
-        const res = xform(it.src, 0, 0, 0, true);
+        const res = xform(it.src, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(res.c, res.x, res.y);
         d.selection = Selection.fromMask(m);
@@ -713,7 +704,7 @@ export class TransformTool extends Tool {
       if (it.kind === 'maskFloat') {
         // the rest, then the transformed piece over it (the mask grows to hold it), and the selection with it
         const mi = this.maskInfo!, m = mi.m;
-        const res = xform(it.src, it.sx, it.sy, 0, false, true), cov = xform(mi.cov, it.sx, it.sy, 0, false, true);
+        const res = xform(it.src, it.sx, it.sy, false, true), cov = xform(mi.cov, it.sx, it.sy, false, true);
         m.replace(mi.rest, m.x, m.y);
         m.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         const g = m.ctx, at = { x: cov.x, y: cov.y, w: cov.c.width, h: cov.c.height };
@@ -729,13 +720,29 @@ export class TransformTool extends Tool {
         if (mi.sel) d.selection = Selection.fromPiece({ mask: cov.c, x: cov.x, y: cov.y }, d.width, d.height);
       } else if (it.kind === 'float') {
         const fl = it.layer;
-        const res = xform(it.src, it.sx, it.sy, 0, false, true);
+        const res = xform(it.src, it.sx, it.sy, false, true);
         fl.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
         fl.content.ctx.drawImage(res.c, res.x - fl.x, res.y - fl.y);
         fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
-      else if (it.surface) {
-        const res = xform(it.src, it.sx, it.sy, it.surface.fill, false, it.kind === 'content', this.heldOf(it));
+      else if (it.kind === 'mask' && it.surface) {
+        const ready = made.get(it.src);
+        if (ready) it.surface.replace(ready.c, ready.r.x, ready.r.y);
+        else {
+          const m = it.surface;
+          let r = this.landing(d, it.src, it.sx, it.sy, false, this.heldOf(it)).r;
+          if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+          let c: HTMLCanvasElement;
+          if (affine) c = transformMask(m, M!, r, exact);
+          else {
+            let { inv, near } = mapping!;
+            if (!Array.isArray(inv)) inv = this.extend(inv, it.src, it.sx, it.sy);
+            c = warpMask(m, inv, r, false, near);
+          }
+          m.replace(c, r.x, r.y);
+        }
+      } else if (it.surface) {
+        const res = xform(it.src, it.sx, it.sy, false, true);
         it.surface.replace(res.c, res.x, res.y);
       }
       it.layer.touch();
@@ -745,10 +752,10 @@ export class TransformTool extends Tool {
     if (this.floatSel) {
       const sp = this.floatSel.piece(), r = this.landing(d, sp.mask, sp.x, sp.y, false).r;
       if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) {
-        const res = xform(sp.mask, sp.x, sp.y, 0);
+        const res = xform(sp.mask, sp.x, sp.y);
         d.selection = Selection.fromPiece({ mask: res.c, x: res.x, y: res.y }, d.width, d.height);
       } else {
-        const sres = xform(this.floatSel.mask, 0, 0, 0, true);
+        const sres = xform(this.floatSel.mask, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(sres.c, sres.x, sres.y);
         d.selection = Selection.fromMask(m);
@@ -1425,25 +1432,6 @@ export class TransformTool extends Tool {
     els.push(endGroup(textButton(t('dlg.cancel'), () => this.cancel()), textButton(t('opt.apply'), () => this.apply(), true)));
     return els;
   }
-}
-
-/** Affine pixel transform of a surface canvas living at (sx, sy); masks (fill 255) keep white outside. */
-function transformPixels(src: HTMLCanvasElement, sx: number, sy: number, M: DOMMatrix, fill: 0 | 255, d: { width: number; height: number }) {
-  const corners = rectQuad({ x: sx, y: sy, w: src.width, h: src.height }).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
-  let r = quadBounds(corners);
-  if (fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
-  const c = createCanvas(r.w, r.h);
-  const g = ctx2d(c);
-  if (fill === 255) {
-    g.fillStyle = '#fff'; g.fillRect(0, 0, r.w, r.h);
-    g.globalCompositeOperation = 'destination-out';
-    g.beginPath(); corners.forEach((p, i) => (i ? g.lineTo(p.x - r.x, p.y - r.y) : g.moveTo(p.x - r.x, p.y - r.y))); g.closePath(); g.fill();
-    g.globalCompositeOperation = 'source-over';
-  }
-  g.imageSmoothingQuality = 'high';
-  g.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(M).translate(sx, sy));
-  g.drawImage(src, 0, 0);
-  return { c, x: r.x, y: r.y };
 }
 
 /** The quad is a rectangle that stands square to the picture (not turned, skewed or distorted; flipped or turned by quarters it still is). */

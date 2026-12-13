@@ -173,3 +173,52 @@ for (const hide of [true, false]) {
     expectColor(await pixel(app, 100, 200), QUARTERS.green, 3);
   });
 }
+
+for (const mode of ['distort', 'rotate'] as const) {
+  test(`convex ${mode} leaves no faint seam along a partial white mask's stored border`, async ({ app }) => {
+    const layer = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 240, height: 240, background: null });
+      const added = await pp.addLayer({ name: 'Photo', x: 0, y: 0, width: 240, height: 240, fill: '#e02020' });
+      await pp.run('maskReveal');
+      const l = pp.app.doc!.find(added.id)!;
+      // A small white mask whose stored canvas ends inside the layer, with a hole near its centre.
+      const small = document.createElement('canvas');
+      small.width = small.height = 80;
+      const g = small.getContext('2d')!;
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 80, 80);
+      g.clearRect(35, 35, 10, 10);
+      l.mask!.replace(small, 80, 80);
+      l.touch();
+      pp.app.doc!.editMask = false;
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+      return added.id;
+    });
+    await app.keyboard.press('Control+t');
+    if (mode === 'distort') {
+      await app.locator('.optionsbar button[data-mode="distort"]').click();
+      await drag(app, [240, 0], [210, 35]);
+    } else {
+      await drag(app, [270, 120], [250, 200]);
+    }
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
+    const result = await app.evaluate(async id => {
+      const pp = window.__photopane;
+      await pp.settle();
+      const l = pp.app.doc!.find(id)!;
+      // Check a ring around the transformed stored border (well away from the small centred hole).
+      let minAlpha = 255, minCenter = 255;
+      for (let y = 70; y < 170; y++) for (let x = 70; x < 170; x++) {
+        const v = pp.maskValue(x, y, { layer: id });
+        if (Math.hypot(x - 120, y - 120) < 16) minCenter = Math.min(minCenter, v);
+        else if (Math.hypot(x - 120, y - 120) > 22) minAlpha = Math.min(minAlpha, v);
+      }
+      return { minAlpha, minCenter, fill: l.mask!.fill };
+    }, layer);
+    expect(result.fill).toBe(255);
+    expect(result.minCenter).toBe(0);
+    expect(result.minAlpha).toBe(255);
+  });
+}

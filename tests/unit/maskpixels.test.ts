@@ -7,7 +7,7 @@ import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
 import {
   alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
-  putMaskPixels, maskContentBounds, maskPieceHasDetail, warpMask,
+  putMaskPixels, maskContentBounds, maskPieceHasDetail, transformMask, warpMask,
 } from '../../src/core/maskpixels';
 import { floodMask } from '../../src/core/fill';
 
@@ -51,6 +51,28 @@ describe('mask pixels', () => {
       const a = c.getContext('2d')!.getImageData(0, 0, 5, 1).data;
       expect([a[3], a[7], a[11], a[15], a[19]]).toEqual([fill, edge, 95, edge, fill]);
       expect(row(m, 0, 5)).toEqual([fill, fill, 95, 95, fill]);
+    }
+  });
+
+  it('keeps a white mask solid outside its holes under affine transform and leaves the far side of a horizon at its fill', () => {
+    const white = mask(10, 10, 20, 20, 255, 255);
+    white.ctx.clearRect(8, 8, 4, 4);
+    const out = transformMask(white, new DOMMatrix().translate(6, 4), { x: 0, y: 0, w: 40, h: 40 });
+    const data = out.getContext('2d')!.getImageData(0, 0, 40, 40).data;
+    // Hole moved from (18..22, 18..22) to (24..28, 22..26); everywhere else, including outside the shifted canvas, stays 255.
+    expect(data[(23 * 40 + 25) * 4 + 3]).toBe(0);
+    let minOutsideHole = 255;
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) {
+      if (x < 24 || x >= 28 || y < 22 || y >= 26) minOutsideHole = Math.min(minOutsideHole, data[(y * 40 + x) * 4 + 3]);
+    }
+    expect(minOutsideHole).toBe(255);
+    // Perspective with a horizon at x = 0: near side at x = 2 keeps detail, far side at x = -2 stays at the mask fill.
+    const inv = [1, 0, 0, 0, 1, 0, 1, 0];
+    for (const fill of [0, 255] as const) {
+      const m = mask(0, 0, 4, 1, fill, 128);
+      const warped = warpMask(m, inv, { x: -3, y: 0, w: 6, h: 1 }, false, { x: 2, y: 0.5 });
+      const d = warped.getContext('2d')!.getImageData(0, 0, 6, 1).data;
+      expect(d[3]).toBe(fill);
     }
   });
 

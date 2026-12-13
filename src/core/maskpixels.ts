@@ -5,7 +5,7 @@
  */
 import type { LayerMask, Surface } from './layer';
 import { Selection } from './selection';
-import { warp, type H } from './geom';
+import { warp, type H, type P } from './geom';
 import type { QuadWarp } from './quadwarp';
 import { alphaBounds, createCanvas, ctx2d, Rect } from './util';
 
@@ -28,20 +28,35 @@ export function maskDetail(m: Surface): HTMLCanvasElement {
   return holes;
 }
 
+function invertWhite(c: HTMLCanvasElement) {
+  const g = ctx2d(c);
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'xor';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.restore();
+}
+
 /** Resample only the deviations from the mask's fill. A sample beyond the
  * stored area then contributes the correct background even along soft edges. */
-export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect): HTMLCanvasElement;
-export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect: boolean): HTMLCanvasElement | null;
-export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect = false) {
-  const c = warp(maskDetail(m), m.x, m.y, inv, dst);
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect?: false, near?: P): HTMLCanvasElement;
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect: boolean, near?: P): HTMLCanvasElement | null;
+export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect = false, near?: P) {
+  const c = warp(maskDetail(m), m.x, m.y, inv, dst, 1, near);
   if (protect && !alphaBounds(c)) return null;
-  if (m.fill === 255) {
-    const g = ctx2d(c);
-    g.save();
-    g.globalCompositeOperation = 'xor';
-    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-    g.restore();
-  }
+  if (m.fill === 255) invertWhite(c);
+  return c;
+}
+
+/** Affine transform of a mask relative to its fill (same edge handling as warpMask). */
+export function transformMask(m: Surface, M: DOMMatrix, dst: Rect, exact = false): HTMLCanvasElement {
+  const c = createCanvas(dst.w, dst.h);
+  const g = ctx2d(c);
+  g.imageSmoothingEnabled = !exact;
+  g.imageSmoothingQuality = 'high';
+  g.setTransform(new DOMMatrix().translate(-dst.x, -dst.y).multiply(M).translate(m.x, m.y));
+  g.drawImage(maskDetail(m), 0, 0);
+  if (m.fill === 255) invertWhite(c);
   return c;
 }
 

@@ -9,6 +9,7 @@ function cursor(body: string, fallback: string, x = 12, y = 12) {
 }
 
 const arrow = '<path d="M1.5 1.5V17l4-3.6 2.6 5.8 2.6-1.2-2.6-5.6h5.5Z"/>';
+const cross = 'M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4';
 const hand = (path: string, fallback: string, x = 12, y = 12) =>
   cursor(`<path d="${path}"/>`, fallback, x, y);
 
@@ -20,8 +21,8 @@ const shapes: Record<string, string> = {
   default: cursor(arrow, 'default', 1, 1),
   copy: cursor(arrow + '<path d="M16 12h3v4h4v3h-4v4h-3v-4h-4v-3h4Z"/>', 'copy', 1, 1),
   progress: cursor(arrow + '<circle cx="17" cy="17" r="6"/><path d="M17 13v4l3 1" fill="none"/>', 'progress', 1, 1),
-  // An open centre leaves the pixel being aimed at visible.
-  crosshair: cursor('<path d="M10.5 2h3v7h-3zM10.5 15h3v7h-3zM2 10.5h7v3H2zM15 10.5h7v3h-7z"/>', 'crosshair'),
+  // Slim arms with a centred dot leave a clear gap around the target pixel.
+  crosshair: cursor(`<path d="${cross}" fill="none" stroke-width="2.6"/><circle cx="12" cy="12" r="1.05" fill="none" stroke-width="1.2"/><path d="${cross}" fill="none" stroke="#111" stroke-width="1.2"/><circle cx="12" cy="12" r="0.95" stroke="none"/>`, 'crosshair'),
   move: cursor('<path d="M12 1l4 5h-2.5v4.5H18V8l5 4-5 4v-2.5h-4.5V18H16l-4 5-4-5h2.5v-4.5H6V16l-5-4 5-4v2.5h4.5V6H8Z"/>', 'move'),
   rotate: cursor('<path d="M5 16 1 10H3.25A9 9 0 1 1 12 21a1.5 1.5 0 0 1 0-3A6 6 0 1 0 6.35 10H9Z"/>', 'crosshair'),
   'ew-resize': resize(0, 'ew-resize'),

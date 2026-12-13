@@ -64,6 +64,45 @@ test('the selection move cursor has four arrowheads and a contrasting outline at
   }
 });
 
+test('the selection crosshair is slim, has a centred dot and keeps a clear gap around it', async ({ app }) => {
+  await picture(app, 'marquee');
+  await point(app, 70, 80);
+  await expect(canvas(app)).toHaveCSS('cursor', cursorCss('crosshair'));
+  const metrics = await canvas(app).evaluate(async el => {
+    const image = new Image();
+    image.src = /url\("([^"]+)"\)/.exec(getComputedStyle(el).cursor)![1];
+    await image.decode();
+    const c = document.createElement('canvas');
+    c.width = c.height = 48;
+    const g = c.getContext('2d')!;
+    g.drawImage(image, 0, 0, 48, 48);
+    const px = (x: number, y: number) => [...g.getImageData(x, y, 1, 1).data];
+    const row = g.getImageData(0, 12, 48, 1).data;
+    let total = 0, dark = 0, light = 0;
+    for (let i = 0; i < row.length; i += 4) {
+      const a = row[i + 3] / 255;
+      total += a;
+      if (a > 0.5 && row[i] < 60) dark++;
+      if (a > 0.5 && row[i] > 200) light++;
+    }
+    return {
+      center: px(24, 24),
+      gapTop: px(24, 19)[3],
+      gapLeft: px(19, 24)[3],
+      armWidth: total / 2,
+      dark,
+      light,
+    };
+  });
+  expect(Math.max(...metrics.center.slice(0, 3))).toBeLessThan(40);
+  expect(metrics.center[3]).toBeGreaterThan(240);
+  expect(metrics.gapTop).toBe(0);
+  expect(metrics.gapLeft).toBe(0);
+  expect(metrics.armWidth).toBeLessThan(3.2);
+  expect(metrics.dark).toBeGreaterThanOrEqual(2);
+  expect(metrics.light).toBeGreaterThanOrEqual(2);
+});
+
 test('Color Overlay keeps the eyedropper over the picture and guides with Move selected', async ({ app }) => {
   await picture(app);
   await app.evaluate(async () => {

@@ -32,6 +32,13 @@ describe('custom pointers', () => {
     }
   });
 
+  it('draws a slim crosshair with a centred dot at the hotspot', () => {
+    const svg = decodeURIComponent(cursorCss('crosshair'));
+    expect(svg).toContain('cx="12" cy="12"');
+    expect(svg).toContain('stroke="#111" stroke-width="1.2"');
+    expect(svg).toContain('stroke-width="2.6"');
+  });
+
   it('keeps badge cursors, the sampler tip and the brush outline intact', () => {
     expect(eyedropper).toMatch(/\) 2 22, crosshair$/);
     for (const c of [eyedropper, arrowBadgeCursor('move'), 'none']) expect(cursorCss(c)).toBe(c);

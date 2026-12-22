@@ -907,7 +907,7 @@ const D: Record<string, [string, string]> = {
   'ai.selecting': ['Поиск объекта…', 'Finding subject…'],
   'ai.selectFirst': ['Сначала выделите нужный объект — например, инструментом «Лассо»', 'Select the object first — for example, with the Lasso tool'],
   'ai.removingObject': ['Удаление объекта…', 'Removing the object…'],
-  'cmd.compare': ['Дублировать', 'Duplicate'],
+  'cmd.compare': ['Дублировать и сравнить', 'Duplicate and Compare'],
   'cmd.resetLayout': ['Сбросить расположение окон и панелей', 'Reset window and panel layout'],
   'app.compareCopy': ['{0} (копия)', '{0} (copy)'],
   'cmd.actual': ['100%', '100%'],

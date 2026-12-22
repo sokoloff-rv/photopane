@@ -40,6 +40,14 @@ describe('interface texts', () => {
     expect(all).not.toMatch(/меню «Фильтр»|Фильтр →|the Filter menu|Filter →/);
   });
 
+  it('View → Duplicate and Compare is told from the tab menu\'s Duplicate, and Help → Learn names it so', () => {
+    const [ru, en] = both('cmd.compare');
+    expect([ru, en]).toEqual(['Дублировать и сравнить', 'Duplicate and Compare']);
+    expect(both('tabs.duplicate')).toEqual(['Дублировать', 'Duplicate']);
+    const titles = GUIDE.flatMap(s => s.items).map(it => it.t);
+    expect(titles).toContainEqual([`Сравнение (Просмотр → ${ru})`, `Compare (View → ${en})`]);
+  });
+
   it('downloading from Google Fonts: the question, the switch in Settings and Help → Learn say what Google is sent, and name the switch alike', () => {
     const [ru, en] = both('prefs.googleFonts');
     expect([ru, en]).toEqual(['Разрешить скачивание шрифтов Google Fonts', 'Allow downloading Google Fonts']);

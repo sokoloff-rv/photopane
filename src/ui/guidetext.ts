@@ -51,7 +51,7 @@ export const GUIDE: GuideSection[] = [
         ],
       },
       {
-        t: ['Сравнение (Просмотр → Дублировать)', 'Compare (View → Duplicate)'],
+        t: ['Сравнение (Просмотр → Дублировать и сравнить)', 'Compare (View → Duplicate and Compare)'],
         d: [
           'Делит рабочую область на две половины и открывает справа независимую копию документа со всей его историей. Так удобно откатить одну версию на несколько шагов назад или обработать её иначе и сравнить оба варианта рядом.\n\nМасштаб и положение холста синхронизируются между половинами. Даже если одну из копий увеличить в 2x или 4x, обе стороны будут показываться в одном видимом размере — точка в точку.',
           'Splits the workspace in two and opens an independent copy of your document on the right, complete with its own history. You can step one side back or try a different edit and compare both versions side by side.\n\nZoom and pan stay synced across both panes. Even if you upscale one side by 2x or 4x, PhotoPane matches their on-screen scale so you can compare them point for point.',

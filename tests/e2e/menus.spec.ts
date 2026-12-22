@@ -112,4 +112,31 @@ test.describe('menu bar', () => {
     expect(await names()).toContain('Фильтры');
     expect(await names()).not.toContain('Фильтр');
   });
+
+  test('View has Duplicate and Compare / «Дублировать и сравнить», which shows two copies side by side, ticked while they are', async ({ app }) => {
+    const compare = (menu: string, label: string) => ({
+      open: () => app.locator('.menu-btn', { hasText: menu }).click(),
+      item: app.locator('.menu.open .menu-item', { has: app.locator('.mi-label', { hasText: new RegExp(`^${label}$`) }) }),
+    });
+    const tabs = () => app.evaluate(() => window.__photopane.documents().map(d => d.name));
+    await app.evaluate(() => window.__photopane.newDocument({ width: 60, height: 40, name: 'One' }));
+    const en = compare('View', 'Duplicate and Compare');
+    await en.open();
+    await expect(en.item).toBeVisible();
+    await expect(compare('View', 'Duplicate').item).toHaveCount(0);
+    await expect(en.item.locator('.mi-check svg')).toHaveCount(0);
+    await en.item.click();
+    await expect.poll(tabs).toEqual(['One', 'One (copy)']);
+    await en.open();
+    await expect(en.item.locator('.mi-check svg')).toHaveCount(1);
+    await app.keyboard.press('Escape');
+
+    await app.addInitScript(() => { try { localStorage.setItem('pp.lang', 'ru'); } catch { /* no storage */ } });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    const ru = compare('Просмотр', 'Дублировать и сравнить');
+    await ru.open();
+    await expect(ru.item).toBeVisible();
+    await expect(compare('Просмотр', 'Дублировать').item).toHaveCount(0);
+  });
 });

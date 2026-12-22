@@ -175,6 +175,21 @@ describe('the box around a layer\'s pixels', () => {
     // a layer under a tool's preview: where the tool shows it
     expect(edgesOf(g, d, { leaf: (x, own) => (x === a ? { x: 0, y: 0, w: 1, h: 1 } : own) })).toEqual({ x: 0, y: 0, w: 120, h: 90 });
   });
+
+  it('of a group a tool shows elsewhere, its mask with it, is what the mask leaves of it, there', () => {
+    const d = new Doc('G', 200, 100);
+    const g = d.add(new Layer('group', 'G'));
+    const a = d.add(newRasterLayer('A', 200, 100), g, true);
+    paint(d, a, { x: 10, y: 10, w: 100, h: 80 });
+    const m = g.addMask(200, 100, 255);
+    m.ctx.clearRect(60, 0, 140, 100); g.touch(); d.invalidate();
+    expect(edgesOf(g, d)).toEqual({ x: 10, y: 10, w: 50, h: 80 });
+    // moved by 90 to the right (the mask itself still lies where it was: it would cut the layer to nothing there)
+    const leaf = (x: Layer, own: Rect | null) => own && { ...own, x: own.x + 90 };
+    expect(edgesOf(g, d, { leaf, away: x => x === g })).toEqual({ x: 100, y: 10, w: 50, h: 80 });
+    // a group left where it is, a layer in it moved: its mask cuts the layer where the mask lies
+    expect(edgesOf(g, d, { leaf: (x, own) => own && { ...own, x: own.x + 20 }, away: () => false })).toEqual({ x: 30, y: 10, w: 30, h: 80 });
+  });
 });
 
 // (one of them reached past the mask's canvas, and the mask cut none of them: a guide stuck to the hidden one)

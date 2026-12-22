@@ -5,7 +5,7 @@ import { Layer, LayerMask, Surface } from '../core/layer';
 import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, transformMask, warpMask } from '../core/maskpixels';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
-import { previews } from '../core/render';
+import { maskPreviews, previews } from '../core/render';
 import { layerBounds } from '../core/ops';
 import { reachOfLayers } from '../core/layerdoc';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, H } from '../core/geom';
@@ -26,9 +26,10 @@ import type { Viewport } from '../ui/viewport';
 
 /**
  * `maskFloat`: the piece of the mask edited that is transformed (see beginMask). `held`: for a layer's mask, what it
- * holds, piece by piece (empty: nothing), once found (see heldOf).
+ * holds, piece by piece (empty: nothing), once found (see heldOf). `detail`: for a layer's mask as the preview draws it
+ * (see installPreview), the box around that, once found (null: nothing).
  */
-interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect[] }
+interface Item { layer: Layer; surface: Surface | null; src: HTMLCanvasElement; sx: number; sy: number; kind: 'content' | 'mask' | 'float' | 'sel' | 'maskFloat'; held?: Rect[]; detail?: Rect | null }
 /**
  * What a handle dragged does: it scales the box ('free': the ordinary transform), or, chosen with the options bar's
  * buttons or the right-click menu, it distorts it ('distort': a corner or a side moves on its own) or changes its
@@ -96,7 +97,6 @@ export class TransformTool extends Tool {
     /** the values under the piece and its coverage, read once (see clearOnce) */
     under?: [Uint8ClampedArray, Uint8ClampedArray];
   } | null = null;
-  private maskStates: { s: Layer; enabled: boolean }[] = [];
   /** Type layer being transformed: its text is transformed (stays editable) instead of its pixels */
   private textLayer: Layer | null = null;
   /** the document being transformed (a question asked on applying may be answered after another one is shown) */
@@ -135,7 +135,6 @@ export class TransformTool extends Tool {
     this.floats = [];
     this.floatSel = null;
     this.maskInfo = null;
-    this.maskStates = [];
     this.selOnly = selOnly;
     this.textLayer = null;
     this.mode = 'free';
@@ -207,14 +206,12 @@ export class TransformTool extends Tool {
       for (const x of tops) b = rectUnion(b, layerBounds(x));
       if (!b) { toast(t('app.emptyArea')); return false; }
       this.B = b;
-      // (found on the first press that drags with View → Snap on, with the masks, off for the preview, on again for
-      // the moment: findV; the box shown, typed sizes, flips and arrow keys need no other layer)
+      // (found on the first press that drags with View → Snap on, see findV; the box shown, typed sizes, flips and arrow
+      // keys need no other layer)
       this.vDue = new Set(tops);
       if (tops.length === 1 && tops[0].kind === 'text') this.textLayer = tops[0];
       for (const x of tops) this.addWhole(x);
     }
-    // masks are hidden while the preview is shown
-    for (const it of this.items) if (it.kind === 'mask' && it.layer.mask) { this.maskStates.push({ s: it.layer, enabled: it.layer.mask.enabled }); it.layer.mask.enabled = false; }
     const B = this.B;
     this.aff = { cx: B.x + B.w / 2, cy: B.y + B.h / 2, sx: 1, sy: 1, rot: 0 };
     this.quad = this.quadFromAffine(this.aff);
@@ -389,8 +386,9 @@ export class TransformTool extends Tool {
       g.drawImage(it.src, 0, 0);
     } else {
       // (only what is within the box: a layer's canvas may reach far beyond its pixels, past where the perspective
-      // turns over, and a mesh over all of it was coarse over the pixels themselves)
-      const part = rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
+      // turns over, and a mesh over all of it was coarse over the pixels themselves. Of a mask, what it holds: it goes on
+      // past the box, and only what lands about the box is drawn, see drawDistorted)
+      const part = it.kind === 'mask' ? this.detailOf(it) : rectIntersect(this.B, { x: it.sx, y: it.sy, w: it.src.width, h: it.src.height });
       if (part && hasSurface(this.quad)) this.drawDistorted(g, it, part);
     }
     g.restore();
@@ -404,13 +402,19 @@ export class TransformTool extends Tool {
    * a handle or the box is dragged (`quick`: up to half a pixel off), so the preview is as sharp then as once let go
    * and after Enter. Where that would take too many tiles (by the line where the perspective turns over), the picture
    * is worked out exactly, as Enter does, there and only as far as g reaches, unless quick. What lands is kept to where
-   * Enter keeps it (see landing), and nothing of the far side of that line is drawn.
+   * Enter keeps it (see landing), and nothing of the far side of that line is drawn. A mask is drawn where the layer's
+   * pixels are, about the box (a group's as far as its layers' shadows and glows reach past it).
    */
   private drawDistorted(g: CanvasRenderingContext2D, it: Item, part: Rect) {
     const d = this.doc ?? app.doc!, T = g.getTransform();
     const s = Math.sqrt(Math.abs(T.a * T.d - T.b * T.c)) || 1, cw = g.canvas.width, ch = g.canvas.height;
-    const quick = !!this.drag?.last || this.nudging;
-    const clip = rectIntersect(this.landing(d, it.src, it.sx, it.sy, true).r, deviceBox(T.inverse(), { x: 0, y: 0, w: cw, h: ch }));
+    const quick = !!this.drag?.last || this.nudging, mask = it.kind === 'mask';
+    let lands: Rect | null = this.landing(d, it.src, it.sx, it.sy, !mask).r;
+    if (mask) {
+      const q = quadBounds(this.quad), e = 2 + (it.layer.isGroup ? reachOfLayers([it.layer]) : 0);
+      lands = rectIntersect(lands, { x: q.x - e, y: q.y - e, w: q.w + 2 * e, h: q.h + 2 * e });
+    }
+    const clip = lands && rectIntersect(lands, deviceBox(T.inverse(), { x: 0, y: 0, w: cw, h: ch }));
     const box = clip && rectIntersect(deviceBox(T, clip), { x: 0, y: 0, w: cw, h: ch });
     if (!box) return;
     // how far a point may show the picture from its place, in pixels of g: a quarter of a pixel of the screen (two
@@ -425,12 +429,13 @@ export class TransformTool extends Tool {
       tolOf = t => (rectIntersect(t, iv) ? fine : coarse);
       if (full) this.fine = { z, seen };
     }
-    const { inv, near } = this.mapping();
+    let { inv, near } = this.mapping();
+    if (mask && !Array.isArray(inv)) inv = this.extend(inv, it.src, it.sx, it.sy);
     // Small folds fit in the exact budget. Once the pointer is up, render at the
     // destination resolution so even detail at the crease is sampled as for Enter.
     if (!quick && !Array.isArray(inv) && box.w * box.h <= meshLimits.exact) {
       this.drawExact(g, it, [{ box, rs: [box] }], inv, near, 1, false);
-      if (full) this.tileCounts = { ok: 0, exact: [box], warped: box.w * box.h };
+      if (full && !mask) this.tileCounts = { ok: 0, exact: [box], warped: box.w * box.h };
       return;
     }
     const rip = this.ripOf(it, part);
@@ -456,11 +461,11 @@ export class TransformTool extends Tool {
     drawTiles(g, rip, tiles.filter(t => !exact.has(t) && !off(t)), !quick);
     const plan = exactPlan([...exact], quick ? 2 * EXACT_SQUARE : EXACT_SQUARE, scale, quick ? DRAFT_MOST : meshLimits.exact);
     if (exact.size) this.drawExact(g, it, plan.groups, inv, near, plan.scale, quick);
-    if (full) this.tileCounts = { ok: tiles.length - exact.size, exact: [...exact].map(t => ({ x: t.x, y: t.y, w: t.w, h: t.h })), warped: exact.size ? plan.pixels : 0 };
+    if (full && !mask) this.tileCounts = { ok: tiles.length - exact.size, exact: [...exact].map(t => ({ x: t.x, y: t.y, w: t.w, h: t.h })), warped: exact.size ? plan.pixels : 0 };
     if (!quick) this.readSoon();
   }
 
-  /** For the tests: the tiles of the last drawing of the picture at its full size (see drawDistorted). */
+  /** For the tests: the tiles of the last drawing of a layer's pixels at the picture's full size (see drawDistorted). */
   private tileCounts: { ok: number; exact: Rect[]; warped: number } | null = null;
 
   /** Reading the pixels Enter warps (see read), due once the box has stood still a moment. */
@@ -560,18 +565,29 @@ export class TransformTool extends Tool {
         for (const it of its) this.drawItem(g, it);
       });
     }
+    // The masks transformed with the layers, where they are on (one turned off stays so, and shows nothing)
+    for (const it of this.items) if (it.kind === 'mask' && it.layer.mask?.enabled) {
+      const shown: Item = { ...it, src: maskDetail(it.layer.mask) };
+      maskPreviews.set(it.layer.id, { draw: g => this.drawItem(g, shown), whole: () => !!this.aff });
+    }
+  }
+
+  /** Where a mask holds something, in the document (see Item.detail): a mask of one value all over needs no drawing. */
+  private detailOf(it: Item): Rect | null {
+    if (it.detail === undefined) it.detail = maskContentBounds(it.layer.mask!);
+    return it.detail;
   }
 
   /**
    * Where layer l shows in the preview (View → Show Layer Edges): `own`, the box around its pixels as they are, taken
    * through the transform (with the piece taken from it, when selected pixels are transformed); undefined for a layer
-   * the transform leaves as it is.
+   * the transform leaves as it is. A group is asked about only for its mask, transformed with all it holds.
    */
   previewBounds(l: Layer, own: Rect | null): Rect | null | undefined {
     if (!this.active || app.doc !== this.doc) return undefined;
     let out: Rect | null = null, mine = false;
     for (const it of this.items) {
-      if (it.layer !== l || (it.kind !== 'content' && it.kind !== 'float')) continue;
+      if (it.layer !== l || (it.kind !== 'content' && it.kind !== 'float' && !(it.kind === 'mask' && l.isGroup))) continue;
       mine = true;
       if (it.kind === 'float') out = rectUnion(rectUnion(out, own), this.mapRect({ x: it.sx, y: it.sy, w: it.src.width, h: it.src.height }));
       else if (own) out = rectUnion(out, this.mapRect(own));
@@ -591,7 +607,8 @@ export class TransformTool extends Tool {
   private removePreview() {
     clearSmart();
     for (const it of this.items) previews.delete(it.layer.id);
-    for (const m of this.maskStates) if (m.s.mask) m.s.mask.enabled = m.enabled;
+    // (all of them: Enter refused may have left some masks out of the items, see apply)
+    maskPreviews.clear();
   }
 
   /* ---------------- commit / cancel ---------------- */
@@ -1137,16 +1154,12 @@ export class TransformTool extends Tool {
     this.redraw('options');
   }
 
-  /**
-   * V, on the first press that sticks (View → Snap on, not a turn): found with the layers' masks on again for the moment
-   * (they are off for the preview), as they were when it began.
-   */
+  /** V, on the first press that sticks (View → Snap on, not a turn). */
   private findV() {
     const due = this.vDue;
     if (!due) return;
     this.vDue = null;
-    for (const m of this.maskStates) m.s.mask!.enabled = m.enabled;
-    try { this.V = snapScene(due, this.doc ?? app.doc!).moved; } finally { for (const m of this.maskStates) m.s.mask!.enabled = false; }
+    this.V = snapScene(due, this.doc ?? app.doc!).moved;
   }
 
   /**

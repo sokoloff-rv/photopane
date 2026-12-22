@@ -60,13 +60,14 @@ export function shownEdges(d: Doc | null = app.doc): { r: Rect; hover: boolean }
   // While a button is held (a stroke, a drag) the pixels are not read: the frames follow without slowing it down. (A
   // layer under a preview is read: its pixels changed once, as the tool took a piece of them, and stay so meanwhile.)
   const held = pointerHeld();
-  const mode = (x: Layer): EdgeMode => (held && preview(x, null) === undefined ? 'quick' : 'normal');
+  const away = (x: Layer) => preview(x, null) !== undefined;
+  const mode = (x: Layer): EdgeMode => (held && !away(x) ? 'quick' : 'normal');
   const seen = new Set<Layer>();
   // (only what is visible in the picture has a frame)
   const add = (l: Layer, hover: boolean) => {
     if (seen.has(l) || !l.effectiveVisible) return;
     seen.add(l);
-    const r = edgesOf(l, d, { mode, leaf });
+    const r = edgesOf(l, d, { mode, leaf, away });
     if (r) out.push({ r, hover });
   };
   if (viewOn) {

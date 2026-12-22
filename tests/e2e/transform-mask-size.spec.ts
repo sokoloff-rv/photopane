@@ -241,6 +241,8 @@ for (const mask of ['maskReveal', 'maskHide'] as const) {
     for (const size of [120, 400]) {
       await app.keyboard.press('Control+t');
       await drag(app, [1000, 900], [400 + size, 300 + size]);
+      // (the options bar drawn anew after the drag, so that its field is not replaced while it is typed in)
+      await app.evaluate(() => window.__photopane.settle());
       const angle = app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: 'Angle' }) }).locator('input.num-input');
       await angle.fill('5');
       await angle.press('Enter');

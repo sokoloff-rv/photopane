@@ -284,18 +284,23 @@ function revealedBounds(l: Layer, m: MaskLike, doc: Changes, mode: EdgeMode): Re
 /**
  * The box around what a layer shows of its own (pixelBounds; `leaf` may put another box in its place, where a tool
  * shows the layer otherwise for now), a group's around what its visible layers show, cut to the box around what its
- * mask reveals when it has one turned on; null when there is nothing. `mode`: how each layer's box is found (see
- * EdgeMode). (Whether the layer itself is visible is for the caller to ask.)
+ * mask reveals when it has one turned on; null when there is nothing. `away`: the groups a tool shows elsewhere for now,
+ * mask and all: `leaf` takes the box around what the mask leaves of the group as it is there. `mode`: how each layer's
+ * box is found (see EdgeMode). (Whether the layer itself is visible is for the caller to ask.)
  */
 export function edgesOf(
   l: Layer, doc: Changes,
-  o: { mode?: EdgeMode | ((x: Layer) => EdgeMode); leaf?: (x: Layer, own: Rect | null) => Rect | null } = {},
+  o: { mode?: EdgeMode | ((x: Layer) => EdgeMode); leaf?: (x: Layer, own: Rect | null) => Rect | null; away?: (g: Layer) => boolean } = {},
 ): Rect | null {
   const mode = typeof o.mode === 'function' ? o.mode(l) : o.mode ?? 'normal';
   if (!l.isGroup) { const own = pixelBounds(l, doc, mode); return o.leaf ? o.leaf(l, own) : own; }
   let u: Rect | null = null;
   for (const c of l.children) if (c.visible) u = rectUnion(u, edgesOf(c, doc, o));
   if (!u) return u;
+  if (l.mask?.enabled && o.leaf && o.away?.(l)) {
+    const own = edgesOf(l, doc, { mode: o.mode }), there = own && o.leaf(l, own);
+    return there && rectIntersect(u, there);
+  }
   const r = groupReveal(l, u, doc, mode);
   return r === undefined ? u : r && rectIntersect(u, r);
 }

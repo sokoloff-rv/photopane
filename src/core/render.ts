@@ -4,6 +4,12 @@ import type { Doc } from './document';
 
 /** Temporary replacement drawing of a layer (free transform preview etc.), in document coordinates. */
 export const previews = new Map<number, (g: CanvasRenderingContext2D) => void>();
+/**
+ * The same for a layer's or a group's mask, while it is on: `draw` draws, in document coordinates, what the mask holds
+ * besides its value beyond its own area, as alpha: what a mask that hides there reveals, what one that reveals there
+ * hides. `whole`: it is drawn at one go now, not in parts.
+ */
+export const maskPreviews = new Map<number, { draw: (g: CanvasRenderingContext2D) => void; whole: () => boolean }>();
 
 /**
  * Where the picture is drawn: document point (x, y) lands on pixel (x·sx + ox, y·sy + oy) of a w × h canvas. The
@@ -362,6 +368,22 @@ function pixelArea(W: number, H: number, rs: (Box | null)[]): Box | null {
 export function applyMask(g: CanvasRenderingContext2D, l: Layer, W: number, H: number) {
   const m = l.mask;
   if (!m || !m.enabled) return;
+  const preview = maskPreviews.get(l.id);
+  if (preview) {
+    const op = m.fill === 255 ? 'destination-out' : 'destination-in';
+    if (preview.whole()) {
+      g.globalCompositeOperation = op;
+      preview.draw(g);
+      g.globalCompositeOperation = 'source-over';
+      return;
+    }
+    // (drawn in parts on a canvas of its own first: each of them would cut the layer to itself)
+    const t = acquire(W, H);
+    preview.draw(t);
+    blitPx(g, t.canvas, 1, op);
+    release(t);
+    return;
+  }
   if (m.fill === 255) {
     // beyond the mask's own area a reveal-all mask shows the layer: only its area is masked. (It is not enlarged
     // to cover the canvas here: drawing must not change a surface, which the Move tool may be moving meanwhile,

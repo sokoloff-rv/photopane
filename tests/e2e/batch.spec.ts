@@ -4,6 +4,33 @@ import type { Page } from '@playwright/test';
 import { test, expect, dialog, quartersFile, b64, unb64, decode, expectColor, QUARTERS } from './helpers';
 import { exifSegment, withSegment, findExif, readExifSegment } from '../helpers/exif';
 
+test('a browser without access to folders: the Batch window says so at once, in place of buttons that would do nothing, and names where it works', async ({ app, browserName }) => {
+  // (Safari's engine has no such windows; Chromium has them, and they are taken away here)
+  const has = () => app.evaluate(() => ['showDirectoryPicker', 'showOpenFilePicker'].map(k => k in window));
+  expect(await has()).toEqual(browserName === 'webkit' ? [false, false] : [true, true]);
+  const win = dialog(app, 'Batch Processing'), why = win.getByText('This browser gives no access to folders and files. Batch processing works in Chrome, Edge, and the PhotoPane desktop app.');
+  const choose = win.getByRole('button', { name: /^Choose/ }), start = win.getByRole('button', { name: 'Process', exact: true });
+  if (browserName !== 'webkit') {
+    await app.evaluate(() => window.__photopane.run('batch'));
+    await expect(choose).toHaveCount(2);
+    await expect(why).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    await app.keyboard.press('Escape');
+    await expect(win).toHaveCount(0);
+    await app.evaluate(() => { for (const k of ['showDirectoryPicker', 'showOpenFilePicker']) delete (window as unknown as Record<string, unknown>)[k]; });
+    expect(await has()).toEqual([false, false]);
+  }
+  await app.evaluate(() => window.__photopane.run('batch'));
+  await expect(why).toBeVisible();
+  await expect(choose).toHaveCount(0);
+  await expect(start).toBeDisabled();
+  await expect(win).not.toContainText('once you choose the files');
+  // (Enter in a field says it too)
+  await win.locator('.batch-num').first().press('Enter');
+  await expect(app.locator('.toast', { hasText: 'This browser gives no access to folders and files.' })).toBeVisible();
+  await expect(win).toBeVisible();
+});
+
 test.describe('batch processing: one real picture', () => {
   test('a JPEG is reduced to the long side with its metadata and resolution kept; another format is written as that format', async ({ app }) => {
     const src = withSegment(unb64(await quartersFile(app, 200, 120, 'image/jpeg')), exifSegment({ orientation: 1, ppi: 240 }));

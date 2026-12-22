@@ -118,6 +118,9 @@ export const outFolderName = (src: { kind: 'folder' | 'files'; folder: string },
 
 /* ---------------- picking ---------------- */
 
+/** Whether files can be picked here and written: in a browser, only where it gives access to folders (Chrome and Edge do; Safari and Firefox do not). */
+export const batchSupported = () => inTauri() || 'showDirectoryPicker' in window;
+
 export async function pickSource(kind: 'folder' | 'files', processed: string): Promise<BatchSource | null> {
   return inTauri() ? pickTauri(kind, processed) : pickBrowser(kind, processed);
 }

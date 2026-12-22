@@ -15,7 +15,7 @@ import {
 } from './aidialogs';
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
-import { BatchAi, BatchOps, BatchSource, BatchFormat, batchOps, pickSource, runBatch } from '../io/batch';
+import { BatchAi, BatchOps, BatchSource, BatchFormat, batchOps, batchSupported, pickSource, runBatch } from '../io/batch';
 import { NAME, hasKey, moneyText } from '../ai/cloud';
 import { CLOUD, isCloud, isService, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
 import { cloudPrice, upscaleMost } from '../ai/cloudops';
@@ -96,6 +96,8 @@ export function batchDialog() {
   const filesBtn = el('button', { class: 'btn sm' }, t('batch.pickFiles'));
   folderBtn.addEventListener('click', () => pick('folder'));
   filesBtn.addEventListener('click', () => pick('files'));
+  // (a browser without access to folders: said at once, in the buttons' place, and nothing can be started)
+  const supported = batchSupported();
 
   /* ----- processing ----- */
   const engines = (value: UpscaleEngine, set: (v: UpscaleEngine) => void) => select<UpscaleEngine>(upscaleOptions(), value, v => { set(v); update(); });
@@ -183,7 +185,10 @@ export function batchDialog() {
         if (price && b.left < price.least * Math.max(1, count)) line.after(el('div', { class: 'warn-text' }, t('ai.notEnough')));
       });
     }
-    cloud.style.display = cloud.childElementCount ? '' : 'none';
+    // what leaves the computer, as the other windows say it (two services at most: the enhancement or upscaling, and the background)
+    const names = [...cloudUse(ops).keys()].map(s => NAME[s]);
+    if (names.length) cloud.append(el('div', { class: 'muted' }, t(names.length > 1 ? 'batch.sentBoth' : 'batch.sent', ...names)));
+    cloud.style.display = names.length ? '' : 'none';
   };
   const update = () => {
     enable(enhOpts, ops.enhance);
@@ -202,7 +207,7 @@ export function batchDialog() {
     noAlpha.style.display = ops.removeBg && jpegOut ? '' : 'none';
     saveNote.classList.toggle('warn', ops.overwrite);
     saveNote.textContent = ops.overwrite ? t('batch.overwriteNote')
-      : !src ? t('batch.folderNoteNone')
+      : !src ? (supported ? t('batch.folderNoteNone') : '')
       : src.outLabel ? t('batch.folderNote', src.outLabel) : t('batch.folderNoteAsk');
     showCloud();
   };
@@ -210,7 +215,7 @@ export function batchDialog() {
 
   const body = el('div', { class: 'batch' },
     group(t('batch.files'),
-      el('div', { class: 'batch-row' }, el('div', { class: 'batch-src' }, folderBtn, filesBtn), srcInfo)),
+      supported ? el('div', { class: 'batch-row' }, el('div', { class: 'batch-src' }, folderBtn, filesBtn), srcInfo) : el('div', { class: 'warn-text' }, t('batch.noAccess'))),
     group(t('batch.processing'),
       enhRow, upRow, elsewhere, bgRow, elsewhereBg, cloud,
       longRow, enlarge,
@@ -219,11 +224,12 @@ export function batchDialog() {
       row(t('batch.format'), opts(fmtSel, qualityBox)), exifRow, noAlpha,
       row(t('batch.dest'), opts(saveSeg)), saveNote));
 
-  openDialog({
+  const dlg = openDialog({
     // the size field is one option among several: none of them takes the focus on opening
     title: t('cmd.batch'), body, width: 640, okLabel: t('batch.run'), autoFocus: false,
     onOk: async () => {
-      if (!src) { toast(t('batch.noSource'), 'error'); return false; }
+      // (Enter reaches here even while OK is off)
+      if (!src) { toast(t(supported ? 'batch.noSource' : 'batch.noAccess'), 'error'); return false; }
       if (!ops.enhance && !ops.upscale && !ops.removeBg && !ops.resize && !ops.adjust && ops.format === 'same') { toast(t('batch.nothing'), 'error'); return false; }
       // a cloud service without its key: the settings at its field, and this window shows the price once it is given
       for (const s of cloudUse(ops).keys()) if (!hasKey(s)) {
@@ -241,6 +247,7 @@ export function batchDialog() {
       void run(src, { ...ops });
     },
   });
+  if (!supported) dlg.root.querySelector<HTMLButtonElement>('.dlg-foot .btn.primary')!.disabled = true;
 }
 
 async function run(src: BatchSource, ops: BatchOps) {

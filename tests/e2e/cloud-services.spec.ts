@@ -899,6 +899,35 @@ test.describe('batch processing through the services', () => {
     expect(a.colors[1][3]).toBe(0);
   });
 
+  test('before it starts, the window says which services the images go to, whole, and that the cost is charged there; nothing of it for a local model', async ({ app }) => {
+    await standIn(app);
+    const win = await batch(app, { 'Remove background': 'local' }), cloud = win.locator('.batch-cloud'), bg = row(app, 'Remove background').locator('select');
+    await expect(cloud).toBeHidden();
+    await bg.selectOption('recraft');
+    await expect(cloud).toContainText('Recraft: 10 units ($0.01) per file');
+    await expect(cloud).toContainText('Your images will be sent to Recraft whole, and the cost will be charged to your account there.');
+    await row(app, 'Upscale').locator('.check').click();
+    await row(app, 'Upscale').locator('select').last().selectOption('bria');
+    await expect(cloud).toContainText('Your images will be sent to Bria and Recraft whole, and the cost will be charged to your accounts there.');
+    // (one service for both steps is named once)
+    await bg.selectOption('bria');
+    await expect(cloud).toContainText('Your images will be sent to Bria whole, and the cost will be charged to your account there.');
+    await row(app, 'Upscale').locator('.check').click();
+    await bg.selectOption('localFast');
+    await expect(cloud).toBeHidden();
+    expect(await requests(app)).toEqual([]);
+  });
+
+  test('Topaz Labs in the desktop app: the price is not known beforehand, which is said, and where the images go', async ({ app }) => {
+    await standIn(app, [], { desktop: true });
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const cloud = dialog(app, 'Batch Processing').locator('.batch-cloud');
+    await row(app, 'Enhance quality').locator('.check').click();
+    await row(app, 'Enhance quality').locator('select').selectOption('topaz');
+    await expect(cloud).toContainText('Topaz Labs: the price of each file depends on its size and isn\'t known beforehand');
+    await expect(cloud).toContainText('Your images will be sent to Topaz Labs whole, and the cost will be charged to your account there.');
+  });
+
   test('an empty account stops it at once; a picture refused for itself does not', async ({ app }) => {
     test.setTimeout(90_000);
     await standIn(app, ['moderated', 'ok', 'credits']);

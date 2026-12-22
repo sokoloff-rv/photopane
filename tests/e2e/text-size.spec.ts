@@ -349,6 +349,16 @@ test.describe('text size', () => {
             await check(`generative fill, ${s}`, '.dlg');
           }
           await closeWindows(app);
+          // Batch Processing through two services: the price, a key that is missing, and what they are sent (Bria is asked for no balance)
+          await app.evaluate(() => { const a = window.__photopane.app; a.settings.ai = { ...a.settings.ai, briaKey: 'a-key' }; });
+          await openWindow(app, () => app.evaluate(() => window.__photopane.run('batch')));
+          for (const [n, engine] of [[0, 'bria'], [2, 'recraft']] as const) {
+            const row = app.locator('.dlg .batch-row', { has: app.locator('.check') }).nth(n);
+            await row.locator('.check').click();
+            await row.locator('select').selectOption(engine);
+          }
+          await check('batch, two services', '.dlg');
+          await closeWindows(app);
         }
         expect(found).toEqual([]);
       });

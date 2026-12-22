@@ -10,6 +10,7 @@ import { layerBounds } from '../core/ops';
 import { reachOfLayers } from '../core/layerdoc';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, H } from '../core/geom';
 import { Tile, RipMap, foldedTiles, meshTiles, drawTiles, deviceBox, canvasToPicture, exactPlan, meshLimits } from '../core/meshwarp';
+import { fillUnder } from '../core/softcut';
 import { hasSurface, marginBounds, quadWarp, QuadWarp, withMargins } from '../core/quadwarp';
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
@@ -83,6 +84,8 @@ export class TransformTool extends Tool {
   private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number }[] = [];
   /** The selection the pixels were lifted with (transformed with them). */
   private floatSel: Selection | null = null;
+  /** Its mask and where that lies (Selection.piece), and the parts of the document where it is soft, once found (see softParts). */
+  private cut: { mask: HTMLCanvasElement; x: number; y: number; soft?: Rect[] } | null = null;
   /**
    * The mask edited being transformed (beginMask): the mask as it was (`was`, at wx, wy), the mask without the piece
    * (`rest`, at the mask's place), the piece's coverage (`cov`: all of it, or the selection's strength), the selection,
@@ -134,6 +137,7 @@ export class TransformTool extends Tool {
     this.items = [];
     this.floats = [];
     this.floatSel = null;
+    this.cut = null;
     this.maskInfo = null;
     this.selOnly = selOnly;
     this.textLayer = null;
@@ -184,7 +188,7 @@ export class TransformTool extends Tool {
       let b: Rect | null = null;
       for (const x of whole) b = rectUnion(b, layerBounds(x));
       if (!pieces.length && !b) { toast(t('app.emptyArea')); return false; }
-      if (pieces.length) this.floatSel = sel;
+      if (pieces.length) { this.floatSel = sel; this.cut = { ...sp }; }
       for (const { x, piece, r } of pieces) {
         this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y });
         const lg = x.content.ctx;
@@ -561,7 +565,10 @@ export class TransformTool extends Tool {
       // (a layer whose pixels are lifted shows what is left of it under the piece)
       const lifted = this.floats.some(f => f.layer === l);
       previews.set(l.id, g => {
-        if (lifted) g.drawImage(l.canvas, l.x, l.y);
+        if (lifted) {
+          g.drawImage(l.canvas, l.x, l.y);
+          for (const it of its) this.readyUnder(g, l, quadBounds(this.quad), c => this.drawItem(c, it), c => this.drawItem(c, { ...it, src: this.cut!.mask, sx: this.cut!.x, sy: this.cut!.y }));
+        }
         for (const it of its) this.drawItem(g, it);
       });
     }
@@ -570,6 +577,16 @@ export class TransformTool extends Tool {
       const shown: Item = { ...it, src: maskDetail(it.layer.mask) };
       maskPreviews.set(it.layer.id, { draw: g => this.drawItem(g, shown), whole: () => !!this.aff });
     }
+  }
+
+  /**
+   * What is left on g of layer l, whose selected pixels are transformed, made ready for the piece to be laid over it (see
+   * softcut.ts; nothing to do for a selection with hard edges). `piece` and `cover` draw the piece and the selection
+   * where the transform takes them, within `at`.
+   */
+  private readyUnder(g: CanvasRenderingContext2D, l: Layer, at: Rect, piece: (g: CanvasRenderingContext2D) => void, cover: (g: CanvasRenderingContext2D) => void) {
+    const { mask, x, y } = this.cut!, soft = this.cut!.soft ??= softParts(mask, x, y), was = this.floats.find(f => f.layer === l)!;
+    if (soft.length) fillUnder(g, soft, at, { layer: c => c.drawImage(was.backup, was.bx, was.by), piece, cover, cut: c => { c.imageSmoothingQuality = 'high'; c.drawImage(mask, x, y); } });
   }
 
   /** Where a mask holds something, in the document (see Item.detail): a mask of one value all over needs no drawing. */
@@ -715,6 +732,14 @@ export class TransformTool extends Tool {
       }
       return { c, x: r.x, y: r.y };
     };
+    // the selection the pixels were lifted with, transformed with them: past the picture's edges too (kept there, as a
+    // move keeps it, so that moved back it comes back whole), unless that would be larger than a canvas holds
+    const cut = this.cut;
+    let cover: ReturnType<typeof xform> | null = null;
+    if (cut) {
+      const r = this.landing(d, cut.mask, cut.x, cut.y, false).r;
+      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) cover = xform(cut.mask, cut.x, cut.y);
+    }
     for (const it of this.items) {
       if (it.kind === 'sel') {
         const res = xform(it.src, 0, 0, true);
@@ -743,8 +768,14 @@ export class TransformTool extends Tool {
       } else if (it.kind === 'float') {
         const fl = it.layer;
         const res = xform(it.src, it.sx, it.sy, false, true);
-        fl.content.ensureCovers({ x: res.x, y: res.y, w: res.c.width, h: res.c.height });
-        fl.content.ctx.drawImage(res.c, res.x - fl.x, res.y - fl.y);
+        const at = { x: res.x, y: res.y, w: res.c.width, h: res.c.height };
+        fl.content.ensureCovers(at);
+        const g = fl.content.ctx;
+        g.save();
+        g.translate(-fl.x, -fl.y);
+        this.readyUnder(g, fl, at, c => c.drawImage(res.c, res.x, res.y), c => { const s = cover ?? xform(cut!.mask, cut!.x, cut!.y, false, true); c.drawImage(s.c, s.x, s.y); });
+        g.drawImage(res.c, res.x, res.y);
+        g.restore();
         fl.content.markDirty();
       } else if (MT && texts.includes(it)) transformText(it.layer, MT);
       else if (it.kind === 'mask' && it.surface) {
@@ -769,14 +800,9 @@ export class TransformTool extends Tool {
       }
       it.layer.touch();
     }
-    // the selection the pixels were lifted with, transformed with them: past the picture's edges too (kept there, as a
-    // move keeps it, so that moved back it comes back whole), unless that would be larger than a canvas holds
     if (this.floatSel) {
-      const sp = this.floatSel.piece(), r = this.landing(d, sp.mask, sp.x, sp.y, false).r;
-      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) {
-        const res = xform(sp.mask, sp.x, sp.y);
-        d.selection = Selection.fromPiece({ mask: res.c, x: res.x, y: res.y }, d.width, d.height);
-      } else {
+      if (cover) d.selection = Selection.fromPiece({ mask: cover.c, x: cover.x, y: cover.y }, d.width, d.height);
+      else {
         const sres = xform(this.floatSel.mask, 0, 0, true);
         const m = createCanvas(d.width, d.height);
         ctx2d(m).drawImage(sres.c, sres.x, sres.y);
@@ -787,7 +813,7 @@ export class TransformTool extends Tool {
     app.hideSelection = null;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     // (a closed picture is not kept in memory by the tool, nor the pixels read)
-    this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null;
     this.letGoPixels(); this.nudging = false;
     if (pop) app.popTool();
   }
@@ -985,7 +1011,7 @@ export class TransformTool extends Tool {
       mi.m.replace(mi.was, mi.wx, mi.wy);
       mi.layer.touch();
     }
-    this.doc = null; this.floats = []; this.floatSel = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null;
     this.items = [];
     this.letGoPixels(); this.nudging = false;
     app.hideSelection = null;
@@ -1479,13 +1505,26 @@ function maskContentParts(m: LayerMask, d: Doc): Rect[] {
   let around = W >= d.width && Hh >= d.height ? at(0, 0) : 0;
   for (let x = 0; around && x < W; x++) if (at(x, 0) !== around || at(x, Hh - 1) !== around) around = 0;
   for (let y = 0; around && y < Hh; y++) if (at(0, y) !== around || at(W - 1, y) !== around) around = 0;
+  return partsWhere(a, W, Hh, m.x, m.y, v => v !== around);
+}
+
+/** Where a selection's piece at (x, y) is soft, neither all nor nothing selected, by squares as in maskContentParts. */
+function softParts(mask: HTMLCanvasElement, x: number, y: number): Rect[] {
+  return partsWhere(readPixels(mask, 0, 0, mask.width, mask.height).data, mask.width, mask.height, x, y, v => v > 0 && v < 255);
+}
+
+/**
+ * Of W × Hh pixels at (ox, oy) in the document: the boxes around those whose alpha `is` what is looked for, within each
+ * square of a grid (see maskContentParts).
+ */
+function partsWhere(a: Uint8ClampedArray, W: number, Hh: number, ox: number, oy: number, is: (v: number) => boolean): Rect[] {
   // (squares of 64 pixels, larger in a large mask: at most 64 of them each way)
   const T = Math.max(64, Math.ceil(Math.max(W, Hh) / 64)), cols = Math.ceil(W / T), n = cols * Math.ceil(Hh / T);
   const x0 = new Int32Array(n).fill(W), y0 = new Int32Array(n), x1 = new Int32Array(n).fill(-1), y1 = new Int32Array(n);
   for (let y = 0, i = 3; y < Hh; y++) {
     const row = Math.floor(y / T) * cols;
     for (let x = 0; x < W; x++, i += 4) {
-      if (a[i] === around) continue;
+      if (!is(a[i])) continue;
       const k = row + Math.floor(x / T);
       if (x1[k] < 0) y0[k] = y;
       if (x < x0[k]) x0[k] = x;
@@ -1494,7 +1533,7 @@ function maskContentParts(m: LayerMask, d: Doc): Rect[] {
     }
   }
   const out: Rect[] = [];
-  for (let k = 0; k < n; k++) if (x1[k] >= 0) out.push({ x: x0[k] + m.x, y: y0[k] + m.y, w: x1[k] - x0[k] + 1, h: y1[k] - y0[k] + 1 });
+  for (let k = 0; k < n; k++) if (x1[k] >= 0) out.push({ x: x0[k] + ox, y: y0[k] + oy, w: x1[k] - x0[k] + 1, h: y1[k] - y0[k] + 1 });
   return out;
 }
 

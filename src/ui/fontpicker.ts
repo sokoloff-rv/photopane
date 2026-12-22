@@ -54,7 +54,8 @@ function drawName(label: HTMLElement, family: string, p: NamePreview) {
   svg.append(path);
   label.classList.add('drawn');
   label.title = family;
-  label.replaceChildren(el('span', { class: 'font-row-text' }, family), svg);
+  // (beside the text, which stays where it is: WebKit forgets a press on it once it is moved, and no click comes)
+  label.append(svg);
 }
 
 /**
@@ -172,8 +173,7 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
       render();
     };
 
-    const render = (keepScroll = false) => {
-      const top = list.scrollTop;
+    const render = () => {
       [...tabs.children].forEach((b, i) => b.classList.toggle('on', (i === 0) === (tab === 'google')));
       cat.style.display = tab === 'google' ? '' : 'none';
       list.innerHTML = '';
@@ -186,7 +186,7 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
         for (const g of items) {
           // (a family loaded in this session is shown in the font itself, the others as pictures of their names)
           const loaded = isGoogleLoaded(g.family);
-          const label = el('span', { class: 'font-row-name', style: loaded ? { fontFamily: `"${g.family}", sans-serif` } : {} }, g.family);
+          const label = el('span', { class: 'font-row-name', style: loaded ? { fontFamily: `"${g.family}", sans-serif` } : {} }, el('span', { class: 'font-row-text' }, g.family));
           const preview = loaded ? undefined : drawn?.get(g.family);
           if (preview) drawName(label, g.family, preview);
           const row = el('div', { class: 'font-row' + (g.family === current ? ' on' : '') }, label,
@@ -197,8 +197,16 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
           rows.set(g.family, row);
         }
         const seq = ++footSeq;
-        // the pictures of the names arrive a moment after the menu first opens
-        if (!drawn) void googleNamePreviews().then(map => { drawn = map; if (seq === footSeq && panel.isConnected) render(true); }, () => { /* the names stay plain text */ });
+        // the pictures of the names arrive a moment after the menu first opens: put into the rows there are (with new
+        // rows in their place, a click on one, pressed before and let go after, was lost)
+        if (!drawn) void googleNamePreviews().then(map => {
+          drawn = map;
+          if (seq !== footSeq) return;
+          for (const [fam, row] of rows) {
+            const preview = isGoogleLoaded(fam) ? undefined : map.get(fam);
+            if (preview) drawName(row.querySelector<HTMLElement>('.font-row-name')!, fam, preview);
+          }
+        }, () => { /* the names stay plain text */ });
         if (!items.length) list.append(el('div', { class: 'font-empty' }, t('gf.empty')));
         else {
           // what is not downloaded yet is marked in its row, and can be downloaded in one go (all, or the found /
@@ -232,7 +240,7 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
           foot.append(more);
         }
       }
-      list.scrollTop = keepScroll ? top : 0;
+      list.scrollTop = 0;
     };
     search.addEventListener('input', () => render());
     cat.addEventListener('change', () => render());

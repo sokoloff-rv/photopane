@@ -301,6 +301,30 @@ test.describe('Google Fonts only with the user\'s consent', () => {
     expect(await consent(app)).toBeUndefined();
   });
 
+  // (the list was made anew with the pictures, and the click was lost)
+  test('a font clicked while the pictures of the names arrive is picked, and the list stays where it was scrolled', async ({ app }) => {
+    let send!: () => void;
+    const arrive = new Promise<void>(r => { send = r; });
+    await app.route('**/gfontpreviews*', async r => { await arrive; await r.continue(); });
+    await textLayer(app, 'HHHH');
+    await app.locator('.font-pick').click();
+    const menu = app.locator('.font-pop'), row = menu.locator('.font-row[data-family="Lobster"]');
+    await row.evaluate(e => e.scrollIntoView({ block: 'center' }));
+    const top = () => menu.locator('.font-list').evaluate(e => e.scrollTop), before = await top();
+    expect(before).toBeGreaterThan(0);
+    await expect(menu.locator('.font-row-name.drawn')).toHaveCount(0);
+    // pressed on the name written as text, let go on its picture
+    const name = (await row.locator('.font-row-name').boundingBox())!;
+    await app.mouse.move(name.x + 12, name.y + name.height / 2);
+    await app.mouse.down();
+    send();
+    await expect(row.locator('.font-row-name.drawn svg')).toBeVisible();
+    await expect(menu.locator('.font-row-name.drawn')).toHaveCount(await menu.locator('.font-row').count());
+    expect(await top()).toBe(before);
+    await app.mouse.up();
+    await expect(question(app)).toContainText('Lobster');
+  });
+
   test('picking a font asks once: on "Allow" the font is downloaded and used, and later picks do not ask', async ({ app }) => {
     const out = outside(app);
     const referers: (string | undefined)[] = [];

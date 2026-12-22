@@ -98,6 +98,55 @@ test.describe('undo and redo', () => {
     expect(b.rows).toEqual(a.rows.map(r => [...r].reverse()));
   });
 
+  test('a group closed or opened by its arrow stays so through Undo and Redo', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120 });
+      await pp.addLayer({ name: 'Inside', fill: '#33aa55' });
+      await pp.run('groupLayers');
+      await pp.setActiveLayer(pp.layers()[0].id);
+      await pp.fillRect(undefined, { x: 0, y: 0, w: 50, h: 50 }, '#000000');
+    });
+    const inside = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^Inside$/ }) });
+    const index = () => app.evaluate(() => window.__photopane.history().index);
+    const last = await index();
+    await expect(inside).toHaveCount(1);
+    await app.locator('.lrow-chev').click();
+    await expect(inside).toHaveCount(0);
+    await app.keyboard.press('Control+z');
+    await expect.poll(index).toBe(last - 1);
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(inside, 'closed, after undo').toHaveCount(0);
+    await app.locator('.lrow-chev').click();
+    await expect(inside).toHaveCount(1);
+    await app.keyboard.press('Control+Shift+z');
+    await expect.poll(index).toBe(last);
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(inside, 'open, after redo').toHaveCount(1);
+  });
+
+  test('a closed group opens when Undo makes a layer in it the active one, so that its row is seen', async ({ app }) => {
+    const inner = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 120 });
+      const back = pp.layers()[0].id;
+      const l = await pp.addLayer({ name: 'Inside', fill: '#33aa55' });
+      await pp.run('groupLayers');
+      await pp.setActiveLayer(l.id);
+      await pp.fillRect(undefined, { x: 0, y: 0, w: 50, h: 50 }, '#000000');
+      await pp.setActiveLayer(back);
+      await pp.fillRect(undefined, { x: 0, y: 0, w: 50, h: 50 }, '#ff0000');
+      return l.id;
+    });
+    const inside = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^Inside$/ }) });
+    await app.locator('.lrow-chev').click();
+    await expect(inside).toHaveCount(0);
+    await app.keyboard.press('Control+z');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => app.evaluate(() => window.__photopane.layers().find(l => l.active)?.id)).toBe(inner);
+    await expect(inside).toHaveClass(/\bon\b|\bsel\b/);
+  });
+
   test('guides come back with Undo past a crop', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;

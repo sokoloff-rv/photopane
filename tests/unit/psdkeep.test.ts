@@ -11,7 +11,7 @@ import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumb
 import { psdToDoc, docToPsd } from '../../src/io/psd';
 import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
 import { readExif } from '../../src/io/exifread';
-import { cloneDoc } from '../../src/core/document';
+import { cloneDoc, DEFAULT_GUIDE_COLOR } from '../../src/core/document';
 import { duplicateLayers } from '../../src/core/ops';
 import { scaledEffects } from '../../src/core/effects';
 import { writePsd } from 'ag-psd';
@@ -125,7 +125,7 @@ describe('guides in a PSD', () => {
     expect(b).toEqual({ location: 80, direction: 'vertical', color: cyan, id: ids[1] });
     // (and so at the next save)
     expect(psdGuides(save(d))!.guides).toEqual([a, b]);
-    expect(open(save(d)).guideColor('v', 0)).toEqual(cyan);
+    expect(open(save(d)).guideColor('v', 0)).toEqual(DEFAULT_GUIDE_COLOR);
   });
 
   it('a new guide keeps the id it was given at the next save; moved, it gets another', () => {
@@ -229,6 +229,29 @@ describe('guides in a PSD', () => {
     const moved = open(save(reopened));
     expect(moved.guides.v).toEqual([30]);
     expect(moved.guideColor('v', 0)).toEqual(coral);
+  });
+
+  it('a guide with no colour of its own has none after it is opened again either, however many times; the file keeps the usual one', () => {
+    const cyan = { r: 74, g: 255, b: 255 };
+    const d = open(psdFile());
+    d.addGuide('v', 15); d.addGuide('h', 25);
+    let bytes = save(d);
+    for (let i = 0; i < 2; i++) {
+      expect(psdGuides(bytes)!.guides!.map(g => g.color)).toEqual([cyan, cyan]);
+      const again = open(bytes);
+      expect(again.guideColors).toEqual({ v: [undefined], h: [undefined] });
+      expect(again.guideColor('v', 0)).toEqual(DEFAULT_GUIDE_COLOR);
+      bytes = save(again);
+    }
+  });
+
+  it('a file from another program: a guide of the usual colour is an ordinary one, and is written back as it came; one a shade off keeps its own', () => {
+    const cyan = { r: 74, g: 255, b: 255 }, near = { r: 74, g: 255, b: 254 };
+    const ids = ['aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002'];
+    const file = psdFile({ guides: { guides: [{ location: 10, direction: 'vertical', color: cyan, id: ids[0] }, { location: 20, direction: 'vertical', color: near, id: ids[1] }] } });
+    const d = open(file);
+    expect([d.guideColor('v', 0), d.guideColor('v', 1)]).toEqual([DEFAULT_GUIDE_COLOR, near]);
+    expect(psdGuides(save(d))).toEqual(psdGuides(file));
   });
 });
 

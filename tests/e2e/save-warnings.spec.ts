@@ -1,5 +1,5 @@
 import { test, expect, expectColor, quartersFile, memoryFile, waitForWrites, decode, dialog, b64 } from './helpers';
-import { psdFile, bmpFile, rawPsd, alphaNames } from '../helpers/psd';
+import { psdFile, psdGuides, bmpFile, rawPsd, alphaNames } from '../helpers/psd';
 
 const doc = (page: import('@playwright/test').Page) => page.evaluate(() => window.__photopane.document());
 const writes = (page: import('@playwright/test').Page, name: string) => page.evaluate(n => window.__photopane.file(n)?.writes ?? 0, name);
@@ -214,6 +214,109 @@ test.describe('Ctrl+S: where the picture is written', () => {
       return { write: ws.write, close: async () => { if (k === 0) await held; await ws.close(); w.__writes.finished.push(k); } };
     };
   }, name);
+
+  // (the same for the file the save window makes: `started` counts its writes too)
+  const slowNewFile = (page: import('@playwright/test').Page) => page.evaluate(() => {
+    const w = window as any, pick = (window.__photopane.savePicker('memory'), w.showSaveFilePicker);
+    w.__writes = { started: 0 };
+    const held = new Promise<void>(r => { w.__releaseFirstWrite = r; });
+    w.showSaveFilePicker = async (o: unknown) => {
+      const h = await pick(o), open = h.createWritable;
+      h.createWritable = async () => {
+        const k = w.__writes.started++, ws = await open();
+        return { write: ws.write, close: async () => { if (k === 0) await held; await ws.close(); } };
+      };
+      return h;
+    };
+  });
+  const writing = (page: import('@playwright/test').Page) => page.waitForFunction(() => (window as any).__writes.started === 1);
+  const release = (page: import('@playwright/test').Page) => page.evaluate(() => (window as any).__releaseFirstWrite());
+  /** A vertical guide pulled out of the left ruler, to about x. */
+  async function pullGuide(page: import('@playwright/test').Page, x: number) {
+    const [from, to] = await page.evaluate(async x => {
+      const pp = window.__photopane;
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      const r = pp.app.viewport.el.getBoundingClientRect(), p = pp.toScreen(x, 24);
+      return [{ x: r.left + 8, y: p.y }, p];
+    }, x);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => (await doc(page)).guides.v.length).toBe(1);
+  }
+
+  test('a guide set while a PNG is being written leaves the picture saved, as the file keeps no guides; a change of the picture beside it does not', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+    await slowFirstWrite(app, 'picture.png');
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+    await expect(app.locator('.tab-name', { hasText: 'picture' })).toContainText('•');
+    await app.keyboard.press('Control+s');
+    await writing(app);
+    await pullGuide(app, 40);
+    expect(await writes(app, 'picture.png'), 'still being written').toBe(0);
+    await release(app);
+    await waitForWrites(app, 'picture.png');
+    await expect(app.locator('.toast', { hasText: 'Saved' })).toBeVisible();
+    expect((await doc(app)).dirty).toBe(false);
+    await expect(app.locator('.tab-name', { hasText: 'picture' })).not.toContainText('•');
+
+    // another picture, with one more change of it after the guide
+    await app.evaluate(b => window.__photopane.openFile(b, 'second.png'), await quartersFile(app, 64, 48));
+    await slowFirstWrite(app, 'second.png');
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+    await app.keyboard.press('Control+s');
+    await writing(app);
+    await pullGuide(app, 40);
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 10, y: 0, w: 3, h: 3 }, '#000000'));
+    await release(app);
+    await waitForWrites(app, 'second.png');
+    await expect.poll(() => app.evaluate(() => (window as any).__writes.finished)).toEqual([0]);
+    await app.evaluate(() => window.__photopane.settle());
+    expect((await doc(app)).dirty, 'the change after the guide is not in the file').toBe(true);
+  });
+
+  for (const [format, ext] of [['JPEG', 'jpg'], ['WebP', 'webp']] as const) {
+    test(`a guide set while Save As writes a ${format} leaves the picture saved`, async ({ app }) => {
+      await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+      await slowNewFile(app);
+      await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
+      await app.keyboard.press('Control+Shift+s');
+      const save = dialog(app, 'Save As');
+      await save.locator('.seg-btn', { hasText: format }).click();
+      await save.locator('input.text-input').fill('other');
+      await save.locator('.btn.primary').click();
+      await writing(app);
+      // (the save window covers the rulers: the guide is set as one pulled out of a ruler is)
+      await app.evaluate(() => { const a = window.__photopane.app, d = a.doc!; d.addGuide('v', 40); a.guidesEdited(d, 'h.newGuide'); });
+      await release(app);
+      await waitForWrites(app, `other.${ext}`);
+      await expect(app.locator('.dlg')).toHaveCount(0);
+      expect(await doc(app)).toMatchObject({ fileName: `other.${ext}`, dirty: false, guides: { v: [40] } });
+    });
+  }
+
+  test('a guide set while Save As writes a PSD, which keeps guides, leaves the picture unsaved; Ctrl+S then writes it', async ({ app }) => {
+    // (opened and not changed: nothing but the guide is there to save)
+    await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+    await slowNewFile(app);
+    await app.keyboard.press('Control+Shift+s');
+    const save = dialog(app, 'Save As');
+    await save.locator('.seg-btn', { hasText: 'PSD' }).click();
+    await save.locator('.btn.primary').click();
+    await writing(app);
+    await app.evaluate(() => { const a = window.__photopane.app, d = a.doc!; d.addGuide('v', 40); a.guidesEdited(d, 'h.newGuide'); });
+    expect((await doc(app)).dirty, 'still the PNG, which keeps no guides').toBe(false);
+    await release(app);
+    await waitForWrites(app, 'picture.psd');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    expect(await doc(app)).toMatchObject({ fileName: 'picture.psd', dirty: true, guides: { v: [40] } });
+    expect(psdGuides((await memoryFile(app, 'picture.psd'))!.bytes)?.guides ?? []).toEqual([]);
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'picture.psd', 2);
+    await expect.poll(async () => (await doc(app)).dirty).toBe(false);
+    expect(psdGuides((await memoryFile(app, 'picture.psd'))!.bytes)!.guides!.map(g => g.location)).toEqual([40]);
+  });
 
   test('a second Ctrl+S waits for the first write and then writes the picture as it is: the file ends with the newest', async ({ app }) => {
     await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));

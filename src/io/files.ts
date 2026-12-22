@@ -590,6 +590,9 @@ async function askToWrite(target: any) {
  * App.historyGo), so a picture still at the step it was written from has nothing more to save.
  */
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
+/** Whether the file just written from `step` has all there is now. (Only a PSD keeps guides: another file does not lack those set since.) */
+const hasAll = (d: Doc, step: ReturnType<typeof savedStep>, f: Fmt) =>
+  savedStep(d) === step || (f !== 'psd' && d.history.samePicture(step, savedStep(d)));
 
 /**
  * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
@@ -656,7 +659,7 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<
       // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
       const blob = await encode(d, fmt, qualityFor(fmt), true);
       await writeTarget(handle, blob, name);
-      if (savedStep(d) === step) d.dirty = false;
+      if (hasAll(d, step, fmt)) d.dirty = false;
     });
     rememberRecent(handle);
     toast(t('app.saved'));
@@ -821,7 +824,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
           // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
           if (f === 'jpeg' && !withExif) d.exif = null;
-          if (savedStep(d) === step) d.dirty = false;
+          if (hasAll(d, step, f)) d.dirty = false;
           // (guides moved while a PSD, which keeps them, was being written: one more change to save)
           else if (f === 'psd') d.dirty = true;
         });

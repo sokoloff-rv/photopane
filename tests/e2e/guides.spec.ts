@@ -180,6 +180,43 @@ test.describe('Guides', () => {
     expect(reopened.guideColors.h).toEqual([{ r: 255, g: 32, b: 32 }]);
   });
 
+  test('an ordinary guide looks the same after the PSD it is saved in is opened again', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.savePicker('memory');
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      pp.app.settings.snap = false;
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+      await pp.settle();
+    });
+    await pullFromRuler(app, 'v', 120, 150);
+    // (away from the guide, which is drawn thicker under the pointer)
+    const away = await at(app, 300, 250);
+    /** The guide's line where it is most opaque, within a screen pixel of its place. */
+    const drawn = async () => {
+      await app.mouse.move(away.x, away.y);
+      await settle(app);
+      return app.evaluate(() => { const pp = window.__photopane; return [-2, -1, 0, 1, 2].map(k => pp.overlayPixel(120, 60, k)).sort((a, b) => b[3] - a[3])[0]; });
+    };
+    const before = await drawn();
+    expect(before[3]).toBeGreaterThan(150);
+    expect((await doc(app)).guideColors.v).toEqual([{ r: 0, g: 212, b: 255 }]);
+
+    await app.keyboard.press('Control+Shift+s');
+    const save = dialog(app, 'Save As');
+    await save.locator('.seg-btn', { hasText: 'PSD' }).click();
+    await save.locator('.btn.primary').click();
+    await waitForWrites(app, 'Untitled.psd');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    const bytes = (await memoryFile(app, 'Untitled.psd'))!.bytes;
+    await app.evaluate(b => window.__photopane.openFile(b, 'reopened.psd'), b64(bytes));
+    await app.evaluate(async () => { const pp = window.__photopane; pp.app.viewport.setZoom(1); await pp.settle(); });
+    expect(await doc(app)).toMatchObject({ fileName: 'reopened.psd', guides: { h: [], v: [120] }, guideColors: { v: [{ r: 0, g: 212, b: 255 }] } });
+    expectColor(await drawn(), before, 3, 'the guide, opened again');
+  });
+
   test('shows the offset readout beside the cursor while dragging a guide and hides it on release', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
@@ -517,6 +554,57 @@ test.describe('A guide in the middle of other work is a History step of its own,
     await redo(app); await redo(app);
     await expect.poll(names).toEqual(['raster', 'text']);
     expect((await doc(app)).guides.v).toEqual([80]);
+  });
+
+  test('undone and redone, it leaves the layers chosen since as they are: the next stroke goes to the layer chosen', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: null, name: 'Two' });
+      await pp.addLayer({ name: 'Low' });
+      await pp.addLayer({ name: 'High' });
+      await pp.run('maskReveal');
+      await pp.setActiveLayer(pp.layers().find(l => l.name === 'Low')!.id);
+      await pp.setTool('move');
+    });
+    await at100(app);
+    const row = (name: string) => app.locator('.lrow', { has: app.locator('.lrow-name', { hasText: new RegExp(`^${name}$`) }) });
+    const chosen = () => app.evaluate(() => {
+      const a = window.__photopane.app;
+      return { active: a.doc!.active!.name, mask: !!a.doc!.maskEdited, all: a.layersPanel.selected().map(l => l.name).sort(), guides: a.doc!.guides.v };
+    });
+    await pullFromRuler(app, 'v', 330, 250);
+    expect(await chosen()).toEqual({ active: 'Low', mask: false, all: ['Low'], guides: [330] });
+
+    // the mask of the layer above chosen
+    await row('High').locator('.lthumb.mask').click();
+    const mask = { active: 'High', mask: true, all: ['High'] };
+    await expect.poll(chosen).toEqual({ ...mask, guides: [330] });
+    await undo(app);
+    await expect.poll(chosen).toEqual({ ...mask, guides: [] });
+    await redo(app);
+    await expect.poll(chosen).toEqual({ ...mask, guides: [330] });
+    // both layers
+    await row('Low').click({ modifiers: ['ControlOrMeta'] });
+    const both = { active: 'Low', mask: false, all: ['High', 'Low'] };
+    await expect.poll(chosen).toEqual({ ...both, guides: [330] });
+    await undo(app);
+    await expect.poll(chosen).toEqual({ ...both, guides: [] });
+    await redo(app);
+    await expect.poll(chosen).toEqual({ ...both, guides: [330] });
+
+    // the layer above alone, the guide undone, and a stroke: it is on that layer; undone, that layer is still the one
+    await row('High').click();
+    await undo(app);
+    const high = { active: 'High', mask: false, all: ['High'], guides: [] };
+    await expect.poll(chosen).toEqual(high);
+    const reds = () => app.evaluate(() => window.__photopane.layers().filter(l => l.kind === 'raster' && window.__photopane.pixel(200, 100, { layer: l.id })[3] > 200).map(l => l.name));
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setColors({ fg: [255, 0, 0] }); await pp.setTool('brush', { size: 30, hardness: 100, opacity: 100, flow: 100, pressure: false }); });
+    await drag(app, [150, 100], [250, 100]);
+    await settle(app);
+    expect(await reds()).toEqual(['High']);
+    await undo(app);
+    await expect.poll(reds).toEqual([]);
+    expect(await chosen()).toEqual(high);
   });
 
   test('undone and redone in a PNG, which keeps no guides, it leaves the picture saved; in a PSD, or with a change of the picture, it does not', async ({ app }) => {

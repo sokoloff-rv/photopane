@@ -4,6 +4,7 @@ import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc, cloneDoc } from '../../src/core/document';
 import { Layer, newRasterLayer, TILE } from '../../src/core/layer';
 import { HISTORY_STEPS, setHistoryLimit } from '../../src/core/history';
+import { Selection } from '../../src/core/selection';
 
 beforeAll(() => installFakeCanvas());
 afterEach(() => setHistoryLimit(HISTORY_STEPS.def));
@@ -349,6 +350,70 @@ describe('History', () => {
     d.history.push('other');
     expect(d.history.samePicture(e[3], e[4])).toBe(false);
     expect(d.history.samePicture(undefined, undefined)).toBe(false);
+  });
+
+  it('undoing and redoing a step of the guides leaves the layers selected, the mask edited and the selection as they are now', () => {
+    const { d, l } = setup();
+    const top = d.add(newRasterLayer('Top', SIDE, SIDE));
+    top.addMask(SIDE, SIDE);
+    d.setActive(l);
+    d.history.push('two layers');
+    d.addGuide('v', 10); d.history.pushGuides('new');
+    d.guides.v[0] = 20; d.history.pushGuides('moved');
+    // the upper layer chosen, its mask, both layers selected, and a selection
+    d.picked = new Set([l.id, top.id]);
+    d.setActive(top);
+    d.editMask = true;
+    d.history.selectionChanged();
+    const sel = d.selection = Selection.all(SIDE, SIDE);
+    const now = () => [d.guides.v, d.active?.name, !!d.maskEdited, [...d.picked], d.selection === sel];
+    const kept = ['Top', true, [l.id, top.id], true];
+    d.history.undo();
+    expect(now()).toEqual([[10], ...kept]);
+    d.history.undo();
+    expect(now()).toEqual([[], ...kept]);
+    d.history.goto(3);
+    expect(now()).toEqual([[20], ...kept]);
+    d.history.goto(1);
+    expect(now()).toEqual([[], ...kept]);
+    // a step made on them from there and undone gives them back, not those chosen when the step before was made
+    top.opacity = 0.5;
+    d.history.push('opacity');
+    d.setActive(l);
+    d.picked = new Set();
+    d.history.undo();
+    expect([d.active?.name, !!d.maskEdited, [...d.picked]]).toEqual(['Top', true, [l.id, top.id]]);
+  });
+
+  it('in a copy of the document (Compare) too, undoing a step of the guides leaves the layer selected', () => {
+    const { d } = setup();
+    d.add(newRasterLayer('Top', SIDE, SIDE));
+    d.history.push('two layers');
+    d.addGuide('v', 10); d.history.pushGuides('new');
+    const c = cloneDoc(d, 'Copy');
+    expect(c.active?.name).toBe('Top');
+    c.setActive(c.layers[0]);
+    c.history.selectionChanged();
+    c.history.undo();
+    expect([c.guides.v, c.active?.name]).toEqual([[], 'Layer 1']);
+    // (the original is at its own step, with its own layer)
+    expect([d.guides.v, d.active?.name]).toEqual([[10], 'Top']);
+  });
+
+  it('leaves a group open or closed as it is now; one brought back is as the step has it', () => {
+    const { d, l } = setup();
+    const g = d.add(new Layer('group', 'Group'));
+    d.history.push('group');
+    l.opacity = 0.5; d.history.push('opacity');
+    g.expanded = false;   // (closed by its arrow in the Layers panel: no step)
+    d.history.undo();
+    expect(g.expanded).toBe(false);
+    d.history.redo();
+    expect(g.expanded).toBe(false);
+    d.history.push('closed');
+    d.remove(g); d.history.push('removed');
+    d.history.undo();
+    expect(d.find(g.id)!.expanded).toBe(false);
   });
 
   it('undoes and redoes guide additions, moves, colours and removals as History steps', () => {

@@ -821,10 +821,9 @@ export function readPsdDoc(buffer: ArrayBuffer, name: string): { doc: Doc; notic
     const ofDir = (dir: 'horizontal' | 'vertical') => guides.filter(g => g.direction === dir);
     const h = ofDir('horizontal'), v = ofDir('vertical');
     d.guides = { h: h.map(g => g.location), v: v.map(g => g.location) };
-    d.guideColors = {
-      h: h.map(g => (g.color ? { ...g.color } : undefined)),
-      v: v.map(g => (g.color ? { ...g.color } : undefined)),
-    };
+    // (the color a file has for a guide nobody chose one for: an ordinary guide, drawn in the usual color here)
+    const own = (g: typeof guides[number]) => (g.color && !sameGuideColor(g.color, PSD_GUIDE_COLOR) ? { ...g.color } : undefined);
+    d.guideColors = { h: h.map(own), v: v.map(own) };
   }
   // (the picture is read as 8-bit RGB; spot and alpha channels are not read)
   if (psd.bitsPerChannel === 16) lose('bits16');

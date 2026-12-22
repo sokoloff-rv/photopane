@@ -143,10 +143,13 @@ export class History {
     const ids = new Map<number, number>();
     const id = (n: number) => { let v = ids.get(n); if (v === undefined) { v = uid(); ids.set(n, v); } return v; };
     const layer = (l: LayerSnap): LayerSnap => ({ ...l, id: id(l.id), children: l.children.map(layer) });
+    // (the steps of the guides share their layers in the copy too, see samePicture)
+    const trees = new Map<LayerSnap[], LayerSnap[]>();
+    const tree = (t: LayerSnap[]) => { let c = trees.get(t); if (!c) trees.set(t, c = t.map(layer)); return c; };
     this.entries = src.entries.map(e => ({
       label: e.label, bytes: e.bytes,
       snap: {
-        ...e.snap, layers: e.snap.layers.map(layer), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
+        ...e.snap, layers: tree(e.snap.layers), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
         selObj: null, float: floatFor(e.snap.float, id),
       },
     }));
@@ -184,8 +187,13 @@ export class History {
 
   goto(i: number) {
     if (i < 0 || i >= this.entries.length || i === this.index) return;
+    const from = this.entries[this.index], to = this.entries[i];
     this.index = i;
-    this.restore(this.entries[i].snap);
+    if (!this.samePicture(from, to)) { this.restore(to.snap); return; }
+    // only the guides differ: the layers chosen, the mask edited and the selection stay as they are now, and are this
+    // step's from now on (else a stroke made next and undone would give back the layer chosen when the step was made)
+    this.restoreGuides(to.snap);
+    this.selectionChanged();
   }
 
   /* ---------------- snapshot ---------------- */
@@ -311,9 +319,10 @@ export class History {
 
   private restoreLayer(snap: LayerSnap, existing: Map<number, Layer>, parent: Layer): Layer {
     let l = existing.get(snap.id);
-    if (!l) { l = new Layer(snap.kind, snap.name); l.id = snap.id; }
+    // (a group is opened and closed by hand, which is no step: only one brought back is as the step has it)
+    if (!l) { l = new Layer(snap.kind, snap.name); l.id = snap.id; l.expanded = snap.expanded; }
     l.kind = snap.kind; l.name = snap.name; l.visible = snap.visible; l.opacity = snap.opacity;
-    l.blend = snap.blend; l.clipped = snap.clipped; l.lockAlpha = snap.lockAlpha; l.expanded = snap.expanded; l.color = snap.color;
+    l.blend = snap.blend; l.clipped = snap.clipped; l.lockAlpha = snap.lockAlpha; l.color = snap.color;
     l.link = snap.link;
     l.effects = JSON.parse(snap.effects) as LayerEffects;
     l.fillOpacity = snap.fillOpacity;
@@ -332,10 +341,16 @@ export class History {
     return l;
   }
 
+  private restoreGuides(snap: DocSnap) {
+    if (!snap.guides) return;
+    this.doc.guides = copyGuides(snap.guides);
+    if (snap.guideColors) this.doc.guideColors = copyGuideColors(snap.guideColors);
+  }
+
   /** `own`: the layers selected in the Layers panel are the step's own (a copy of the document starts with them). */
   private restore(snap: DocSnap, own = false) {
     const d = this.doc;
-    const existing = new Map<number, Layer>();
+    const existing = new Map<number, Layer>(), was = d.activeId;
     for (const l of d.root.descendants()) existing.set(l.id, l);
     // (the group each layer selected in the Layers panel is in now, see the end)
     const pickedIn = new Map<number, Layer | null>();
@@ -343,10 +358,7 @@ export class History {
     d.width = snap.w; d.height = snap.h;
     [d.scaleX, d.scaleY] = snap.scale ?? [1, 1];
     d.ppi = snap.ppi ?? d.ppi;
-    if (snap.guides) {
-      d.guides = copyGuides(snap.guides);
-      if (snap.guideColors) d.guideColors = copyGuideColors(snap.guideColors);
-    }
+    this.restoreGuides(snap);
     d.root.children = snap.layers.map(s => this.restoreLayer(s, existing, d.root));
     d.activeId = snap.activeId;
     d.editMask = snap.editMask;
@@ -359,6 +371,8 @@ export class History {
     snap.selObj = d.selection;
     if (snap.icc !== undefined && snap.icc !== d.iccProfile) d.setIccProfile(snap.icc);
     if (!d.find(d.activeId)) d.activeId = d.root.children[d.root.children.length - 1]?.id ?? -1;
+    // (another layer made active in a group closed by hand: the group opens, so that it is seen what is drawn on next)
+    if (d.activeId !== was) for (let p = d.find(d.activeId)?.parent; p?.parent; p = p.parent) p.expanded = true;
     // several layers selected in the Layers panel stay selected while they are the same layers, each in the same group,
     // with the active layer the step gives back among them (a flip undone leaves the layers it turned selected);
     // otherwise the step's own are taken back, those the next step was made on (see selectionChanged): Undo of Ungroup

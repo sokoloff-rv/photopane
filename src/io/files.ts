@@ -663,8 +663,9 @@ const hasAll = (d: Doc, step: HistoryEntry, f: Fmt, now = savedStep(d)) =>
  */
 function pictureAt(d: Doc, step: HistoryEntry, own: number): Doc {
   if (savedStep(d) !== step || dialogOpen(own) || pointerHeld() || (d === app.doc && app.tool.busy())) return docAtStep(d, step);
-  // (something cancelled a moment ago may still show in the picture put together before that)
-  if (d === app.doc) app.flushPending();
+  // (something cancelled a moment ago may still show in the picture put together before that; that of a document not shown
+  // is put together anew only once it is shown again)
+  if (d === app.doc) app.flushPending(); else d.invalidate();
   return d;
 }
 

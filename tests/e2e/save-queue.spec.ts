@@ -160,6 +160,31 @@ test.describe('a Ctrl+S that waits for a slow write', () => {
     await expect.poll(async () => (await doc(app)).dirty).toBe(true);
   });
 
+  test('a stroke dropped as a file opened meanwhile takes its place is not in the file of the picture left', async ({ app }) => {
+    await openPicture(app, 'picture.png');
+    const id = (await doc(app)).id;
+    await holdFirstWrite(app, 'picture.png');
+    await fill(app, 0, '#ffffff');
+    await saveHeld(app);
+    await fill(app, 40, '#000000');
+    await app.keyboard.press('Control+s');
+    // (another file, slow to be read, comes while the brush is held down)
+    const other = await quartersFile(app, 64, 48);
+    await UNDER_WAY.find(u => u.what === 'a brush stroke under way')!.begin(app);
+    await app.evaluate(b => window.__photopane.openFile(b, 'other.png'), other);
+    await app.mouse.up();
+    expect((await doc(app)).id).not.toBe(id);
+    await release(app);
+    await saved(app, 2);
+    const [white, black, blue] = await fileColors(app, 'picture.png', [[2, 2], [42, 2], [5, 40]]);
+    expectColor(white, QUARTERS.white, 0);
+    expectColor(black, [0, 0, 0, 255], 0);
+    expectColor(blue, QUARTERS.blue, 0, 'where the stroke was');
+    await app.evaluate(id => window.__photopane.activate(id), id);
+    expect((await doc(app)).dirty).toBe(false);
+    expectColor(await pixel(app, 5, 40), QUARTERS.blue, 0, 'on screen where the stroke was');
+  });
+
   test('a change made after it was pressed is not written, and is still to be saved: closed with Don\'t Save, the file does not have it', async ({ app }) => {
     await openPicture(app, 'picture.png');
     await holdFirstWrite(app, 'picture.png');

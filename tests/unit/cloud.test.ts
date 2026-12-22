@@ -149,6 +149,12 @@ describe('texts', () => {
     expect(sent[1]).toContain('Extend with AI sends the part of the photo inside the crop frame, including what is hidden beyond the edge of the canvas');
   });
 
+  it('Learn says how long Bria keeps the results and that it marks them, and that Recraft is asked to keep nothing', () => {
+    const sent = learnAi('What is sent to the cloud');
+    expect(sent[0]).toContain('Bria хранит готовые изображения по временному адресу до 3 дней и ставит на них невидимую метку'); expect(sent[1]).toContain('Bria keeps the finished images at a temporary address for up to 3 days and puts an invisible mark on them');
+    expect(sent[0]).toContain('Recraft с каждым запросом получает просьбу ничего не сохранять'); expect(sent[1]).toContain('With every request, PhotoPane asks Recraft not to keep anything');
+  });
+
   it('Learn says that Batch Processing sends images whole and, where the price depends on the size, what its window tells of it', () => {
     const [sent, prices] = ['What is sent to the cloud', 'Prices, balance, and spending'].map(learnAi);
     expect(sent[0]).toContain('«Пакетная обработка» отправляет каждое изображение целиком'); expect(sent[1]).toContain('Batch Processing sends every image whole');

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, keptInPsd, baseName, ownExtension, saveBaseName, sameFile, savesInPlace, typedBaseName } from '../../src/io/saverules';
+import { fmtOf, hasLayers, isOwnFile, keptInPsd, baseName, ownExtension, saveBaseName, sameFile, savesInPlace, tiedTo, typedBaseName } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -202,6 +202,26 @@ describe('whether two files written to are one', () => {
   });
 });
 
+describe('the documents tied to a file', () => {
+  const doc = (fileHandle: any) => ({ fileHandle });
+  const handle = (path: string) => ({ path, isSameEntry: async (o: any) => o?.path === path });
+
+  it('are those of this very file, however its path is written, not of one named alike in another folder', async () => {
+    const a = doc({ tauriPath: 'C:\\Pics\\Photo.psd', name: 'Photo.psd' }), b = doc({ tauriPath: 'C:\\Pics\\old\\Photo.psd', name: 'Photo.psd' }), fresh = doc(null);
+    expect(await tiedTo({ tauriPath: 'c:/pics/PHOTO.PSD' }, [fresh, b, a])).toEqual([a]);
+    expect(await tiedTo({ tauriPath: 'C:\\Pics\\new\\Photo.psd' }, [fresh, a, b])).toEqual([]);
+    const c = doc(handle('x')), d = doc(handle('y'));
+    expect(await tiedTo(handle('y'), [c, d, a])).toEqual([d]);
+  });
+
+  it('leave out the one named, and are none for a file nothing is known of (a browser without handles, a download)', async () => {
+    const a = doc(handle('x')), b = doc(null);
+    expect(await tiedTo(handle('x'), [a, b], a)).toEqual([]);
+    expect(await tiedTo(handle('x'), [a, b], b)).toEqual([a]);
+    for (const none of [undefined, null, 'download']) expect(await tiedTo(none, [a, b, doc('download')])).toEqual([]);
+  });
+});
+
 describe('the picture\'s own file picked in the system\'s save window (its metadata kept)', () => {
   const onSystem = async <T>(platform: string, run: (m: typeof import('../../src/io/saverules')) => Promise<T>) => {
     vi.resetModules();
@@ -215,7 +235,7 @@ describe('the picture\'s own file picked in the system\'s save window (its metad
   it('on a Mac, a name differing only in case is another file (a disk telling case apart), not the own one', async () => {
     const picked = { tauriPath: '/Users/me/Pics/portrait.jpg', name: 'portrait.jpg' };
     expect(await onMac(m => m.pickedOwnFile(picked, own))).toBe(false);
-    // (while a file just written in this run is still the same one in any case there: asked about once more)
+    // (to be opened, or saved over from another tab, it is the same one in any case there)
     expect(await onMac(m => m.sameFile(picked, own))).toBe(true);
   });
 

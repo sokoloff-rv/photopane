@@ -79,6 +79,15 @@ function placeCard(card: HTMLElement, x: number, y: number) {
 let openCount = 0;
 /** `besides`: more than so many are open (those the caller has open itself). */
 export const dialogOpen = (besides = 0) => openCount > besides;
+/**
+ * Resolves once no window is open and no busy screen is up: what the system asks for meanwhile (a file to open) waits.
+ * A side window on top shakes, to say so.
+ */
+export async function windowsClosed(): Promise<void> {
+  if (!dialogOpen()) return;
+  nudgeSideDialog();
+  await new Promise<void>(res => { const tick = () => (dialogOpen() ? setTimeout(tick, 250) : res()); tick(); });
+}
 /** Something modal that is not a dialog (a busy overlay): the editor's shortcuts wait as for a dialog. */
 export function holdDialog(): () => void {
   openCount++;

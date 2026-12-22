@@ -28,7 +28,7 @@ import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dropOldKeys } from './io/settingsfile';
 import { dialogOpen, onceNoneOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
-import { handlePaste, saveDoc, savingInOneRun } from './io/files';
+import { handlePaste, saveDoc } from './io/files';
 import { keptInPsd } from './io/saverules';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -321,12 +321,14 @@ export class App {
     // over it, Image Size say, works on the picture shown)
     const was = this.doc;
     const go = await aboveBusy(async () => {
-      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
-      // savingInOneRun)
-      return savingInOneRun(async () => {
-        for (const d of [...this.docs]) if (d.dirty && !(await this.saveBeforeClosing(d))) return false;
-        return true;
-      });
+      // (until none is left: one saved already is unsaved again once another is saved over its file, see giveFile in
+      // io/files.ts. One not to be saved is asked about once)
+      const dropped = new Set<Doc>();
+      for (let d: Doc | undefined; (d = this.docs.find(x => x.dirty && !dropped.has(x)));) {
+        if (!(await this.saveBeforeClosing(d))) return false;
+        if (d.dirty) dropped.add(d);
+      }
+      return true;
     });
     if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
     return true;
@@ -590,17 +592,13 @@ export class App {
     this.closingOthers = true;
     try {
       this.setDoc(keep);
-      // (two tabs of one file both saved over it: the second asks before replacing what the first wrote, see
-      // savingInOneRun)
-      await savingInOneRun(async () => {
-        for (const d of this.tabOrder()) {
-          if (d === keep) continue;
-          if (!d) { this.closeNewTab(); continue; }
-          if (!(await this.closeDoc(d))) return;
-          // (the question showed that document, and closing it its neighbour)
-          if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
-        }
-      });
+      for (const d of this.tabOrder()) {
+        if (d === keep) continue;
+        if (!d) { this.closeNewTab(); continue; }
+        if (!(await this.closeDoc(d))) return;
+        // (the question showed that document, and closing it its neighbour)
+        if (keep ? this.docs.includes(keep) : this.newTabAt !== null) this.setDoc(keep);
+      }
     } finally { this.closingOthers = false; }
   }
 

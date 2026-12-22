@@ -194,28 +194,6 @@ test.describe('a Ctrl+S that waits for a slow write', () => {
     expect((await doc(app)).dirty).toBe(true);
   });
 
-  test('two tabs of one file: the picture saved last is the one in the file, though it was written before the other tab\'s', async ({ app }) => {
-    const one = await openPicture(app, 'picture.png');
-    await fill(app, 0, '#ffffff');
-    await holdFirstWrite(app, 'picture.png');
-    const two = await app.evaluate(async b => {
-      const pp = window.__photopane, d = await pp.openFile(b, 'copy.png', { file: false });
-      const it = pp.app.docs.find(x => x.id === d.id)!;
-      it.fileHandle = pp.file('picture.png')!.handle; it.fileName = 'picture.png';
-      return d;
-    }, await quartersFile(app, 64, 48));
-    await fill(app, 0, '#000000');
-    await app.evaluate(id => window.__photopane.activate(id), one.id);
-    await saveHeld(app);
-    await app.evaluate(id => window.__photopane.activate(id), two.id);
-    await app.keyboard.press('Control+s');
-    await app.evaluate(id => window.__photopane.activate(id), one.id);
-    await app.keyboard.press('Control+s');
-    await release(app);
-    await saved(app, 3);
-    expectColor((await fileColors(app, 'picture.png', [[2, 2]]))[0], QUARTERS.white, 0);
-  });
-
   test('once the write is over, Ctrl+S writes the file again, changed or not', async ({ app }) => {
     await openPicture(app, 'picture.png');
     await fill(app, 0, '#ffffff');

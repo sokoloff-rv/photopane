@@ -4,7 +4,7 @@ import type { HistoryEntry } from '../core/history';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
-import { openDialog, toast, busy, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
+import { openDialog, toast, busy, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
 import { pointerHeld } from '../ui/viewport';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
@@ -14,7 +14,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, keptInPsd, pickedOwnFile, sameFile, saveBaseName, savesInPlace, typedBaseName } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, keptInPsd, pickedOwnFile, sameFile, saveBaseName, savesInPlace, tiedTo, typedBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -24,10 +24,18 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
 }
 
 /**
+ * `file`: none for one the desktop app is to read by its path (see fileAt);
  * `handle`: the file the document is saved back to (a path in the desktop app, a browser's file handle);
  * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window).
  */
-export interface PickedFile { file: File; handle?: any; recent?: any }
+export interface PickedFile { file?: File; handle?: any; recent?: any }
+
+/** A file on the disk, in the desktop app: read as its turn to open comes, and not at all when it is open already. */
+export const fileAt = (path: string): PickedFile => ({ handle: { tauriPath: path, name: path.split(/[\\/]/).pop() || path } });
+async function readFileAt(h: { tauriPath: string; name: string }): Promise<File> {
+  const fs = await import('@tauri-apps/plugin-fs');
+  return new File([await fs.readFile(h.tauriPath)], h.name);
+}
 
 /** Open dialog: the system's own in the desktop app, else the File System Access API where there is one (files can be saved back in place). */
 export async function pickFiles(multiple = true): Promise<PickedFile[]> {
@@ -40,15 +48,7 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
     try {
       const { open } = await import('@tauri-apps/plugin-dialog');
       const picked = await open({ multiple, filters: [{ name: t('file.images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'psd'] }] });
-      if (!picked) return [];
-      const fs = await import('@tauri-apps/plugin-fs');
-      const out: PickedFile[] = [];
-      for (const p of Array.isArray(picked) ? picked : [picked]) {
-        const name = p.split(/[\\/]/).pop() || p;
-        try { out.push({ file: new File([await fs.readFile(p)], name), handle: { tauriPath: p, name } }); }
-        catch (e) { console.warn('PhotoPane: cannot open', p, e); }
-      }
-      return out;
+      return (Array.isArray(picked) ? picked : picked ? [picked] : []).map(fileAt);
     } catch (e) { console.warn('PhotoPane: open dialog', e); }
   }
   if (w.showOpenFilePicker) {
@@ -69,16 +69,56 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
 
 type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
 
+let adding: Promise<unknown> = Promise.resolve();
+/**
+ * A document read from a file gets its tab, unless the file has one by now: asked for twice while it was being read, or
+ * another document saved over it meanwhile. That document then; undefined once this one is added. One at a time: files are
+ * read side by side, and two readings of one file may end together.
+ */
+function addUnlessOpen(d: Doc, handle: any): Promise<Doc | undefined> {
+  const done = adding.then(async () => {
+    const [has] = await tiedTo(handle, app.docs);
+    if (!has) app.addDoc(d);
+    return has;
+  });
+  adding = done.catch(() => {});
+  return done;
+}
+
+/**
+ * Opens files as documents, each in a tab of its own, or adds them as layers to the document shown (`place`). A file a
+ * document is tied to already is not opened again: its tab is shown, the document in it as it is, and a message says so.
+ * (Two tabs of one file wrote over each other's changes unseen.)
+ */
 export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
   // pictures placed into the current document are read first and added together, as one step; they go into the
   // document shown when this started, even if another tab was chosen while they were being read
   const target = mode === 'place' ? app.doc : null;
   const placed: PlacedImage[] = [];
+  // the documents open before, those of them whose files were asked for, and the one to show: the last file's, open
+  // already or not (null: the last one opened, which is shown)
+  const before = new Set(app.docs), already = new Set<Doc>();
+  let show: Doc | null = null;
+  // (read, its file has a tab: one opened meanwhile was shown then, and is not shown again over what is done since)
+  const openedMeanwhile = (has: Doc | undefined) => {
+    if (!has) show = null;
+    else if (before.has(has)) { already.add(has); show = has; }
+    return !!has;
+  };
   for (const item of files) {
-    const f = item instanceof File ? item : item.file;
     const handle = item instanceof File ? undefined : item.handle;
     const recent = item instanceof File ? undefined : item.handle ?? item.recent;
+    const name = item instanceof File ? item.name : item.file?.name ?? handle.name;
     try {
+      const [has] = target ? [] : await tiedTo(handle, app.docs);
+      if (has) {
+        // (one given twice in the same lot has just been opened)
+        if (before.has(has)) already.add(has);
+        show = has;
+        rememberRecent(recent);
+        continue;
+      }
+      const f = item instanceof File ? item : item.file ?? await readFileAt(handle);
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
         // (a picture larger than a canvas holds is not read at all)
@@ -89,7 +129,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         const { doc: d, notice } = readPsdDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
-        app.addDoc(d);
+        if (openedMeanwhile(await addUnlessOpen(d, handle))) continue;
         rememberRecent(recent);
         ensureDocFonts(d);
         if (notice?.kind === 'flat') toast(t('psd.note.flat', f.name), 'info', 8000);
@@ -109,15 +149,21 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         // (what a JPEG or PNG states comes in its first segments)
         d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
-        app.addDoc(d);
+        if (openedMeanwhile(await addUnlessOpen(d, handle))) continue;
         rememberRecent(recent);
       }
     } catch (e) {
       // (what went wrong in full for the console, a report can carry it; in plain words for the user)
-      console.error(`PhotoPane: cannot open "${f.name}"`, e);
-      if (e instanceof PsdError) toast(openFailure(f.name, e), 'error', 8000);
-      else toast(`${t('app.openFailed')}: ${f.name}`, 'error');
+      console.error(`PhotoPane: cannot open "${name}"`, e);
+      if (e instanceof PsdError) toast(openFailure(name, e), 'error', 8000);
+      else toast(`${t('app.openFailed')}: ${name}`, 'error');
     }
+  }
+  if (show && app.docs.includes(show)) app.setDoc(show);
+  // (not one closed while the others were being read)
+  const names = [...already].filter(d => app.docs.includes(d)).map(d => d.fileName ?? d.name);
+  if (names.length) {
+    toast(names.length === 1 ? t('app.alreadyOpen', names[0]) : t('app.alreadyOpenMany', names.slice(0, 3).join(', ') + (names.length > 3 ? ', …' : '')), 'info', 4000);
   }
   // (closed meanwhile: nothing is placed)
   if (placed.length && target && app.docs.includes(target)) {
@@ -570,7 +616,8 @@ interface Written { step: HistoryEntry; handle: any }
  * Files are written one at a time, in the order they were asked for: each save waits for the one before it. (Written at
  * once, a slow first save, a large PSD, could finish after a second one made after a new change: the file is put in
  * place as its writing ends, so the older picture was left in it, the tab marked saved. One queue for every picture:
- * two tabs may be of one file.) `job` is told what the save it waited for wrote; nothing when it waited for none.
+ * one may be saved as the file another tab is still writing, see giveFile.) `job` is told what the save it waited for
+ * wrote; nothing when it waited for none.
  */
 let writing: Promise<Written | void> = Promise.resolve();
 function inTurn(job: (before: Written | void) => Promise<Written | void>): Promise<unknown> {
@@ -626,21 +673,15 @@ async function encodeAt(d: Doc, step: HistoryEntry, own: number, ...how: [fmt: F
 }
 
 /**
- * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
- * over its own file, the one written for another tab of the same file a moment before, asks first instead of
- * replacing that version unseen (its tab, and its History, are gone by then). Null outside such a run.
+ * `d` has been written into this file (Save As, a file saved apart, Export): the document of it in another tab has no
+ * file any more. It is as it was, and unsaved: Ctrl+S in it opens the save window, and closing it asks. So no two
+ * documents are of one file, and what is in none is never taken for saved. True where there was one.
  */
-let runWrites: any[] | null = null;
-/** `job` closes several pictures in turn: see runWrites. */
-export async function savingInOneRun<T>(job: () => Promise<T>): Promise<T> {
-  const outer = runWrites;
-  runWrites = outer ?? [];
-  try { return await job(); }
-  finally { runWrites = outer; }
-}
-async function writtenInThisRun(target: any): Promise<boolean> {
-  for (const w of runWrites ?? []) if (await sameFile(w, target)) return true;
-  return false;
+async function giveFile(file: any, d: Doc): Promise<boolean> {
+  const others = await tiedTo(file, app.docs, d);
+  // (what its PSD had and PhotoPane does not keep is gone with that file: nothing to save a copy for)
+  for (const o of others) { o.fileHandle = null; o.psdLosses = []; o.dirty = true; }
+  return others.length > 0;
 }
 
 /** Documents whose layers may be flattened into their own flat file by Ctrl+S without asking again (agreed to once). */
@@ -681,9 +722,6 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
   if (!asNew && fmt && savesInPlace(d)) {
-    // (several pictures closing: a file just written for another tab of it goes through the save window, which asks)
-    const run = runWrites;
-    if (run && (await writtenInThisRun(d.fileHandle))) return fileDialog(true, d);
     if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d.history)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
@@ -695,21 +733,25 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
     // made, see App.saveKeys, and Ctrl+S does nothing with a window open)
     const step = savedStep(d);
     const hold = closing ? busy(t('app.saving'), undefined, { after: 400 }) : null;
+    let moved = false;
     try {
       await askToWrite(handle);
       await inTurn(async before => {
+        // (the file is another document's by now, one saved over it before this save's turn came: see giveFile)
+        if (d.fileHandle !== handle) { moved = true; return; }
         // (Ctrl+S pressed twice: the file has this very picture already, from the save this one waited for)
         if (before?.handle !== handle || !hasAll(d, before!.step, fmt, step)) {
           // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
           await writeTarget(handle, await encodeAt(d, step, hold ? 1 : 0, fmt, qualityFor(fmt), true), name);
         }
-        run?.push(handle);
         // (marked saved only if it is still at that step: a change made, or undone, meanwhile is one more to save; undone
         // to the step the save before this one wrote, it was marked saved by that one, and the file is another now)
         d.dirty = !hasAll(d, step, fmt);
         return { step, handle };
       });
     } finally { hold?.close(); }
+    // (saved as a document is that has the file it has now, or none: then the save window opens)
+    if (moved) return saveDoc(false, d, closing);
     rememberRecent(handle);
     toast(t('app.saved'));
     app.update('tabs');
@@ -843,24 +885,19 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
       app.settings.keepExif = keepExif;
       app.saveSettings();
-      const name = targetName();
-      let own = ownFile(name);
+      const name = targetName(), own = ownFile(name);
       let withExif = exifKept();
-      // (its own file, just written for another tab of it in this run: Save As… picks another file in the system's
-      // window, which asks itself before replacing one; Cancel comes back here)
-      if (own && runWrites && (await writtenInThisRun(own))) {
-        if (!(await confirmDialog(t('dlg.sameFile.text', name), t('dlg.flatten.saveAs')))) return false;
-        own = undefined;
-        withExif = keepExif;
-      }
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
       const q = quality, sz = saveAs ? undefined : size;
-      let f = fmt, apart = false, misnamed = false, savedAs = name;
+      let f = fmt, apart = false, misnamed = false, given = false, savedAs = name;
       try {
         // the file is picked at once, the picture read and written in its turn (see inTurn)
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
         savedAs = h.name || name;
+        // (a browser's save window has emptied the file picked by now: a document of it in another tab is unsaved from here
+        // on, should the writing fail as well)
+        if (!h.tauriPath) for (const o of await tiedTo(h, app.docs, d)) { o.dirty = true; app.update('tabs'); }
         // (a PSD picked in the system's window for another format, its own perhaps, is written as a PSD: a picture without
         // its layers never takes a PSD's place)
         if (fmtOf(savedAs) === 'psd') f = 'psd';
@@ -871,7 +908,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           // (marked saved only if still at the step it was written from, as by Ctrl+S)
           const step = savedStep(d);
           await writeTarget(h, await encodeAt(d, step, 1, f, q, withExif, sz), name);
-          if (runWrites && h !== 'download') runWrites.push(h);
+          given = await giveFile(h, d);
           if (!saveAs) return;
           // a file apart, the document as it was, with its own file, metadata, losses and unsaved changes: a flat file of
           // one kept in a PSD; and a PSD given a name that is no PSD's in the system's window ("photo.jpg", "photo"),
@@ -906,6 +943,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
       }
       if (apart) toast(`${t(misnamed ? 'app.savedPsdTo' : 'app.savedTo', savedAs)} ${savesInPlace(d) ? t('app.saveStill', d.fileName!) : t('app.saveAsks')}`, 'info', misnamed ? 10000 : 7000);
       else toast(t(saveAs ? 'app.saved' : 'app.exported'));
+      if (given) toast(t('app.fileGiven', savedAs), 'info', 10000);
       app.update('tabs');
       done(true);
     },

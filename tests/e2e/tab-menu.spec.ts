@@ -454,59 +454,6 @@ test.describe('Close Others', () => {
     expectColor(await pixel(app, 10, 10), [255, 0, 0, 255]);
     expect((await memoryFile(app, 'Two.png'))?.writes).toBe(0);
   });
-
-  test('two tabs of one file both saved over it: the second asks first, and goes to another file or back to its save window', async ({ app }) => {
-    // Shot.png opened twice (one file, two tabs), a different change in each; Keep after them
-    await app.evaluate(async b => {
-      const pp = window.__photopane;
-      pp.savePicker('memory');
-      const one = await pp.openFile(b, 'Shot.png');
-      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#c02adc');
-      await pp.openFile(b, 'Shot.png', { file: false });
-      const d1 = pp.app.docs.find(d => d.id === one.id)!, d2 = pp.app.doc!;
-      d2.fileHandle = d1.fileHandle; d2.fileName = d1.fileName;
-      await pp.fillRect(undefined, { x: 8, y: 8, w: 12, h: 12 }, '#10e0a0');
-      await pp.newDocument({ width: 80, height: 60, name: 'Keep' });
-    }, await quartersFile(app, 64, 48));
-    expect(await tabNames(app)).toEqual(['Shot •', 'Shot •', 'Keep']);
-    const saveOver = async () => {
-      const save = dialog(app, 'Save As');
-      await expect(save).toBeVisible();
-      await save.getByRole('button', { name: 'PNG', exact: true }).click();
-      await expect(save.locator('input.text-input')).toHaveValue('Shot');
-      await save.getByRole('button', { name: 'Save', exact: true }).click();
-    };
-    await openMenu(app, 'Keep');
-    await item(app, 'Close Others').click();
-    // the first: saved over its file, as always
-    await question(app, 'Shot').getByRole('button', { name: 'Save', exact: true }).click();
-    await saveOver();
-    await expect.poll(() => tabNames(app)).toEqual(['Shot •', 'Keep']);
-    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
-    // the second: asked before that version is replaced
-    await question(app, 'Shot').getByRole('button', { name: 'Save', exact: true }).click();
-    await saveOver();
-    const warn = dialog(app, 'PhotoPane').filter({ hasText: '"Shot.png" has just been saved from another tab.' });
-    await expect(warn).toBeVisible();
-    // Cancel: back to the save window, nothing written
-    await warn.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(warn).toHaveCount(0);
-    await expect(dialog(app, 'Save As')).toBeVisible();
-    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
-    // Save As…: the system's save window, where another name is picked
-    await app.evaluate(() => {
-      const w = window as any, pick = w.showSaveFilePicker;
-      w.showSaveFilePicker = (o: { suggestedName?: string }) => pick({ ...o, suggestedName: 'Shot (2).png' });
-    });
-    await dialog(app, 'Save As').getByRole('button', { name: 'Save', exact: true }).click();
-    await warn.getByRole('button', { name: 'Save As…', exact: true }).click();
-    await expect.poll(() => tabNames(app)).toEqual(['Keep']);
-    // each version in a file of its own
-    expect((await memoryFile(app, 'Shot.png'))?.writes).toBe(1);
-    expect((await memoryFile(app, 'Shot (2).png'))?.writes).toBe(1);
-    expectColor((await decode(app, (await memoryFile(app, 'Shot.png'))!.bytes, [[12, 12]])).colors[0], [192, 42, 220, 255]);
-    expectColor((await decode(app, (await memoryFile(app, 'Shot (2).png'))!.bytes, [[12, 12]])).colors[0], [16, 224, 160, 255]);
-  });
 });
 
 test.describe('Duplicate', () => {

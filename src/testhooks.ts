@@ -172,7 +172,9 @@ export function installTestHooks(app: App) {
     const f: MemoryFile = { name, bytes, writes: 0, writeDelay: 0, failWith: null, handle: null };
     // (the part of a FileSystemFileHandle the app uses; without `kind`, so that File → Open Recent leaves it alone)
     f.handle = {
-      name, memoryFile: true,
+      name, memoryFile: f,
+      // (another handle of the same file, as a browser gives each time it is picked, is a copy of this one)
+      isSameEntry: async (o: any) => o?.memoryFile === f,
       getFile: async () => new File([f.bytes as BlobPart], name),
       createWritable: async () => {
         const parts: BlobPart[] = [];

@@ -8,7 +8,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { toast, nudgeSideDialog } from '../ui/dialog';
 import { inTauri } from './desktop';
-import { openFiles } from './files';
+import { openFiles, fileAt } from './files';
 
 const RECENT_MAX = 20;
 
@@ -136,8 +136,7 @@ export async function openRecent(f: RecentFile) {
     if (f.path) {
       const fs = await import('@tauri-apps/plugin-fs');
       if (!(await fs.exists(f.path))) { gone(); return; }
-      const file = new File([await fs.readFile(f.path)], nameOf(f.path));
-      await openFiles([{ file, handle: { tauriPath: f.path, name: file.name } }], 'open');
+      await openFiles([fileAt(f.path)], 'open');
       return;
     }
     const h = f.handle;

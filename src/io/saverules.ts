@@ -104,7 +104,7 @@ function normPath(p: string, caseless: boolean, unicode: boolean): string {
  * Whether two files the app writes to (what saveTarget gives: a browser's file handle, or the desktop app's
  * `{ tauriPath }`) are the same file: one handle, one path (Windows paths in any case and with either slash, on a Mac
  * (`caseless`) any path in any case, with `unicode` a letter written with its accent apart or not, any path with "." or
- * ".." in it: see normPath), or two handles a browser says are of one entry (the same file opened twice). (Two paths
+ * ".." in it: see normPath), or two handles a browser says are of one entry (the same file picked twice). (Two paths
  * to one file through a link or a junction are not seen as one.)
  */
 export async function sameFile(a: any, b: any, caseless = isMac, unicode = caseless): Promise<boolean> {
@@ -116,6 +116,16 @@ export async function sameFile(a: any, b: any, caseless = isMac, unicode = casel
   }
   try { return typeof a.isSameEntry === 'function' && !!(await a.isSameEntry(b)); }
   catch { return false; }
+}
+
+/**
+ * The documents tied to this file, `but` this one: one at most. (A file open already is not opened again, and one saved
+ * over from another tab leaves the document it had: see openFiles and giveFile in io/files.ts.)
+ */
+export async function tiedTo<D extends Pick<Doc, 'fileHandle'>>(file: any, docs: readonly D[], but?: D): Promise<D[]> {
+  const out: D[] = [];
+  for (const d of [...docs]) if (d !== but && (await sameFile(d.fileHandle, file))) out.push(d);
+  return out;
 }
 
 /**

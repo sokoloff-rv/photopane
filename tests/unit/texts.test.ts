@@ -20,6 +20,19 @@ describe('interface texts', () => {
     expect(both('about.support')).toEqual(['Поддержать', 'Support']);
   });
 
+  it('a file that is open already: the messages name the files, and Help → Learn says that its tab is shown', () => {
+    for (const [L, one, many, given] of [[0, 'Файл «a.psd» уже открыт', 'Эти файлы уже открыты: a.psd, b.png', 'Файл «a.psd» был открыт в другой вкладке.'],
+      [1, '"a.psd" is already open', 'These files are already open: a.psd, b.png', '"a.psd" was open in another tab.']] as const) {
+      setLang((['ru', 'en'] as Lang[])[L]);
+      expect(t('app.alreadyOpen', 'a.psd')).toBe(one);
+      expect(t('app.alreadyOpenMany', 'a.psd, b.png')).toBe(many);
+      expect(t('app.fileGiven', 'a.psd')).toContain(given);
+    }
+    const learn = GUIDE.flatMap(s => s.items).find(i => i.t[1] === 'Open and create')!.d;
+    expect(learn[0]).toContain('Файл, который уже открыт, второй раз не откроется: PhotoPane покажет его вкладку');
+    expect(learn[1]).toContain('A file that is already open isn\'t opened again: PhotoPane shows its tab');
+  });
+
   it('Batch processing resize labels and correction preset hint match both languages', () => {
     expect(both('batch.longSide')).toEqual(['Уменьшить по длинной стороне', 'Reduce by the long side']);
     expect(both('batch.enlarge')).toEqual(['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it']);

@@ -17,6 +17,9 @@ const D: Record<string, [string, string]> = {
   // a file the system hands over (opened from Explorer or Finder) is being read and opened
   'app.opening': ['Открытие файла…', 'Opening the file…'],
   'app.openingMany': ['Открытие файлов…', 'Opening the files…'],
+  // files asked to be opened whose documents are open already (their tab is shown)
+  'app.alreadyOpen': ['Файл «{0}» уже открыт', '"{0}" is already open'],
+  'app.alreadyOpenMany': ['Эти файлы уже открыты: {0}', 'These files are already open: {0}'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
   // a tab's menu (a right click on it); where the file is: the desktop app only, named as the system names its file manager
   'tabs.closeOthers': ['Закрыть другие', 'Close Others'],
@@ -50,6 +53,8 @@ const D: Record<string, [string, string]> = {
   'app.savedPsdTo': ['PSD записан в файл {0}. Чтобы его открыть, добавьте к имени файла .psd.', 'The PSD was written to {0}. To open that file, add .psd to its name.'],
   'app.saveStill': ['Ctrl+S по-прежнему сохраняет в {0}', 'Ctrl+S still saves to {0}'],
   'app.saveAsks': ['Ctrl+S предложит сохранить PSD', 'Ctrl+S will offer to save a PSD'],
+  // a document saved or exported into the file of a document in another tab
+  'app.fileGiven': ['Файл «{0}» был открыт в другой вкладке. Документ в ней не изменился, но больше не связан с этим файлом, и Ctrl+S там спросит, куда его сохранить.', '"{0}" was open in another tab. The document there is unchanged but no longer linked to this file, so Ctrl+S there will ask where to save it.'],
   'app.copied': ['Скопировано', 'Copied'],
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
@@ -1245,7 +1250,6 @@ const D: Record<string, [string, string]> = {
   'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],
   'dlg.flatten.ok': ['Свести и сохранить', 'Flatten and Save'],
   'dlg.flatten.saveAs': ['Сохранить как…', 'Save As…'],
-  'dlg.sameFile.text': ['Файл «{0}» только что сохранён из другой вкладки. Если сохранить туда и этот документ, та версия будет заменена. Выберите другое имя или нажмите «Отмена», чтобы вернуться.', '"{0}" has just been saved from another tab. Saving this document there too would replace that version. Pick another name, or press Cancel to go back.'],
   // Save As of a document opened from a PSD with what PhotoPane does not keep: the warning and what would be lost
   // (listed after a colon); the copy is offered under app.compareCopy
   'dlg.psdLosses': ['В этом PSD есть то, что PhotoPane не сохранит: {0}. Сохраните документ копией — исходный файл останется как был.', 'This PSD has things PhotoPane can\'t save: {0}. Save the document as a copy so the original file stays as it is.'],

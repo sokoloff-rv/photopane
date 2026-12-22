@@ -4,8 +4,8 @@
  * program for .psd files, where files dropped into the window are, and where a document's file is on disk (shown in
  * the file manager, its path copied).
  */
-import { openFiles } from './files';
-import { dialogOpen, nudgeSideDialog, busy } from '../ui/dialog';
+import { openFiles, fileAt } from './files';
+import { windowsClosed, busy } from '../ui/dialog';
 import { t } from '../i18n';
 
 export const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
@@ -43,27 +43,14 @@ export function openPaths(paths: string[]): Promise<void> {
 
 async function openQueued() {
   while (queued.length) {
-    if (dialogOpen()) {
-      nudgeSideDialog();
-      await new Promise<void>(res => { const tick = () => (dialogOpen() ? setTimeout(tick, 250) : res()); tick(); });
-    }
+    await windowsClosed();
     const paths = queued.splice(0);
     // from here until they are open the editor takes nothing (its keys and clicks wait, as under the busy screen,
     // which shows if it takes a while): a correction opened while a large file is read would stay on the picture
     // shown before, the new one shown over it
     const hold = busy(t(paths.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 });
-    try {
-      const fs = await import('@tauri-apps/plugin-fs');
-      const items: { file: File; handle: PathHandle }[] = [];
-      for (const p of paths) {
-        try {
-          const bytes = await fs.readFile(p);
-          const name = p.split(/[\\/]/).pop() || p;
-          items.push({ file: new File([bytes], name), handle: { tauriPath: p, name } });
-        } catch (e) { console.warn('PhotoPane: cannot open', p, e); }
-      }
-      if (items.length) await openFiles(items, 'open');
-    } finally { hold.close(); }
+    try { await openFiles(paths.map(fileAt), 'open'); }
+    finally { hold.close(); }
   }
 }
 

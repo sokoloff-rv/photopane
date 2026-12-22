@@ -43,6 +43,20 @@ describe('files opened with the installed web version', () => {
     expect(openFiles).toHaveBeenCalledTimes(2);
   });
 
+  it('wait until no window is open, and are asked for only then: a tab of theirs may be closing, its file being written', async () => {
+    const q = queue();
+    const { initLaunchQueue } = await import('../../src/io/launch');
+    const { holdDialog } = await import('../../src/ui/dialog');
+    initLaunchQueue();
+    const release = holdDialog(), getFile = vi.fn(handle('a.psd').getFile);
+    const opened = q.launch([{ name: 'a.psd', getFile }]);
+    await new Promise(r => setTimeout(r, 300));
+    expect(getFile).not.toHaveBeenCalled();
+    release();
+    await opened;
+    expect((openFiles.mock.calls[0][0] as { file: File }[]).map(i => i.file.name)).toEqual(['a.psd']);
+  });
+
   it('skip a file that cannot be read, and open nothing when nothing is given', async () => {
     const q = queue();
     const { initLaunchQueue } = await import('../../src/io/launch');

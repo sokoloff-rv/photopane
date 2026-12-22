@@ -393,33 +393,6 @@ test.describe('closing a document kept in a PSD', () => {
     expect(await writes(app, 'two.psd')).toBe(1);
     expect(await writes(app, 'art.psd')).toBe(0);
   });
-
-  test('two tabs of one PSD closed together: the second does not replace the first one\'s version unseen', async ({ app }) => {
-    const first = await open(app, psdFile(), 'shot.psd');
-    await change(app, 0, '#ff0000');
-    await open(app, psdFile(), 'shot.psd', { file: false });
-    await app.evaluate(async id => {
-      const pp = window.__photopane, d = pp.app.doc!;
-      d.fileHandle = pp.app.docs.find(x => x.id === id)!.fileHandle;
-      await pp.addLayer({ name: 'Second', x: 0, y: 0, width: 4, height: 4, fill: '#00ff00' });
-      await pp.newDocument({ width: 20, height: 20, name: 'Keep' });
-      await pp.settle();
-    }, first.id);
-    await app.locator('.tab', { hasText: 'Keep' }).click({ button: 'right' });
-    await app.locator('.ctx-menu .menu-item', { hasText: 'Close Others' }).click();
-    await answer(app, 'shot', 'Save');
-    await waitForWrites(app, 'shot.psd');
-    await answer(app, 'shot', 'Save');
-    // the save window, and the question before the same file is written again
-    await confirmSave(app);
-    const warn = dialog(app, 'PhotoPane').filter({ hasText: '"shot.psd" has just been saved from another tab.' });
-    await warn.getByRole('button', { name: 'Cancel', exact: true }).click();
-    expect(await writes(app, 'shot.psd')).toBe(1);
-    await confirmSave(app, 'PSD', 'shot 2');
-    await expect.poll(() => names(app)).toEqual(['Keep']);
-    expect(layerNames(await bytes(app, 'shot.psd'))).toHaveLength(2);
-    expect(layerNames(await bytes(app, 'shot 2.psd'))).toHaveLength(3);
-  });
 });
 
 test('in the desktop app on a Mac: the JPEG saved is in Open Recent as a file of its own, and the message names ⌘S', async ({ app }) => {

@@ -1,0 +1,730 @@
+import { test, expect, expectColor, dialog, quartersFile, QUARTERS, memoryFile, waitForWrites, decode, pixel, toastText, clickAt, startInDesktopApp, b64, unb64 } from './helpers';
+import { psdFile } from '../helpers/psd';
+import { readPsd } from 'ag-psd';
+import type { Page } from '@playwright/test';
+
+/*
+ * One file, one tab. A file a document is tied to is not opened again: its tab is shown, with the document in it as it
+ * is. And a file saved over from another tab belongs to the document written into it: the one that had it is left whole,
+ * with no file and unsaved.
+ */
+
+const tab = (page: Page, name: string) =>
+  page.locator('.tab', { has: page.locator('.tab-name', { hasText: new RegExp(`^${name}( •)?$`) }) });
+const tabNames = (page: Page) => page.locator('.tabs-list .tab-name').allTextContents();
+const active = (page: Page) => page.locator('.tab.on .tab-name');
+/** The extension a tab shows: that of the file Ctrl+S writes into (null: it has none). */
+const ext = (page: Page, name: string) => tab(page, name).evaluate(e => e.querySelector<HTMLElement>('.tab-ext')?.dataset.ext ?? null);
+const settle = (page: Page) => page.evaluate(() => window.__photopane.settle());
+const info = (page: Page, id: number) => page.evaluate(id => ({ ...window.__photopane.document(id), steps: window.__photopane.history(id).steps }), id);
+const paint = (page: Page, color: string, x = 0) => page.evaluate(([color, x]) => window.__photopane.fillRect(undefined, { x: x as number, y: 0, w: 6, h: 6 }, color as string), [color, x] as const);
+const newDocument = (page: Page, name: string, background = '#ffffff') =>
+  page.evaluate(([name, background]) => window.__photopane.newDocument({ width: 64, height: 48, name, background }).then(d => d.id), [name, background] as const);
+const show = (page: Page, id: number) => page.evaluate(id => window.__photopane.activate(id), id);
+const question = (page: Page, name: string) => dialog(page, 'PhotoPane').filter({ hasText: `Save changes to the document "${name}" before closing?` });
+const message = (page: Page, text: string) => page.locator('.toast', { hasText: text });
+const GIVEN = 'was open in another tab. The document there is unchanged but no longer linked to this file, so Ctrl+S there will ask where to save it.';
+const RED = [255, 0, 0, 255], BLACK = [0, 0, 0, 255];
+
+async function openRecent(page: Page, name: string) {
+  await page.locator('.menu-btn', { hasText: 'File' }).click();
+  await page.locator('.menu.open .menu-item.has-sub', { hasText: 'Open Recent' }).hover();
+  await page.locator('.recent-item', { hasText: name }).click();
+}
+/** The save window that is open: another format or name chosen, then Save. */
+async function confirmSave(page: Page, format?: string, name?: string) {
+  const save = dialog(page, 'Save As');
+  await expect(save).toBeVisible();
+  if (format) await save.getByRole('button', { name: format, exact: true }).click();
+  if (name) await save.locator('input.text-input').fill(name);
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+}
+
+/* ---------------- the desktop app ---------------- */
+
+/**
+ * The desktop app stood in for, with a disk in memory (`window.__disk`, by path; no case is told apart, and either slash
+ * will do). `__reads`: the files read, in turn; `__pick`, `__saveTo`: what the system's windows give; `__dropped`: where
+ * the files dropped next are; `__slow`: a file on a slow disk, read only once `__release` is called; `__slowWrites`: so is
+ * writing any; `__full`: nothing more can be written.
+ */
+async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<string, string>) {
+  await startInDesktopApp(page, system);
+  await page.evaluate(files => {
+    const w = window as any, bridge = w.__TAURI_INTERNALS__, base = bridge.invoke, callback = bridge.transformCallback, listening: ((e: unknown) => void)[] = [];
+    w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice()]));
+    w.__reads = [];
+    const held = new Promise<void>(r => { w.__release = r; });
+    const one = (p: string) => p.replace(/\//g, '\\').toLowerCase().normalize('NFC');
+    const at = (p: string) => Object.keys(w.__disk).find(k => one(k) === one(p)) ?? p;
+    bridge.transformCallback = (f: (e: unknown) => void) => { listening.push(f); return callback(f); };
+    bridge.invoke = async (cmd: string, args: any, options?: { headers?: Record<string, string> }) => {
+      if (cmd === 'plugin:fs|read_file') {
+        w.__reads.push(args.path);
+        if (args.path === w.__slow) await held;
+        if (!w.__disk[at(args.path)]) throw new Error('The system cannot find the file specified.');
+        return w.__disk[at(args.path)].slice().buffer;
+      }
+      if (cmd === 'plugin:fs|exists') return !!w.__disk[at(args.path)];
+      if (cmd === 'plugin:dialog|open') return w.__pick;
+      if (cmd === 'plugin:dialog|save') return w.__saveTo;
+      if (cmd === 'plugin:fs|write_file') {
+        if (w.__full) throw new Error('The disk is full');
+        if (w.__slowWrites) await held;
+        w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice();
+        return undefined;
+      }
+      if (cmd === 'plugin:fs|rename') { const b = w.__disk[at(args.oldPath)]; delete w.__disk[at(args.oldPath)]; w.__disk[at(args.newPath)] = b; return undefined; }
+      if (cmd === 'plugin:fs|remove') { delete w.__disk[at(args.path)]; return undefined; }
+      if (cmd === 'dragged_files') return w.__dropped;
+      return base(cmd, args);
+    };
+    // (WebView2, asked where dropped files are, answers with an event)
+    const webview = { postMessageWithAdditionalObjects: (text: string) => {
+      setTimeout(() => { for (const f of listening) f({ event: 'dropped-files', id: 1, payload: [Number(text.split(':')[1]), w.__dropped] }); }, 10);
+    } };
+    Object.defineProperty(window, 'chrome', { configurable: true, value: { webview } });
+  }, files);
+}
+const set = (page: Page, what: Record<string, unknown>) => page.evaluate(what => { Object.assign(window, what); }, what);
+const reads = (page: Page) => page.evaluate(() => (window as any).__reads as string[]);
+const disk = (page: Page, path: string) => page.evaluate(p => window.__photopane.base64((window as any).__disk[p]), path).then(unb64);
+/** The system hands files over (a double click, «Open with»). */
+const handOver = (page: Page, ...paths: string[]) => page.evaluate(async paths => { await window.__photopane.internals.desktop.openPaths(paths); await window.__photopane.settle(); }, paths);
+const nameOf = (path: string) => path.split(/[\\/]/).pop()!;
+async function drop(page: Page, where: string, paths: string[], bytes: string) {
+  await set(page, { __dropped: paths });
+  await page.locator(where).drop({ files: paths.map(p => ({ name: nameOf(p), mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64') })) });
+}
+
+for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${system} app, a file open already`, () => {
+  const dir = system === 'Windows' ? 'C:\\Мои фото, 2026\\' : '/Users/me/Мои фото, 2026/';
+  /** The same path as another program may write it. */
+  const other = (path: string) => (system === 'Windows' ? path.replace(/\\/g, '/').replace('C:', 'c:') : path).replace('Photo.psd', 'PHOTO.PSD');
+  const photo = dir + 'Photo.psd';
+  /** Photo.psd open, changed and zoomed; Other after it, shown. */
+  async function photoAndOther(page: Page) {
+    const png = await quartersFile(page, 64, 48);
+    await desktop(page, system, { [photo]: b64(psdFile()), [dir + 'one.png']: png, [dir + 'two.png']: png });
+    await handOver(page, photo);
+    await paint(page, '#ff0000');
+    await page.evaluate(() => window.__photopane.run('zoomIn'));
+    const id = await page.evaluate(() => window.__photopane.document().id);
+    await newDocument(page, 'Other');
+    expect(await tabNames(page)).toEqual(['Photo •', 'Other']);
+    return { id, png, was: await info(page, id) };
+  }
+
+  const WAYS: Record<string, (page: Page) => Promise<unknown>> = {
+    'File → Open': async page => { await set(page, { __pick: [other(photo)] }); await page.evaluate(() => window.__photopane.run('open')); },
+    'the system': page => handOver(page, other(photo)),
+    'a drop on the tab bar': page => drop(page, '.tabs', [other(photo)], b64(psdFile())),
+  };
+  // (on a Mac the menu is the system's own)
+  if (system === 'Windows') WAYS['Open Recent'] = page => openRecent(page, 'Photo.psd');
+  for (const [way, open] of Object.entries(WAYS)) {
+    test(`asked for by ${way}: its tab is shown, the document as it was, the file not read`, async ({ app }) => {
+      const { id, was } = await photoAndOther(app);
+      await open(app);
+      await expect(active(app)).toHaveText('Photo •');
+      await expect(app.locator('.toast')).toHaveText('"Photo.psd" is already open');
+      await settle(app);
+      expect(await tabNames(app)).toEqual(['Photo •', 'Other']);
+      expect(await info(app, id)).toEqual({ ...was, active: true });
+      expectColor(await pixel(app, 2, 2), RED);
+      expect(await reads(app)).toEqual([photo]);
+      // (its keys are the editor's again, and Ctrl+S writes into the file as before)
+      await app.keyboard.press(system === 'macOS' ? 'Meta+s' : 'Control+s');
+      await expect(message(app, 'Saved')).toBeVisible();
+      expect(await disk(app, photo)).not.toEqual(psdFile());
+    });
+  }
+
+  test('among several: the others are opened, the last one is shown wherever it is, and one message names those open', async ({ app }) => {
+    const { id } = await photoAndOther(app);
+    await handOver(app, dir + 'one.png', other(photo), dir + 'two.png');
+    expect(await tabNames(app)).toEqual(['Photo •', 'Other', 'one', 'two']);
+    await expect(active(app)).toHaveText('two');
+    expect(await toastText(app)).toEqual(['"Photo.psd" is already open']);
+    expect(await reads(app)).toEqual([photo, dir + 'one.png', dir + 'two.png']);
+    await expect(app.locator('.toast')).toHaveCount(0, { timeout: 10_000 });
+
+    await set(app, { __pick: [dir + 'two.png', dir + 'one.png', other(photo)] });
+    await app.evaluate(() => window.__photopane.run('open'));
+    await expect(active(app)).toHaveText('Photo •');
+    await expect(app.locator('.toast')).toHaveText('These files are already open: two.png, one.png, Photo.psd');
+    expect(await tabNames(app)).toEqual(['Photo •', 'Other', 'one', 'two']);
+    expect((await info(app, id)).dirty).toBe(true);
+    expect(await reads(app)).toHaveLength(3);
+    // (asked for last, first in File → Open Recent, as a file opened)
+    expect(await app.evaluate(() => (JSON.parse(localStorage.getItem('pp.recentFiles')!) as string[]).map(p => p.split(/[\\/]/).pop()))).toEqual([nameOf(other(photo)), 'one.png', 'two.png']);
+  });
+
+  test('of the same name in another folder is another file', async ({ app }) => {
+    await photoAndOther(app);
+    await app.evaluate(([a, b]) => { const w = window as any; w.__disk[b] = w.__disk[a]; }, [photo, dir + (system === 'Windows' ? 'old\\' : 'old/') + 'Photo.psd']);
+    await handOver(app, dir + (system === 'Windows' ? 'old\\' : 'old/') + 'Photo.psd');
+    expect(await tabNames(app)).toEqual(['Photo •', 'Other', 'Photo']);
+    expect(await toastText(app)).toEqual([]);
+  });
+});
+
+test.describe('in the desktop app', () => {
+  const A = 'C:\\Pics\\a.png', B = 'C:\\Pics\\b.png', C = 'C:\\Pics\\c.png';
+  const start = async (page: Page) => { const png = await quartersFile(page, 64, 48); await desktop(page, 'Windows', { [A]: png, [B]: png, [C]: png }); return png; };
+
+  test('a file given twice at once, or asked for again while it is being read, gets one tab', async ({ app }) => {
+    await start(app);
+    await handOver(app, A, 'c:/pics/A.png');
+    expect(await tabNames(app)).toEqual(['a']);
+    expect(await toastText(app)).toEqual([]);
+    // File → Open and a double click in the system, the readings going on side by side and ending together
+    await set(app, { __slow: B, __pick: [B] });
+    await app.evaluate(b => {
+      const w = window as any, pp = window.__photopane;
+      pp.run('open');
+      w.__opened = pp.internals.desktop.openPaths([b]);
+    }, B);
+    await expect.poll(() => reads(app)).toEqual([A, B, B]);
+    await app.evaluate(async () => { const w = window as any; w.__release(); await w.__opened; await window.__photopane.settle(); });
+    await expect(active(app)).toHaveText('b');
+    // (both are over: a file opened after them comes last)
+    await handOver(app, C);
+    expect(await tabNames(app)).toEqual(['a', 'b', 'c']);
+    expect(await toastText(app)).toEqual([]);
+  });
+
+  test('a file on a slow disk holds up no other, nor the editor', async ({ app }) => {
+    await start(app);
+    await set(app, { __slow: B, __pick: [B] });
+    await app.evaluate(() => { window.__photopane.run('open'); });
+    await expect.poll(() => reads(app)).toEqual([B]);
+    await handOver(app, A);
+    expect(await tabNames(app)).toEqual(['a']);
+    await expect(app.locator('.busy')).toHaveCount(0);
+    await app.keyboard.press('Control+i');
+    await expect.poll(() => tabNames(app)).toEqual(['a •']);
+    await set(app, { __pick: [C] });
+    await app.evaluate(() => window.__photopane.run('open'));
+    await expect.poll(() => tabNames(app)).toEqual(['a •', 'c']);
+    await app.evaluate(() => (window as any).__release());
+    await expect.poll(() => tabNames(app)).toEqual(['a •', 'c', 'b']);
+    await expect(active(app)).toHaveText('b');
+  });
+
+  test('one closed while the others asked for with it are still being read is not said to be open', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await set(app, { __slow: B, __pick: [A, C, B] });
+    await handOver(app, C);
+    await app.evaluate(() => { window.__photopane.run('open'); });
+    await expect.poll(() => reads(app)).toEqual([A, C, B]);
+    await tab(app, 'a').getByRole('button', { name: 'Close' }).click();
+    await app.evaluate(() => (window as any).__release());
+    await expect.poll(() => tabNames(app)).toEqual(['c', 'b']);
+    await expect(app.locator('.toast')).toHaveText('"c.png" is already open');
+  });
+
+  test('another document saved over a file while it is being read: that one has the file, and is shown', async ({ app }) => {
+    await start(app);
+    await newDocument(app, 'Fresh', '#ff0000');
+    await paint(app, '#ff0000');
+    await set(app, { __slow: B, __pick: [B], __saveTo: B });
+    await app.evaluate(() => { window.__photopane.run('open'); });
+    await expect.poll(() => reads(app)).toEqual([B]);
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PNG', 'b');
+    await expect.poll(() => tabNames(app)).toEqual(['b']);
+    await newDocument(app, 'Other');
+    await app.evaluate(() => (window as any).__release());
+    await expect(message(app, '"b.png" is already open')).toBeVisible();
+    await expect(active(app)).toHaveText('b');
+    expect(await tabNames(app)).toEqual(['b', 'Other']);
+    expectColor(await pixel(app, 2, 2), RED);
+  });
+
+  test('a file opened by another request while it was slowly read is not shown again over what is done since', async ({ app }) => {
+    await start(app);
+    await set(app, { __slow: B, __pick: [B] });
+    await app.evaluate(() => { window.__photopane.run('open'); });
+    await expect.poll(() => reads(app)).toEqual([B]);
+    // (the disk is quick again for the second one)
+    await set(app, { __slow: null });
+    await handOver(app, B);
+    expect(await tabNames(app)).toEqual(['b']);
+    await newDocument(app, 'Other');
+    await app.evaluate(() => (window as any).__release());
+    await app.waitForTimeout(500);
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['b', 'Other']);
+    await expect(active(app)).toHaveText('Other');
+    expect(await toastText(app)).toEqual([]);
+  });
+
+  test('one closed is opened anew; one asked for while its tab is closing, once it has closed, with what was saved', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.evaluate(() => window.__photopane.closeAll());
+    await handOver(app, A);
+    expect(await tabNames(app)).toEqual(['a']);
+    expect(await reads(app)).toEqual([A, A]);
+    expect(await toastText(app)).toEqual([]);
+
+    await paint(app, '#000000');
+    await app.evaluate(() => window.__photopane.run('close'));
+    await expect(question(app, 'a')).toBeVisible();
+    await app.evaluate(a => { void window.__photopane.internals.desktop.openPaths([a]); }, A);
+    await question(app, 'a').getByRole('button', { name: 'Save', exact: true }).click();
+    await confirmSave(app, 'PNG');
+    await expect.poll(() => reads(app)).toEqual([A, A, A]);
+    await expect.poll(() => tabNames(app)).toEqual(['a']);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.open']);
+    expectColor(await pixel(app, 2, 2), BLACK);
+  });
+
+  test('a file open in a tab, dropped on the canvas or placed, is still added as a layer', async ({ app }) => {
+    const png = await start(app);
+    await handOver(app, A);
+    await newDocument(app, 'Other');
+    await drop(app, '.viewport:not(.hidden) .vp-overlay', [A], png);
+    await expect.poll(() => app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'a']);
+    await set(app, { __pick: [A, B] });
+    await app.evaluate(() => window.__photopane.run('place'));
+    await expect.poll(() => app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'a', 'a', 'b']);
+    expect(await tabNames(app)).toEqual(['a', 'Other •']);
+    expect(await toastText(app)).toEqual([]);
+  });
+
+  test('the file of the document shown, handed over while a text is typed in it: the typing goes on', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.evaluate(() => window.__photopane.setTool('text', { font: 'Arial', size: 12 }));
+    await clickAt(app, 10, 20);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.type('one');
+    await handOver(app, A);
+    await expect(app.locator('.toast')).toHaveText('"a.png" is already open');
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.type(' two');
+    await app.keyboard.press('Escape');
+    expect(await app.evaluate(() => window.__photopane.layer().text)).toBe('one two');
+  });
+
+  test('a duplicate, a Compare copy and a document saved under another name have not the file: it opens', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    const first = await app.evaluate(() => window.__photopane.document().id);
+    // (its copies: not the file's)
+    await app.evaluate(() => { const a = window.__photopane.app; a.duplicateDoc(a.doc!); a.startCompare(); a.endCompare(); });
+    await settle(app);
+    await handOver(app, A);
+    expect(await app.evaluate(() => window.__photopane.document().id)).toBe(first);
+    await app.evaluate(() => window.__photopane.closeAll());
+
+    await handOver(app, A);
+    await set(app, { __saveTo: 'C:\\Pics\\c.png' });
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PNG', 'c');
+    await expect.poll(() => tabNames(app)).toEqual(['c']);
+    await handOver(app, A);
+    expect(await tabNames(app)).toEqual(['c', 'a']);
+    await handOver(app, 'C:\\Pics\\c.png');
+    await expect(active(app)).toHaveText('c');
+    expect(await tabNames(app)).toEqual(['c', 'a']);
+  });
+
+  test('Save As over the file of another tab, its path written differently: that document stays whole, with no file and unsaved', async ({ app }) => {
+    await start(app);
+    await handOver(app, B);
+    const b = await app.evaluate(() => window.__photopane.document().id);
+    await handOver(app, A);
+    await paint(app, '#ff0000');
+    await set(app, { __saveTo: 'c:/pics/B.png' });
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PNG', 'b');
+    await expect(message(app, `"B.png" ${GIVEN}`)).toBeVisible();
+    // (the tabs are drawn in the frame after the message)
+    await expect.poll(() => tabNames(app)).toEqual(['b •', 'B']);
+    expect([await ext(app, 'b'), await ext(app, 'B')]).toEqual([null, '.png']);
+    expect(await info(app, b)).toMatchObject({ hasFile: false, dirty: true, steps: ['h.open'] });
+    expectColor((await decode(app, await disk(app, B), [[2, 2]])).colors[0], RED);
+    // the file is the other document's now: asked for again, that one is shown
+    await show(app, b);
+    await handOver(app, B);
+    await expect(active(app)).toHaveText('B');
+    // and it is offered another place by Ctrl+S
+    await show(app, b);
+    expectColor(await pixel(app, 2, 2), QUARTERS.red);
+    await set(app, { __saveTo: 'C:\\Pics\\b2.png' });
+    await app.keyboard.press('Control+s');
+    await confirmSave(app, 'PNG', 'b2');
+    await expect.poll(() => tabNames(app)).toEqual(['b2', 'B']);
+    expectColor((await decode(app, await disk(app, 'C:\\Pics\\b2.png'), [[2, 2]])).colors[0], QUARTERS.red);
+  });
+
+  test('a save over the file of another tab that fails leaves the file and that document as they were', async ({ app }) => {
+    const png = await start(app);
+    await handOver(app, B);
+    const b = await app.evaluate(() => window.__photopane.document().id);
+    await handOver(app, A);
+    await set(app, { __saveTo: B, __full: true });
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PNG', 'b');
+    await expect(message(app, 'The disk is full')).toBeVisible();
+    await dialog(app, 'Save As').getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await info(app, b)).toMatchObject({ hasFile: true, dirty: false });
+    expect(b64(await disk(app, B))).toBe(png);
+  });
+
+  test('quitting: a document saved already, then another over its file, is asked about again', async ({ app }) => {
+    await start(app);
+    await handOver(app, B);
+    await paint(app, '#000000');
+    await newDocument(app, 'Fresh', '#ff0000');
+    await paint(app, '#ff0000');
+    await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
+    await question(app, 'b').getByRole('button', { name: 'Save', exact: true }).click();
+    await confirmSave(app, 'PNG');
+    await set(app, { __saveTo: B });
+    await question(app, 'Fresh').getByRole('button', { name: 'Save', exact: true }).click();
+    await confirmSave(app, 'PNG', 'b');
+    await expect(question(app, 'b')).toBeVisible();
+    await set(app, { __saveTo: 'C:\\Pics\\b2.png' });
+    await question(app, 'b').getByRole('button', { name: 'Save', exact: true }).click();
+    await confirmSave(app, 'PNG', 'b2');
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+    expectColor((await decode(app, await disk(app, B), [[2, 2]])).colors[0], RED);
+    expectColor((await decode(app, await disk(app, 'C:\\Pics\\b2.png'), [[2, 2]])).colors[0], BLACK);
+  });
+
+  const ART = 'C:\\Pics\\art.psd', ART2 = 'C:\\Pics\\art 2.psd';
+  const layerNames = async (page: Page, path: string) => readPsd(await disk(page, path), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children!.map(l => l.name);
+  /** The window's × pressed while a file is being written; `__quit`: whether the app may close. */
+  const closeWindow = (page: Page) => page.evaluate(() => { (window as any).__quit = window.__photopane.closeWindow(); });
+
+  test('quitting while another document is still being written over a PSD: Save for the PSD\'s own asks for a place, and both are kept', async ({ app }) => {
+    await desktop(app, 'Windows', { [ART]: b64(psdFile()) });
+    await handOver(app, ART);
+    await paint(app, '#000000');
+    await newDocument(app, 'Fresh', '#ff0000');
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Mark', x: 2, y: 2, width: 10, height: 10, fill: '#00ff00' }));
+    await set(app, { __saveTo: ART, __slowWrites: true });
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PSD', 'art');
+    await closeWindow(app);
+    await question(app, 'art').getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(question(app, 'art')).toHaveCount(0);
+    await app.evaluate(() => (window as any).__release());
+    await expect(message(app, `"art.psd" ${GIVEN}`)).toBeVisible();
+    // the save window, for the one left without a file; the app waits for it
+    await expect(dialog(app, 'Save As').locator('input.text-input')).toHaveValue('art');
+    await expect(app.locator('.dlg')).toHaveCount(1);
+    expect(await layerNames(app, ART)).toEqual(['Background', 'Mark']);
+    expect(await app.evaluate(() => Promise.race([(window as any).__quit, 'not yet']))).toBe('not yet');
+    await set(app, { __saveTo: ART2 });
+    await confirmSave(app);
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+    expect(await layerNames(app, ART)).toEqual(['Background', 'Mark']);
+    expect(await layerNames(app, ART2)).toEqual(readPsd(psdFile(), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children!.map(l => l.name));
+  });
+
+  test('quitting while a PSD is still being saved as another one: Save writes there, with no window, and not into the first', async ({ app }) => {
+    await desktop(app, 'Windows', { [ART]: b64(psdFile()) });
+    await handOver(app, ART);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Mark', x: 2, y: 2, width: 10, height: 10, fill: '#00ff00' }));
+    await set(app, { __saveTo: ART2, __slowWrites: true });
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PSD', 'art 2');
+    await closeWindow(app);
+    await question(app, 'art').getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(question(app, 'art')).toHaveCount(0);
+    await app.evaluate(() => (window as any).__release());
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+    expect(await layerNames(app, ART2)).toContain('Mark');
+    expect(b64(await disk(app, ART))).toBe(b64(psdFile()));
+  });
+
+  test('quitting: a document not to be saved is asked about once', async ({ app }) => {
+    await start(app);
+    for (const name of ['One', 'Two']) { await newDocument(app, name); await paint(app, '#ff0000'); }
+    await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
+    for (const name of ['One', 'Two']) await question(app, name).getByRole('button', { name: "Don't Save", exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+  });
+});
+
+/* ---------------- a browser ---------------- */
+
+/** A file kept in memory (as the page's disk), no document of it open. */
+async function onDisk(page: Page, file: string | Uint8Array, name: string) {
+  await page.evaluate(async ([b, n]) => { await window.__photopane.openFile(b, n); await window.__photopane.closeDocument(); }, [typeof file === 'string' ? file : b64(file), name] as const);
+}
+/**
+ * The browser's own windows: File → Open gives the files `open`, a save goes over the file `save`, which is emptied as the
+ * window closes. Each time a file is picked it has a handle of its own.
+ */
+const browserWindows = (page: Page, o: { open?: string[]; save?: string }) => page.evaluate(o => {
+  const w = window as any, again = (name: string) => ({ ...window.__photopane.file(name)!.handle });
+  if (o.open) w.showOpenFilePicker = async () => o.open!.map(again);
+  if (o.save) w.showSaveFilePicker = async () => { window.__photopane.file(o.save!)!.bytes = new Uint8Array(0); return again(o.save!); };
+}, o);
+const runOpen = (page: Page) => page.evaluate(() => window.__photopane.run('open'));
+const colorAt = async (page: Page, name: string) => (await decode(page, (await memoryFile(page, name))!.bytes, [[2, 2]])).colors[0];
+
+test.describe('in a browser that gives a page the files themselves', () => {
+  test('File → Open of a file open already shows its tab, with its changes; another of the same name opens', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    await onDisk(app, png, 'photo.png');
+    await browserWindows(app, { open: ['photo.png'] });
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['photo']);
+    await paint(app, '#ff0000');
+    const id = await app.evaluate(() => window.__photopane.document().id), was = await info(app, id);
+    await newDocument(app, 'Other');
+    await runOpen(app);
+    await expect(active(app)).toHaveText('photo •');
+    await expect(app.locator('.toast')).toHaveText('"photo.png" is already open');
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['photo •', 'Other']);
+    expect(await info(app, id)).toEqual(was);
+
+    // (another file in the page's memory under that name)
+    await onDisk(app, png, 'photo.png');
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['photo •', 'Other', 'photo']);
+  });
+
+  test('Open Recent of a file open already shows its tab', async ({ app }) => {
+    await onDisk(app, await quartersFile(app, 64, 48), 'photo.png');
+    await browserWindows(app, { open: ['photo.png'] });
+    await app.evaluate(() => { Object.assign(window.__photopane.file('photo.png')!.handle, { kind: 'file' }); });
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['photo']);
+    await newDocument(app, 'Other');
+    await openRecent(app, 'photo.png');
+    await expect(active(app)).toHaveText('photo');
+    await expect(app.locator('.toast')).toHaveText('"photo.png" is already open');
+    expect(await tabNames(app)).toEqual(['photo', 'Other']);
+  });
+
+  test('the empty tab gives its place to a file opened with one that is open already', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    for (const name of ['one.png', 'two.png']) await onDisk(app, png, name);
+    await browserWindows(app, { open: ['one.png'] });
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['one']);
+    await app.locator('.tab-add').click();
+    await expect.poll(() => tabNames(app)).toEqual(['one', 'New Tab']);
+    await browserWindows(app, { open: ['one.png', 'two.png'] });
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['one', 'two']);
+    await expect(active(app)).toHaveText('two');
+  });
+
+  test('a file dropped into its window is not known to be the one open: it opens in a tab of its own, as before', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    await app.evaluate(b => window.__photopane.openFile(b, 'photo.png'), png);
+    const file = { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') };
+    await app.locator('.tabs').drop({ files: file });
+    await expect.poll(() => tabNames(app)).toEqual(['photo', 'photo']);
+    await app.locator('.tabs').drop({ files: file });
+    await expect.poll(() => tabNames(app)).toEqual(['photo', 'photo', 'photo']);
+    expect(await toastText(app)).toEqual([]);
+  });
+});
+
+test('in a browser that gives no files (Safari, Firefox) the same file opens again, as before', async ({ app }) => {
+  // (its window for files stood in for: the picture is picked in it each time)
+  await app.evaluate(b => {
+    (window as any).showOpenFilePicker = undefined;
+    HTMLInputElement.prototype.click = function () {
+      const picked = new DataTransfer();
+      picked.items.add(new File([window.__photopane.bytes(b) as BlobPart], 'photo.png', { type: 'image/png' }));
+      this.files = picked.files;
+      this.dispatchEvent(new Event('change'));
+    };
+  }, await quartersFile(app, 64, 48));
+  for (const names of [['photo'], ['photo', 'photo']]) {
+    await app.keyboard.press('Control+o');
+    await expect.poll(() => tabNames(app)).toEqual(names);
+  }
+  expect(await toastText(app)).toEqual([]);
+});
+
+test.describe('in the installed web version, a file the system hands over', () => {
+  test.beforeEach(async ({ app }) => {
+    await app.addInitScript(() => {
+      Object.defineProperty(window, 'launchQueue', { configurable: true, value: { setConsumer: (f: unknown) => { (window as any).__consumer = f; } } });
+    });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await onDisk(app, await quartersFile(app, 64, 48), 'photo.png');
+  });
+  const launch = (page: Page) => page.evaluate(() => { void (window as any).__consumer({ files: [{ ...window.__photopane.file('photo.png')!.handle }] }); });
+
+  test('twice at once gets one tab; open already, it is shown', async ({ app }) => {
+    // (a browser takes a moment to tell whether two handles are of one file: both readings are over by then)
+    await app.evaluate(async b => {
+      const pp = window.__photopane;
+      await pp.openFile(b, 'first.png');
+      const h = pp.file('first.png')!.handle, same = h.isSameEntry;
+      h.isSameEntry = async (o: unknown) => { await new Promise(r => setTimeout(r, 100)); return same(o); };
+      const twice = () => (window as any).__consumer({ files: [{ ...pp.file('photo.png')!.handle }] });
+      await Promise.all([twice(), twice()]);
+    }, await quartersFile(app, 64, 48));
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['first', 'photo']);
+    await newDocument(app, 'Other');
+    await launch(app);
+    await expect(active(app)).toHaveText('photo');
+    expect(await tabNames(app)).toEqual(['first', 'photo', 'Other']);
+  });
+
+  for (const answer of ['Save', 'Cancel'] as const) test(`while its tab is closing, answered with ${answer}`, async ({ app }) => {
+    await launch(app);
+    await expect.poll(() => tabNames(app)).toEqual(['photo']);
+    await paint(app, '#000000');
+    await app.evaluate(() => window.__photopane.run('close'));
+    await expect(question(app, 'photo')).toBeVisible();
+    await launch(app);
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['photo •']);
+    await question(app, 'photo').getByRole('button', { name: answer, exact: true }).click();
+    if (answer === 'Save') await confirmSave(app, 'PNG');
+    else await expect(app.locator('.toast')).toHaveText('"photo.png" is already open');
+    // saved and closed, it is opened anew; not closed, it is shown
+    await expect.poll(() => tabNames(app)).toEqual([answer === 'Save' ? 'photo' : 'photo •']);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps)).toEqual(answer === 'Save' ? ['h.open'] : ['h.open', 'cmd.fill']);
+    expectColor(await pixel(app, 2, 2), BLACK);
+  });
+});
+
+test.describe('a file saved over from another tab, in a browser', () => {
+  /** Two documents, the file of the first about to be picked in the second's save window. */
+  async function two(page: Page, first: [string, string | Uint8Array], second: [string, string | Uint8Array]) {
+    const ids: number[] = [];
+    for (const [name, file] of [first, second]) ids.push(await page.evaluate(([b, n]) => window.__photopane.openFile(b, n).then(d => d.id), [typeof file === 'string' ? file : b64(file), name] as const));
+    await paint(page, '#ff0000');
+    await browserWindows(page, { save: first[0] });
+    return ids;
+  }
+  /** The first document as it is left: whole, unsaved, with no file; Ctrl+S in it opens the save window, closing it asks. */
+  async function leftWhole(page: Page, id: number, name: string, color: number[] = QUARTERS.red) {
+    expect(await info(page, id)).toMatchObject({ name, hasFile: false, dirty: true, steps: ['h.open'] });
+    await expect(tab(page, name).first().locator('.tab-name')).toHaveText(`${name} •`);
+    await show(page, id);
+    expectColor(await pixel(page, 2, 2), color, 6);
+    await page.keyboard.press('Control+s');
+    await expect(dialog(page, 'Save As').locator('input.text-input')).toHaveValue(name);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.dlg')).toHaveCount(0);
+    await page.evaluate(() => window.__photopane.run('close'));
+    await question(page, name).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.locator('.dlg')).toHaveCount(0);
+  }
+
+  test('Save As: the file is the document\'s written into it, and Ctrl+S goes on writing there', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    const [one, second] = await two(app, ['one.png', png], ['two.png', png]);
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'PNG', 'one');
+    await expect(message(app, `"one.png" ${GIVEN}`)).toHaveCount(1);
+    expect(await info(app, second)).toMatchObject({ name: 'one', fileName: 'one.png', hasFile: true, dirty: false });
+    expectColor(await colorAt(app, 'one.png'), RED);
+    await paint(app, '#000000');
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'one.png', 2);
+    expectColor(await colorAt(app, 'one.png'), BLACK);
+    await leftWhole(app, one, 'one');
+    // each of the two is saved by itself as the tabs are closed
+    await browserWindows(app, { save: 'two.png' });
+    await newDocument(app, 'Keep');
+    await tab(app, 'Keep').click({ button: 'right' });
+    await app.locator('.ctx-menu .menu-item', { hasText: 'Close Others' }).click();
+    await question(app, 'one').getByRole('button', { name: 'Save', exact: true }).click();
+    await confirmSave(app, 'PNG', 'two');
+    await expect.poll(() => tabNames(app)).toEqual(['Keep']);
+    expectColor(await colorAt(app, 'one.png'), BLACK);
+    expectColor(await colorAt(app, 'two.png'), QUARTERS.red);
+  });
+
+  test('a JPEG saved apart from a PSD: the JPEG\'s own document is left with no file, the PSD\'s stays with its PSD', async ({ app }) => {
+    const [one, second] = await two(app, ['one.jpg', await quartersFile(app, 64, 48, 'image/jpeg')], ['art.psd', psdFile()]);
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'JPEG', 'one');
+    await expect(message(app, 'Saved to one.jpg. Ctrl+S still saves to art.psd')).toHaveCount(1);
+    await expect(message(app, `"one.jpg" ${GIVEN}`)).toHaveCount(1);
+    expect(await info(app, second)).toMatchObject({ fileName: 'art.psd', hasFile: true, dirty: true });
+    await leftWhole(app, one, 'one');
+  });
+
+  test('Export: the picture is nobody\'s, the document of that file is left with none', async ({ app }) => {
+    const [one, second] = await two(app, ['one.png', await quartersFile(app, 64, 48)], ['two.png', await quartersFile(app, 64, 48)]);
+    await app.evaluate(() => window.__photopane.run('export'));
+    const win = dialog(app, 'Export');
+    await win.getByRole('button', { name: 'PNG', exact: true }).click();
+    await win.locator('.btn.primary').click();
+    await expect(message(app, 'Exported')).toHaveCount(1);
+    await expect(message(app, `"one.png" ${GIVEN}`)).toHaveCount(1);
+    expect(await info(app, second)).toMatchObject({ fileName: 'two.png', hasFile: true, dirty: true });
+    expectColor(await colorAt(app, 'one.png'), RED);
+    await leftWhole(app, one, 'one');
+  });
+
+  test('a PSD written over the JPEG of another tab, and one over a PSD with what PhotoPane does not keep', async ({ app }) => {
+    const [one] = await two(app, ['one.jpg', await quartersFile(app, 64, 48, 'image/jpeg')], ['art.psd', psdFile()]);
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'PSD', 'second');
+    await expect(message(app, 'The PSD was written to one.jpg.')).toHaveCount(1);
+    await expect(message(app, `"one.jpg" ${GIVEN}`)).toHaveCount(1);
+    await leftWhole(app, one, 'one');
+    await app.evaluate(() => window.__photopane.closeAll());
+
+    const [losing] = await two(app, ['losing.psd', psdFile({ adjustment: true })], ['two.png', await quartersFile(app, 64, 48)]);
+    expect((await info(app, losing)).psdLosses).not.toEqual([]);
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'PSD', 'losing');
+    await expect(message(app, `"losing.psd" ${GIVEN}`)).toHaveCount(1);
+    // (the PSD that had it is gone: the document is offered under its own name, no copy to spare the original)
+    await leftWhole(app, losing, 'losing', [200, 200, 200, 255]);
+  });
+
+  test('a write that fails: the file picked is empty by then, so the document that had it is unsaved, and still tied to it', async ({ app }) => {
+    const [one] = await two(app, ['one.png', await quartersFile(app, 64, 48)], ['two.png', await quartersFile(app, 64, 48)]);
+    await app.evaluate(() => { window.__photopane.file('one.png')!.failWith = 'The disk is full'; });
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'PNG', 'one');
+    await expect(message(app, 'The disk is full')).toHaveCount(1);
+    await expect(tab(app, 'one').locator('.tab-name')).toHaveText('one •');
+    await dialog(app, 'Save As').getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await info(app, one)).toMatchObject({ hasFile: true, dirty: true });
+    expect(await message(app, GIVEN).count()).toBe(0);
+    await app.evaluate(() => { window.__photopane.file('one.png')!.failWith = null; });
+    await show(app, one);
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'one.png');
+    expectColor(await colorAt(app, 'one.png'), QUARTERS.red);
+  });
+
+  test('while that tab\'s own Ctrl+S is still being written: the picture saved over it last is the one in the file', async ({ app }) => {
+    const [one, second] = await two(app, ['one.png', await quartersFile(app, 64, 48)], ['two.png', await quartersFile(app, 64, 48)]);
+    await show(app, one);
+    await paint(app, '#000000');
+    await app.evaluate(() => {
+      const w = window as any, h = window.__photopane.app.doc!.fileHandle, begin = h.createWritable, held = new Promise<void>(r => { w.__release = r; });
+      h.createWritable = async () => { const ws = await begin(); w.__writing = true; return { write: ws.write, close: async () => { await held; await ws.close(); } }; };
+    });
+    await app.keyboard.press('Control+s');
+    await app.waitForFunction(() => (window as any).__writing === true);
+    await show(app, second);
+    await app.keyboard.press('Control+Shift+s');
+    await confirmSave(app, 'PNG', 'one');
+    await settle(app);
+    await app.evaluate(() => (window as any).__release());
+    await expect(message(app, `"one.png" ${GIVEN}`)).toHaveCount(1);
+    expect((await memoryFile(app, 'one.png'))!.writes).toBe(2);
+    expectColor(await colorAt(app, 'one.png'), RED);
+    expect(await info(app, one)).toMatchObject({ hasFile: false, dirty: true });
+    expect(await info(app, second)).toMatchObject({ hasFile: true, dirty: false });
+  });
+});

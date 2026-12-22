@@ -104,7 +104,7 @@ test.describe('undo and redo', () => {
       await pp.newDocument({ width: 200, height: 120 });
       const d = pp.app.doc!;
       d.guides = { h: [60], v: [50, 150] };
-      d.history.guidesChanged();
+      pp.app.guidesEdited(d, 'h.newGuide');
       await pp.select({ rect: [40, 20, 120, 80] });
       await pp.run('cropToSel');
     });

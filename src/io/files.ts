@@ -592,7 +592,7 @@ async function askToWrite(target: any) {
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
 /**
  * What a picture being written is noted by, to tell once the file is written whether it is still the picture that
- * was written: its history step, and its guides as moved by hand (no step of their own; a PSD keeps them).
+ * was written: its history step, and its guides as moved by hand (a PSD keeps them).
  */
 const savedMark = (d: Doc) => ({ step: savedStep(d), guides: d.guideEdits });
 const stillAt = (d: Doc, m: ReturnType<typeof savedMark>) => savedStep(d) === m.step && d.guideEdits === m.guides;

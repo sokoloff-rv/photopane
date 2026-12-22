@@ -263,7 +263,7 @@ describe('History', () => {
   it('brings back the size, the resolution and the guides of a step that changed them', () => {
     const { d, l } = setup();
     d.guides = { h: [100], v: [50, 200] };
-    d.history.guidesChanged();
+    d.history.pushGuides('h.newGuide');
     // a crop: another size, the guides moved with it
     d.width = 100; d.height = 80; d.ppi = 300;
     l.content.replace(document.createElement('canvas'), 0, 0);
@@ -279,21 +279,76 @@ describe('History', () => {
     expect(d.guides).toEqual({ h: [20], v: [] });
   });
 
-  it('guides moved by hand stay as they are through steps that did not change them', () => {
+  it('a step of the guides changes them alone: what the layers show meanwhile, not done yet, is not in it', () => {
     const { d, l } = setup();
     paint(l, 0, 0, 5, 5, '#f00'); d.history.push('a');
     paint(l, 0, 0, 5, 5, '#00f'); d.history.push('b');
     d.history.undo();
-    d.guides.v.push(120);
-    d.history.guidesChanged();
+    // a preview under way on the layer, its opacity changed too; a guide pulled out over it
+    paint(l, 0, 0, 5, 5, '#0f0');
+    l.opacity = 0.5;
+    d.addGuide('v', 120, { r: 255, g: 40, b: 60 });
+    d.history.pushGuides('guide');
+    expect(d.history.entries.map(e => e.label)).toEqual(['open', 'a', 'guide']);
+    expect(d.history.index).toBe(2);
+    expect(d.history.entries[2].bytes).toBe(0);
+    expect(tilesOf(d, 2)).toBe(tilesOf(d, 1));
+    // the preview is dropped
+    paint(l, 0, 0, 5, 5, '#f00');
+    l.opacity = 1;
     d.history.undo();
+    expect(d.guides.v).toEqual([]);
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(RED);
+    d.history.redo();
     expect(d.guides.v).toEqual([120]);
-    d.history.redo(); d.history.redo();
-    expect(d.guides.v).toEqual([120]);
+    expect(d.guideColor('v', 0)).toEqual({ r: 255, g: 40, b: 60 });
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(RED);
+    expect(l.opacity).toBe(1);
     // the steps hold copies: a guide dragged afterwards does not reach into them
     d.guides.v[0] = 5;
-    d.history.undo();
+    d.history.undo(); d.history.redo();
     expect(d.guides.v).toEqual([120]);
+  });
+
+  it('a preview applied after a step of the guides is a step of its own, with the guides', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00');
+    d.addGuide('h', 30);
+    d.history.pushGuides('guide');
+    d.history.push('applied');
+    d.history.undo();
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(NONE);
+    expect(d.guides.h).toEqual([30]);
+    d.history.redo();
+    expect(pixelOf(l.canvas, 2, 2)).toEqual(RED);
+    expect(d.guides.h).toEqual([30]);
+  });
+
+  it('what a move keeps with its step (the pieces that still float) goes on with the steps of the guides after it', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00'); d.history.push('move');
+    const float = { puts: [] };
+    d.history.entries[1].snap.float = float;
+    d.addGuide('v', 10); d.history.pushGuides('new');
+    d.guides.v[0] = 20; d.history.pushGuides('moved');
+    expect(d.history.entries.slice(1).map(e => e.snap.float)).toEqual([float, float, float]);
+    // a step that changes the picture has none
+    paint(l, 0, 0, 5, 5, '#00f'); d.history.push('b');
+    expect(d.history.entries[4].snap.float).toBeUndefined();
+  });
+
+  it('tells steps between which only the guides changed from the others', () => {
+    const { d, l } = setup();
+    paint(l, 0, 0, 5, 5, '#f00'); d.history.push('red');
+    d.addGuide('v', 10); d.history.pushGuides('new');
+    d.guides.v[0] = 20; d.history.pushGuides('moved');
+    const e = d.history.entries;
+    expect(d.history.samePicture(e[1], e[3])).toBe(true);
+    expect(d.history.samePicture(e[0], e[1])).toBe(false);
+    // (the same pixels, but a step of another kind)
+    d.history.push('other');
+    expect(d.history.samePicture(e[3], e[4])).toBe(false);
+    expect(d.history.samePicture(undefined, undefined)).toBe(false);
   });
 
   it('undoes and redoes guide additions, moves, colours and removals as History steps', () => {

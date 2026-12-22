@@ -66,6 +66,9 @@ function keepExpanded(src: Doc, copy: Doc) {
   walk(src.root, copy.root);
 }
 
+/** The picture's own file is a PSD, which keeps its guides (no other format does). */
+const keepsGuides = (d: Doc) => /\.psd$/i.test(d.fileName ?? '');
+
 export class App {
   docs: Doc[] = [];
   doc: Doc | null = null;
@@ -681,9 +684,10 @@ export class App {
     // (it was undone too, and a layer just pasted to be scaled went with the transform)
     if (this.tool.busy()) { this.tool.cancel(); return; }
     this.tool.cancel();
-    const w = d.width, h = d.height, sx = d.scaleX, sy = d.scaleY;
+    const w = d.width, h = d.height, sx = d.scaleX, sy = d.scaleY, step = d.history.entries[d.history.index];
     fn(d);
-    d.dirty = true;
+    // (guides alone undone or redone: a change to save only where the file keeps them, see guidesEdited)
+    if (keepsGuides(d) || !d.history.samePicture(step, d.history.entries[d.history.index])) d.dirty = true;
     if (d.width !== w || d.height !== h) {
       const kx = d.scaleX / sx, ky = d.scaleY / sy;
       const resample = Number.isFinite(kx) && Number.isFinite(ky) && kx > 0 && ky > 0 && (kx !== 1 || ky !== 1)
@@ -697,8 +701,8 @@ export class App {
   }
 
   /**
-   * The guides of a document were changed by hand (added, moved, removed, or cleared): records a History step so
-   * Undo / Redo reverts them (unless a tool holds an uncommitted preview, in which case the current step is updated).
+   * The guides of a document were changed by hand (added, moved, removed, or cleared): a History step of their own,
+   * which changes nothing else, whatever a tool or a correction window has under way (see History.pushGuides).
    * A PSD keeps its guides, so a picture kept in one has unsaved changes once its guides change.
    */
   guidesEdited(d: Doc, label = 'h.moveGuide') {
@@ -713,10 +717,9 @@ export class App {
       return true;
     };
     if (sameAxis('h') && sameAxis('v')) return;
-    if (d === this.doc && this.tool.busy()) d.history.guidesChanged();
-    else d.history.push(label);
+    d.history.pushGuides(label);
     d.guideEdits++;
-    if (d.fileName && /\.psd$/i.test(d.fileName)) d.dirty = true;
+    if (keepsGuides(d)) d.dirty = true;
     this.update('history', 'overlay', 'tabs');
   }
 

@@ -1,5 +1,5 @@
-import { test, expect, expectColor, dialog, memoryFile, waitForWrites, b64 } from './helpers';
-import { psdGuides } from '../helpers/psd';
+import { test, expect, expectColor, dialog, drag, pixel, memoryFile, quartersFile, waitForWrites, b64 } from './helpers';
+import { psdFile, psdGuides } from '../helpers/psd';
 
 /**
  * Guides: History Undo/Redo, View → Create Guide dialog (orientation, offset, colour),
@@ -266,5 +266,240 @@ test.describe('Guides', () => {
     expect((await gaps(app)).map(g => [g.axis, g.from, g.to])).toEqual([['x', 60, 120], ['x', 120, 180]]);
     await app.mouse.up();
     await settle(app);
+  });
+});
+
+test.describe('A guide in the middle of other work is a History step of its own, which changes the guides alone', () => {
+  const BLUE = [32, 64, 224, 255], RED = [224, 32, 32, 255], CLEAR = [0, 0, 0, 0];
+  /** The picture at a point is of this colour (waited for: what a key press changes is drawn a moment later). */
+  const shows = (page: Page, x: number, y: number, color: number[], what: string) =>
+    expect.poll(async () => Math.max(...(await pixel(page, x, y)).map((v, i) => Math.abs(v - color[i]))), { message: what }).toBeLessThanOrEqual(3);
+  const undo = (page: Page) => page.keyboard.press('Control+z');
+  const redo = (page: Page) => page.keyboard.press('Control+Shift+z');
+  const at100 = (page: Page) => page.evaluate(async () => {
+    const pp = window.__photopane;
+    pp.app.settings.snap = false;
+    if (!pp.app.settings.rulers) await pp.run('rulers');
+    pp.app.viewport.setZoom(1);
+    await pp.settle();
+  });
+  /** A blue picture of 400 × 300 with a red square of 40 at (30, 30), at 100 %, nothing sticking. */
+  async function redOnBlue(page: Page) {
+    await page.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 300, background: '#2040e0' });
+      await pp.fillRect(undefined, { x: 30, y: 30, w: 40, h: 40 }, '#e02020');
+    });
+    await at100(page);
+  }
+
+  test('between two moves of a selected piece: where the first one put it shows again what was there', async ({ app }) => {
+    await redOnBlue(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.select({ rect: [30, 30, 40, 40] });
+      await pp.setTool('move', { autoSelect: false });
+    });
+    await drag(app, [50, 50], [150, 150]);
+    await shows(app, 150, 150, RED, 'moved');
+    // a guide pulled out, then dragged on: two steps
+    await pullFromRuler(app, 'v', 330, 250);
+    await drag(app, [330, 250], [350, 250]);
+    expect((await doc(app)).guides).toEqual({ h: [], v: [350] });
+    await drag(app, [150, 150], [250, 150]);
+    await shows(app, 250, 150, RED, 'moved again');
+    await shows(app, 150, 150, BLUE, 'where it lay in between');
+    await shows(app, 50, 50, CLEAR, 'where it was cut from');
+    expect((await hist(app)).steps).toEqual(['h.new', 'cmd.fill', 'h.move', 'h.newGuide', 'h.moveGuide', 'h.move']);
+
+    // back to the guide just pulled out, and on from there: the piece still floats
+    await undo(app); await undo(app);
+    await shows(app, 150, 150, RED, 'the second move undone');
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([330]);
+    await drag(app, [150, 150], [150, 230]);
+    await shows(app, 150, 230, RED, 'moved elsewhere');
+    await shows(app, 150, 150, BLUE, 'where it lay in between, again');
+    expect((await hist(app)).steps).toEqual(['h.new', 'cmd.fill', 'h.move', 'h.newGuide', 'h.move']);
+  });
+
+  test('between two moves of a piece of a layer mask: the mask is as it was where the first one put it', async ({ app }) => {
+    await redOnBlue(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.run('maskReveal');
+      const d = a.doc!, l = d.active!, m = l.mask!;
+      m.ctx.clearRect(30 - m.x, 30 - m.y, 40, 40);
+      m.markDirty(); l.touch();
+      d.editMask = true;
+      a.commit('h.layerProps');
+      await pp.select({ rect: [30, 30, 40, 40] });
+      await pp.setTool('move', { autoSelect: false });
+    });
+    const mask = () => app.evaluate(() => [[50, 50], [150, 150], [250, 150]].map(([x, y]) => window.__photopane.maskValue(x, y)));
+    await drag(app, [50, 50], [150, 150]);
+    await expect.poll(mask).toEqual([0, 0, 255]);
+    await pullFromRuler(app, 'h', 330, 250);
+    await drag(app, [150, 150], [250, 150]);
+    await expect.poll(mask).toEqual([0, 255, 0]);
+    expect((await hist(app)).steps.slice(-3)).toEqual(['h.move', 'h.newGuide', 'h.move']);
+  });
+
+  test('during a Levels preview split by Before / after: the preview, cancelled, is not in History', async ({ app }) => {
+    await redOnBlue(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.run('maskReveal');
+      await pp.setTool('move', { autoSelect: false });
+    });
+    // the layer moved with its mask: Levels then gives the mask the whole picture's area
+    await app.keyboard.press('Shift+ArrowRight');
+    await app.locator('.lrow .lthumb.mask').click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.editMask)).toBe(true);
+    const mask = () => app.evaluate(() => { const m = window.__photopane.maskValues()!.data; return [Math.min(...m), Math.max(...m)]; });
+    expect(await mask()).toEqual([255, 255]);
+    await app.evaluate(() => window.__photopane.run('levels'));
+    const levels = dialog(app, 'Levels');
+    await levels.evaluate(card => Promise.all([card, card.parentElement!].flatMap(e => e.getAnimations()).map(a => a.finished)));
+    await levels.getByText('Before / after', { exact: true }).click();
+    // the white output level taken down to about the middle
+    const r = (await levels.locator('.lv-track').nth(1).boundingBox())!, y = r.y + r.height / 2;
+    await app.mouse.move(r.x + r.width - 5, y);
+    await app.mouse.down();
+    await app.mouse.move(r.x + r.width / 2, y, { steps: 4 });
+    await app.mouse.up();
+    await expect.poll(async () => (await mask())[0], { message: 'the preview is in the mask' }).toBeLessThan(200);
+    await pullFromRuler(app, 'v', 60, 250);
+    expect((await doc(app)).guides.v).toEqual([60]);
+    await levels.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(levels).toHaveCount(0);
+    await expect.poll(mask).toEqual([255, 255]);
+    expect((await hist(app)).steps.at(-1)).toBe('h.newGuide');
+    await undo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([]);
+    expect(await mask()).toEqual([255, 255]);
+    await redo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([60]);
+    expect(await mask(), 'redone').toEqual([255, 255]);
+  });
+
+  /**
+   * The picture is kept in the page, and how far the one shown now is from it at most (in the page too: it is large),
+   * once all is drawn: a step undone or redone is composited in the next frame, after the guides have changed.
+   */
+  const keepPicture = (page: Page) => page.evaluate(() => { (window as any).kept = window.__photopane.pixels().data; });
+  const offKept = (page: Page) => page.evaluate(async () => {
+    await window.__photopane.settle();
+    const a = (window as any).kept as Uint8ClampedArray, b = window.__photopane.pixels().data;
+    return a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), Math.abs(a.length - b.length));
+  });
+  /** A white stroke across the blue picture (kept), then Free Transform, its box dragged 50 down, and a guide pulled out. */
+  async function guideInTransform(page: Page) {
+    await redOnBlue(page);
+    await page.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.setColors({ fg: [255, 255, 255] });
+      await pp.setTool('brush', { size: 20, hardness: 100, opacity: 100 });
+      await pp.stroke([[100, 120], [300, 120]]);
+    });
+    await keepPicture(page);
+    await page.keyboard.press('Control+t');
+    await expect.poll(() => page.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+    await drag(page, [200, 200], [200, 250]);
+    await pullFromRuler(page, 'v', 80, 100);
+    expect((await doc(page)).guides.v).toEqual([80]);
+    expect((await hist(page)).steps).toEqual(['h.new', 'cmd.fill', 'h.brush', 'h.newGuide']);
+    expect((await page.evaluate(() => window.__photopane.tool())).busy, 'the transform goes on').toBe(true);
+  }
+  const idle = (page: Page) => expect.poll(() => page.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+
+  for (const how of ['Escape', 'Control+z'] as const) {
+    test(`during Free Transform left with ${how}: Undo takes the guide away, and only then the stroke before it`, async ({ app }) => {
+      await guideInTransform(app);
+      await app.keyboard.press(how);
+      await idle(app);
+      await settle(app);
+      expect(await offKept(app), 'the transform is dropped').toBeLessThanOrEqual(1);
+      expect((await doc(app)).guides.v).toEqual([80]);
+      await undo(app);
+      await expect.poll(async () => (await doc(app)).guides.v).toEqual([]);
+      expect(await offKept(app), 'the stroke stays').toBeLessThanOrEqual(1);
+      await undo(app);
+      await shows(app, 200, 120, BLUE, 'the stroke undone');
+      await redo(app); await redo(app);
+      await expect.poll(async () => (await doc(app)).guides.v).toEqual([80]);
+      expect(await offKept(app), 'both redone').toBeLessThanOrEqual(1);
+    });
+  }
+
+  test('during Free Transform applied with Enter: the transform is the step after the guide and keeps it', async ({ app }) => {
+    await guideInTransform(app);
+    await app.keyboard.press('Enter');
+    await idle(app);
+    await shows(app, 200, 170, [255, 255, 255, 255], 'transformed');
+    expect((await hist(app)).steps).toEqual(['h.new', 'cmd.fill', 'h.brush', 'h.newGuide', 'cmd.freeTransform']);
+    expect((await doc(app)).guides.v).toEqual([80]);
+    await undo(app);
+    await shows(app, 200, 170, BLUE, 'the transform undone');
+    expect(await offKept(app)).toBeLessThanOrEqual(1);
+    expect((await doc(app)).guides.v).toEqual([80]);
+    await undo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([]);
+    await redo(app); await redo(app);
+    await shows(app, 200, 170, [255, 255, 255, 255], 'both redone');
+    expect((await doc(app)).guides.v).toEqual([80]);
+  });
+
+  test('while a new text is typed: the guide is undone after the text, which is not lost', async ({ app }) => {
+    await redOnBlue(app);
+    await app.evaluate(() => window.__photopane.setTool('text'));
+    const p = await at(app, 150, 150);
+    await app.mouse.click(p.x, p.y);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.type('Hi');
+    await pullFromRuler(app, 'v', 80, 250);
+    await app.evaluate(() => window.__photopane.app.tool.finish());
+    await settle(app);
+    const names = () => app.evaluate(() => window.__photopane.layers().map(l => l.kind));
+    expect(await names()).toEqual(['raster', 'text']);
+    expect((await hist(app)).steps).toEqual(['h.new', 'cmd.fill', 'h.newGuide', 'h.text']);
+    await undo(app);
+    await expect.poll(names).toEqual(['raster']);
+    expect((await doc(app)).guides.v).toEqual([80]);
+    await undo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([]);
+    await redo(app); await redo(app);
+    await expect.poll(names).toEqual(['raster', 'text']);
+    expect((await doc(app)).guides.v).toEqual([80]);
+  });
+
+  test('undone and redone in a PNG, which keeps no guides, it leaves the picture saved; in a PSD, or with a change of the picture, it does not', async ({ app }) => {
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.png'), await quartersFile(app, 200, 120));
+    await at100(app);
+    await pullFromRuler(app, 'v', 60, 30);
+    expect(await doc(app)).toMatchObject({ dirty: false, guides: { v: [60] } });
+    await undo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([]);
+    expect((await doc(app)).dirty, 'undone').toBe(false);
+    await redo(app);
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([60]);
+    expect((await doc(app)).dirty, 'redone').toBe(false);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.fillRect(undefined, { x: 0, y: 0, w: 5, h: 5 }, '#000000');
+      pp.app.doc!.dirty = false;   // (as saved here)
+    });
+    await undo(app);
+    await expect.poll(async () => (await doc(app)).dirty, { message: 'a change of the picture undone' }).toBe(true);
+
+    await app.evaluate(b => window.__photopane.openFile(b, 'q.psd'), b64(psdFile({ guides: { guides: [{ location: 10, direction: 'vertical' }] } })));
+    await at100(app);
+    await app.evaluate(() => {
+      const pp = window.__photopane, d = pp.app.doc!;
+      d.addGuide('v', 30);
+      pp.app.guidesEdited(d, 'h.newGuide');
+      d.dirty = false;   // (as saved here)
+    });
+    await undo(app);
+    await expect.poll(() => doc(app), { message: 'undone in a PSD' }).toMatchObject({ dirty: true, guides: { v: [10] } });
   });
 });

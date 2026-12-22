@@ -73,11 +73,31 @@ export class History {
   push(label: string) {
     this.newBytes = 0;
     const snap = this.snapshot();
-    this.entries.splice(this.index + 1);
     // (the first step after forget(): the pieces a move put down still float on it)
-    if (this.keptFloat !== undefined && !this.entries.length) snap.float = this.keptFloat;
+    if (this.keptFloat !== undefined && this.index < 0) snap.float = this.keptFloat;
     this.keptFloat = undefined;
-    this.entries.push({ label, snap, bytes: this.newBytes });
+    this.add({ label, snap, bytes: this.newBytes });
+  }
+
+  /**
+   * A step that changes the guides alone: the picture as the current step has it (the very same layers, see
+   * samePicture, and the pieces a move put down, which float on), with the guides as they are now. The layers are not
+   * read: they may show what is not done yet (a transform under way, the preview of an open correction window), which
+   * may still be cancelled.
+   */
+  pushGuides(label: string) {
+    const e = this.entries[this.index];
+    if (!e) return this.push(label);
+    this.add({ label, snap: { ...e.snap, guides: copyGuides(this.doc.guides), guideColors: copyGuideColors(this.doc.guideColors) }, bytes: 0 });
+  }
+
+  /** Whether two steps have the same picture: only steps of the guides (pushGuides) lie between them. */
+  samePicture(a: HistoryEntry | undefined, b: HistoryEntry | undefined): boolean { return !!a && a.snap.layers === b?.snap.layers; }
+
+  /** The step goes after the current one, in place of the undone ones. */
+  private add(e: HistoryEntry) {
+    this.entries.splice(this.index + 1);
+    this.entries.push(e);
     this.index = this.entries.length - 1;
     // keep live selection objects only for recent steps (they hold document-sized canvases)
     for (let i = 0; i < this.entries.length - 3; i++) this.entries[i].snap.selObj = null;
@@ -143,20 +163,6 @@ export class History {
     this.keptFloat = this.entries[this.index]?.snap.float;
     this.entries = [];
     this.index = -1;
-  }
-
-  /**
-   * Update the guides on the current step (and neighbouring steps with the same guides) without adding a step of
-   * their own — used when a guide changes while a tool holds an uncommitted preview.
-   */
-  guidesChanged() {
-    const e = this.entries, i = this.index;
-    if (i < 0) return;
-    const was = JSON.stringify(e[i].snap.guides), wasC = JSON.stringify(e[i].snap.guideColors ?? null);
-    const now = copyGuides(this.doc.guides), nowC = copyGuideColors(this.doc.guideColors);
-    const same = (k: number) => JSON.stringify(e[k].snap.guides) === was && JSON.stringify(e[k].snap.guideColors ?? null) === wasC;
-    for (let k = i; k >= 0 && same(k); k--) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
-    for (let k = i + 1; k < e.length && same(k); k++) { e[k].snap.guides = now; e[k].snap.guideColors = nowC; }
   }
 
   /**

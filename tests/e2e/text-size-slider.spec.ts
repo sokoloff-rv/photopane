@@ -271,6 +271,31 @@ test.describe('the number fields of the Type tool', () => {
     await type();
   });
 
+  // (it went on showing the size before, and an arrow key went on from that)
+  test('after Image Size the field shows the size the text has then', async ({ app }) => {
+    await build(app);
+    expect(await shown(app)).toBe(30);
+    await app.evaluate(() => { void window.__photopane.run('imageSize'); });
+    const dlg = app.locator('.dlg', { has: app.locator('.dlg-title', { hasText: 'Image Size' }) });
+    const scale = dlg.locator('.form-row', { has: app.locator('label', { hasText: /^Scale$/ }) }).locator('.num-input');
+    await scale.fill('50');
+    await app.keyboard.press('Enter');
+    await expect(dlg).toHaveCount(0);
+    await expect.poll(() => app.evaluate(() => window.__photopane.document().width)).toBe(400);
+    await settle(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(15));
+    expect(await shown(app)).toBe(15);
+    await undo(app);
+    expect(await shown(app)).toBe(30);
+    await app.keyboard.press('Control+Shift+z');
+    await settle(app);
+    expect(await shown(app)).toBe(15);
+    await field(app).locator('.num-input').click();
+    await app.keyboard.press('ArrowUp');
+    await settle(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(15.5));
+  });
+
   // (the field lost the keyboard with the first one)
   test('each arrow key in the field counts, with a text edited too', async ({ app }) => {
     await build(app);

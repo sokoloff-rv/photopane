@@ -163,4 +163,38 @@ test.describe('the width and height fields of the Crop tool', () => {
     // (the frame is not applied: the file has the whole picture)
     expect(await size(app)).toEqual([200, 120]);
   });
+
+  // (they went on showing the size before)
+  test('with no frame they show the size the picture has, after Undo and Redo of a crop and after Image Size too', async ({ app }) => {
+    await crop(app);
+    const both = async (w: number, h: number) => { await expect.poll(() => size(app)).toEqual([w, h]); await settle(app); expect(await shown(app)).toEqual([String(w), String(h)]); };
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.run('imageSize'); });
+    await app.locator('.dlg .form-row', { has: app.locator('label', { hasText: /^Scale$/ }) }).locator('.num-input').fill('50');
+    // (the frame there was goes with Esc)
+    await app.keyboard.press('Enter');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    await app.keyboard.press('Escape');
+    await both(350, 230);
+    await app.keyboard.press('Control+z');
+    await both(700, 460);
+    await app.keyboard.press('Control+Shift+z');
+    await both(350, 230);
+    // from the field itself, which goes on having the keyboard
+    await input(app, 0).click();
+    await app.keyboard.press('Control+z');
+    await both(700, 460);
+    await expect(input(app, 0)).toBeFocused();
+    await type(app, '200');
+    await app.keyboard.press('Enter');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([200, 460]);
+    await presets(app).selectOption('free');
+    await app.keyboard.press('Escape');
+    await app.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await both(200, 460);
+    await app.keyboard.press('Control+z');
+    await both(700, 460);
+    await app.keyboard.press('Control+Shift+z');
+    await both(200, 460);
+  });
 });

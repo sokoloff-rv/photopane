@@ -9,13 +9,22 @@ export class OptionsBar {
   constructor(public el: HTMLElement) {}
 
   private redraw = () => app.update('options');
+  /** The size of the picture the options were drawn with. */
+  private size = '';
+  private sizeNow = () => `${app.doc?.width} × ${app.doc?.height}`;
+  /**
+   * The picture has another size now, however it came to it (Image Size, a crop, Undo or Redo of them): what the options
+   * show may go by it, a text's size or the width and height of the crop.
+   */
+  get outdated() { return this.size !== this.sizeNow(); }
 
   /** `keepKeys`: the number field that has the keyboard goes on having it (see App.keepKeys). */
   render(keepKeys = false) {
     // (a slider, or a field's label, is being dragged: the bar is drawn anew once it is let go. Taken from under the
     // pointer, by a font that has just loaded, it did not get the rest of the drag)
     if (waitsForPress(this.el.querySelectorAll('.range, .num-label'), this.redraw)) return;
-    const fields = () => [...this.el.querySelectorAll('.num-field')];
+    this.size = this.sizeNow();
+    const fields = () => [...this.el.querySelectorAll('.num-field, .crop-num')];
     const keys = keepKeys ? fields().map(keysOf) : [];
     this.el.innerHTML = '';
     const so = app.sideOptions;

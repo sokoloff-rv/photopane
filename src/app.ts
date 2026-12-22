@@ -417,7 +417,7 @@ export class App {
     if (all || p.has('history')) this.historyPanel.render();
     if (all || p.has('tabs')) this.tabs.render();
     else if (canvas || p.has('view')) this.tabs.refreshZoom();
-    if (all || p.has('options')) { this.optionsbar.render(keepKeys); this.toolbar.render(); }
+    if (all || p.has('options') || this.optionsbar.outdated) { this.optionsbar.render(keepKeys); this.toolbar.render(); }
     if (all || p.has('colors')) this.toolbar.renderColors();
     if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render(); else this.statusbar.renderHint();
     if (all) this.menubar.render();

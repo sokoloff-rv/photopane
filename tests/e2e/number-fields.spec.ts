@@ -423,6 +423,35 @@ test.describe('numeric fields', () => {
     expect(await at(app)).toMatchObject({ step: n + 1, blend: first });
   });
 
+  // (it went on from the value before, and what was typed was lost: 60 typed over 30 became 31)
+  test('an arrow key goes on from the number typed and not entered yet, as one step with it', async ({ app }) => {
+    await steps(app);
+    const size = optionsField(app, 'Size').locator('.num-input'), opacity = layersOpacity(app).locator('.num-input');
+    await size.fill('30');
+    await app.keyboard.press('Enter');
+    for (const [typed, key, gives] of [['60', 'ArrowUp', '61'], ['60', 'Shift+ArrowDown', '50'], ['20*2', 'ArrowDown', '39'], ['none', 'ArrowUp', '40']] as const) {
+      await size.fill(typed);
+      await app.keyboard.press(key);
+      await expect(size, `${typed}, ${key}`).toHaveValue(gives);
+    }
+    await app.keyboard.press('Enter');
+    expect(await app.evaluate(() => window.__photopane.tool().options)).toMatchObject({ size: 40 });
+    const { step: n } = await at(app);
+    await opacity.fill('90');
+    await app.keyboard.press('ArrowDown');
+    expect(await at(app)).toMatchObject({ step: n + 1, opacity: 89 });
+    await app.keyboard.press('Control+z');
+    expect(await at(app)).toMatchObject({ step: n, opacity: 60 });
+    // of a window (the height follows the width)
+    await app.evaluate(() => { void window.__photopane.run('imageSize'); });
+    await opened(app, 'Image Size');
+    const width = row(app, 'Image Size', 'Width').locator('.num-input');
+    await width.fill('350');
+    await app.keyboard.press('ArrowUp');
+    await expect(width).toHaveValue('351');
+    await expect(row(app, 'Image Size', 'Height').locator('.num-input')).toHaveValue('176');
+  });
+
   test('with something typed they are the text\'s, in a window they undo nothing in the picture, and no other of the editor\'s keys comes through', async ({ app }) => {
     await steps(app);
     const { step: n } = await at(app);

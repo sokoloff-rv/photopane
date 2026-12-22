@@ -91,9 +91,10 @@ export function numberField(opts: {
   /**
    * A step by an arrow key, for good once the key is let go or the field is left: held down it is one change, not one
    * for each repeat, which filled History. (Let go anywhere: a field taken out of the page meanwhile, with a panel
-   * drawn anew, gets no more keys, and WebKit does not tell it that it was left.)
+   * drawn anew, gets no more keys, and WebKit does not tell it that it was left.) It goes on from `from`: a number typed
+   * in the box and not given yet, if there is one.
    */
-  const stepBy = (d: number) => { window.addEventListener('keyup', keyUp, true); apply(value + d, false); };
+  const stepBy = (d: number, from: number | null = null) => { window.addEventListener('keyup', keyUp, true); apply((from ?? value) + d, false); };
   root.set = (v: number) => { value = v; show(v.toFixed(dec)); range.value = String(toPos(v)); };
   /** The field made one for another unit (it has one, and no size scale); its value is then `set` in that unit. */
   root.adapt = (o: { min: number; max: number; step: number; unit: string }) => {
@@ -191,7 +192,7 @@ export function numberField(opts: {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      stepBy((e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1));
+      stepBy((e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1), input.value === shown ? null : evalNumber(input.value));
     }
     e.stopPropagation();
   });

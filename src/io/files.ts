@@ -230,12 +230,16 @@ export async function handlePaste(e: ClipboardEvent) {
   }
 }
 
-/** A new document of a pasted picture; one copied in PhotoPane keeps the resolution of the document it came from. */
+/**
+ * A new document of a pasted picture, not saved yet: the picture is in no file, and closing asks about it. One copied in
+ * PhotoPane keeps the resolution of the document it came from.
+ */
 export function newDocFromPaste(img: CanvasImageSource & { width: number; height: number }) {
   const d = Doc.fromImage(t('app.untitled'), img);
   d.root.children[0].name = t('layers.layer') + ' 1';
   const ic = internalCopyOf(img);
   if (ic) d.ppi = ic.ppi;
+  d.dirty = true;
   app.addDoc(d, 'h.new');
 }
 

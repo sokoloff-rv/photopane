@@ -1,4 +1,4 @@
-import { test, expect, dialog, toastText, quartersFile } from './helpers';
+import { test, expect, dialog, paste, toastText, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /**
@@ -339,6 +339,44 @@ test.describe('New Document and the clipboard', () => {
     await app.evaluate(() => window.__photopane.run('newFromClipboard'));
     await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
     expect(await docCount(app)).toBe(0);
+  });
+
+  test('a picture pasted with nothing open, or opened by New from Clipboard, is in no file: it is marked unsaved and closing asks; an empty document or an opened file closes at once', async ({ app }) => {
+    const mark = app.locator('.tab .tab-dirty'), question = dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "Untitled" before closing?' });
+    const close = () => app.evaluate(() => { void window.__photopane.run('close'); });
+    await clipboard(app, { holds: [250, 40] });
+    const file = await quartersFile(app, 80, 30);
+    for (const [what, make, w] of [
+      ['Ctrl+V', () => paste(app, file), 80],
+      ['Edit → Paste', () => app.evaluate(() => window.__photopane.run('paste')), 250],
+      ['New from Clipboard', () => app.evaluate(() => window.__photopane.run('newFromClipboard')), 250],
+    ] as const) {
+      await make();
+      await expect.poll(() => docCount(app), what).toBe(1);
+      expect((await size(app))[0], what).toBe(w);
+      await expect(mark, what).toHaveCount(1);
+      await close();
+      await expect(question, what).toBeVisible();
+      await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(app.locator('.dlg')).toHaveCount(0);
+      expect(await docCount(app), what).toBe(1);
+      await close();
+      await question.getByRole('button', { name: 'Don\'t Save', exact: true }).click();
+      await expect.poll(() => docCount(app), what).toBe(0);
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    }
+
+    for (const [what, make] of [
+      ['File → New', async () => { await newDocument(app); await app.keyboard.press('Enter'); }],
+      ['a file opened', () => app.evaluate(b => window.__photopane.openFile(b, 'q.png'), file)],
+    ] as const) {
+      await make();
+      await expect.poll(() => docCount(app), what).toBe(1);
+      await expect(mark, what).toHaveCount(0);
+      await close();
+      await expect.poll(() => docCount(app), what).toBe(0);
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    }
   });
 
   test('New from Clipboard opens no picture copied in PhotoPane once the clipboard holds something newer; it opens one that never reached the clipboard', async ({ app }) => {

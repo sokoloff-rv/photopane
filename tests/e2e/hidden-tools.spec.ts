@@ -390,7 +390,8 @@ test.describe('hiding tools from the toolbar', () => {
 
     await app.keyboard.press('Escape');
     await expect.poll(() => tool(app)).toBe('sharpen');
-    expect(await lit()).toBe(true);
+    // (the toolbar is drawn anew a frame after the tool changes)
+    await expect.poll(lit).toBe(true);
     expect(await columns()).toBe(before + 1);
     expect(await corner()).toEqual(at);
   });

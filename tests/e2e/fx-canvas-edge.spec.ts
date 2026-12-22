@@ -133,6 +133,9 @@ const compare = (app: Page, kind: string, names: string[], most: number) => app.
   return wrong;
 }, [names.map(n => [n, EFFECTS[n]] as const), PLACES, kind, most] as const);
 
+// (levels: a blur of a blur is rounded a little differently on a canvas of another size, by 3 in WebKit on Linux)
+const OFF = 3;
+
 test.describe('layer effects at the edges of the picture', () => {
   // (every effect on a plain layer, in several tests: WebKit takes its time)
   const all = Object.keys(EFFECTS);
@@ -142,12 +145,12 @@ test.describe('layer effects at the edges of the picture', () => {
     ['satin and bevels', all.filter(n => !/stroke|glow|shadow/.test(n))],
   ] as const) {
     test(`a layer's ${what} are as in a larger picture, whole and in a preview`, async ({ app }) => {
-      expect(await compare(app, 'a layer', names, 2)).toEqual([]);
+      expect(await compare(app, 'a layer', names, OFF)).toEqual([]);
     });
   }
   for (const kind of KINDS) {
     test(`${kind}: its effects are as in a larger picture, whole and in a preview`, async ({ app }) => {
-      expect(await compare(app, kind, SOME, 2)).toEqual([]);
+      expect(await compare(app, kind, SOME, OFF)).toEqual([]);
     });
   }
 });

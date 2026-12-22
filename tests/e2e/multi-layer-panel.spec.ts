@@ -31,7 +31,10 @@ async function choose(app: Page, ...list: string[]) {
   await name(app, list[0]).click();
   for (const n of list.slice(1)) await name(app, n).click({ modifiers: ['ControlOrMeta'] });
   await expect.poll(async () => (await chosen(app)).names.sort()).toEqual([...list].sort());
+  await rest(app);
 }
+/** The panel drawn anew for what was done, a frame later: its fields are made again, and one typed into before that is gone. */
+const rest = (app: Page) => app.evaluate(() => window.__photopane.settle());
 async function only(app: Page, n: string) {
   await app.evaluate(n => window.__photopane.setActiveLayer(window.__photopane.layers().find(l => l.name === n)!.id), n);
   await expect.poll(async () => (await chosen(app)).names).toEqual([n]);
@@ -491,6 +494,7 @@ test.describe('the top of the panel with several layers selected', () => {
     // the same now: the value shows
     await expect(field).toHaveValue('100');
     steps = (await history(app)).index;
+    await rest(app);
     await field.fill('50');
     await field.press('Enter');
     await expect.poll(async () => [(await layer(app, 'A')).opacity, (await layer(app, 'C')).opacity]).toEqual([0.5, 0.5]);

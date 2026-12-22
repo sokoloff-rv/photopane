@@ -161,16 +161,6 @@ export function landingOutline(poly: P[], h: H, ref: P, reach: { x: number; y: n
   return c.map(p => { const k = w(p); return { x: X(p) / k, y: Y(p) / k }; });
 }
 
-/**
- * Does all of the polygon land under a homography: is every corner on the same side of the line where the perspective
- * turns over as `ref` (a point that does land)? Then its outline there is the corners taken across, and nothing of it
- * is cut away (see landingOutline).
- */
-export function landsWhole(poly: P[], h: H, ref: P): boolean {
-  const w = (p: P) => h[6] * p.x + h[7] * p.y + 1, wr = w(ref), s = Math.sign(wr) || 1;
-  return poly.every(p => s * w(p) > Math.abs(wr) * 1e-9);
-}
-
 /** Which pair of opposite sides crosses: top and bottom (0), left and right (1), or neither (−1). */
 function crossedSides(q: Quad): -1 | 0 | 1 {
   /** which side of the line through a and b point p is on (0: on it) */

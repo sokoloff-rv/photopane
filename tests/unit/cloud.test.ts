@@ -106,6 +106,14 @@ describe('texts', () => {
     expect(prices[1]).toContain('The price of a cloud command is in its window before you run it');
   });
 
+  it('Learn says where Generative Fill is found, and that the selection goes before its result is moved or deleted', () => {
+    const fill = learnAi('Generative Fill (AI)');
+    expect(fill[0]).toContain('Этот пункт есть в меню инструментов выделения и «Перемещения», а у кистей правый клик открывает их параметры');
+    expect(fill[1]).toContain('The item is in the menu of the selection tools and the Move tool; with a brush, a right click opens the brush options');
+    expect(fill[0]).toContain('Прежде чем двигать или удалять результат, снимите выделение (Ctrl+D)');
+    expect(fill[1]).toContain('Before you move or delete the result, deselect (Ctrl+D)');
+  });
+
   it('Learn gives the sizes of the models and the limits of the services that the program goes by', () => {
     const [up, bg, fill] = ['Upscale (AI)', 'Remove Background (AI)', 'Content-Aware Fill'].map(learnAi);
     for (const [text, name, id] of [[up, 'Real-ESRGAN', 'esrgan'], [bg, 'BiRefNet Lite', 'birefnet'], [bg, 'IS-Net', 'isnet'], [fill, 'MI-GAN', 'migan'], [fill, 'LaMa', 'lama']] as const) {

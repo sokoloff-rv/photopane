@@ -5,6 +5,24 @@ import { openColorPicker } from './colorpicker';
 import { sizeToPos, posToSize } from './sizecurve';
 import { evalNumber } from './numexpr';
 
+/** Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y (⌘ on a Mac): the editor's Undo and Redo. */
+export const isUndoKey = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyZ' || (e.code === 'KeyY' && !e.shiftKey));
+
+/**
+ * What hands the keyboard on from this number field, about to be drawn anew, to the one drawn in its place: to its box,
+ * with the caret (or what is selected) where it was from the end of the number, so that typing goes on there; or to its
+ * slider (reached with Tab). Null when neither has it.
+ */
+export function keysOf(field: Element): ((to: Element) => void) | null {
+  const a = document.activeElement;
+  if (!a || !field.contains(a) || !a.matches('.num-input, .range')) return null;
+  const focus = (to: Element, part: string) => { const n = to.querySelector<HTMLInputElement>(part)!; n.focus({ preventScroll: true }); return n; };
+  // (the slider is there to take the keys only while it is open)
+  if (a.matches('.range')) return to => { to.querySelector<HTMLElement>('.num-arrow')!.click(); focus(to, '.range'); };
+  const { value, selectionStart: from, selectionEnd } = a as HTMLInputElement, after = value.length - selectionEnd!, caret = from === selectionEnd;
+  return to => { const n = focus(to, '.num-input'), end = Math.max(0, n.value.length - after); n.setSelectionRange(caret ? end : Math.min(from!, end), end); };
+}
+
 /** The end of a drag: the button let go, or the finger's drag taken by the browser (to scroll): no more of it comes. */
 const LET_GO = ['pointerup', 'pointercancel'] as const;
 
@@ -49,6 +67,9 @@ export function numberField(opts: {
   const box = el('div', { class: 'num-box' }, input, opts.unitOutside ? null : unit, arrow);
   const root = el('div', { class: 'num-field' }, label, box, opts.unitOutside ? unit : null, pop) as any;
 
+  /** What the box showed before anything was typed in it. */
+  let shown = input.value;
+  const show = (text: string) => { input.value = shown = text; };
   /** The value shown has been given, but not for good yet: a drag, or a key held down, is under way. */
   let pending = false;
   /** A value as the field takes it: on its steps, within its limits. */
@@ -57,7 +78,7 @@ export function numberField(opts: {
     v = fit(v);
     value = v;
     pending = !final;
-    input.value = v.toFixed(dec);
+    show(v.toFixed(dec));
     if (!bySlider) range.value = String(toPos(v));
     opts.onChange(v, final);
   };
@@ -73,7 +94,7 @@ export function numberField(opts: {
    * drawn anew, gets no more keys, and WebKit does not tell it that it was left.)
    */
   const stepBy = (d: number) => { window.addEventListener('keyup', keyUp, true); apply(value + d, false); };
-  root.set = (v: number) => { value = v; input.value = v.toFixed(dec); range.value = String(toPos(v)); };
+  root.set = (v: number) => { value = v; show(v.toFixed(dec)); range.value = String(toPos(v)); };
   /** The field made one for another unit (it has one, and no size scale); its value is then `set` in that unit. */
   root.adapt = (o: { min: number; max: number; step: number; unit: string }) => {
     Object.assign(opts, o);
@@ -152,8 +173,21 @@ export function numberField(opts: {
   }
 
   // a number or arithmetic on numbers («1920*2»); anything else puts the value back
-  input.addEventListener('change', () => { const v = evalNumber(input.value); if (v !== null) apply(v, true); else input.value = value.toFixed(dec); });
+  input.addEventListener('change', () => { const v = evalNumber(input.value); if (v !== null) apply(v, true); else show(value.toFixed(dec)); });
+  // (emptied from outside, where the layers it is for differ)
+  input.addEventListener('focus', () => { shown = input.value; });
+  /**
+   * Undo and Redo are the editor's (app.ts onKeyDown) while nothing has been typed in the box since its value was
+   * given; the text typed has the browser's own Undo. What an arrow key held down has changed is a step first. (With
+   * a window open the editor takes no keys, from a field of the window neither.)
+   */
+  const lettingUndo = (e: KeyboardEvent) => {
+    if (!isUndoKey(e) || input.value !== shown) return false;
+    finish();
+    return true;
+  };
   input.addEventListener('keydown', e => {
+    if (lettingUndo(e)) return;
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -175,12 +209,13 @@ export function numberField(opts: {
   };
   range.addEventListener('pointerdown', () => { for (const ev of LET_GO) window.addEventListener(ev, letGo); });
   range.addEventListener('input', () => apply(fromPos(parseFloat(range.value)), false, true));
-  if (lg) range.addEventListener('keydown', e => {
+  range.addEventListener('keydown', e => {
+    if (lettingUndo(e)) return;
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
     if (!dir) return;
     e.preventDefault(); e.stopPropagation();
-    // about 4 % per press (at least one step), so small and large sizes move alike
-    stepBy(dir * Math.max(step, Math.round(value * 0.04 / step) * step));
+    // (on the size scale about 4 % per press, at least one step, so small and large sizes move alike)
+    stepBy(dir * (lg ? Math.max(step, Math.round(value * 0.04 / step) * step) : step));
   });
   range.addEventListener('change', finish);
   arrow.addEventListener('click', e => {
@@ -249,7 +284,8 @@ export function select<T extends string>(options: { value: T; label: string }[],
   }
   s.value = value;
   s.addEventListener('change', () => onChange(s.value as T));
-  s.addEventListener('keydown', e => e.stopPropagation());
+  // (Undo and Redo go on to the editor, which takes them from the blend list: app.ts onKeyDown)
+  s.addEventListener('keydown', e => { if (!isUndoKey(e)) e.stopPropagation(); });
   if (/\bfit\b/.test(cls)) roomInDropDown(s);
   return s;
 }

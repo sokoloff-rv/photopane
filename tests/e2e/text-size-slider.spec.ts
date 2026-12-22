@@ -283,6 +283,65 @@ test.describe('the number fields of the Type tool', () => {
     }
   });
 
+  test('Ctrl+Z straight after an arrow key undoes it, and the field, drawn anew, shows the size there is and keeps the keyboard; on its slider too', async ({ app }) => {
+    await build(app);
+    const n = await steps(app), f = field(app), input = f.locator('.num-input'), range = f.locator('input.range');
+    await input.click();
+    for (const [part, key] of [[input, 'ArrowUp'], [range, 'ArrowRight']] as const) {
+      if (part === range) { await f.locator('.num-arrow').click(); await input.focus(); await app.keyboard.press('Tab'); }
+      await app.keyboard.press(key);
+      await settle(app);
+      const one = await shown(app);
+      await app.keyboard.press(key);
+      await settle(app);
+      expect(await steps(app)).toBe(n + 2);
+      await undo(app);
+      expect(await steps(app)).toBe(n + 1);
+      expect(await sizes(app)).toEqual(Array(11).fill(one));
+      expect(await shown(app)).toBe(one);
+      await expect(part).toBeFocused();
+      // (the next arrow key goes on from there)
+      await app.keyboard.press(key);
+      await settle(app);
+      expect(await shown(app)).toBeGreaterThan(one);
+      await undo(app);
+      await undo(app);
+      expect(await sizes(app)).toEqual(Array(11).fill(30));
+      expect(await shown(app)).toBe(30);
+      await expect(part).toBeFocused();
+      await app.keyboard.press('Control+Shift+z');
+      await settle(app);
+      expect(await shown(app)).toBe(one);
+      await undo(app);
+      expect(await steps(app)).toBe(n);
+    }
+    // (what is typed next goes where it would have: at the end after an arrow key, in place of what is selected)
+    for (const keys of [['ArrowUp', 'Control+z', 'Backspace', 'Backspace', 'Backspace', 'Backspace'], ['Control+a', 'Control+Shift+z', 'Control+z']]) {
+      await input.click();
+      for (const k of keys) { await app.keyboard.press(k); await settle(app); }
+      await app.keyboard.type('72');
+      await expect(input).toHaveValue('72');
+      await app.keyboard.press('Enter');
+      expect(await sizes(app)).toEqual(Array(11).fill(72));
+      await undo(app);
+      expect(await steps(app)).toBe(n);
+    }
+    // (pressed elsewhere, the keyboard does not go to a field)
+    await input.blur();
+    await app.keyboard.press('Control+Shift+z');
+    await settle(app);
+    expect(await steps(app)).toBe(n + 1);
+    await expect(f.locator('input:focus')).toHaveCount(0);
+    // (nor when the options are drawn anew for something else: after a click on Italic the keys are the editor's)
+    await input.click();
+    await app.locator('.optionsbar .seg-btn').first().click();
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.italic)).toBe(true);
+    await expect(f.locator('input:focus')).toHaveCount(0);
+    await app.keyboard.press('v');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('move');
+  });
+
   // (each repeat of the key was a step, and a few seconds of it pushed everything else out of History)
   test('an arrow key held down in the field or on its slider is one Undo step, and the text follows it', async ({ app }) => {
     await build(app);

@@ -323,4 +323,148 @@ test.describe('numeric fields', () => {
     await expect(style).toHaveCount(0);
     await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('cmd.layerStyle');
   });
+
+  /** A picture of one layer, with three steps to undo: made, its opacity set to 80 % and to 60 %. The Brush in hand. */
+  async function steps(page: Page) {
+    await page.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 100 });
+      const l = await pp.addLayer({ name: 'Mark', x: 40, y: 20, width: 80, height: 40, fill: '#3366cc' });
+      for (const opacity of [0.8, 0.6]) await pp.setLayer(l.id, { opacity });
+      await pp.setTool('brush');
+    });
+  }
+  /** Where History is, and the layer's opacity (in percent) and blend mode, once drawn. */
+  const at = (page: Page) => page.evaluate(async () => { const pp = window.__photopane; await pp.settle(); const l = pp.layer(); return { step: pp.history().index, opacity: Math.round(l.opacity * 100), blend: l.blend }; });
+
+  // (the editor took no keys from a field at all: Ctrl+Z after an arrow key, or a click into a field, did nothing)
+  test('Undo and Redo pressed in a field in which nothing is typed are the editor\'s; the field shows what there is then and goes on taking the arrow keys', async ({ app }) => {
+    await steps(app);
+    const { step: n } = await at(app);
+    // of the options bar: only clicked into, and after an arrow key
+    const size = optionsField(app, 'Size').locator('.num-input'), was = +(await size.inputValue());
+    await size.click();
+    await app.keyboard.press('Control+z');
+    expect(await at(app)).toEqual({ step: n - 1, opacity: 80, blend: 'normal' });
+    await app.keyboard.press('Control+Shift+z');
+    expect((await at(app)).step).toBe(n);
+    await app.keyboard.press('Meta+z');
+    expect((await at(app)).step).toBe(n - 1);
+    await app.keyboard.press('ArrowUp');
+    await expect(size).toHaveValue(String(was + 1));
+    await app.keyboard.press('Control+y');
+    expect((await at(app)).step).toBe(n);
+    await expect(size).toBeFocused();
+    await expect(size).toHaveValue(String(was + 1));
+
+    // of the Layers panel: straight after arrow keys, in the field and on its slider
+    const field = layersOpacity(app), input = field.locator('.num-input'), range = field.locator('input.range');
+    await input.click();
+    for (const part of [input, range]) {
+      if (part === range) { await field.locator('.num-arrow').click(); await input.focus(); await app.keyboard.press('Tab'); }
+      await app.keyboard.press('ArrowDown');
+      await app.keyboard.press('ArrowDown');
+      expect(await at(app)).toMatchObject({ step: n + 2, opacity: 58 });
+      await app.keyboard.press('Control+z');
+      expect(await at(app)).toMatchObject({ step: n + 1, opacity: 59 });
+      await expect(input).toHaveValue('59');
+      await expect(part).toBeFocused();
+      await app.keyboard.press('Control+z');
+      await app.keyboard.press('ArrowUp');
+      expect(await at(app)).toMatchObject({ step: n + 1, opacity: 61 });
+      await app.keyboard.press('Control+z');
+      // (held down: what it has changed so far is a step, and that is undone)
+      for (let i = 0; i < 4; i++) await app.keyboard.down('ArrowDown');
+      expect(await at(app)).toMatchObject({ step: n, opacity: 56 });
+      await app.keyboard.press('Control+z');
+      expect(await at(app)).toMatchObject({ step: n, opacity: 60 });
+      await app.keyboard.up('ArrowDown');
+      expect(await at(app)).toMatchObject({ step: n, opacity: 60 });
+      await app.keyboard.press('Control+y');
+      expect(await at(app)).toMatchObject({ step: n + 1, opacity: 56 });
+      await app.keyboard.press('Control+z');
+      await expect(part).toBeFocused();
+    }
+
+    // the key held down is not drawn for each of its repeats, which takes a while each on a large picture
+    await input.click();
+    const drawn = await app.evaluate(() => {
+      const v = window.__photopane.app.viewport, render = v.render;
+      let n = 0;
+      v.render = function (...a) { n++; return render.apply(this, a); };
+      try { for (const repeat of [false, true, true]) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, repeat, bubbles: true, cancelable: true })); } finally { v.render = render; }
+      return n;
+    });
+    expect(drawn).toBe(1);
+    expect((await at(app)).step).toBe(n - 3);
+    for (let i = 0; i < 3; i++) await app.keyboard.press('Control+y');
+    expect((await at(app)).step).toBe(n);
+
+    // the Crop tool's own two fields
+    await app.evaluate(() => window.__photopane.setTool('crop'));
+    await app.locator('.optionsbar .crop-num input').first().click();
+    await app.keyboard.press('Control+z');
+    expect((await at(app)).step).toBe(n - 1);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.redo(); await pp.setTool('brush'); });
+
+    // and in its blend list, closed
+    const blend = app.locator('.layers-top .blend-select');
+    await blend.focus();
+    await app.keyboard.press('ArrowDown');
+    const first = (await at(app)).blend;
+    expect(first).not.toBe('normal');
+    await app.keyboard.press('ArrowDown');
+    await app.keyboard.press('Control+z');
+    expect(await at(app)).toMatchObject({ step: n + 1, blend: first });
+    await expect(blend).toBeFocused();
+    await app.keyboard.press('Control+z');
+    expect(await at(app)).toMatchObject({ step: n, blend: 'normal' });
+    await app.keyboard.press('ArrowDown');
+    expect(await at(app)).toMatchObject({ step: n + 1, blend: first });
+  });
+
+  test('with something typed they are the text\'s, in a window they undo nothing in the picture, and no other of the editor\'s keys comes through', async ({ app }) => {
+    await steps(app);
+    const { step: n } = await at(app);
+    // (whether the page left the key to the browser)
+    await app.evaluate(() => { const w = window as unknown as { __left: boolean | null }; w.__left = null; window.addEventListener('keydown', e => { if (e.code === 'KeyZ' || e.code === 'KeyY') setTimeout(() => { w.__left = !e.defaultPrevented; }, 0); }, true); });
+    const left = async () => { await app.evaluate(() => window.__photopane.settle()); return app.evaluate(() => (window as unknown as { __left: boolean | null }).__left); };
+    for (const input of [optionsField(app, 'Size').locator('.num-input'), layersOpacity(app).locator('.num-input')]) {
+      const was = await input.inputValue();
+      await input.click();
+      await app.keyboard.press('Control+a');
+      await app.keyboard.type('33');
+      for (const key of ['Control+z', 'Control+Shift+z', 'Control+y']) {
+        await app.keyboard.press(key);
+        expect((await at(app)).step, key).toBe(n);
+        // (once the browser has given the old number back, nothing is typed any more, and the next key is the editor's)
+        if (await input.inputValue() === was) break;
+        expect(await left(), key).toBe(true);
+      }
+      await input.fill('33');
+      await app.keyboard.press('Control+j');
+      await app.keyboard.press('Enter');
+      await input.click();
+      const before = await at(app), layers = () => app.evaluate(() => window.__photopane.layers().length);
+      for (const key of ['Control+j', 'Control+Shift+n', 'Delete', 'b', 'v']) await app.keyboard.press(key);
+      expect((await at(app)).step).toBe(before.step);
+      expect(await layers()).toBe(2);
+      expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
+      await app.evaluate(async n => { const pp = window.__photopane; (document.activeElement as HTMLElement).blur(); while (pp.history().index > n) await pp.undo(); await pp.settle(); }, n);
+    }
+    // another list than the blend modes'
+    await app.evaluate(() => window.__photopane.setTool('text'));
+    await app.locator('.optionsbar .weight-select').focus();
+    await app.keyboard.press('Control+z');
+    expect((await at(app)).step).toBe(n);
+    // a window's field
+    await app.evaluate(() => { void window.__photopane.run('imageSize'); });
+    const dlg = await opened(app, 'Image Size');
+    await row(app, 'Image Size', 'Width').locator('.num-input').click();
+    await app.keyboard.press('ArrowUp');
+    await app.keyboard.press('Control+z');
+    expect((await at(app)).step).toBe(n);
+    await expect(row(app, 'Image Size', 'Width').locator('.num-input')).toHaveValue('201');
+    await dlg.locator('.btn', { hasText: 'Cancel' }).click();
+  });
 });

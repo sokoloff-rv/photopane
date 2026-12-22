@@ -5,7 +5,7 @@ import { Layer, BLEND_MODES, BlendMode, FX_KINDS, fxOf, listedEffects, removeEff
 import { Doc } from '../../core/document';
 import { Panel } from './panel';
 import { icon } from '../icons';
-import { numberField, select, iconButton } from '../controls';
+import { numberField, select, iconButton, keysOf } from '../controls';
 import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
@@ -100,9 +100,10 @@ export class LayersPanel extends Panel {
   /** These layers selected together (layers copied in from another document); the active one stays active. */
   setSelected(d: Doc, layers: Layer[]) { d.picked = new Set(layers.map(l => l.id)); }
 
-  render() {
+  /** `keepKeys`: the control at its top that has the keyboard goes on having it (see App.keepKeys). */
+  render(keepKeys = false) {
     this.renderTitle();
-    this.renderTop();
+    this.renderTop(keepKeys);
     this.renderBottom();
     // a name being typed stays, with its text and cursor, in the row drawn anew (a redraw asked for by the first click
     // of the double click that began it came after it, and took the field away)
@@ -137,7 +138,10 @@ export class LayersPanel extends Panel {
     }
   }
 
-  private renderTop() {
+  private renderTop(keepKeys: boolean) {
+    // (each change made here draws them anew: the control the keys were going to gets them again, or the next arrow key
+    // moved the layer. Not the list after a choice with the mouse)
+    const keys = keepKeys ? keysOf(this.top) : null, listKeys = keepKeys && !!this.top.querySelector('.blend-select:focus:not([data-by-mouse])');
     this.top.innerHTML = '';
     const d = app.doc, l = d?.active;
     // (they show the active layer's values, or «—» where the selected layers differ; what is set goes to every layer
@@ -147,12 +151,20 @@ export class LayersPanel extends Panel {
     const modes = BLEND_MODES.filter(m => m !== '-' || true).map(m => ({ value: m as BlendMode, label: m === '-' ? '-' : t('blend.' + m) }));
     if (l?.isGroup) modes.unshift({ value: 'pass-through', label: t('blend.pass-through') });
     const blend = select(modes, (l?.blend || 'normal') as BlendMode, v => {
+      app.keepKeys = true;
       if (!l || !this.finishTool(l)) return;
       // (Pass Through is a group's only)
       for (const x of all()) if (v !== 'pass-through' || x.isGroup) { x.blend = v; x.touch(); }
       app.commit('h.layerProps');
     }, 'blend-select');
     blend.disabled = !l;
+    blend.addEventListener('pointerdown', () => { blend.dataset.byMouse = ''; });
+    blend.addEventListener('keydown', e => {
+      // (Esc closes the drop-down the mouse has opened)
+      if (e.key !== 'Escape') delete blend.dataset.byMouse;
+      // (a key held down chooses once, not a mode and a step for each repeat; Tab goes on)
+      if (e.repeat && e.key !== 'Tab') e.preventDefault();
+    });
     if (l && ls.some(x => x.blend !== l.blend)) {
       const mixed = el('option', { value: '', disabled: true }, '—') as HTMLOptionElement;
       blend.prepend(mixed);
@@ -163,6 +175,7 @@ export class LayersPanel extends Panel {
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
       onChange: (v, final) => {
+        app.keepKeys = true;
         if (!l || !this.finishTool(l)) return;
         const opacities = () => all().map(x => x.opacity).join();
         was ??= opacities();
@@ -185,6 +198,7 @@ export class LayersPanel extends Panel {
     lock.addEventListener('click', () => app.run('lockAlpha'));
     // one row: blend mode, opacity, lock (its tooltip names it); a narrow panel moves the last ones down
     this.top.append(el('div', { class: 'layers-top-row' }, blend, opacity, lock));
+    if (keys) keys(opacity); else if (listKeys) blend.focus({ preventScroll: true });
   }
 
   private renderBottom() {

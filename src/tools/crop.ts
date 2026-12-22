@@ -9,7 +9,7 @@ import { warpMask } from '../core/maskpixels';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
 import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import { contentTargets, snapEdges } from '../core/contentbounds';
-import { select, checkbox, iconButton, sep, labelled } from '../ui/controls';
+import { select, checkbox, iconButton, sep, labelled, isUndoKey } from '../ui/controls';
 import { span, spacer, endGroup, textButton } from './transform';
 import { convexQuad, cropCorner } from './transformgeometry';
 import { css } from '../core/color';
@@ -234,7 +234,12 @@ export class CropTool extends Tool<CropOpts> {
         if (isW) this.setCustom(kindSel.value as 'ratio' | 'px', val, other()); else this.setCustom(kindSel.value as 'ratio' | 'px', other(), val);
       };
       i.addEventListener('change', commit);
-      i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } e.stopPropagation(); });
+      i.addEventListener('keydown', e => {
+        // (Undo and Redo are the editor's while nothing is typed, as in a number field)
+        if (isUndoKey(e) && i.value === String(+value.toFixed(2))) return;
+        if (e.key === 'Enter') { e.preventDefault(); i.blur(); }
+        e.stopPropagation();
+      });
       return { box, i };
     };
     const kindSel = select<'ratio' | 'px'>([{ value: 'ratio', label: t('opt.cropUnitRatio') }, { value: 'px', label: t('opt.cropUnitPx') }], v.kind, k => {

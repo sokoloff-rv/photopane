@@ -36,6 +36,7 @@ import { MAX_BRUSH_SIZE } from './ui/sizecurve';
 import { forgetSharp } from './ui/resample';
 import { emptyPool } from './core/render';
 import { onThemeChange } from './ui/theme';
+import { isUndoKey } from './ui/controls';
 import { showBuildInTitle } from './version';
 import { showPageMeta } from './pagemeta';
 
@@ -351,7 +352,8 @@ export class App {
 
   /**
    * What waits for the next frame (see update) done now: afterwards nothing is left to draw. For the test access
-   * (testhooks.ts), so that what it reads is the picture and the panels as they are drawn, whether or not frames come.
+   * (testhooks.ts), so that what it reads is the picture and the panels as they are drawn, whether or not frames come;
+   * and for Undo pressed in a field (onKeyDown).
    */
   flushPending() {
     if (!this.raf) return;
@@ -379,11 +381,19 @@ export class App {
     this.update('paint');
   }
 
+  /**
+   * What is drawn next answers Undo or Redo, or a change made in a field or a list of a panel: the one that has the
+   * keyboard then keeps it though it is drawn anew. (After a change made elsewhere the keys are the editor's.)
+   */
+  keepKeys = false;
+
   /** Synchronous canvas refresh (used during strokes). */
   private flush() {
     this.raf = 0;
     const p = this.pending;
     this.pending = new Set();
+    const keepKeys = this.keepKeys;
+    this.keepKeys = false;
     const all = p.has('all');
     const full = all || p.has('canvas');
     if (full) this.doc?.invalidate();
@@ -399,11 +409,11 @@ export class App {
     // (another layer chosen in the Layers panel: View → Show Layer Edges frames it)
     if (canvas || p.has('view') || p.has('overlay') || (p.has('layers') && this.settings.layerEdges === true)) this.viewport.renderOverlay();
     if (this.split && (canvas || p.has('view'))) this.syncPartner();
-    if (all || p.has('layers')) this.layersPanel.render();
+    if (all || p.has('layers')) this.layersPanel.render(keepKeys);
     if (all || p.has('history')) this.historyPanel.render();
     if (all || p.has('tabs')) this.tabs.render();
     else if (canvas || p.has('view')) this.tabs.refreshZoom();
-    if (all || p.has('options')) { this.optionsbar.render(); this.toolbar.render(); }
+    if (all || p.has('options')) { this.optionsbar.render(keepKeys); this.toolbar.render(); }
     if (all || p.has('colors')) this.toolbar.renderColors();
     if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render(); else this.statusbar.renderHint();
     if (all) this.menubar.render();
@@ -695,6 +705,7 @@ export class App {
   historyGo(fn: (d: Doc) => void) {
     const d = this.doc;
     if (!d) return;
+    this.keepKeys = true;
     // a tool's work under way (a transform, a stroke) is only cancelled, as by Esc: the step before it stays
     // (it was undone too, and a layer just pasted to be scaled went with the transform)
     if (this.tool.busy()) { this.tool.cancel(); return; }
@@ -927,7 +938,8 @@ export class App {
     if (dialogOpen()) return;
     const tgt = e.target as HTMLElement;
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
-    if (typing) return;
+    // (Undo and Redo come through from a number field in which nothing is typed, see numberField, and from the blend list)
+    if (typing && !(isUndoKey(e) && tgt.matches('.num-input, .num-pop .range, .blend-select'))) return;
     // (Enter and Space on a button of the layers list reached with the keyboard press it, as the browser does: not a
     // shortcut. Space with the pointer over the canvas pans all the same)
     const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;
@@ -956,6 +968,9 @@ export class App {
         // an open popup menu goes, as the menu bar's does: its items were made for what was there before
         closeContextMenu();
         this.run(c.id);
+        // (from a field: drawn now, not in the next frame, as an arrow key right after goes on from the value shown;
+        // not for each repeat of the key held down, which takes a while each on a large picture)
+        if (typing && !e.repeat) this.flushPending();
         return;
       }
     }

@@ -192,6 +192,19 @@ test.describe('the keyboard while a text is edited', () => {
     expect(await state(app)).toMatchObject({ text: 'Hello', edited: true, tool: 'text' });
   });
 
+  // (Chromium took the button for one reached with Tab then, and the text did not get the keyboard back)
+  test('a key pressed on a button that was clicked, before the text has the keyboard back, does not keep it from the text', async ({ app }) => {
+    await typing(app);
+    // (the page busy after the click: what waits for a moment comes after the key)
+    await app.evaluate(() => { const later = window.setTimeout; window.setTimeout = ((f: () => void, ms = 0) => later(f, ms + 300)) as typeof setTimeout; });
+    await field(app, 'Size').locator('.num-arrow').click();
+    await app.keyboard.press('Shift');
+    await app.keyboard.press('ArrowRight');
+    await inText(app);
+    await app.keyboard.type('!');
+    expect(await state(app)).toMatchObject({ text: 'Hello!', edited: true, tool: 'text' });
+  });
+
   // (a name typed after a click on a tab went into the text, in place of the letters selected)
   test('the open font menu keeps its keys: a name typed after a click on its tab or beside its fields goes into the search, never into the text', async ({ app }) => {
     await typing(app);

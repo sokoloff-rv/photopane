@@ -830,6 +830,7 @@ const D: Record<string, [string, string]> = {
   'ai.outpaint.hint': ['Поле можно оставить пустым: тогда ИИ продолжит то, что есть на снимке.', 'You can leave this empty: the AI then continues what is in the photo.'],
   'ai.outpaint.anyLang': ['{0} понимает и русский, но английский лучше.', '{0} understands descriptions in many languages, but English works best.'],
   'ai.outpaint.sent': ['Часть снимка внутри рамки отправится в {0}, а стоимость спишется с вашего счёта в этом сервисе. Сам снимок не изменится: новая область появится на отдельном слое.', 'The part of the image inside the frame will be sent to {0}, and the cost will be charged to your account there. The image itself won\'t change: the new area goes on a layer of its own.'],
+  'ai.outpaint.beyond': ['Отправится и та часть снимка, которая сейчас за краем холста и не видна: при кадрировании она вернётся в изображение.', 'This includes the part of the photo that is now beyond the edge of the canvas, where you can\'t see it: the crop brings it back.'],
   'ai.outpaint.reduced': ['Снимок отправится уменьшенным до {0} пикс., поэтому новая область может получиться менее чёткой, чем он сам.', 'The photo will be sent at a smaller size, {0} px, so the new area may look less sharp than the photo itself.'],
   'ai.fillLayer': ['Генеративная заливка', 'Generative Fill'],
   'ai.fill.example': ['деревянная скамейка в тени', 'a wooden bench in the shade'],

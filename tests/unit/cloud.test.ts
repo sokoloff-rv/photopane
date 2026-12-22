@@ -140,6 +140,15 @@ describe('texts', () => {
     expect(JSON.stringify(GUIDE) + readFileSync('src/i18n.ts', 'utf8')).not.toMatch(/AI fill|Fill in with AI/);
   });
 
+  it('Crop\'s window has a sentence for what past the canvas is sent with the rest, and Learn says it where it tells what is sent and how to extend', () => {
+    expect(tAll('ai.outpaint.beyond')).toEqual([expect.stringMatching(/^Отправится и та часть снимка, которая сейчас за краем холста и не видна/), expect.stringMatching(/^This includes the part of the photo that is now beyond the edge of the canvas/)]);
+    const [extend, sent] = ['Extending with AI when cropping', 'What is sent to the cloud'].map(learnAi);
+    expect(extend[0]).toContain('в том числе то, что сейчас не видно за краем холста и при кадрировании вернётся. Если такое есть, окно об этом скажет');
+    expect(extend[1]).toContain('including anything beyond the edge of the canvas that you can\'t see now and the crop brings back. The window tells you');
+    expect(sent[0]).toContain('«Дорисовать через ИИ» отправляет часть снимка внутри рамки «Кадрирования», вместе с тем, что не видно за краем холста');
+    expect(sent[1]).toContain('Extend with AI sends the part of the photo inside the crop frame, including what is hidden beyond the edge of the canvas');
+  });
+
   it('Learn says that Batch Processing sends images whole and, where the price depends on the size, what its window tells of it', () => {
     const [sent, prices] = ['What is sent to the cloud', 'Prices, balance, and spending'].map(learnAi);
     expect(sent[0]).toContain('«Пакетная обработка» отправляет каждое изображение целиком'); expect(sent[1]).toContain('Batch Processing sends every image whole');

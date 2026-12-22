@@ -443,6 +443,49 @@ test.describe('Crop beyond the canvas with «Extend with AI» (#12800)', () => {
     }
   });
 
+  /** The window's sentence for what is sent though the canvas does not show it. */
+  const BEYOND = 'This includes the part of the photo that is now beyond the edge of the canvas, where you can\'t see it: the crop brings it back.';
+  for (const how of ['moved past the edge', 'cropped before with the cropped pixels kept'] as const) test(`a photo ${how}: the window says that what is not seen of it is sent too`, async ({ app }) => {
+    await app.evaluate(async how => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 900, height: 600, background: '#6a9' });
+      const l = pp.app.doc!.layers[0], g = l.content.ctx;
+      // (someone at the right, whom the canvas does not show any more)
+      g.fillStyle = 'rgb(250,20,250)'; g.fillRect(700, 200, 150, 250);
+      l.content.markDirty({ x: 700, y: 200, w: 150, h: 250 }); l.touch(); pp.app.commit('h.layerProps');
+      if (how === 'moved past the edge') { l.content.x += 260; l.touch(); pp.app.commit('tool.move'); }
+    }, how);
+    if (how !== 'moved past the edge') { await setFrame(app, { x: 0, y: 0, w: 640, h: 600 }, { deletePixels: false }); await apply(app); await idle(app); }
+    await standIn(app);
+    await setFrame(app, { x: how === 'moved past the edge' ? 260 : 0, y: 0, w: 1000, h: 600 });
+    await apply(app);
+    const win = dialog(app, 'Extend with AI');
+    for (const s of SERVICES) {
+      await win.locator('select').selectOption(s.id);
+      await expect(win.getByText(BEYOND, { exact: true })).toBeVisible();
+    }
+    await ok(win);
+    await expect.poll(async () => (await requests(app)).length).toBe(1);
+    await idle(app);
+    const sent = await pictureSent(app);
+    expect([sent.w, sent.h]).toEqual([900, 600]);
+    expect(Array.from(sent.data.slice((300 * 900 + 750) * 4, (300 * 900 + 750) * 4 + 4))).toEqual([250, 20, 250, 255]);
+  });
+
+  test('nothing but the canvas is sent: the window says nothing of what is past it, though something small is there', async ({ app }) => {
+    await picture(app);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Badge', x: 420, y: 100, width: 40, height: 40, fill: '#fe0' }));
+    await standIn(app);
+    await setFrame(app, { x: 0, y: 0, w: 500, h: 300 });
+    await apply(app);
+    const win = dialog(app, 'Extend with AI');
+    await expect(win).toContainText('The part of the image inside the frame will be sent to Recraft');
+    await expect(win).not.toContainText('beyond the edge of the canvas');
+    await ok(win);
+    await expect.poll(async () => (await requests(app)).map(r => [r.w, r.h])).toEqual([[400, 300]]);
+    await idle(app);
+  });
+
   test('something small past the canvas that comes back, with soft edges: the new area is drawn around it, not over it', async ({ app }) => {
     await picture(app);
     await app.evaluate(async () => {

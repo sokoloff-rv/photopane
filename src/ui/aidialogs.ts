@@ -1693,14 +1693,16 @@ function askWhatToDraw(w: DrawWindow): Promise<OutpaintChoice | null> {
 }
 
 /** Before a crop that adds an area for a cloud service to draw (see askWhatToDraw); what is to appear there can be left out. */
-export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintChoice | null> {
+export function askOutpaint(d: Doc, { old, part, by }: Outpaint): Promise<OutpaintChoice | null> {
   return askWhatToDraw({
     d, title: t('cmd.outpaint'), place: 'crop', op: 'outpaint', size: () => part,
     problem: s => cloudProblem(CLOUD[s], 'outpaint', part.w, part.h, { by }),
     examples: [t('ai.outpaint.example'), t('ai.outpaint.exampleEn')], hint: t('ai.outpaint.hint'),
     sent: s => {
       const reduced = outpaintReduced(CLOUD[s], part.w, part.h, by);
-      return [t('ai.outpaint.sent', NAME[s]), ...(reduced ? [t('ai.outpaint.reduced', reduced)] : [])];
+      // (more is sent than the canvas shows now: what lies past its edge and comes back)
+      const beyond = part.w > old.w || part.h > old.h;
+      return [t('ai.outpaint.sent', NAME[s]), ...(beyond ? [t('ai.outpaint.beyond')] : []), ...(reduced ? [t('ai.outpaint.reduced', reduced)] : [])];
     },
   });
 }

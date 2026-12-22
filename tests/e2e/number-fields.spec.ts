@@ -423,6 +423,32 @@ test.describe('numeric fields', () => {
     expect(await at(app)).toMatchObject({ step: n + 1, blend: first });
   });
 
+  for (const [tool, label] of [['brush', 'Size'], ['marquee', 'Feather']] as const) {
+    test(`Undo in a field of Free Transform ends it, and the keys are the editor's then, not those of the ${label} field that comes in its place`, async ({ app }) => {
+      await app.evaluate(async tool => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 200, height: 150 });
+        await pp.addLayer({ name: 'A', x: 40, y: 40, width: 80, height: 60, fill: '#c04040' });
+        await pp.setTool(tool);
+      }, tool);
+      const now = () => app.evaluate(async () => { const pp = window.__photopane; await pp.settle(); return [pp.tool().id, document.querySelectorAll('.optionsbar input:focus').length]; });
+      const field = optionsField(app, label).locator('.num-input'), was = await field.inputValue();
+      await app.keyboard.press('ControlOrMeta+t');
+      await optionsField(app, 'W').locator('.num-input').click();
+      await app.keyboard.press('ArrowDown');
+      expect(await now()).toEqual(['transform', 1]);
+      await app.keyboard.press('ControlOrMeta+z');
+      expect(await now()).toEqual([tool, 0]);
+      await app.keyboard.press('5');
+      await expect(field).toHaveValue(was);
+      await app.keyboard.press('ControlOrMeta+t');
+      expect(await now()).toEqual(['transform', 0]);
+      await app.keyboard.press('Escape');
+      await app.keyboard.press('v');
+      expect(await now()).toEqual(['move', 0]);
+    });
+  }
+
   // (it went on from the value before, and what was typed was lost: 60 typed over 30 became 31)
   test('an arrow key goes on from the number typed and not entered yet, as one step with it', async ({ app }) => {
     await steps(app);

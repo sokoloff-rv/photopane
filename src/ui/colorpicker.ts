@@ -4,12 +4,11 @@ import { t } from '../i18n';
 import { openDialog, onDialogClose } from './dialog';
 import { numberInput } from './numexpr';
 import { app } from '../app';
-import { eyedropper } from './cursors';
 
 /** Fill and Stroke keep the editor inert. Only the part of their backdrop over the active canvas can sample. */
 function sampleThroughBackdrop(backdrop: HTMLElement) {
   const view = app.viewport;
-  const target = el('div', { style: { position: 'fixed', zIndex: '-1', cursor: eyedropper, touchAction: 'none' } });
+  const target = el('div', { style: { position: 'fixed', zIndex: '-1', cursor: 'var(--cursor-eyedropper)', touchAction: 'none' } });
   const place = () => {
     const { left, top, width, height } = view.overlay.getBoundingClientRect();
     Object.assign(target.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });

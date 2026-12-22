@@ -9,7 +9,7 @@ import { snapScene, snapGuideIn, clearSmart, snapEnabled } from '../core/snap';
 import type { Scene } from '../core/snap';
 import { drawSnapHints } from './snaphints';
 import { openCanvasContextMenu } from './contextmenu';
-import { cursorCss, eyedropper } from './cursors';
+import { cursorCss, eyedropper, onCursorsChange } from './cursors';
 import { sampleColor } from '../tools/paint';
 import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
@@ -108,6 +108,7 @@ export class Viewport {
     });
     try { ro.observe(this.main, { box: 'device-pixel-content-box' }); } catch { ro.observe(this.main); }
     this.resize();
+    onCursorsChange(() => { this.overlay.style.cursor = cursorCss(this.lastCursor); });
 
     const ov = this.overlay;
     ov.addEventListener('pointerdown', e => this.onDown(e));

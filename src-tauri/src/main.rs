@@ -161,6 +161,13 @@ fn is_portable() -> bool {
     portable_dir().is_some()
 }
 
+/// The version of the web view PhotoPane runs in. Asked on Linux (cursors.ts): "2.52.6", WebKitGTK's, an older one
+/// draws the pointers PhotoPane gives it as pictures blurred on a scaled screen.
+#[tauri::command]
+fn web_view_version() -> Result<String, String> {
+    tauri::webview_version().map_err(|e| e.to_string())
+}
+
 /// Windows: PhotoPane as the program for .psd files of this user (Edit → Settings → Open PSD Files in PhotoPane).
 /// Not in the portable version: it would leave the system pointing at wherever the stick was.
 #[tauri::command]
@@ -1152,7 +1159,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file, dragged_files])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file, dragged_files, web_view_version])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {

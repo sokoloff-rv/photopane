@@ -37,11 +37,87 @@ const shapes: Record<string, string> = {
 
 export const eyedropper = iconCursor('eyedropper', 2, 22);
 
-/** Tools can also supply their own arrow and badge, or hide the pointer to paint a brush tip. */
-export function cursorCss(name: string) {
-  return shapes[name] ?? name;
+/* ---------- the desktop app on a scaled screen ---------- */
+// The web views of the macOS and Linux apps may draw a pointer given as an SVG at one dot to a CSS pixel; on a Retina
+// or another scaled screen the system enlarges it, and it shows its squares (WKWebView with a WebKit older than Safari
+// 26.5's, WebKitGTK before 2.54.3). Browsers mostly draw it in the screen's own dots, and so does the Windows app's
+// WebView2: there the pictures stay as they are.
+
+/** A pointer as this app's web view shows it sharp; elsewhere, and until that is known, as it is. */
+let sharp = (css: string) => css;
+const listeners: (() => void)[] = [];
+const changed = () => { for (const f of listeners) f(); };
+/** Calls `f` when cursorCss gives other pointers than before (their sharp pictures are drawn, a screen of another scale). */
+export function onCursorsChange(f: () => void) { listeners.push(f); }
+
+/** The SVG of a pointer, what follows it (its hotspot and keyword) and the keyword alone. */
+const PICTURE = /^url\("(data:image\/svg[^"]+)"\)( \d+ \d+, ([a-z-]+))$/;
+
+async function drawnTwiceAsLarge(svg: string) {
+  const image = new Image();
+  image.src = svg;
+  await image.decode();
+  const c = document.createElement('canvas');
+  c.width = image.width * 2; c.height = image.height * 2;
+  c.getContext('2d')!.drawImage(image, 0, 0, c.width, c.height);
+  return c.toDataURL();
 }
 
+/**
+ * macOS: beside the SVG, a picture of twice its size for Retina screens; the web view takes the one for the screen the
+ * window is on. (A PNG: the newest WebKits show an SVG of twice the size twice as large.) Drawn once for each pointer;
+ * till then, or should it fail, the SVG alone.
+ */
+function withRetinaPictures() {
+  const made = new Map<string, string>();
+  let drawing = 0;
+  return (css: string) => {
+    const [, svg, rest] = PICTURE.exec(css) ?? [];
+    if (!svg) return css;
+    if (!made.has(css)) {
+      made.set(css, css);
+      drawing++;
+      void drawnTwiceAsLarge(svg)
+        .then(png => { made.set(css, `-webkit-image-set(url("${svg}") 1x, url("${png}") 2x)${rest}`); })
+        .catch(e => console.warn('PhotoPane: pointer', e))
+        .then(() => { if (!--drawing) changed(); });
+    }
+    return made.get(css)!;
+  };
+}
+
+/**
+ * Linux: an older WebKitGTK takes no picture for a scaled screen either (it shows one of twice the size twice as large),
+ * so there the system's own pointers stand in, by the keyword each picture has: sharp at any scale. Only the rotation
+ * arrow stays a picture: the system has none, and its keyword, a crosshair, says something else.
+ */
+function orSystemPointers() {
+  const scaled = matchMedia('(-webkit-min-device-pixel-ratio: 1.01)');
+  let drawsSharp = false;
+  scaled.addEventListener('change', changed);
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke<string>('web_view_version')).then(v => {
+    const [major, minor, patch] = v.split('.').map(Number);
+    drawsSharp = major * 1e6 + minor * 1e3 + patch >= 2_054_003;
+    if (drawsSharp) changed();
+  }).catch(e => console.warn('PhotoPane: web view version', e));
+  return (css: string) => (drawsSharp || !scaled.matches || css === shapes.rotate ? css : PICTURE.exec(css)?.[3] ?? css);
+}
+
+/** Tools can also supply their own arrow and badge, or hide the pointer to paint a brush tip. */
+export function cursorCss(name: string) {
+  return sharp(shapes[name] ?? name);
+}
+
+/** The interface's pointers, as the variables of styles.css (--cursor-default…). */
 export function initCursors() {
-  for (const [name, value] of Object.entries(shapes)) document.documentElement.style.setProperty('--cursor-' + name, value);
+  if ((window as any).__TAURI_INTERNALS__) {
+    const system = navigator.platform || navigator.userAgent;
+    if (/mac/i.test(system)) sharp = withRetinaPictures();
+    else if (/linux/i.test(system)) sharp = orSystemPointers();
+  }
+  const set = () => {
+    for (const [name, css] of Object.entries({ ...shapes, eyedropper })) document.documentElement.style.setProperty('--cursor-' + name, cursorCss(css));
+  };
+  onCursorsChange(set);
+  set();
 }

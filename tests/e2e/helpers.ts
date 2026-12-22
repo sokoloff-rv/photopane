@@ -147,3 +147,50 @@ export function layerContent(page: Page, layer?: number) {
     return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, rows };
   }, layer);
 }
+
+/**
+ * The page started anew as in the desktop app on this system, the app's side stood in for: `window.__tauri.calls` has
+ * what the page asked it, `window.__tauri.menu()` the menu it has set (macOS), `window.__tauri.choose(text)` an item
+ * chosen there. `webView`: the web view's version, as the app tells it.
+ */
+export async function startInDesktopApp(page: Page, system: 'Windows' | 'macOS' | 'Linux', webView = '') {
+  await page.addInitScript(({ system, webView }) => {
+    const w = window as any, callbacks = new Map<number, (m: unknown) => void>(), made = new Map<number, any>(), sent = new Map<number, number>();
+    let ids = 0, bar = 0;
+    const is = (key: string, value: unknown) => Object.defineProperty(navigator, key, { configurable: true, get: () => value });
+    is('userAgentData', undefined);
+    is('platform', { Windows: 'Win32', macOS: 'MacIntel', Linux: 'Linux x86_64' }[system]);
+    is('userAgent', { Windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', macOS: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', Linux: 'Mozilla/5.0 (X11; Linux x86_64)' }[system]);
+    try { localStorage.setItem('pp.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('pp.settings') || '{}'), autoUpdate: false })); } catch { /* no storage */ }
+    const calls: string[] = [];
+    // (an item given by its number is one made before)
+    const item = (i: any): any => {
+      const o = Array.isArray(i) ? made.get(i[0]) : i;
+      return { text: o.text, ...(o.item ? { item: o.item } : {}), ...(o.accelerator ? { accelerator: o.accelerator } : {}), ...(o.items ? { items: o.items.map(item) } : {}), handler: o.handler?.id };
+    };
+    const all = (i: any): any[] => [i, ...(i.items ?? []).flatMap(all)];
+    w.__tauri = {
+      calls,
+      menu: () => (bar ? item([bar]).items.map(function plain({ handler, ...i }: any): any { return i.items ? { ...i, items: i.items.map(plain) } : i; }) : null),
+      // (the messages to one handler are numbered)
+      choose: (text: string) => { const id = all(item([bar])).find(i => i.text === text).handler; callbacks.get(id)!({ index: sent.get(id) ?? 0, message: text }); sent.set(id, (sent.get(id) ?? 0) + 1); },
+    };
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    w.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+      transformCallback: (f: (m: unknown) => void) => { callbacks.set(++ids, f); return ids; },
+      unregisterCallback: (id: number) => { callbacks.delete(id); },
+      invoke: async (cmd: string, args: any) => {
+        calls.push(cmd);
+        if (cmd === 'plugin:event|listen') return args.handler;
+        if (cmd === 'plugin:menu|new') { made.set(++ids, args.options); return [ids, String(ids)]; }
+        if (cmd === 'plugin:menu|set_as_app_menu') { bar = args.rid; return null; }
+        if (cmd === 'startup_files') return [];
+        if (cmd === 'web_view_version') return webView;
+        return undefined;
+      },
+    };
+  }, { system, webView });
+  await page.reload();
+  await page.waitForFunction(() => !!window.__photopane);
+}

@@ -354,7 +354,7 @@ export class App {
   /**
    * What waits for the next frame (see update) done now: afterwards nothing is left to draw. For the test access
    * (testhooks.ts), so that what it reads is the picture and the panels as they are drawn, whether or not frames come;
-   * and for Undo pressed in a field (onKeyDown).
+   * for Undo pressed in a field (onKeyDown); and for a save, which reads the picture (io/files.ts).
    */
   flushPending() {
     if (!this.raf) return;

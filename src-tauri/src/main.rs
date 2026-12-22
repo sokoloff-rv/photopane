@@ -672,14 +672,27 @@ fn own_files(paths: Vec<String>, apps: &[std::path::PathBuf]) -> Vec<Option<Stri
         .collect()
 }
 
-/// The folders where programs keep the copies they hand over: the system's for temporary files, and the one with the
-/// private folders of apps that have their own (from the Microsoft Store; sandboxed ones on a Mac).
+/// The folders where programs keep the copies they hand over: the system's for temporary files, and their private ones
+/// (WINDOWS_APPS, MAC_APPS).
 #[cfg(any(windows, target_os = "macos", test))]
 fn apps_folders() -> Vec<std::path::PathBuf> {
-    let (home, private) = if cfg!(windows) { ("LOCALAPPDATA", "Packages") } else { ("HOME", "Library/Containers") };
-    let private = std::env::var_os(home).map(|dir| std::path::Path::new(&dir).join(private));
+    let (home, private) = if cfg!(windows) { ("LOCALAPPDATA", WINDOWS_APPS) } else { ("HOME", MAC_APPS) };
+    let home = std::env::var_os(home).map(std::path::PathBuf::from);
+    let private = private.iter().filter_map(|dir| Some(home.as_ref()?.join(dir)));
     std::iter::once(std::env::temp_dir()).chain(private).collect()
 }
+
+/// The private folders of apps from the Microsoft Store, in the user's folder of local app data.
+#[cfg(any(windows, target_os = "macos", test))]
+const WINDOWS_APPS: &[&str] = &["Packages"];
+
+/// Where programs keep their own files on a Mac, in the user's home folder: the private folders of sandboxed apps, and
+/// those several apps of one maker share (Telegram and WhatsApp keep the pictures received there, Notes its
+/// attachments); the attachments of Messages and of Mail; what programs keep only for a while. Not the whole Library:
+/// iCloud Drive (Mobile Documents) and other cloud disks (CloudStorage), the user's own files, are in it too.
+#[cfg(any(windows, target_os = "macos", test))]
+const MAC_APPS: &[&str] =
+    &["Library/Containers", "Library/Group Containers", "Library/Messages", "Library/Mail", "Library/Caches"];
 
 /// macOS: the paths of the files just dropped on the page, in its order (see own_files, and droppedHandles in
 /// desktop.ts). Windows tells them by a message (answer_dropped_files); on Linux none are told.
@@ -1412,6 +1425,40 @@ mod tests {
         assert_eq!(folders[0], std::env::temp_dir());
         let private = if cfg!(windows) { r"\AppData\Local\Packages" } else { "/Library/Containers" };
         assert!(folders[1].is_absolute() && folders[1].to_string_lossy().ends_with(private), "{folders:?}");
+        assert_eq!(folders.len(), 1 + if cfg!(windows) { WINDOWS_APPS } else { MAC_APPS }.len());
+    }
+
+    #[test]
+    fn on_a_mac_pictures_kept_by_programs_are_not_the_users_own_and_those_on_cloud_disks_are() {
+        let home = std::env::temp_dir().join(format!("photopane-mac-home-{}", std::process::id()));
+        let apps: Vec<_> = MAC_APPS.iter().map(|dir| home.join(dir)).collect();
+        let put = |dir: &str| {
+            let file = home.join(dir).join("photo.jpg");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        let kept = [
+            "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/stable/account-1/postbox/media",
+            "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media",
+            "Library/Messages/Attachments/0a/10",
+            "Library/Containers/com.apple.mail/Data/Library/Mail Downloads",
+            "Library/Mail/V10/Attachments",
+            "Library/Caches/some.program",
+        ]
+        .map(put);
+        let own = [
+            "Pictures",
+            "Desktop/Library/Messages",
+            "Library/Mobile Documents/com~apple~CloudDocs",
+            "Library/CloudStorage/Dropbox",
+        ]
+        .map(put);
+        let of_kept = own_files(kept.to_vec(), &apps);
+        let of_own = own_files(own.to_vec(), &apps);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(of_kept, vec![None; kept.len()]);
+        assert_eq!(of_own, own.map(Some));
     }
 
     #[test]

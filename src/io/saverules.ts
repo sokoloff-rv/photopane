@@ -25,6 +25,14 @@ export const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd'
   : /\.pdf$/i.test(name) ? 'pdf' : JPEG_NAME.test(name) ? 'jpeg' : null);
 
 /**
+ * The extension of the document's own file, as its name has it (".psd", ".JPG"), for the tab: what Ctrl+S saves. ''
+ * where that is not known until the save window: with no file to write into (a new picture, a copy, one the browser
+ * opened without access to its file or saved as a download) and for a format PhotoPane does not write. A PSD with what
+ * PhotoPane does not keep has it too, though Ctrl+S opens the save window for it, to save a copy (see saveDoc).
+ */
+export const ownExtension = (d: Pick<Doc, 'fileHandle' | 'fileName'>): string => (d.fileHandle && d.fileName && fmtOf(d.fileName) ? d.fileName.slice(baseName(d.fileName).length) : '');
+
+/**
  * Whether the document has layers a flat file (JPEG, PNG, WebP, PDF) would lose: anything but one visible pixel
  * layer drawn as it is (a type layer, a mask, a layer style, even one hidden with its eye, a blend mode or a lowered
  * opacity is lost when flattened).

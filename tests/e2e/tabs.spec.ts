@@ -1,4 +1,5 @@
-import { test, expect, dialog, quartersFile, memoryFile, decode, expectColor, pixel } from './helpers';
+import { test, expect, dialog, quartersFile, memoryFile, waitForWrites, decode, expectColor, pixel, b64 } from './helpers';
+import { bmpFile, psdFile } from '../helpers/psd';
 import type { Page } from '@playwright/test';
 
 const tab = (page: Page, name: string) =>
@@ -83,5 +84,105 @@ test.describe('closing a document with unsaved changes', () => {
     expect([saved.width, saved.height]).toEqual([64, 48]);
     expectColor(saved.colors[0], change);
     expect((await memoryFile(app, 'Draft.png'))?.writes).toBe(0);
+  });
+});
+
+test.describe('the tab says the extension of the document\'s file', () => {
+  /** What the tab shown says after the name (drawn by the style): null for nothing. */
+  const ext = (page: Page) => page.locator('.tab.on').evaluate(e => {
+    const x = e.querySelector('.tab-ext');
+    return x && JSON.parse(getComputedStyle(x, '::after').content) as string;
+  });
+  const title = (page: Page) => page.locator('.tab.on').evaluate(e => (e as HTMLElement).dataset.tip ?? (e as HTMLElement).title);
+
+  test('as the name has it; none for a new picture, a copy, a file without access to it, and a format that is not written', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48), jpg = await quartersFile(app, 64, 48, 'image/jpeg');
+    await app.evaluate(() => window.__photopane.newDocument({ width: 30, height: 20, name: 'Fresh.v2' }));
+    expect([await ext(app), await title(app)]).toEqual([null, 'Fresh.v2 — 30×20']);
+    await app.evaluate(b => window.__photopane.openFile(b, 'IMG_1.JPG'), jpg);
+    expect([await ext(app), await title(app)]).toEqual(['.JPG', 'IMG_1.JPG — 64×48']);
+    await app.evaluate(b => window.__photopane.openFile(b, 'plain.psd'), b64(psdFile()));
+    expect(await ext(app)).toBe('.psd');
+    // the format is chosen in the save window for these: it is not known yet
+    await app.evaluate(b => window.__photopane.openFile(b, 'old.bmp'), b64(bmpFile()));
+    expect([await ext(app), await title(app)]).toEqual([null, 'old.bmp — 2×2']);
+    await app.evaluate(b => window.__photopane.openFile(b, 'lent.png', { file: false }), png);
+    expect([await ext(app), await title(app)]).toEqual([null, 'lent — 64×48']);
+    await app.evaluate(async b => { await window.__photopane.openFile(b, 'own.png'); }, png);
+    expect(await ext(app)).toBe('.png');
+    await app.evaluate(() => { const a = window.__photopane.app; a.duplicateDoc(a.doc!); });
+    await expect(active(app)).toHaveText('own (copy) •');
+    expect(await ext(app)).toBeNull();
+  });
+
+  test('Save As changes it at once: a PSD beside the picture, then a picture again; a download has none', async ({ app }) => {
+    await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'photo.png'); }, await quartersFile(app, 64, 48));
+    const saveAs = async (format: string, name?: string) => {
+      await app.keyboard.press('Control+Shift+s');
+      const save = dialog(app, 'Save As');
+      if (name) await save.locator('input.text-input').fill(name);
+      await save.getByRole('button', { name: format, exact: true }).click();
+      await save.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    };
+    expect(await ext(app)).toBe('.png');
+    await saveAs('PSD');
+    expect(await ext(app)).toBe('.psd');
+    await saveAs('JPEG');
+    expect(await ext(app)).toBe('.jpg');
+    // (what it says is where Ctrl+S writes)
+    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#000000'));
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'photo.jpg', 2);
+    await app.evaluate(() => window.__photopane.savePicker('none'));
+    await saveAs('WebP', 'cover');
+    // (the tab and its tooltip name the same picture, not the file downloaded)
+    await expect(active(app)).toHaveText('photo');
+    expect([await ext(app), await title(app)]).toEqual([null, 'photo — 64×48']);
+  });
+
+  test('a PSD with what is not kept has it too: Ctrl+S opens the save window, with a PSD offered', async ({ app }) => {
+    await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'art.psd'); }, b64(psdFile({ adjustment: true })));
+    expect([await ext(app), await title(app)]).toEqual(['.psd', 'art.psd — 40×30']);
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('.seg-btn.on')).toHaveText('PSD');
+    await save.locator('.btn.primary').click();
+    await waitForWrites(app, 'art (copy).psd');
+    await expect(active(app)).toHaveText('art (copy)');
+    expect(await ext(app)).toBe('.psd');
+    expect((await memoryFile(app, 'art.psd'))?.writes).toBe(0);
+  });
+
+  test('it and the mark of unsaved changes stay in view beside a long name cut short, at every text size', async ({ app }) => {
+    const long = 'A very long name of a picture taken on a summer evening by the lake';
+    await app.evaluate(async ([b, name]) => {
+      await window.__photopane.openFile(b, name + '.webp');
+      await window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#000000');
+    }, [await quartersFile(app, 64, 48, 'image/webp'), long]);
+    await expect(active(app)).toHaveText(long + ' •');
+    for (const size of ['normal', 'large', 'xlarge']) {
+      const m = await app.evaluate(size => {
+        const html = document.documentElement;
+        if (size === 'normal') delete html.dataset.textSize; else html.dataset.textSize = size;
+        const tab = document.querySelector('.tab.on') as HTMLElement, box = (s: string) => { const r = tab.querySelector(s)!.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; };
+        const base = tab.querySelector('.tab-base') as HTMLElement, r = tab.getBoundingClientRect();
+        // (the extension's own width, set apart from the tab)
+        const free = document.createElement('span');
+        free.textContent = '.webp';
+        free.style.cssText = 'position: absolute; white-space: pre';
+        document.body.append(free);
+        const own = free.getBoundingClientRect().width;
+        free.remove();
+        return { cut: base.scrollWidth - base.clientWidth, base: box('.tab-base'), ext: box('.tab-ext'), dot: box('.tab-dirty'), zoom: box('.tab-zoom'), x: box('.tab-x'), right: r.right, own };
+      }, size);
+      expect(m.cut, `${size}: the name is cut`).toBeGreaterThan(20);
+      expect(Math.abs(m.ext.width - m.own), `${size}: the extension whole`).toBeLessThan(1);
+      expect(Math.abs(m.ext.left - m.base.right), `${size}: right after the name`).toBeLessThan(1);
+      expect(m.dot.width, `${size}: the mark shown`).toBeGreaterThan(4);
+      expect(m.dot.left, size).toBeGreaterThanOrEqual(m.ext.right - 0.5);
+      expect(m.zoom.left, size).toBeGreaterThanOrEqual(m.dot.right);
+      expect(m.x.right, `${size}: all inside the tab`).toBeLessThanOrEqual(m.right);
+    }
   });
 });

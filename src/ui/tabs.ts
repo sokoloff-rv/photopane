@@ -7,12 +7,25 @@ import { icon } from './icons';
 import { showContextMenu, type CtxItem } from './contextmenu';
 import { dropPanelLayers, type TabDrop } from '../tools/layerdrag';
 import { inTauri, docPath, fileManager, revealFile, copyText, REVEAL_GONE } from '../io/desktop';
+import { ownExtension } from '../io/saverules';
 
 /** A tab: a document's, or null for the empty tab ("+"). */
 type TabItem = Doc | null;
 
 /** The zoom a document's tab shows, as the status bar does (image pixels per screen pixel). */
 const zoomLabel = (d: Doc) => Math.round(d.zoom * app.viewport.dpr * 100) + '%';
+
+/**
+ * What a document's tab is called: its name (cut short where it does not fit), the extension of its file, which says
+ * whether Ctrl+S saves a PSD or a picture (none where the format is still to be chosen, see ownExtension), and a mark of
+ * unsaved changes, both always in view. (The extension is drawn by the style, from the attribute: the text of the
+ * element stays the document's own name and its mark.)
+ */
+function tabName(d: TabItem): HTMLElement {
+  const ext = d ? ownExtension(d) : '';
+  return el('span', { class: 'tab-name' }, el('span', { class: 'tab-base' }, d ? d.name : t('tabs.newTab')),
+    !!ext && el('span', { class: 'tab-ext', 'data-ext': ext }), !!d?.dirty && el('span', { class: 'tab-dirty' }, ' •'));
+}
 
 /** A press on a tab turns into a drag after the pointer moves this far (a click, the ×, stay clicks). */
 const DRAG_START = 5;
@@ -87,10 +100,9 @@ export class Tabs {
       const on = d ? d === app.doc : app.newTabActive;
       const x = el('button', { class: 'tab-x', title: t('cmd.close') }, icon('x', 12));
       const tab = el('div', { class: 'tab' + (on ? ' on' : '') + ((d ? d === this.dropTo : this.dropTo === 'newTab') ? ' drop-target' : '') },
-        el('span', { class: 'tab-name' }, d ? d.name + (d.dirty ? ' •' : '') : t('tabs.newTab')),
-        d && el('span', { class: 'tab-zoom' }, zoomLabel(d)), x);
+        tabName(d), d && el('span', { class: 'tab-zoom' }, zoomLabel(d)), x);
       // (no tooltip while dragging: it would show over the dragged tab)
-      if (!dragging) tab.title = d ? `${d.name} — ${d.width}×${d.height}` : t('tabs.newTab');
+      if (!dragging) tab.title = d ? `${(d.fileHandle && d.fileName) || d.name} — ${d.width}×${d.height}` : t('tabs.newTab');
       tab.addEventListener('pointerdown', e => this.down(e, d));
       x.addEventListener('pointerdown', e => { e.stopPropagation(); });
       x.addEventListener('click', e => { e.stopPropagation(); this.close(d); });

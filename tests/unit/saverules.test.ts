@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, baseName, saveBaseName, sameFile } from '../../src/io/saverules';
+import { fmtOf, hasLayers, isOwnFile, baseName, ownExtension, saveBaseName, sameFile } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -31,6 +31,21 @@ describe('the name the save window offers', () => {
     expect(saveBaseName({ fileName: null, name: 'Poster.v2 (copy)' })).toBe('Poster.v2 (copy)');
     expect(saveBaseName({ fileName: null, name: 'logo.final' })).toBe('logo.final');
     expect(saveBaseName({ fileName: null, name: 'Untitled' })).toBe('Untitled');
+  });
+});
+
+describe('the extension of the document\'s own file, for the tab', () => {
+  it.each([
+    ['art.psd', '.psd'], ['IMG_0001.JPG', '.JPG'], ['photo.jpeg', '.jpeg'], ['a.b.png', '.png'], ['x.webp', '.webp'], ['page.pdf', '.pdf'],
+  ])('of %s is %s, as the name has it', (fileName, ext) => {
+    expect(ownExtension({ fileHandle: {}, fileName })).toBe(ext);
+  });
+  it.each<[string, Parameters<typeof ownExtension>[0]]>([
+    ['a new picture', { fileHandle: null, fileName: null }],
+    ['a file the browser gave no access to, or a download', { fileHandle: null, fileName: 'photo.png' }],
+    ['a GIF', { fileHandle: {}, fileName: 'anim.gif' }], ['a BMP', { fileHandle: {}, fileName: 'old.bmp' }], ['an AVIF', { fileHandle: {}, fileName: 'new.avif' }],
+  ])('there is none for %s', (_what, d) => {
+    expect(ownExtension(d)).toBe('');
   });
 });
 

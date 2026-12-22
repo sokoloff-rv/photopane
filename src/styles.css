@@ -295,7 +295,13 @@ html.intro #app { animation: app-intro 180ms ease-out both; }
 .tab { display: flex; align-items: center; gap: 8px; height: calc(24px + var(--line-d)); padding: 0 6px 0 10px; border-radius: 6px; color: var(--text2); max-width: calc(240px * var(--text-k)); white-space: nowrap; user-select: none; }
 .tab:hover { color: var(--text); background: var(--fill); }
 .tab.on { color: var(--text); background: var(--fill-active); }
-.tab-name { overflow: hidden; text-overflow: ellipsis; }
+/* the name alone is cut short, the extension of the document's file and the mark of unsaved changes stay (tabs.ts) */
+.tab-name { display: flex; min-width: 0; }
+.tab-base { overflow: hidden; text-overflow: ellipsis; }
+.tab-ext, .tab-dirty { flex: none; white-space: pre; }
+.tab-ext { color: var(--text2); }
+.tab:not(.on) .tab-ext { opacity: 0.8; }
+.tab-ext::after { content: attr(data-ext); }
 .tab-zoom { color: var(--text3); font-size: calc(11px + var(--text-d)); font-variant-numeric: tabular-nums; }
 .tab-x { border: 0; background: none; color: var(--text3); padding: 2px; border-radius: 4px; display: flex; opacity: 0; }
 .tab:hover .tab-x, .tab.on .tab-x { opacity: 1; }

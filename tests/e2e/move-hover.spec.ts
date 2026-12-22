@@ -332,6 +332,34 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
     expect(await edges(app)).toEqual([]);
   });
 
+  test('undone and redone under a still pointer: the frame is around the layer a drag then moves', async ({ app }) => {
+    await twoBoxes(app, '#ffffff');
+    const box = (x: number, y: number) => [{ x, y, w: 70, h: 60, hover: true }], back = [{ x: 0, y: 0, w: 300, h: 200, hover: true }];
+    // B dragged 100 px to the left; the pointer, moved a little, is over it
+    const p = await moveTo(app, 200, 110);
+    await app.mouse.down();
+    await app.mouse.move(p.x - 100, p.y, { steps: 5 });
+    await app.mouse.up();
+    await app.mouse.move(p.x - 101, p.y);
+    await expect.poll(() => edges(app)).toEqual(box(70, 80));
+    // undone, B is back in its place: the background is under the pointer
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => layerPos(app, 'B')).toEqual([170, 80]);
+    await expect.poll(() => edges(app)).toEqual(back);
+    await app.keyboard.press('Control+Shift+z');
+    await expect.poll(() => layerPos(app, 'B')).toEqual([70, 80]);
+    await expect.poll(() => edges(app)).toEqual(box(70, 80));
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => edges(app)).toEqual(back);
+    // and that is what a drag from there moves
+    await app.mouse.down();
+    await app.mouse.move(p.x - 91, p.y + 5, { steps: 4 });
+    await app.mouse.up();
+    expect(await activeName(app)).toBe('Background');
+    expect(await layerPos(app, 'Background')).toEqual([10, 5]);
+    expect(await layerPos(app, 'B')).toEqual([170, 80]);
+  });
+
   test('Auto-Select off disables hover highlight; holding Ctrl temporarily enables it under a stationary pointer', async ({ app }) => {
     await twoBoxes(app);
     await app.locator('.optionsbar .check').first().click();

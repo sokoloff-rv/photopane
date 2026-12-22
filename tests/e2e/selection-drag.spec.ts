@@ -1,4 +1,4 @@
-import { test, expect, clickAt, drag, difference, pixel, pixels, quartersFile } from './helpers';
+import { test, expect, expectColor, clickAt, drag, difference, pixel, pixels, quartersFile } from './helpers';
 import { cursorCss } from '../../src/ui/cursors';
 
 test('dragging inside a marquee moves the outline live and records one step without moving pixels', async ({ app }) => {
@@ -152,6 +152,68 @@ test('the Magic Wand can select the clicked island or all pixels of its colour',
   expect((await pixel(app, 56, 24))[3]).toBe(0);
   expect(await pixel(app, 35, 24)).toEqual([32, 64, 128, 255]);
 });
+
+// (only where the piece was and is now was drawn again: the group's stroke and shadow, which reach past it, left a trail)
+for (const nested of [false, true]) {
+  test(`a piece dragged out of a layer in a group with a stroke and a shadow${nested ? ', a group within it' : ''}: they follow it at once, with no trail`, async ({ app }) => {
+    await app.evaluate(async nested => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.newDocument({ width: 400, height: 260, background: '#ffffff' });
+      await pp.addLayer({ name: 'Box', x: 40, y: 60, width: 80, height: 80, fill: '#e02020' });
+      const box = a.doc!.activeId;
+      if (nested) await pp.run('groupLayers');
+      await pp.run('groupLayers');
+      await pp.setLayer(undefined, { effects: {
+        stroke: [{ enabled: true, size: 8, color: { r: 0, g: 0, b: 255 }, opacity: 1 }],
+        dropShadow: [{ enabled: true, distance: 24, size: 4, angle: 90, color: { r: 0, g: 160, b: 0 }, opacity: 1 }],
+      } });
+      await pp.setActiveLayer(box);
+      a.settings.snap = false;
+      a.viewport.setZoom(1);
+      await pp.select({ rect: [40, 60, 40, 80] });
+      a.commit('h.select');
+      await pp.setTool('move', { autoSelect: false });
+      await pp.settle();
+    }, nested);
+    /** The colour on the screen in the middle of each of these pixels of the picture; the screen is kept, for `changed`. */
+    const screen = (points: [number, number][]) => app.evaluate(async points => {
+      const pp = window.__photopane, v = pp.app.viewport, d = pp.app.doc!, k = v.dpr;
+      await pp.settle();
+      const s = (window as any).shown = v.main.getContext('2d')!.getImageData(Math.round(d.panX * k), Math.round(d.panY * k), d.width * k, d.height * k);
+      return points.map(([x, y]) => { const i = (Math.floor((y + 0.5) * k) * s.width + Math.floor((x + 0.5) * k)) * 4; return [...s.data.slice(i, i + 4)]; });
+    }, points);
+    /** The largest difference, over all channels, between the screen now and the one kept by `screen`. */
+    const changed = () => app.evaluate(async () => {
+      const pp = window.__photopane, v = pp.app.viewport, d = pp.app.doc!, k = v.dpr, was = (window as any).shown as ImageData;
+      await pp.settle();
+      const now = v.main.getContext('2d')!.getImageData(Math.round(d.panX * k), Math.round(d.panY * k), was.width, was.height).data;
+      return now.reduce((m, c, i) => Math.max(m, Math.abs(c - was.data[i])), 0);
+    });
+    // (the whole picture put together first, a moment after the last change: only then is a part of it drawn again)
+    await expect.poll(() => app.evaluate(() => { const a = window.__photopane.app; return a.doc!.compositeStale || a.viewport.previewing; })).toBe(false);
+    const [from, to] = await app.evaluate(() => [window.__photopane.toScreen(60, 100), window.__photopane.toScreen(260, 130)]);
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    // (each step drawn before the next one)
+    for (let i = 1; i <= 5; i++) {
+      await app.mouse.move(from.x + (to.x - from.x) * i / 5, from.y + (to.y - from.y) * i / 5);
+      await app.evaluate(() => window.__photopane.settle());
+    }
+    // the piece lies at 240…280 × 90…170 now, its stroke and shadow around it, and nothing is left where it was
+    const [piece, stroke, shadow, oldStroke, oldShadow] = await screen([[260, 130], [236, 130], [260, 188], [36, 100], [60, 160]]);
+    expectColor(piece, [224, 32, 32, 255], 3, 'the piece');
+    expectColor(stroke, [0, 0, 255, 255], 3, 'its stroke');
+    expectColor(shadow, [0, 160, 0, 255], 12, 'its shadow');
+    expectColor(oldStroke, [255, 255, 255, 255], 3, 'the stroke where the piece was');
+    expectColor(oldShadow, [255, 255, 255, 255], 3, 'the shadow where the piece was');
+    await app.evaluate(() => window.__photopane.app.update('canvas'));
+    expect(await changed(), 'drawn again whole').toBeLessThanOrEqual(2);
+    // let go, it stays as it was shown
+    await app.mouse.up();
+    await app.waitForTimeout(400);
+    expect(await changed(), 'let go').toBeLessThanOrEqual(3);
+  });
+}
 
 // (with Snap on, a click inside a selection near the picture's edge moved it onto the edge, a step in History)
 test('a click inside a selection with Snap on leaves it where it is; dragged, it sticks', async ({ app }) => {

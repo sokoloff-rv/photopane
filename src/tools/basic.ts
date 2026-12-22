@@ -181,8 +181,8 @@ export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | nu
 const HOVER_DELAY = 180;
 /** Grace period (ms) over empty space before resetting the first-boundary delay. */
 const HOVER_GRACE = 250;
-/** Where document d lies in the view. */
-const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY}`;
+/** Where document d lies in the view, and the History step it is at. */
+const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY} ${d.history.index}`;
 
 export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
@@ -216,7 +216,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private hoverShown = false;
   private hoverTimer = 0;
   private graceTimer = 0;
-  /** the view it was looked for in (the document, its zoom and place), '' while none is looked for (see viewChanged) */
+  /** the view it was looked for in (the document, its zoom, place and step), '' while none is looked for (see viewChanged) */
   private hoverView = '';
 
   constructor() { super({ autoSelect: true }); }
@@ -231,7 +231,10 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
 
   hoverLeave() { this.clearHover(); }
 
-  /** Scrolled or zoomed under a still pointer, the picture has another layer there: that one is what a drag would move. */
+  /**
+   * Scrolled or zoomed under a still pointer, or a step undone or redone, the picture has another layer there: that one
+   * is what a drag would move.
+   */
   viewChanged() {
     const d = app.doc, v = app.viewport;
     if (!d || !this.hoverView || this.hoverView === viewOf(d) || !v.pointer.inside) return;
@@ -479,7 +482,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const now = { x: f0.x + dx, y: f0.y + dy, w: f0.canvas.width, h: f0.canvas.height };
       const was = this.shown ?? { x: f0.x, y: f0.y, w: now.w, h: now.h };
       this.shown = now;
-      if (!this.items.length && !this.floats.some(f => hasEffects(f.layer.effects))) { app.paintDirty(unionRect(was, now)); return; }
+      if (!this.items.length && !this.floats.some(f => inEffects(f.layer))) { app.paintDirty(unionRect(was, now)); return; }
     }
     if (this.items.length) {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }

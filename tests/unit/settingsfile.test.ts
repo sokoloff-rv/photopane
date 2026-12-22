@@ -242,6 +242,12 @@ describe('reading a file', () => {
       .toEqual({ historySteps: 150, gaussR: 0.1, rotAngle: 90, strokeW: 250, sel_feather: 500 });
   });
 
+  it('the unit of the size windows is pixels or centimetres; another one is left out', () => {
+    const read = (settings: Record<string, unknown>) => readSettingsFile(fileWith(settings), ctx).settings;
+    for (const sizeUnit of ['px', 'cm']) expect(read({ sizeUnit })).toEqual({ sizeUnit });
+    for (const sizeUnit of ['pct', 'in', 1, true, null]) expect(read({ sizeUnit }), String(sizeUnit)).toEqual({});
+  });
+
   it('a crop preset in pixels is whole, from 1 to 30000, and a ratio preset\'s numbers are from 0.01 to 30000', () => {
     // (640.5 × 480.5 or 0.4 × 0.4 px gave the picture a size it could not be saved with as PSD; 0.0001 : 1000 cut it
     // to a strip 1 px wide as soon as Crop was taken)

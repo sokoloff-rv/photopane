@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { docSizeProblem, MAX_DOC_SIDE, MAX_DOC_AREA } from '../../src/ui/docdialogs';
+import { docSizeProblem, MAX_DOC_SIDE, MAX_DOC_AREA, pxToCm, cmToPx } from '../../src/ui/docdialogs';
 
 describe('the largest picture that can be made', () => {
   it('allows up to 30000 px a side and 16384 × 16384 px in all', () => {
@@ -42,5 +42,26 @@ describe('the largest picture that can be made', () => {
     const just = docSizeProblem(16385, 16384)!.replace(/,/g, '.');
     expect(just).toContain('268.5');
     expect(just).toContain('268.4');
+  });
+});
+
+describe('sizes in centimetres', () => {
+  it('pixels are so many centimetres at the resolution', () => {
+    expect(pxToCm(300, 300)).toBeCloseTo(2.54, 10);
+    expect(pxToCm(200, 72)).toBeCloseTo(7.0556, 4);
+    expect(pxToCm(30000, 72)).toBeCloseTo(1058.3333, 4);
+  });
+
+  it('centimetres give whole pixels, at least one', () => {
+    expect(cmToPx(2.54, 300)).toBe(300);
+    expect(cmToPx(10, 300)).toBe(1181);
+    expect(cmToPx(10, 72)).toBe(283);
+    expect(cmToPx(0.01, 72)).toBe(1);
+  });
+
+  it('a printed size kept through another resolution gives the very pixels back', () => {
+    for (const from of [1, 72, 96, 150.5, 300, 1200, 30000]) for (const px of [1, 7, 99, 640, 1178, 2999, 30000]) {
+      expect(cmToPx(pxToCm(px, from), from), `${px} px at ${from}`).toBe(px);
+    }
   });
 });

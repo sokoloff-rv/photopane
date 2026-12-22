@@ -356,6 +356,7 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
   gaussR: within(0.1, 250), rotAngle: within(0, 360), strokeW: within(1, 250), jpegQuality: QUALITY,
   checker: oneOf('light', 'medium', 'dark'),
   resample: oneOf('auto', 'bicubic', 'bilinear', 'nearest'),
+  sizeUnit: oneOf('px', 'cm'),
   saveFmt: oneOf(...FMTS), exportFmt: oneOf(...FMTS),
   fillSrc: v => (typeof v === 'string' ? v : undefined),
   strokePos: oneOf('inside', 'center', 'outside'),

@@ -24,10 +24,11 @@ export function numberField(opts: {
    * the options bar and the panels).
    */
   unitOutside?: boolean;
-}): HTMLElement & { set(v: number): void } {
-  const step = opts.step ?? 1;
+}): HTMLElement & { set(v: number): void; adapt(o: { min: number; max: number; step: number; unit: string }): void } {
+  let step = opts.step ?? 1;
   let value = opts.value;
-  const dec = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0;
+  const decimals = () => (step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0);
+  let dec = decimals();
   // (wider with a larger text size, styles.css --text-k)
   const input = el('input', { class: 'num-input', type: 'text', value: value.toFixed(dec), style: { width: `calc(${opts.width ?? 44}px * var(--text-k, 1))` } }) as HTMLInputElement;
   const lg = !!opts.log && opts.min >= 0;
@@ -55,6 +56,13 @@ export function numberField(opts: {
     opts.onChange(v, final);
   };
   root.set = (v: number) => { value = v; input.value = v.toFixed(dec); range.value = String(toPos(v)); };
+  /** The field made one for another unit (it has one, and no size scale); its value is then `set` in that unit. */
+  root.adapt = (o: { min: number; max: number; step: number; unit: string }) => {
+    Object.assign(opts, o);
+    step = o.step; dec = decimals();
+    range.min = String(o.min); range.max = String(o.max); range.step = String(o.step);
+    unit!.textContent = o.unit;
+  };
   /**
    * The popup is placed in the browser window (position: fixed), so that a scrolling window body or panel the field
    * is in does not cut it off: under the field's box, right-aligned with it, or from the box's left edge where that

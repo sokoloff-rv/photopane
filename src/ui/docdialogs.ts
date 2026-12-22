@@ -86,18 +86,33 @@ export function resizeDocument(d: Doc, W: number, H: number, method: Method) {
   d.invalidate();
 }
 
-const formRow = (label: string, control: HTMLElement) => el('div', { class: 'form-row' }, el('label', {}, label), control);
+const formRow = (label: string, ...controls: HTMLElement[]) => el('div', { class: 'form-row' }, el('label', {}, label), ...controls);
+
+/** `px` pixels printed at `ppi` pixels per inch, in centimetres (exactly, not rounded). */
+export const pxToCm = (px: number, ppi: number) => px * 2.54 / ppi;
+/** Centimetres printed at `ppi` pixels per inch, in whole pixels (at least one). */
+export const cmToPx = (cm: number, ppi: number) => Math.max(1, Math.round(cm * ppi / 2.54));
+/** Centimetres as the size fields show them, to two decimals. */
+const shownCm = (cm: number) => Math.round(cm * 100) / 100;
 
 /**
- * The size fields Image Size and Canvas Size share: the current size, Scale (both sides by one percentage of the
- * current size), Width and Height in pixels, and Constrain proportions (on, a side typed sets the other one in the
- * picture's proportions; `linked`: whether it starts on). `line`: the two sides in percent and the pixels in all,
- * for the window to put under its other choices. `size`: the size set, in pixels; a scale or a linked side can give
- * more than the fields allow, so the window checks it (docSizeProblem) before it is used. `focus`: the field that
- * takes the focus when the window opens, Width (a number typed right away is most likely pixels).
+ * The size fields Image Size and Canvas Size share: the current size, Units (pixels or centimetres, remembered for both
+ * windows), Scale (both sides by one percentage of the current size), Width and Height, and Constrain proportions (on, a
+ * side typed sets the other one in the picture's proportions; `linked`: whether it starts on). `line`: the two sides in
+ * percent and the pixels in all, for the window to put under its other choices. `size`: the size set, in whole pixels; a
+ * scale, a linked side or another resolution can give more than the fields allow, so the window checks it
+ * (docSizeProblem) before it is used. `focus`: the field that takes the focus when the window opens, Width (a number
+ * typed right away is most likely the size). `ppi`: the resolution the centimetres go by; when it changes, the window
+ * calls `ppiChanged`: the unit shown is the one that stays, the pixels or the printed centimetres.
  */
-function sizeFields(d: Doc, linked: boolean) {
+function sizeFields(d: Doc, linked: boolean, ppi: () => number) {
   const size = { w: d.width, h: d.height };
+  // the same size printed, in centimetres not rounded: as typed, or as the pixels set come to. So another resolution and
+  // back gives the very pixels there were, and what was typed never changes by itself
+  const own = { w: pxToCm(d.width, d.ppi), h: pxToCm(d.height, d.ppi) }, cm = { ...own };
+  type Side = keyof typeof size;
+  const setPx = (s: Side, px: number) => { size[s] = px; cm[s] = pxToCm(px, ppi()); };
+  const setCm = (s: Side, v: number) => { cm[s] = v; size[s] = cmToPx(v, ppi()); };
   const ratio = d.width / d.height;
   // (a picture already larger than the limit, opened from a file: a side can be as long as its longest one, as
   // docSizeProblem allows, so that it can be made a little smaller)
@@ -107,18 +122,64 @@ function sizeFields(d: Doc, linked: boolean) {
   // the scale shows the width's percentage (within its range) once the width or height is set (the line under
   // them shows both)
   const sizeSet = () => { pctField.set(Math.min(1000, Math.max(1, Math.round(size.w / d.width * 1000) / 10))); updLine(); };
-  const wf = numberField({ value: size.w, min: 1, max, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { size.w = v; if (linked) { size.h = Math.max(1, Math.round(v / ratio)); hf.set(size.h); } sizeSet(); } });
-  const hf = numberField({ value: size.h, min: 1, max, unit: t('dlg.px'), unitOutside: true, width: 64, onChange: v => { size.h = v; if (linked) { size.w = Math.max(1, Math.round(v * ratio)); wf.set(size.w); } sizeSet(); } });
-  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', unitOutside: true, width: 64, onChange: v => { size.w = Math.max(1, Math.round(d.width * v / 100)); size.h = Math.max(1, Math.round(d.height * v / 100)); wf.set(size.w); hf.set(size.h); updLine(); } });
+  let inCm = app.settings.sizeUnit === 'cm';
+  /** Width or Height: its field, and in centimetres the pixels they come to after it. */
+  const side = (s: Side, changed: () => void) => {
+    const px = el('span', { class: 'muted' });
+    const updPx = () => { px.textContent = inCm ? `${size[s]} ${t('dlg.px')}` : ''; };
+    const field = numberField({
+      value: size[s], min: 1, max, unit: t('dlg.px'), unitOutside: true, width: 64,
+      onChange: v => {
+        // (the number shown, or the picture's own size, typed again is exactly that size, not the two decimals of it)
+        if (inCm) { setCm(s, [cm[s], own[s]].find(x => Math.abs(shownCm(x) - v) < 0.005) ?? v); size[s] = Math.min(max, size[s]); } else setPx(s, v);
+        updPx(); changed();
+      },
+    });
+    const show = () => { field.set(inCm ? shownCm(cm[s]) : size[s]); updPx(); };
+    const showUnit = () => {
+      field.adapt(inCm
+        ? { min: Math.max(0.01, shownCm(pxToCm(1, ppi()))), max: shownCm(pxToCm(max, ppi())), step: 0.01, unit: t('dlg.cm') }
+        : { min: 1, max, step: 1, unit: t('dlg.px') });
+      show();
+    };
+    return { field, px, show, showUnit };
+  };
+  /** Side `to` in the picture's proportions with the other one, `k` times as long as it. */
+  const follow = (to: Side, from: Side, k: number) => { if (inCm) setCm(to, cm[from] * k); else setPx(to, Math.max(1, Math.round(size[from] * k))); };
+  const W = side('w', () => { if (linked) { follow('h', 'w', 1 / ratio); H.show(); } sizeSet(); });
+  const H = side('h', () => { if (linked) { follow('w', 'h', ratio); W.show(); } sizeSet(); });
+  const pctField = numberField({ value: 100, min: 1, max: 1000, step: 0.1, unit: '%', unitOutside: true, width: 64, onChange: v => { setPx('w', Math.max(1, Math.round(d.width * v / 100))); setPx('h', Math.max(1, Math.round(d.height * v / 100))); W.show(); H.show(); updLine(); } });
   updLine();
+  const current = el('span', { class: 'mono' });
+  const showUnits = () => {
+    // (the picture as it is now, at the resolution it has now)
+    current.textContent = inCm ? `${fmtNum(own.w, 2)} × ${fmtNum(own.h, 2)} ${t('dlg.cm')} · ${fmtNum(d.ppi, 2)} ${t('dlg.ppi')}` : `${d.width} × ${d.height} ${t('dlg.px')}`;
+    W.showUnit(); H.showUnit();
+  };
+  showUnits();
+  const units = segmented<'px' | 'cm'>([{ value: 'px', label: t('dlg.px'), title: t('dlg.unitPx') }, { value: 'cm', label: t('dlg.cm'), title: t('dlg.unitCm') }], inCm ? 'cm' : 'px', v => {
+    inCm = v === 'cm';
+    app.settings.sizeUnit = v; app.saveSettings();
+    showUnits();
+  });
+  const focus = W.field.querySelector<HTMLInputElement>('input.num-input')!;
+  // (a unit clicked hands the focus on to Width, its number selected: left on the button, Enter clicked it again instead
+  // of OK, and a number typed went nowhere; chosen by the keyboard, it keeps the focus)
+  units.addEventListener('click', e => { if (e.detail > 0) { focus.focus(); focus.select(); } });
+  const ppiChanged = () => {
+    // (not held to the fields' limit: a size too large is said on OK, and the centimetres typed stay)
+    for (const s of ['w', 'h'] as const) if (inCm) setCm(s, cm[s]); else setPx(s, size[s]);
+    showUnits(); sizeSet();
+  };
   const rows = [
-    formRow(t('dlg.current'), el('span', { class: 'mono' }, `${d.width} × ${d.height} ${t('dlg.px')}`)),
+    formRow(t('dlg.current'), current),
+    formRow(t('dlg.units'), units),
     formRow(t('dlg.scale'), pctField),
-    formRow(t('dlg.width'), wf),
-    formRow(t('dlg.height'), hf),
+    formRow(t('dlg.width'), W.field, W.px),
+    formRow(t('dlg.height'), H.field, H.px),
     formRow('', checkbox(t('dlg.constrain'), linked, v => (linked = v))),
   ];
-  return { size, rows, line, focus: wf.querySelector<HTMLInputElement>('input.num-input')! };
+  return { size, rows, line, ppiChanged, focus };
 }
 
 /** What File → New learns of the clipboard before it opens: see clipboardImageSizeQuietly. */
@@ -264,10 +325,10 @@ export function imageSizeDialog() {
   if (!d) return;
   let ppi = d.ppi;
   let method: Method = (app.settings.resample as Method) || 'auto';
-  const sf = sizeFields(d, true), size = sf.size;
-  // the print density kept with the file: it changes no pixel, and the pixel size does not change it (the usual
-  // densities in a list: a slider over 1…30000 would serve none of them)
-  const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), unitOutside: true, width: 64, presets: [72, 96, 150, 300], onChange: v => (ppi = v) });
+  const sf = sizeFields(d, true, () => ppi), size = sf.size;
+  // the print density kept with the file: with the size in pixels it changes no pixel, with the size in centimetres the
+  // printed size stays and the pixels follow (the usual densities in a list: a slider over 1…30000 would serve none of them)
+  const ppiField = numberField({ value: ppi, min: 1, max: 30000, unit: t('dlg.ppi'), unitOutside: true, width: 64, presets: [72, 96, 150, 300], onChange: v => { ppi = v; sf.ppiChanged(); } });
   const body = el('div', { class: 'form' },
     ...sf.rows,
     formRow(t('dlg.resample'),
@@ -302,7 +363,7 @@ export function canvasSizeDialog() {
   if (!d) return;
   // (proportions off at first: a border is as often added to one side as to both; a sum typed in a field, «1072+200»,
   // adds to a side)
-  const sf = sizeFields(d, false), size = sf.size;
+  const sf = sizeFields(d, false, () => d.ppi), size = sf.size;
   let ax = 1, ay = 1;
   let fill: 'transparent' | 'bg' | 'white' | 'black' = 'transparent';
   const grid = el('div', { class: 'align-grid' });

@@ -673,7 +673,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await idle(app);
     const { data } = await pictureSent(app), srgb = await convert(RED, false);
     expect(Math.abs(srgb[0] - RED[0]), 'the two spaces differ').toBeGreaterThan(5);
-    expectColor(data.slice(0, 4), srgb, 2);
+    expectColor([...data.slice(0, 4)], srgb, 2);
     const after = await whole(app);
     expect([after.w, after.h]).toEqual([351, 231]);
     for (const [x, y] of [[0, 0], [9, 100], [310, 100], [350, 0], [350, 230], [0, 230], [150, 200]]) expect(after.data[(y * after.w + x) * 4 + 3], `${x}, ${y}`).toBe(255);

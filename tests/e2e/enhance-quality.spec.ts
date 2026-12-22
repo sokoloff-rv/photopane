@@ -36,9 +36,9 @@ const toasts = (page: Page, text: string | RegExp) => page.locator('.toast', { h
 const layerPixels = (page: Page, name: string) => page.evaluate(name => {
   const d = window.__photopane.app.doc!, l = d.layers.find(x => x.name === name)!;
   const data = l.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
-  return { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height, data: Array.from(data) };
+  return { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height, data };
 }, name);
-const at = (p: { w: number; data: number[] }, x: number, y: number) => p.data.slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4);
+const at = (p: { w: number; data: ArrayLike<number> }, x: number, y: number) => Array.from(p.data).slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4);
 
 /** A white 120 × 80 picture with a red layer «Photo» over all of it. */
 async function picture(page: Page) {

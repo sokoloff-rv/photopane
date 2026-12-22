@@ -172,7 +172,7 @@ export const others = (page: Page) => page.evaluate(() => (window as unknown as 
 /** The picture of a paid request, as it came to the service. */
 export const pictureSent = (page: Page, i = 0) => page.evaluate(i => {
   const k = (window as unknown as W).cloud.pictures[i];
-  return { w: k.width, h: k.height, data: Array.from(k.getContext('2d')!.getImageData(0, 0, k.width, k.height).data) };
+  return { w: k.width, h: k.height, data: k.getContext('2d')!.getImageData(0, 0, k.width, k.height).data };
 }, i);
 /** The request that waits is answered. */
 export const go = (page: Page) => page.evaluate(() => (window as unknown as W).cloud.go());

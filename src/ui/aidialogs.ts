@@ -20,8 +20,9 @@ import {
   defaultUpscaleEngine, defaultEnhanceEngine, defaultSubjectEngine,
 } from '../ai/cloud';
 import { CLOUD, isCloud, isService, offered, cloudOffered, desktopOnly, upscaleEngines, subjectEngines, type CloudId, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
-import { cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, outpaintReduced, promptProblem } from '../ai/cloudops';
-import { inTauri, type Sides } from '../ai/cloudservice';
+import { cloudInpaint, cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, fit, outpaintReduced, promptProblem } from '../ai/cloudops';
+import { fillArea, fillMask, fillReach } from '../ai/genfill';
+import { CloudError, LAST_CHANCE, inTauri, pause, type Sides } from '../ai/cloudservice';
 import { spentOver } from '../ai/usage';
 import {
   ALL_MODEL_IDS, LOCAL_MODELS, MODEL_GROUPS, ModelId, allowDownload, downloadModel, hasWebGpu, heldModels, isModelDownloaded, listCachedModels,
@@ -531,10 +532,10 @@ export async function upscaleCanvas(
     ui.note(costText(engine, cloudPrice(CLOUD[engine], 'upscale', src.width, src.height, scale)));
     return cloudUpscale(CLOUD[engine], cloudCall(engine, signal), src, scale, o.asIs);
   }
-  const blob = await canvasToBlob(src);
+  const blob = await canvasToBlob(src), model = topazModelFor(src).model;
   // (cancelled while the file was being made: nothing is sent)
+  await pause(LAST_CHANCE);
   if (cancelled()) return null;
-  const model = topazModelFor(src).model;
   // (the estimate the window asked for, kept)
   void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText('topaz', c)), () => {});
   return topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model);
@@ -1582,48 +1583,67 @@ export function outpaintArea(d: Doc, r: Rect, W = 0, H = 0): Outpaint | null {
 
 export interface OutpaintChoice { service: CloudId; prompt: string }
 
-/** The description typed for a document, offered again until its area is drawn: after a refusal, an error or Cancel the crop is made once more. */
-const described = new WeakMap<Doc, string>();
+/** What the windows that ask what to draw differ in: Crop's «Fill in with AI» and Generative Fill. */
+interface DrawWindow {
+  d: Doc;
+  title: string;
+  /** what is to be said first, and OK's name, after a try that failed */
+  lead?: string;
+  okLabel?: string;
+  /** what of the document is to be drawn: the description typed for it is offered again */
+  place: string;
+  /** the size of what is sent (its price goes by it), and the work */
+  size(s: CloudId): { w: number; h: number };
+  op: 'outpaint' | 'inpaint';
+  /** why the service cannot do it, or null */
+  problem(s: CloudId): string | null;
+  /** the description can take several lines, and is needed: said when it is empty; without it, one line that can be left empty */
+  needed?: string;
+  /** examples of a description, in the interface's language and in English */
+  examples: [string, string];
+  hint: string;
+  /** what the service is sent and what comes of it */
+  sent(s: CloudId): string[];
+}
+
+/** The description typed last for a place of a document, offered again there. */
+const described = new WeakMap<Doc, { place: string; text: string }>();
 
 /**
- * Before a crop that adds an area for a cloud service to draw: which service, what is to appear there (optional), what is
- * sent, what it costs and what is left; what the service cannot do is said, and OK waits. Null when cancelled.
+ * Before something is drawn by a cloud service: which service, what is to appear, what is sent, what it costs and what is
+ * left; what the service cannot do is said, and OK waits. Null when cancelled.
  */
-export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintChoice | null> {
+function askWhatToDraw(w: DrawWindow): Promise<OutpaintChoice | null> {
   return new Promise(res => {
-    const services = cloudOffered(), saved = aiSettings().outpaintService;
+    const { d, place } = w, services = cloudOffered(), saved = aiSettings().outpaintService, typed = described.get(d);
     let service = saved && services.includes(saved) ? saved : services[0];
-    const prompt = el('input', { class: 'text-input', type: 'text', spellcheck: 'false', value: described.get(d) ?? '' }) as HTMLInputElement;
-    prompt.addEventListener('input', () => { described.set(d, prompt.value); check(); });
+    const prompt = w.needed ? el('textarea', { class: 'text-input', rows: 3 }) : el('input', { class: 'text-input', type: 'text' });
+    prompt.spellcheck = false;
+    prompt.value = typed?.place === place ? typed.text : '';
+    prompt.addEventListener('input', () => { described.set(d, { place, text: prompt.value }); check(); });
     const hint = el('div', { class: 'muted sm' }), sent = el('div', { class: 'muted sm' }), cost = el('div', { class: 'muted sm' });
     const problem = el('div', { class: 'warn-text sm' }), short = el('div', { class: 'warn-text sm' });
     const balanceOf = balancesOnce();
-    const tooLarge = (s: CloudId) => cloudProblem(CLOUD[s], 'outpaint', part.w, part.h, { by });
     const why = () => {
-      const w = tooLarge(service);
-      if (!w) return promptProblem(CLOUD[service], prompt.value);
-      const others = services.filter(s => !tooLarge(s)).map(s => NAME[s]);
-      return others.length ? `${w} ${t('ai.cloudOther', others.join(', '))}` : w;
+      const p = w.problem(service);
+      if (!p) return promptProblem(CLOUD[service], prompt.value, !!w.needed);
+      const others = services.filter(s => !w.problem(s)).map(s => NAME[s]);
+      return others.length ? `${p} ${t('ai.cloudOther', others.join(', '))}` : p;
     };
-    const price = () => cloudPrice(CLOUD[service], 'outpaint', part.w, part.h);
     let okBtn: HTMLButtonElement | null = null, seq = 0;
-    const check = () => {
-      const w = why();
-      problem.textContent = w ?? '';
-      problem.style.display = w ? '' : 'none';
-      if (okBtn) okBtn.disabled = !!w;
-    };
+    const say = (p: string | null) => { problem.textContent = p ?? ''; problem.style.display = p ? '' : 'none'; };
+    const check = () => { const p = why(); say(p); if (okBtn) okBtn.disabled = !!p; };
     const refresh = () => {
-      const s = CLOUD[service], my = ++seq, reduced = outpaintReduced(s, part.w, part.h, by);
-      prompt.maxLength = s.prompt.max;
-      prompt.placeholder = t(s.prompt.englishOnly ? 'ai.outpaint.exampleEn' : 'ai.outpaint.example');
-      hint.textContent = `${t('ai.outpaint.hint')} ${t(s.prompt.englishOnly ? 'ai.englishOnly' : 'ai.outpaint.anyLang', s.name)}`;
-      sent.replaceChildren(el('div', {}, t('ai.outpaint.sent', s.name)), ...(reduced ? [el('div', {}, t('ai.outpaint.reduced', reduced))] : []));
+      const s = CLOUD[service], my = ++seq, { w: sw, h: sh } = w.size(service);
+      prompt.placeholder = w.examples[s.prompt.englishOnly ? 1 : 0];
+      hint.textContent = `${w.hint} ${t(s.prompt.englishOnly ? 'ai.englishOnly' : 'ai.outpaint.anyLang', s.name)}`;
+      sent.replaceChildren(...w.sent(service).map(line => el('div', {}, line)));
       short.style.display = 'none';
-      void sayCost(service, price(), cost, short, balanceOf, () => my === seq);
+      void sayCost(service, cloudPrice(s, w.op, sw, sh), cost, short, balanceOf, () => my === seq);
       check();
     };
     const body = el('div', { class: 'form' },
+      w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
       el('div', { class: 'form-row' }, el('label', {}, t('ai.outpaint.service')),
         select<CloudId>(services.map(s => ({ value: s, label: NAME[s] })), service, v => { service = v; refresh(); })),
       desktopNote('other'),
@@ -1631,10 +1651,11 @@ export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintCho
       hint, problem, cost, short, sent);
     refresh();
     const dlg = openDialog({
-      title: t('cmd.outpaint'), body, width: 440, focus: prompt,
+      title: w.title, body, width: 440, focus: prompt, okLabel: w.okLabel,
       onOk: () => {
         // (Enter reaches here even while OK is off)
-        if (why()) { check(); return false; }
+        if (why()) { check(); prompt.focus(); return false; }
+        if (w.needed && !prompt.value.trim()) { say(w.needed); prompt.focus(); return false; }
         if (!hasKey(service)) {
           toast(t('ai.needKey', NAME[service]), 'error', 4000);
           keySettings(service, refresh);
@@ -1649,6 +1670,28 @@ export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintCho
     okBtn = dlg.root.querySelector('.dlg-foot .btn.primary');
     check();
   });
+}
+
+/** Before a crop that adds an area for a cloud service to draw (see askWhatToDraw); what is to appear there can be left out. */
+export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintChoice | null> {
+  return askWhatToDraw({
+    d, title: t('cmd.outpaint'), place: 'crop', op: 'outpaint', size: () => part,
+    problem: s => cloudProblem(CLOUD[s], 'outpaint', part.w, part.h, { by }),
+    examples: [t('ai.outpaint.example'), t('ai.outpaint.exampleEn')], hint: t('ai.outpaint.hint'),
+    sent: s => {
+      const reduced = outpaintReduced(CLOUD[s], part.w, part.h, by);
+      return [t('ai.outpaint.sent', NAME[s]), ...(reduced ? [t('ai.outpaint.reduced', reduced)] : [])];
+    },
+  });
+}
+
+/** A layer a service has drawn, laid above the layers there were (`top`, the highest of them: one placed meanwhile stays above) and chosen alone. */
+function layAbove(d: Doc, l: Layer, top: Layer) {
+  const all = d.root.children, at = all.indexOf(top);
+  all.splice(at < 0 ? all.length : at + 1, 0, l); l.parent = d.root;
+  l.touch();
+  d.setActive(l);
+  app.layersPanel.setSelected(d, [l]);
 }
 
 /**
@@ -1685,15 +1728,77 @@ export async function outpaintAfterCrop(old: Rect, { service, prompt }: Outpaint
       }
       g.putImageData(data, 0, 0);
     }
-    const l = new Layer('raster', t('ai.outpaintLayer'), w, h), all = d.root.children, at = all.indexOf(top);
+    const l = new Layer('raster', t('ai.outpaintLayer'), w, h);
     l.content.ctx.drawImage(res, 0, 0);
-    // above the layers there were (one placed meanwhile stays on top)
-    all.splice(at < 0 ? all.length : at + 1, 0, l); l.parent = d.root;
-    l.touch();
-    d.setActive(l);
-    // (it alone is chosen, not together with the layers chosen before)
-    app.layersPanel.setSelected(d, [l]);
+    layAbove(d, l, top);
     app.commit('cmd.outpaint', d);
+    // (drawn: the next crop's area is another place)
     described.delete(d);
   } finally { ui.close(); }
+}
+
+/* ---------------- generative fill of the selected area ---------------- */
+/** A part sent smaller than this much of its size gives a result that is seen to be less sharp than the photo. */
+const NOTICED = 0.75;
+
+/**
+ * Generative Fill: what is written appears in the selected area, drawn by a cloud service, on a layer of its own above the
+ * others. `failed`: why the try before came to nothing; the window is there again, with the description.
+ */
+export function generativeFill(failed?: string) {
+  const d = app.doc, sel = d?.selection;
+  if (!d || !sel || !cloudOffered().length) return;
+  const { box } = fillReach(sel.alpha(), d.width, d.height, sel.bounds), area = (s: CloudId) => fillArea(box, d.width, d.height, CLOUD[s].limits.inpaint);
+  // (looked at once for each service: the window asks as the description is typed)
+  const seen = new Map<CloudId, boolean>(), faint = !sel.alpha().some(v => v >= 128);
+  const nothing = (s: CloudId) => { if (!seen.has(s)) seen.set(s, anyPixel(d.composite(), area(s))); return !seen.get(s); };
+  void askWhatToDraw({
+    // (after the area is drawn too: another try at the same place begins with what was written)
+    d, title: t('cmd.genFill'), lead: failed, okLabel: failed && t('ai.repeat'), place: Object.values(sel.bounds).join(), op: 'inpaint', size: area,
+    problem: s => (faint ? t('ai.fill.faint') : nothing(s) ? t('ai.fill.nothing') : null), needed: t('ai.fill.empty'),
+    examples: [t('ai.fill.example'), t('ai.fill.exampleEn')], hint: t('ai.fill.hint'),
+    sent: s => {
+      const { w, h } = area(s), f = fit(w, h, CLOUD[s].limits.inpaint);
+      return [t('ai.fill.sent', NAME[s]), ...(f.pw < w * NOTICED ? [t('ai.fill.reduced', `${f.pw} × ${f.ph}`)] : [])];
+    },
+  }).then(c => { if (c) void runGenerativeFill(d, sel, area(c.service), c); });
+}
+
+async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, prompt }: OutpaintChoice) {
+  if (!app.docs.includes(d)) return;
+  if (app.doc === d) app.tool.cancel();
+  const ac = new AbortController(), ui = busy(t('ai.sending', NAME[service]), () => ac.abort());
+  let failed: unknown = null, paid = false;
+  try {
+    ui.note(costText(service, cloudPrice(CLOUD[service], 'inpaint', area.w, area.h)));
+    const w = d.width, h = d.height, top = d.root.children[d.root.children.length - 1];
+    const src = createCanvas(area.w, area.h);
+    ctx2d(src).drawImage(d.composite(), -area.x, -area.y);
+    // (the progress window seen first: the mask of a selection as large as a photo takes a second or two)
+    await new Promise(r => setTimeout(r, 30));
+    const { box, alpha } = fillMask(sel.alpha(), w, h, sel.bounds), mask = createCanvas(area.w, area.h), px = new ImageData(box.w, box.h);
+    for (let i = 0; i < alpha.length; i++) px.data[i * 4 + 3] = alpha[i];
+    ctx2d(mask).putImageData(px, box.x - area.x, box.y - area.y);
+    const call = cloudCall(service, ac.signal);
+    const res = await cloudInpaint(CLOUD[service], { ...call, charged: n => { paid = true; call.charged(n); } }, toSrgb(src, d.colorProfile), mask, prompt);
+    if (!res) { toast(t('ai.cancelled')); return; }
+    // (what has changed in the layers meanwhile does not matter: the result only adds to them)
+    if (!app.docs.includes(d)) { toast(t('ai.closedMeanwhile'), 'error', 6000); return; }
+    if (d.width !== w || d.height !== h) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    const l = new Layer('raster', t('ai.fillLayer'), box.w, box.h, box.x, box.y), g = l.content.ctx;
+    g.drawImage(res, area.x - box.x, area.y - box.y);
+    if (d.colorProfile) {
+      const data = g.getImageData(0, 0, box.w, box.h);
+      convertPixels(data.data, null, d.colorProfile);
+      g.putImageData(data, 0, 0);
+    }
+    layAbove(d, l, top);
+    app.commit('cmd.genFill', d);
+  } catch (e) {
+    if (ac.signal.aborted) toast(t('ai.cancelled')); else { console.error(e); failed = e; }
+  } finally { ui.close(); }
+  if (!failed) return;
+  // (the service says itself what was charged for; what failed here, as when memory runs out, does not)
+  if (!(failed instanceof CloudError || failed instanceof NeedKeyError)) failed = new Error(paid ? t('ai.fill.paidFailed', NAME[service]) : t('ai.fill.failed', reasons([failed])));
+  if (app.doc === d && d.selection) generativeFill(reasons([failed]) + '.'); else sayErrors([failed]);
 }

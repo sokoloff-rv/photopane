@@ -6,7 +6,7 @@ const app = vi.hoisted(() => ({ settings: {} as { ai?: Record<string, unknown> }
 vi.mock('../../src/app', () => ({ app }));
 import { accountBalance, cloudCall, defaultEnhanceEngine, defaultSubjectEngine, defaultUpscaleEngine, moneyText, NeedKeyError, onSpent, tellsBalance, topazUpscale } from '../../src/ai/cloud';
 import { spentOver } from '../../src/ai/usage';
-import { setLang } from '../../src/i18n';
+import { setLang, tAll } from '../../src/i18n';
 import { GUIDE } from '../../src/ui/guidetext';
 import { network } from '../helpers/cloud';
 
@@ -84,6 +84,29 @@ describe('a call of a service', () => {
 });
 
 describe('texts', () => {
+  it('both READMEs and Learn say what Generative Fill sends', () => {
+    expect(readFileSync('README.md', 'utf8')).toContain('the selected area with the part of the image around it (Generative Fill)');
+    expect(readFileSync('README.ru.md', 'utf8')).toContain('выделенная область с частью изображения вокруг неё (генеративная заливка)');
+    const learn = GUIDE.find(s => s.id === 'ai')!.items.find(i => i.t[1] === 'Generative Fill (AI)')!;
+    expect(learn.d[0]).toContain('В сервис уходит выделенная область и часть изображения вокруг неё');
+    expect(learn.d[1]).toContain('The service receives the selected area and the part of the image around it');
+  });
+
+  it('Learn says that a result one does not like is undone or hidden before the next try, and names Generative Fill where the price is seen', () => {
+    const { items } = GUIDE.find(s => s.id === 'ai')!, [fill, prices] = ['Generative Fill (AI)', 'Prices, balance, and spending'].map(n => items.find(i => i.t[1] === n)!);
+    expect(fill.d[0]).toContain('Сначала отмените прежний результат (Ctrl+Z) или скройте его слой');
+    expect(fill.d[1]).toContain('Undo the previous result (Ctrl+Z) or hide its layer first');
+    expect(prices.d[0]).toContain('перед генеративной заливкой и дорисовкой при кадрировании PhotoPane показывает окно с выбором сервиса, ценой и остатком');
+    expect(prices.d[1]).toContain('in the window that opens before Generative Fill and before extending with AI when cropping');
+  });
+
+  it('a result paid for and lost: another try is said to be charged again', () => {
+    for (const key of ['ai.err.paidUnread', 'ai.err.download', 'ai.err.downloadApp', 'ai.fill.paidFailed']) {
+      const all = tAll(key);
+      expect(all, key).toEqual([expect.stringMatching(/[Пп]овтор спишет деньги ещё раз$/), expect.stringMatching(/[Tt]rying again will charge you once more$/)]);
+    }
+  });
+
   it('both READMEs say that a visible layer is sent whole, with what does not show of it', () => {
     expect(readFileSync('README.md', 'utf8')).toMatch(/Remove Background and, when nothing is selected, Enhance Quality send a visible layer whole, including what its mask hides and what lies past the edges of the canvas/);
     expect(readFileSync('README.ru.md', 'utf8')).toMatch(/отправляют видимый слой целиком, вместе с тем, что скрыто его маской или вышло за край холста/);

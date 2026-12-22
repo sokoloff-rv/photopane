@@ -221,6 +221,41 @@ describe('a part of a picture filled', () => {
     expect([5, 15, 30].map(x => pixelOf(given[0].mask!, x, 5)[0])).toEqual([0, 255, 255]);
   });
 
+  it('a service that gives all of it back a shade off: the part is brought to the shade around it, up to its middle; one that does not, nothing is changed', async () => {
+    const mask = picture(120, 90, (x, y) => (x >= 30 && x < 90 && y >= 25 && y < 65 ? [0, 0, 0, 255] : [0, 0, 0, 0]));
+    // 24 lighter on the left, 8 on the right; what is drawn is [100, 140, 60]
+    const shade = (x: number) => Math.round(24 - 16 * x / 119);
+    const fill = (off: (x: number) => number) => ({ picture: p, mask: m }: Given) => picture(p.width, p.height, (x, y) => (pixelOf(m!, x, y)[0] ? [100, 140, 60, 255] : pixelOf(p, x, y)).map((v, i) => (i < 3 ? v + off(x) : v)));
+    const src = picture(120, 90, () => [90, 90, 90, 255]);
+    const out = (await cloudInpaint(service(fill(shade)).s, calling(), src, mask, 'grass'))!, same = (await cloudInpaint(service(fill(() => 0)).s, calling(), src, mask, 'grass'))!;
+    for (const [x, y] of [[30, 25], [30, 45], [60, 45], [89, 64], [75, 30]]) {
+      for (let c = 0; c < 3; c++) expect(Math.abs(pixelOf(out, x, y)[c] - [100, 140, 60][c]), `${x}, ${y}: ${pixelOf(out, x, y)}`).toBeLessThanOrEqual(4);
+      expect(pixelOf(same, x, y)).toEqual([100, 140, 60, 255]);
+    }
+    expect(pixelOf(out, 10, 45)[3]).toBe(0);
+  });
+
+  it('a motley picture given back a little blurred: a few pixels at the edge of the part are not taken for a shade, no pale spots there', async () => {
+    let seed = 7;
+    const grain = Array.from({ length: 160 * 120 }, () => (seed = (seed * 16807) % 2147483647) % 256), at = (x: number, y: number) => grain[Math.max(0, Math.min(119, y)) * 160 + Math.max(0, Math.min(159, x))];
+    const src = picture(160, 120, (x, y) => [at(x, y), at(x, y), at(x, y), 255]), soft = (x: number, y: number) => { const v = Math.round(at(x, y) * 0.8 + (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) * 0.05); return [v, v, v, 255]; };
+    // (a pixel's row or two of the squares around are known, no more)
+    const inside = (x: number, y: number) => x >= 41 && x < 111 && y >= 33 && y < 87, mask = picture(160, 120, (x, y) => (inside(x, y) ? [0, 0, 0, 255] : [0, 0, 0, 0]));
+    const out = (await cloudInpaint(service(({ mask: m }) => picture(160, 120, (x, y) => (pixelOf(m!, x, y)[0] ? [100, 140, 60, 255] : soft(x, y)))).s, calling(), src, mask, 'grass'))!;
+    let most = 0;
+    for (let y = 33; y < 87; y++) for (let x = 41; x < 111; x++) most = Math.max(most, ...pixelOf(out, x, y).map((v, c) => Math.abs(v - [100, 140, 60, 255][c])));
+    expect(most).toBeLessThanOrEqual(4);
+  });
+
+  it('something put a little elsewhere around the part is not taken for a shade', async () => {
+    const mask = picture(120, 90, (x, y) => (x >= 30 && x < 90 && y >= 25 && y < 65 ? [0, 0, 0, 255] : [0, 0, 0, 0]));
+    // a white post left of the part comes back 8 px to the side
+    const post = (at: number) => (x: number) => (x >= at && x < at + 8 ? [255, 255, 255, 255] : [90, 90, 90, 255]);
+    const { s } = service(({ mask: m }) => picture(120, 90, (x, y) => (pixelOf(m!, x, y)[0] ? [100, 140, 60, 255] : post(18)(x))));
+    const out = (await cloudInpaint(s, calling(), picture(120, 90, post(10)), mask, 'grass'))!;
+    expect(pixelOf(out, 31, 45)).toEqual([100, 140, 60, 255]);
+  });
+
   it('in a narrow picture the margin is not to be filled', async () => {
     const { s, given } = service(green);
     const out = (await cloudInpaint(s, calling(), picture(150, 2, own), picture(150, 2), 'grass'))!;
@@ -259,14 +294,26 @@ describe('a background removed, a picture enlarged', () => {
 describe('descriptions', () => {
   it('in other letters than Latin are refused for a service that understands English only, before anything is sent', async () => {
     const { s, given } = service(extended([1, 2, 3, 255])), by = { ...NONE, left: 8 };
-    expect([promptProblem(s, 'пляж'), promptProblem({ ...s, prompt: { max: 20, englishOnly: true } }, 'a café, 2 boats – “calm”!')]).toEqual([null, null]);
+    expect([promptProblem(s, 'пляж'), promptProblem({ ...s, prompt: { max: 40, englishOnly: true } }, 'a café, 2 boats – “calm”!')]).toEqual([null, null]);
     s.prompt = { max: 20, englishOnly: true };
     for (const bad of ['песчаный пляж', 'a beach и море', '海']) {
       expect(promptProblem(s, bad)).toBe('ai.needEnglish|Service');
       await expect(cloudOutpaint(s, calling(), picture(40, 30), by, bad)).rejects.toThrow('ai.needEnglish');
-      await expect(cloudInpaint(s, calling(), picture(40, 30), picture(40, 30), bad)).rejects.toThrow('ai.needEnglish');
+      await expect(cloudInpaint(s, calling(), picture(40, 30), picture(40, 30), bad)).rejects.toThrow('ai.needEnglishText');
     }
     expect(given).toHaveLength(0);
+  });
+
+  it('longer than the service takes are refused, never cut; spaces and line ends count as they are sent', async () => {
+    const { s, given } = service(({ picture: p, by }) => picture(p.width + (by?.left ?? 0), p.height)), by = { ...NONE, left: 8 };
+    for (const long of ['a boat on a calm lake', 'a boat\non a calm lake  ']) {
+      expect(promptProblem(s, long)).toBe('ai.promptLong|Service|20|21');
+      await expect(cloudOutpaint(s, calling(), picture(40, 30), by, long)).rejects.toThrow('ai.promptLong');
+      await expect(cloudInpaint(s, calling(), picture(40, 30), picture(40, 30), long)).rejects.toThrow('ai.promptLong');
+    }
+    expect(given).toHaveLength(0);
+    await cloudInpaint(s, calling(), picture(40, 30), picture(40, 30), ' a boat \n on a calm sea ');
+    expect(given[0].prompt).toBe('a boat on a calm sea');
   });
 });
 

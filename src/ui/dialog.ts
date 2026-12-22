@@ -37,7 +37,7 @@ export interface DialogOptions {
   /** false: no field takes the focus on opening (the window is mostly buttons, its field is a side option). */
   autoFocus?: boolean;
   /** The field that takes the focus on opening, its text selected (by default the first one). */
-  focus?: HTMLInputElement;
+  focus?: HTMLInputElement | HTMLTextAreaElement;
 }
 
 /* ---------- remembered window positions (kept in this browser / app profile) ---------- */
@@ -328,8 +328,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     // (an Enter held down from before the window opened, repeating, is not an OK: a crop applied with Enter
     // would accept the download or the cloud charge it asks about)
     else if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); }
-    // (Enter in a search field searches, on a link opens it: it is not the window's OK)
-    else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement) && !(e.target as HTMLElement)?.matches?.('input[type=search]')) {
+    // (Enter in a search field searches, on a link opens it: it is not the window's OK; in a field of several lines it
+    // begins the next one, and Ctrl+Enter is the OK, as it ends the typing of a text on the canvas)
+    else if (e.key === 'Enter' && (!(e.target instanceof HTMLTextAreaElement) || e.ctrlKey || e.metaKey) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement) && !(e.target as HTMLElement)?.matches?.('input[type=search]')) {
       e.preventDefault(); e.stopImmediatePropagation();
       (document.activeElement as HTMLElement)?.blur?.();
       setTimeout(doOk, 0);

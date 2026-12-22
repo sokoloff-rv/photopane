@@ -28,7 +28,7 @@ export interface AiSettings extends Partial<Record<`${Service}Key`, string>> {
   /** Enhance Quality's engine, remembered apart from Upscale's */
   enhanceEngine?: UpscaleEngine;
   subjectEngine?: SubjectEngine;
-  /** the service that draws the area Crop adds */
+  /** the service that draws: the area Crop adds, Generative Fill */
   outpaintService?: CloudId;
   /** one method for both places the content-aware fill is chosen in */
   fillMethod?: FillMethod;

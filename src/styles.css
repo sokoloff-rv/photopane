@@ -501,6 +501,7 @@ html.layer-drop, html.layer-drop * { cursor: var(--cursor-copy) !important; }
 .seg-btn:hover { color: var(--text); }
 .seg-btn.on { background: var(--seg-on); color: var(--text-hi); box-shadow: var(--seg-on-shadow); }
 .text-input { background: var(--fill); border: 0; border-radius: 6px; height: calc(28px + var(--line-d)); padding: 0 9px; outline: none; width: 100%; }
+textarea.text-input { height: auto; padding: 6px 9px; font: inherit; color: inherit; line-height: 1.35; resize: vertical; }
 .text-input:focus { box-shadow: inset 0 0 0 1px var(--accent); background: var(--fill-hover); }
 .text-input.sm { height: calc(22px + var(--line-d)); padding: 0 6px; }
 

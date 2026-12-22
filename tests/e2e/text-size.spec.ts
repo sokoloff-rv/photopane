@@ -340,6 +340,15 @@ test.describe('text size', () => {
             }
             await closeWindows(app);
           }
+          // Generative Fill, of all of that panorama: sent reduced, or as it is
+          await app.evaluate(() => window.__photopane.select('all'));
+          await openWindow(app, () => app.evaluate(() => window.__photopane.run('genFill')));
+          await app.locator('.dlg textarea').press('Control+Enter');
+          for (const s of await app.locator('.dlg select').first().locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))) {
+            await app.locator('.dlg select').first().selectOption(s);
+            await check(`generative fill, ${s}`, '.dlg');
+          }
+          await closeWindows(app);
         }
         expect(found).toEqual([]);
       });

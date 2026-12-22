@@ -175,6 +175,18 @@ describe('Recraft: refusals', () => {
     expect(JSON.stringify([sent.map(s => s.url), String(a.error), String(b.error), said.mock.calls.map(c => c.map(String))])).not.toContain('a-test-key');
   });
 
+  it('Cancel pressed while the pictures were made ready, and heard a moment after: nothing is sent, whatever was asked for', async () => {
+    const real = HTMLCanvasElement.prototype.toBlob, p = picture(300, 300), sent = network();
+    for (const work of [(c: ReturnType<typeof calling>) => recraft.removeBg(c, p), (c: ReturnType<typeof calling>) => recraft.outpaint(c, p, { ...NONE, left: 9 }, ''), (c: ReturnType<typeof calling>) => recraft.inpaint(c, p, p, 'a boat'), (c: ReturnType<typeof calling>) => recraft.upscale(c, p, 2)]) {
+      const ac = new AbortController();
+      let heard = 0;
+      // (the page is free once the last file is made: the click waiting is taken up some milliseconds later)
+      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, cb, ...a) { clearTimeout(heard); heard = setTimeout(() => ac.abort(), 30) as unknown as number; real.call(this, cb, ...a); });
+      expect((await settled(work(calling(ac.signal)))).error?.name).toBe('AbortError');
+    }
+    expect(sent).toHaveLength(0);
+  });
+
   it('cancelled before it is sent, nothing is sent; cancelled during a wait, nothing more', async () => {
     const ac = new AbortController(), sent = network({ status: 429, text: '' });
     ac.abort();

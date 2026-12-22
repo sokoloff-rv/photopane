@@ -3,17 +3,18 @@
  * their own ways (addresses, fields, refusals, prices), and every paid request is kept with what was on its picture.
  *
  * The answers: an upscaler gives a green picture, a background remover keeps the left half, what is drawn anew is green
- * too, and the rest of a picture extended or filled comes back a shade lighter, as services redraw it.
+ * too; the rest of a picture extended comes back a shade lighter, as services redraw it, and that of one filled as it was sent, as
+ * their documentation says of it (but 'shade').
  */
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 export type Cloud = 'recraft' | 'bria' | 'topaz';
 /**
- * How a paid request ends. 'blank': a background remover finds nothing; 'whole': it takes all of it for the subject; 'broken': charged for, but no picture can be read
+ * How a paid request ends. 'shade': a picture filled comes back 20 levels lighter all over, the new part too; 'blank': a background remover finds nothing; 'whole': it takes all of it for the subject; 'broken': charged for, but no picture can be read
  * from it; 'cut': charged for, the connection lost while the answer comes; 'wait': answered once `go` is called; 'key',
  * 'credits', 'moderated', 'busy', 'server', 'offline': refused, as the service says it; 'lost': made, but not to be fetched.
  */
-export type Outcome = 'ok' | 'blank' | 'whole' | 'broken' | 'cut' | 'wait' | 'key' | 'credits' | 'moderated' | 'busy' | 'server' | 'offline' | 'lost';
+export type Outcome = 'ok' | 'shade' | 'blank' | 'whole' | 'broken' | 'cut' | 'wait' | 'key' | 'credits' | 'moderated' | 'busy' | 'server' | 'offline' | 'lost';
 export interface Request {
   service: Cloud; op: 'removeBg' | 'outpaint' | 'inpaint' | 'upscale';
   url: string; method: string; headers: Record<string, string>;
@@ -21,8 +22,10 @@ export interface Request {
   fields: Record<string, unknown>;
   /** the picture sent: its size, and the colour a quarter down its middle */
   w: number; h: number; color: number[];
+  /** of a part to be filled: the size of the mask, the box around its white pixels, and how many it has that are neither black nor white */
+  mask?: { w: number; h: number; box: { x: number; y: number; w: number; h: number }; gray: number };
 }
-interface Stub { requests: Request[]; pictures: HTMLCanvasElement[]; others: { url: string; headers: Record<string, string> }[]; plan: Outcome[]; left: Record<string, number>; go: () => void }
+interface Stub { requests: Request[]; pictures: HTMLCanvasElement[]; masks: HTMLCanvasElement[]; others: { url: string; headers: Record<string, string> }[]; plan: Outcome[]; left: Record<string, number>; go: () => void }
 
 export const KEYS = { recraftKey: 'rc-test-key', briaKey: 'br-test-key', topazKey: 'tz-test-key' };
 export const GREEN = [20, 180, 90, 255];
@@ -36,7 +39,7 @@ export function standIn(page: Page, plan: Outcome[] = [], o: { desktop?: boolean
   return page.evaluate(([plan, KEYS, desktop]) => {
     const w = window as unknown as { cloud: Stub; realFetch?: typeof fetch; __TAURI_INTERNALS__?: unknown };
     const real = w.realFetch ??= window.fetch.bind(window);
-    const c: Stub = w.cloud = { requests: [], pictures: [], others: [], plan: [...plan], left: { recraft: 1000, topaz: 100 }, go: () => {} };
+    const c: Stub = w.cloud = { requests: [], pictures: [], masks: [], others: [], plan: [...plan], left: { recraft: 1000, topaz: 100 }, go: () => {} };
     const settings = window.__photopane.app.settings as { ai?: Record<string, unknown> };
     settings.ai = { ...settings.ai, ...KEYS };
     const canvas = (cw: number, ch: number) => { const k = document.createElement('canvas'); k.width = cw; k.height = ch; return k; };
@@ -64,20 +67,34 @@ export function standIn(page: Page, plan: Outcome[] = [], o: { desktop?: boolean
         if (path.startsWith('/status/')) return Response.json({ status: 'COMPLETED', request_id: 'r', result: { image_url: 'https://temp.bria.ai/' + path.slice(8) } });
         throw new TypeError('no such address: ' + url);
       }
-      let fields: Record<string, any>, file: Blob;
+      let fields: Record<string, any>, file: Blob, maskFile: Blob | null = null;
       if (typeof body === 'string') {
-        const { image, mask: _mask, ...rest } = JSON.parse(body);
+        const { image, mask, ...rest } = JSON.parse(body);
         fields = rest; file = new Blob([window.__photopane.bytes(image) as BlobPart]);
+        if (mask) maskFile = new Blob([window.__photopane.bytes(mask) as BlobPart]);
       } else {
         const all = [...body!.entries()];
         fields = Object.fromEntries(all.filter(([, v]) => typeof v === 'string'));
         file = all.find(([k, v]) => typeof v !== 'string' && k !== 'mask')![1] as Blob;
+        maskFile = body!.get('mask') as Blob | null;
       }
-      const k = await pictureOf(file), g = k.getContext('2d', { willReadFrequently: true })!;
+      // (all of it read before the request is counted: one that waits can be answered at once then)
+      const mask = maskFile && await pictureOf(maskFile), k = await pictureOf(file), g = k.getContext('2d', { willReadFrequently: true })!;
       c.requests.push({ service, op, url, method, headers, fields, w: k.width, h: k.height, color: [...g.getImageData(k.width >> 1, k.height >> 2, 1, 1).data] });
       const copy = canvas(k.width, k.height);
       copy.getContext('2d', { willReadFrequently: true })!.drawImage(k, 0, 0);
       c.pictures.push(copy);
+      if (mask) {
+        const px = mask.getContext('2d')!.getImageData(0, 0, mask.width, mask.height).data;
+        let x0 = mask.width, y0 = mask.height, x1 = -1, y1 = -1, gray = 0;
+        for (let i = 0, p = 0; i < px.length; i += 4, p++) {
+          const v = px[i], x = p % mask.width, y = (p - x) / mask.width;
+          if (px[i + 1] !== v || px[i + 2] !== v || px[i + 3] !== 255 || (v && v !== 255)) gray++;
+          if (v) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+        }
+        c.masks.push(mask);
+        c.requests.at(-1)!.mask = { w: mask.width, h: mask.height, box: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, gray };
+      }
       let what = c.plan.shift() ?? 'ok';
       if (what === 'wait') { await new Promise<void>(res => { c.go = res; }); what = 'ok'; }
       if (what === 'offline') throw new TypeError('Failed to fetch');
@@ -96,6 +113,12 @@ export function standIn(page: Page, plan: Outcome[] = [], o: { desktop?: boolean
       else if (op === 'upscale') {
         const s = recraft ? Math.min(4, 4096 / Math.max(k.width, k.height)) : fields.upscale_factor;
         out = service === 'topaz' ? green(+fields.output_width, +fields.output_height) : green(Math.round(k.width * s), Math.round(k.height * s));
+      } else if (op === 'inpaint') {
+        // the picture as it was, green where the mask is white
+        out = k;
+        const img = g.getImageData(0, 0, k.width, k.height), d = img.data, m = mask!.getContext('2d')!.getImageData(0, 0, k.width, k.height).data, more = what === 'shade' ? 20 : 0;
+        for (let i = 0; i < d.length; i += 4) for (let q = 0; q < 3; q++) d[i + q] = (m[i] ? [20, 180, 90][q] : d[i + q]) + more;
+        g.putImageData(img, 0, 0);
       } else {
         const [x, y] = recraft ? [+(fields.expand_left ?? 0), +(fields.expand_top ?? 0)] : fields.original_image_location ?? [0, 0];
         const [cw, ch] = recraft ? [x + k.width + +(fields.expand_right ?? 0), y + k.height + +(fields.expand_bottom ?? 0)] : fields.canvas_size ?? [k.width, k.height];
@@ -174,6 +197,26 @@ export const pictureSent = (page: Page, i = 0) => page.evaluate(i => {
   const k = (window as unknown as W).cloud.pictures[i];
   return { w: k.width, h: k.height, data: k.getContext('2d')!.getImageData(0, 0, k.width, k.height).data };
 }, i);
+/** The mask of a paid request that fills a part: how white it is, pixel by pixel. */
+export const maskSent = (page: Page, i = 0) => page.evaluate(i => {
+  const k = (window as unknown as W).cloud.masks[i], px = k.getContext('2d')!.getImageData(0, 0, k.width, k.height).data, data = new Uint8Array(k.width * k.height);
+  for (let p = 0; p < data.length; p++) data[p] = px[p * 4];
+  return { w: k.width, h: k.height, data };
+}, i);
+/**
+ * OK of the window clicked, and Cancel of the progress (its middle at `cancel`) while the page is still busy with the pictures,
+ * which take it `ms` each as on a slow computer: with the mouse itself, as the clicks of a locator wait for the page.
+ */
+export async function cancelWhileBusy(page: Page, okButton: Locator, cancel: { x: number; y: number }, ms = 700) {
+  await page.evaluate(ms => {
+    const p = HTMLCanvasElement.prototype, real = p.toBlob;
+    p.toBlob = function (...a) { for (const end = performance.now() + ms; performance.now() < end;); real.apply(this, a); };
+  }, ms);
+  const ok = await middle(okButton), first = page.mouse.click(ok.x, ok.y);
+  await page.waitForTimeout(ms / 2);
+  await Promise.all([first, page.mouse.click(cancel.x, cancel.y)]);
+}
+export const middle = async (l: Locator) => { const b = (await l.boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
 /** The request that waits is answered. */
 export const go = (page: Page) => page.evaluate(() => (window as unknown as W).cloud.go());
 /** What PhotoPane has recorded as spent at a service: [amount, requests]. */

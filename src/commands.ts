@@ -23,7 +23,7 @@ import { checkForUpdates } from './io/updater';
 import { openReportPage } from './io/report';
 import { versionLabel } from './version';
 import { hslMixerDialog, toningDialog } from './ui/colordialogs';
-import { upscaleDialog, enhanceQualityDialog, removeBackground, selectSubject } from './ui/aidialogs';
+import { upscaleDialog, enhanceQualityDialog, removeBackground, selectSubject, generativeFill } from './ui/aidialogs';
 import { settingsDialog } from './ui/settings';
 import {
   motionBlurDialog, radialBlurDialog, surfaceBlurDialog, highPassDialog, dehazeDialog, denoiseDialog, glowDialog,
@@ -236,6 +236,8 @@ export function registerCommands(app: App) {
   }, [], () => (oneLayer() ? hasPixels() : hasSelectedRaster()));
   R('removeBg', () => removeBackground(), [], () => (oneLayer() ? hasPixelLayer() : hasSelectedRaster()));
   R('selectSubject', () => selectSubject(), [], hasDoc);
+  // (only in the selection's context menu)
+  R('genFill', () => generativeFill(), [], hasSel);
   R('motionBlur', () => motionBlurDialog(), [], editable);
   R('radialBlur', () => radialBlurDialog(), [], editable);
   R('surfaceBlur', () => surfaceBlurDialog(), [], editable);

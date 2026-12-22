@@ -11,6 +11,7 @@
  */
 import { t } from '../i18n';
 import { createCanvas, ctx2d } from '../core/util';
+import { pullPush3 } from '../core/inpaint';
 import { knownAlpha, opaqueCopy } from './enhance';
 import { CloudError, type CloudCall, type CloudOp, type CloudService, type Limits, type Sides } from './cloudservice';
 
@@ -217,6 +218,44 @@ function evenJoin(out: HTMLCanvasElement, picture: HTMLCanvasElement, x0: number
   even(x0, y0 + h, w, end - y0 - h);
 }
 
+/**
+ * A part drawn anew brought to the shade of what is around it (the same as evenJoin, for a part of any shape): how far
+ * off the service has redrawn the picture outside the mask, averaged over small squares and carried on smoothly into the
+ * part, is added there. A service that gives back what is around as it was is right already: nothing is changed.
+ */
+function evenPart(out: HTMLCanvasElement, picture: HTMLCanvasElement, mask: HTMLCanvasElement) {
+  const w = out.width, h = out.height, side = Math.max(8, Math.ceil(Math.max(w, h) / 64)), cols = Math.ceil(w / side), rows = Math.ceil(h / side);
+  const read = (c: HTMLCanvasElement) => ctx2d(c).getImageData(0, 0, w, h), img = read(out), d = img.data, p = read(picture).data, m = read(mask).data;
+  const off = new Float32Array(cols * rows * 3), known = new Float32Array(cols * rows);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+    if (m[i + 3]) continue;
+    const q = Math.floor(y / side) * cols + Math.floor(x / side), r = p[i] - d[i], g = p[i + 1] - d[i + 1], b = p[i + 2] - d[i + 2];
+    known[q]++;
+    // (something put a little elsewhere is no shade)
+    if (Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) <= MOST) { off[q * 3] += r; off[q * 3 + 1] += g; off[q * 3 + 2] += b; }
+  }
+  let most = 0;
+  for (let q = 0; q < known.length; q++) if (known[q]) {
+    for (let c = q * 3; c < q * 3 + 3; c++) { off[c] /= known[q]; most = Math.max(most, Math.abs(off[c])); }
+    // (a square says as much as there is known of it: a few pixels at the edge of the part are detail, not a shade, and left pale spots)
+    known[q] /= side * side;
+  }
+  if (most < 1) return;
+  pullPush3(off, known, cols, rows);
+  for (let y = 0, i = 0; y < h; y++) {
+    const v = Math.max(0, Math.min(rows - 1, (y + 0.5) / side - 0.5)), y0 = Math.floor(v), y1 = Math.min(rows - 1, y0 + 1), fy = v - y0;
+    for (let x = 0; x < w; x++, i += 4) {
+      if (!m[i + 3]) continue;
+      const u = Math.max(0, Math.min(cols - 1, (x + 0.5) / side - 0.5)), x0 = Math.floor(u), x1 = Math.min(cols - 1, x0 + 1), fx = u - x0;
+      for (let c = 0; c < 3; c++) {
+        const o = (a: number, b: number) => off[(b * cols + a) * 3 + c];
+        d[i + c] += (o(x0, y0) * (1 - fx) + o(x1, y0) * fx) * (1 - fy) + (o(x0, y1) * (1 - fx) + o(x1, y1) * fx) * fy;
+      }
+    }
+  }
+  ctx2d(out).putImageData(img, 0, 0);
+}
+
 /* ---------------- the operations ---------------- */
 /** Null when cancelled; errors are thrown (CloudError). `picture` is never changed. */
 type Result = Promise<HTMLCanvasElement | null>;
@@ -233,10 +272,14 @@ function run(work: () => Promise<HTMLCanvasElement>, { signal }: CloudCall): Res
     work().then(res, rej).finally(() => signal.removeEventListener('abort', stop));
   });
 }
-/** Why the service would not understand a description (one that understands English only, given other letters), or null. */
-export const promptProblem = (s: CloudService, prompt: string) =>
-  (s.prompt.englishOnly && /(?!\p{Script=Latin})\p{L}/u.test(prompt) ? t('ai.needEnglish', s.name) : null);
-const words = (s: CloudService, prompt: string) => prompt.replace(/\s+/g, ' ').trim().slice(0, s.prompt.max).trim();
+/** A description as it is sent: in one line. */
+const words = (prompt: string) => prompt.replace(/\s+/g, ' ').trim();
+/** Why the service would not take a description (one that understands English only, given other letters; one longer than it takes), or null. `needed`: it cannot be left out instead. */
+export function promptProblem(s: CloudService, prompt: string, needed = false): string | null {
+  if (s.prompt.englishOnly && /(?!\p{Script=Latin})\p{L}/u.test(prompt)) return t(needed ? 'ai.needEnglishText' : 'ai.needEnglish', s.name);
+  const n = words(prompt).length;
+  return n > s.prompt.max ? t('ai.promptLong', s.name, s.prompt.max, n) : null;
+}
 
 /** The subject: a canvas of the picture's size whose opacity is how much of each pixel belongs to it, however transparent the pixel itself is. */
 export const cloudRemoveBg = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement): Result => run(async () => {
@@ -268,7 +311,7 @@ export const cloudOutpaint = (s: CloudService, call: CloudCall, picture: HTMLCan
   const p = outpaintPlan(w, h, by, s.limits.outpaint)!, src = opaque(picture).c;
   const tw = p.by.left + p.pw + p.by.right, th = p.by.up + p.ph + p.by.down;
   const sent = onSheet(src, { w: p.pw, h: p.ph, pw: p.pw, ph: p.ph });
-  const a = await decoded(s, await s.outpaint(call, sent, p.by, words(s, prompt)), tw, th);
+  const a = await decoded(s, await s.outpaint(call, sent, p.by, words(prompt)), tw, th);
   // laid so that the picture in the answer comes where the picture is (its sides, rounded up, may reach past the canvas)
   const kx = w / p.pw, ky = h / p.ph, out = createCanvas(by.left + w + by.right, by.up + h + by.down), g = smooth(out);
   g.drawImage(a, by.left - p.by.left * kx, by.up - p.by.up * ky, tw * kx, th * ky);
@@ -282,10 +325,11 @@ export const cloudOutpaint = (s: CloudService, call: CloudCall, picture: HTMLCan
  * opaque as each pixel is to be replaced (a selection's mask); where it is half opaque, so is the result.
  */
 export const cloudInpaint = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, mask: HTMLCanvasElement, prompt: string): Result => run(async () => {
-  const { width: w, height: h } = picture, f = fit(w, h, s.limits.inpaint), why = promptProblem(s, prompt);
+  const { width: w, height: h } = picture, f = fit(w, h, s.limits.inpaint), why = promptProblem(s, prompt, true);
   if (why) throw new Error(why);
-  const sent = onSheet(opaque(picture).c, f), where = blackAndWhite(onSheet(mask, f, false));
-  const out = offSheet(await decoded(s, await s.inpaint(call, sent, where, words(s, prompt)), f.w, f.h), f, w, h);
+  const src = opaque(picture).c, sent = onSheet(src, f), where = blackAndWhite(onSheet(mask, f, false));
+  const out = offSheet(await decoded(s, await s.inpaint(call, sent, where, words(prompt)), f.w, f.h), f, w, h);
+  evenPart(out, src, mask);
   within(out, mask);
   return out;
 }, call);

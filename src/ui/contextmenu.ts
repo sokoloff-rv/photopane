@@ -4,6 +4,7 @@ import { el, clamp } from '../core/util';
 import { t } from '../i18n';
 import { PEvent } from '../tools/tool';
 import { ctx2d, readPixels } from '../core/util';
+import { cloudOffered } from '../ai/cloudlist';
 import { prettyKey } from './menubar';
 import { icon } from './icons';
 
@@ -265,6 +266,7 @@ export function selectionMenu(): CtxItem[] {
     { cmd: 'transformSel' },
     '-',
     { cmd: 'fillDialog' },
+    ...(cloudOffered().length ? [{ cmd: 'genFill' }] : []),
     { cmd: 'strokeSel' },
   ];
 }

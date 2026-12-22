@@ -102,6 +102,12 @@ export function pause(seconds: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Waited right before a paid request leaves, its picture made ready, and Cancel looked at after it, in seconds: a click made
+ * while the page was busy with that is waiting, and WebKit takes it up some milliseconds after the page is free.
+ */
+export const LAST_CHANCE = 0.05;
+
 /** What a request's errors are said by: the service's name, and what its refusals mean where the status alone does not tell. */
 export interface Refusals { name: string; means?(status: number, code: string, detail: string): ErrorKind | null }
 
@@ -145,18 +151,20 @@ const LONGEST_WAIT = 60;
 export async function ask(s: Refusals, call: Pick<CloudCall, 'signal'>, url: string, init: RequestInit & { headers: Record<string, string> }, waits: number[]): Promise<Response> {
   // (a key with letters no header can hold, another text pasted for it: the request would fail as if there were no connection)
   if (Object.values(init.headers).some(v => /[^\x20-\x7e]/.test(v))) throw new CloudError(s.name, 'key');
+  // (only the paid requests send anything)
+  const paid = init.method === 'POST';
+  if (paid) await pause(LAST_CHANCE, call.signal);
   for (let i = 0; ; i++) {
     call.signal?.throwIfAborted();
     let r: Response;
     try { r = await serviceFetch(url, init); } catch (e) {
       // (the cause kept for the console: the message says only that the service was out of reach)
       console.error(e);
-      // (only the paid requests send anything)
-      throw new CloudError(s.name, init.method === 'POST' ? 'networkPaid' : 'network');
+      throw new CloudError(s.name, paid ? 'networkPaid' : 'network');
     }
     if (r.ok) return r;
     const asked = Number(r.headers.get('retry-after') || NaN), wait = Number.isFinite(asked) ? Math.max(1, asked) : waits[i];
-    if (init.method === 'POST' && unanswered(r.status)) throw new CloudError(s.name, 'networkPaid');
+    if (paid && unanswered(r.status)) throw new CloudError(s.name, 'networkPaid');
     if (r.status !== 429 || i >= waits.length || wait > LONGEST_WAIT) throw await refusal(s, r);
     await pause(wait, call.signal);
   }

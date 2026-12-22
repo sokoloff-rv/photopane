@@ -1,6 +1,6 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect, batchFolder, batchWritten, decode, dialog, drag, expectColor, quartersFile, unb64 } from './helpers';
-import { GREEN, KEYS, go, money, others, pictureSent, requests, spent, standIn, type Cloud, type Request } from './cloudstub';
+import { GREEN, KEYS, cancelWhileBusy, go, middle, money, others, pictureSent, requests, spent, standIn, type Cloud, type Request } from './cloudstub';
 
 /**
  * Every window that sends pictures to a cloud service, with each of the services, stood in for in the page
@@ -258,7 +258,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     expect(f.h).toBeGreaterThan(320);
     const was = await steps(app);
     await apply(app);
-    const win = dialog(app, 'AI generative fill');
+    const win = dialog(app, 'Extend with AI');
     await win.locator('select').selectOption(s.id);
     await expect(win).toContainText(`Cost: ${money(s.id, s.extend)}${left(s)}`);
     await expect(win).toContainText(`The part of the image inside the frame will be sent to ${s.name}, and the cost will be charged to your account there.`);
@@ -301,7 +301,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
       await standIn(app);
       await frame(app, { right: 50 });
       await apply(app);
-      const win = dialog(app, 'AI generative fill');
+      const win = dialog(app, 'Extend with AI');
       await win.locator('select').selectOption(s.id);
       await app.keyboard.press('Enter');
       await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
@@ -319,14 +319,20 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await frame(app, { right: 50 });
     const before = await steps(app);
     await apply(app);
-    const win = dialog(app, 'AI generative fill'), why = win.locator('.warn-text', { hasText: 'Bria understands English only: write the description in English or leave the field empty.' });
+    const win = dialog(app, 'Extend with AI'), why = win.locator('.warn-text', { hasText: 'Bria understands English only: write the description in English or leave the field empty.' });
     await win.locator('select').selectOption('bria');
     await win.locator('input[type=text]').fill('песчаный пляж');
     await expect(why).toBeVisible();
     await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
     await app.keyboard.press('Enter');
     await expect(win).toBeVisible();
+    await expect(win.locator('input[type=text]')).toBeFocused();
     expect([await requests(app), await steps(app)]).toEqual([[], before]);
+    // one longer than it takes: said too, and not cut
+    await win.locator('input[type=text]').fill('sand '.repeat(140).trim());
+    await expect(win.locator('.warn-text', { hasText: 'The description is too long: Bria takes up to 600 characters, and this one has 699.' })).toBeVisible();
+    await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
+    await win.locator('input[type=text]').fill('песчаный пляж');
     await win.locator('select').selectOption('recraft');
     await expect(why).toBeHidden();
     await ok(win);
@@ -340,13 +346,13 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await frame(app, { right: 60 });
     const before = await steps(app);
     await apply(app);
-    await dialog(app, 'AI generative fill').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await dialog(app, 'Extend with AI').getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(app.locator('.dlg')).toHaveCount(0);
     expect(await steps(app)).toEqual(before);
     // (the frame moved almost off the picture: 20 px of it left inside)
     await app.evaluate(() => { const t = window.__photopane.app.tool as unknown as { rect: unknown }; t.rect = { x: 180, y: 0, w: 200, h: 100 }; window.__photopane.app.update('overlay', 'options'); });
     await apply(app);
-    const win = dialog(app, 'AI generative fill');
+    const win = dialog(app, 'Extend with AI');
     await expect(win.locator('.warn-text', { hasText: 'The part of the image inside the frame is too small for this much extension: Recraft needs at least 256 px on each side.' })).toBeVisible();
     await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
     expect(await requests(app)).toEqual([]);
@@ -425,7 +431,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     for (const s of SERVICES) {
       await setFrame(app, rect);
       await apply(app);
-      const win = dialog(app, 'AI generative fill');
+      const win = dialog(app, 'Extend with AI');
       await win.locator('select').selectOption(s.id);
       await ok(win);
       await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
@@ -451,7 +457,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await plainCrop(app, rect);
     await setFrame(app, rect);
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
     expect((await requests(app)).map(r => [r.w, r.h])).toEqual([[400, 300]]);
@@ -473,7 +479,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await plainCrop(app, rect);
     await setFrame(app, rect);
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
     // (the photo's own part is what is sent)
@@ -501,7 +507,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await plainCrop(app, rect);
     await setFrame(app, rect);
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
     expect(await againstPlain(app, { x: 0, y: 0, w: 400, h: 300 })).toEqual({ size: [0, 0], changed: 0, gaps: 0, drawn: 100 * 300, soft: 100 * 300 });
@@ -530,7 +536,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     // with an edge of the photo in the frame there is something to go on from
     await setFrame(app, { ...rect, x: 140 });
     await apply(app);
-    await expect(dialog(app, 'AI generative fill')).toBeVisible();
+    await expect(dialog(app, 'Extend with AI')).toBeVisible();
     expect(await requests(app)).toEqual([]);
   });
 
@@ -552,7 +558,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
       expect(await plainCrop(app, rect, { ratio })).toEqual({ w: W, h: H, clear: W * H - old.w * old.h });
       await setFrame(app, rect, { ratio });
       await apply(app);
-      const win = dialog(app, 'AI generative fill');
+      const win = dialog(app, 'Extend with AI');
       await expect(win).toContainText(`Cost: ${money('recraft', 40)}`);
       expect((await requests(app)).length).toBe(sent);
       await ok(win);
@@ -571,7 +577,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await standIn(app, ['moderated']);
     await frame(app, { right: 50 });
     await apply(app);
-    const win = dialog(app, 'AI generative fill'), field = win.locator('input[type=text]');
+    const win = dialog(app, 'Extend with AI'), field = win.locator('input[type=text]');
     await expect(field).toHaveValue('');
     await field.fill('a sandy beach with a pier');
     await ok(win);
@@ -619,7 +625,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await standIn(app);
     await setFrame(app, { x: 0, y: -60, w: 5000, h: 420 });
     await apply(app);
-    const win = dialog(app, 'AI generative fill');
+    const win = dialog(app, 'Extend with AI');
     const why = win.locator('.warn-text', { hasText: 'With the new area, the image is larger than Recraft accepts (up to 4096 px on the long side). Reduced to fit, the original part would be under 256 px on its short side, which is too small. Bria can take it.' });
     await expect(why).toBeVisible();
     await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
@@ -642,7 +648,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await standIn(app, ['wait']);
     const f = await frame(app, { right: 60 });
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await requests(app)).length).toBe(1);
     await app.locator('.busy').getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(app.locator('.busy')).toHaveCount(0);
@@ -668,7 +674,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await frame(app, { right: 40 });
     await app.evaluate(() => { const t = window.__photopane.app.tool as unknown as { rect: unknown }; t.rect = { x: -10.4, y: 0, w: 350.7, h: 230.5 }; window.__photopane.app.update('overlay', 'options'); });
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
     const { data } = await pictureSent(app), srgb = await convert(RED, false);
@@ -694,7 +700,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     });
     await setFrame(app, { x: 0, y: 0, w: 460, h: 300 });
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
     expect(await app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['AI fill']);
@@ -707,7 +713,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await standIn(app, ['wait']);
     const f = await frame(app, { right: 60 });
     await apply(app);
-    await ok(dialog(app, 'AI generative fill'));
+    await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await requests(app)).length).toBe(1);
     await app.evaluate(x => window.__photopane.addLayer({ name: 'Placed', x, y: 0, width: 20, height: 20, fill: '#ffffff' }), f.w - 20);
     await go(app);
@@ -1020,12 +1026,31 @@ test('the desktop app sends the same requests through the system, to every servi
   }
 });
 
+for (const [cmd, title, engine, op] of [['removeBg', 'Remove Background', 'recraft', 'removeBg'], ['upscale', 'Upscale (AI)', 'bria', 'upscale'], ['upscale', 'Upscale (AI)', 'topaz', 'upscale']] as const) {
+  test(`${title} through ${engine}: Cancel clicked while the picture is made ready is heard, nothing is sent`, async ({ app }) => {
+    await picture(app);
+    await standIn(app, ['wait'], { desktop: engine === 'topaz' });
+    const before = await steps(app), cancel = app.locator('.busy').getByRole('button', { name: 'Cancel', exact: true }), button = (win: Locator) => win.locator('.dlg-foot .btn.primary');
+    await button(await open(app, cmd, title, engine)).click();
+    await expect.poll(async () => (await requests(app)).map(r => r.op)).toEqual([op]);
+    const at = await middle(cancel);
+    await cancel.click();
+    await go(app);
+    await idle(app);
+    const win = await open(app, cmd, title, engine);
+    await cancelWhileBusy(app, button(win), at);
+    await idle(app);
+    await app.waitForTimeout(500);
+    expect([(await requests(app)).length, await steps(app)]).toEqual([1, before]);
+  });
+}
+
 test('Bria\'s result that the browser may not fetch: said to be paid for, with what to do', async ({ app }) => {
   await picture(app);
   await standIn(app, ['lost']);
   const before = await steps(app);
   await ok(await open(app, 'removeBg', 'Remove Background', 'bria'));
-  await expect(toasts(app, 'Error: Bria: the image is ready and paid for, but the browser couldn\'t download it — try the PhotoPane desktop app')).toBeVisible({ timeout: 20_000 });
+  await expect(toasts(app, 'Error: Bria: the image is ready and paid for, but the browser couldn\'t download it — try the PhotoPane desktop app. Trying again will charge you once more')).toBeVisible({ timeout: 20_000 });
   expect(await spent(app, 'bria')).toEqual([18, 1]);
   expect(await steps(app)).toEqual(before);
 });

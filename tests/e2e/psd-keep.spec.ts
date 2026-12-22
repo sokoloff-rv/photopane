@@ -90,6 +90,44 @@ test.describe('guides in a PSD', () => {
     expect(psdGuides(await saved(app, 'slow.psd'))!.guides!.map(g => g.location)).toEqual([at]);
   });
 
+  test('a guide pulled out and undone while the PSD is being written: the file has the picture as it is, which is saved', async ({ app }) => {
+    await open(app, psdFile({ guides: { guides: [{ location: 10, direction: 'vertical' }] } }), 'slow.psd');
+    await app.evaluate(() => {
+      const f = window.__photopane.file('slow.psd')!, begin = f.handle.createWritable;
+      f.writeDelay = 3000;
+      f.handle.createWritable = async () => { (window as any).__writing = true; return begin(); };
+    });
+    await change(app);
+    await app.keyboard.press('Control+s');
+    await app.waitForFunction(() => (window as any).__writing === true);
+    await app.evaluate(() => { const a = window.__photopane.app, d = a.doc!; d.addGuide('v', 30); a.guidesEdited(d, 'h.newGuide'); });
+    await app.keyboard.press('Control+z');
+    await expect.poll(async () => (await doc(app)).guides.v).toEqual([10]);
+    expect(await app.evaluate(() => window.__photopane.file('slow.psd')!.writes), 'still being written').toBe(0);
+    await waitForWrites(app, 'slow.psd');
+    await expect(app.locator('.toast', { hasText: 'Saved' })).toBeVisible();
+    expect((await doc(app)).dirty).toBe(false);
+    expect(psdGuides(await saved(app, 'slow.psd'))!.guides!.map(g => g.location)).toEqual([10]);
+  });
+
+  test('a coloured guide cleared and an ordinary one put in its place: the file saved has the ordinary one', async ({ app }) => {
+    const red = { r: 255, g: 0, b: 0 };
+    await open(app, psdFile({ guides: { guides: [{ location: 10, direction: 'vertical', color: red }, { location: 20, direction: 'vertical', color: red }] } }), 'red.psd');
+    expect((await doc(app)).guideColors.v).toEqual([red, red]);
+    await app.evaluate(() => window.__photopane.run('clearGuides'));
+    await app.evaluate(() => window.__photopane.run('newGuide'));
+    await dialog(app, 'Create Guide').locator('input.text-input').fill('10');
+    await dialog(app, 'Create Guide').locator('.btn.primary').click();
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    expect((await doc(app)).guides.v).toEqual([10]);
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'red.psd');
+    const g = psdGuides(await saved(app, 'red.psd'))!.guides!;
+    expect(g.map(x => x.location)).toEqual([10]);
+    expect(g[0].color).not.toEqual(red);
+    expect((await open(app, await saved(app, 'red.psd'), 'again.psd')).guideColors.v[0]).not.toEqual(red);
+  });
+
   test('a guide lying outside the picture stays when it is clicked; a guide dragged out of the picture is removed', async ({ app }) => {
     const file = psdFile({ guides: { guides: [{ location: -6, direction: 'vertical' }, { location: 36, direction: 'horizontal' }, { location: 10, direction: 'vertical' }] } });
     expect((await open(app, file, 'outside.psd')).guides).toEqual({ v: [-6, 10], h: [36] });

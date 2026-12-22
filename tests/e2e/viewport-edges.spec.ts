@@ -46,15 +46,24 @@ test('a brush update and a live preview cover the same last pixel as the full pi
     d.displayComposite();
     v.render();
     const full = last();
-    v.renderPaint({ x: 193, y: 253, w: 10, h: 10 });
-    const paint = last();
+    // the picture's last pixels painted white: the brush's update has to draw them
+    const l = d.active!, g = l.content.ctx;
+    const corner = (color: string) => {
+      g.fillStyle = color; g.fillRect(193, 253, 10, 10);
+      l.content.markDirty({ x: 193, y: 253, w: 10, h: 10 }); l.touch();
+      d.invalidateRect({ x: 193, y: 253, w: 10, h: 10 });
+      v.renderPaint({ x: 193, y: 253, w: 10, h: 10 });
+      return last();
+    };
+    const white = corner('#ffffff'), paint = corner('#080808');
     d.holdPreview = () => true;
     d.invalidate();
     v.render();
     d.holdPreview = null;
-    return { full, paint, preview: last(), live: v.previewing };
+    return { full, white, paint, preview: last(), live: v.previewing };
   });
   expect(samples.live).toBe(true);
+  for (const v of samples.white) expect(v, 'painted white').toBeGreaterThanOrEqual(251);
   for (const sample of [samples.full, samples.paint, samples.preview]) {
     expect(sample[0]).toBeLessThanOrEqual(12);
     expect(sample[3]).toBe(255);

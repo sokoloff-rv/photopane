@@ -892,12 +892,15 @@ function layerTo(l: Layer, link: (l: Layer) => number): PsdLayer {
   return p;
 }
 
+/** The color a guide with none of its own is written to a PSD with (by ag-psd: a PSD has one for each guide). */
+const PSD_GUIDE_COLOR = { r: 74, g: 255, b: 255 };
+
 /**
  * The document's guides for the file (in pixels: the file keeps them to 1/32 of one), with the grid of the PSD it
- * was opened from. A guide still where that file has it keeps its color and id. When every guide of that file has an
- * id, a new or moved guide gets a new one: the file keeps the ids only when every guide has one. A new id is kept
- * with the document's guides from the file (Doc.psdGuides, taken to be the guides as written), so that the guide keeps
- * it at the next save. Nothing for a document that has no guides and did not come from a PSD.
+ * was opened from. A guide still where that file has it, in the color it has there, keeps its id. When every guide of
+ * that file has an id, a new, moved or recolored guide gets a new one: the file keeps the ids only when every guide has
+ * one. A new id is kept with the document's guides from the file (Doc.psdGuides, taken to be the guides as written), so
+ * that the guide keeps it at the next save. Nothing for a document that has no guides and did not come from a PSD.
  */
 function guidesTo(d: Doc): PsdGuides | undefined {
   const of = (axis: 'h' | 'v', direction: 'horizontal' | 'vertical') =>
@@ -928,7 +931,7 @@ function guidesTo(d: Doc): PsdGuides | undefined {
   let fresh = false;
   const guides = now.map(g => {
     const k = at(g), list = left.get(k), i = next.get(k) ?? 0;
-    if (list && i < list.length && (!g.color || sameGuideColor(g.color, list[i].color))) {
+    if (list && i < list.length && sameGuideColor(g.color ?? PSD_GUIDE_COLOR, list[i].color ?? PSD_GUIDE_COLOR)) {
       next.set(k, i + 1);
       return list[i];
     }

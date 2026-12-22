@@ -590,12 +590,6 @@ async function askToWrite(target: any) {
  * App.historyGo), so a picture still at the step it was written from has nothing more to save.
  */
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
-/**
- * What a picture being written is noted by, to tell once the file is written whether it is still the picture that
- * was written: its history step, and its guides as moved by hand (a PSD keeps them).
- */
-const savedMark = (d: Doc) => ({ step: savedStep(d), guides: d.guideEdits });
-const stillAt = (d: Doc, m: ReturnType<typeof savedMark>) => savedStep(d) === m.step && d.guideEdits === m.guides;
 
 /**
  * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
@@ -658,11 +652,11 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<
       // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
       // once written only if it is still at that step: a change made, or undone, while the file is being written is
       // one more to save)
-      const mark = savedMark(d);
+      const step = savedStep(d);
       // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
       const blob = await encode(d, fmt, qualityFor(fmt), true);
       await writeTarget(handle, blob, name);
-      if (stillAt(d, mark)) d.dirty = false;
+      if (savedStep(d) === step) d.dirty = false;
     });
     rememberRecent(handle);
     toast(t('app.saved'));
@@ -813,7 +807,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         await askToWrite(h);
         await inTurn(async () => {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)
-          const mark = savedMark(d);
+          const step = savedStep(d);
           await writeTarget(h, await encode(d, f, q, withExif, sz), name);
           if (runWrites && h !== 'download') runWrites.push(h);
           if (!saveAs) return;
@@ -827,9 +821,9 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
           // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
           if (f === 'jpeg' && !withExif) d.exif = null;
-          if (stillAt(d, mark)) d.dirty = false;
+          if (savedStep(d) === step) d.dirty = false;
           // (guides moved while a PSD, which keeps them, was being written: one more change to save)
-          else if (f === 'psd' && d.guideEdits !== mark.guides) d.dirty = true;
+          else if (f === 'psd') d.dirty = true;
         });
       } catch (err: any) {
         // (the window stays open: another name, format or folder can be tried, or the window cancelled)

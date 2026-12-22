@@ -749,6 +749,38 @@ describe('snapGuideTo: smart snapping for dragged guides', () => {
     expect(r.gaps.map(g => [g.axis, g.from, g.to])).toEqual([['x', 200, 230], ['x', 230, 260]]);
   });
 
+  it('snaps to the middle between objects that face each other past a nearer one, where that one leaves the way clear', () => {
+    // A, a short B near its top, and C further off near its bottom
+    const A = box(40, 20, 100, 360), B = box(180, 40, 20, 100), C = box(320, 250, 40, 130);
+    const s = { width: 800, height: 400, guides: { v: [], h: [] }, objects: [A, B, C] };
+    const r = snapGuideTo('v', 233, 300, s, T, GT);
+    expect(r).toMatchObject({ pos: 230, snapped: true });
+    expect(r.gaps.map(g => [g.axis, g.from, g.to, g.at])).toEqual([['x', 140, 230, 315], ['x', 230, 320, 315]]);
+    // the nearest neighbour's gap (A to B, 140 to 180) still counts
+    expect(snapGuideTo('v', 158, 300, { ...s, objects: [A, B, C] }, T, GT).pos).toBe(160);
+    // B as tall as A stands in the way of C: nothing in the middle between those two
+    expect(snapGuideTo('v', 233, 300, { ...s, objects: [A, box(180, 20, 20, 360), C] }, T, GT).snapped).toBe(false);
+  });
+
+  it('leaves out the mirrored place of a guide where another guide lies already, a pixel off counted too', () => {
+    // 130 mirrors to 870: taken by a guide at 870.5, free with one a whole pixel off
+    expect(snapGuideTo('v', 867, 200, scene([], { guides: { v: [870.5, 130], h: [] } }), T, GT).snapped).toBe(false);
+    expect(snapGuideTo('v', 867, 200, scene([], { guides: { v: [871, 130], h: [] } }), T, GT)).toMatchObject({ pos: 870, snapped: true });
+    expect(snapGuideTo('v', 867, 200, scene([], { guides: { v: [869.5, 130], h: [] } }), T, GT).snapped).toBe(false);
+    // so is the margin a guide across gives (h 130): free, then taken
+    expect(snapGuideTo('v', 127, 200, scene([], { guides: { v: [], h: [130] } }), T, GT)).toMatchObject({ pos: 130, snapped: true });
+    expect(snapGuideTo('v', 127, 200, scene([], { guides: { v: [130], h: [130] } }), T, GT).snapped).toBe(false);
+  });
+
+  it('is quick among thousands of guides', () => {
+    // (every guide's mirrored place was looked for through all of them: a good part of a second for each move)
+    const v = Array.from({ length: 10_000 }, (_, i) => i + 1);
+    const s: Scene = { width: 24_000, height: 800, guides: { v, h: [] }, objects: [] };
+    const from = performance.now();
+    for (let i = 0; i < 10; i++) snapGuideTo('v', 18_000 + i, 200, s, T, GT);
+    expect(performance.now() - from).toBeLessThan(500);
+  });
+
   it('prefers primary lines over derived guide targets and stays free beyond tolerance', () => {
     // object edge at 60 and horizontal guide at 60: primary line wins (no redundant margin gap needed)
     const s = scene([box(60, 100, 80, 60)], { guides: { v: [], h: [60] } });

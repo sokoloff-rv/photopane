@@ -269,6 +269,53 @@ test.describe('Guides', () => {
   });
 });
 
+test.describe('Guides beside what the layers show, and through a crop', () => {
+  test('a guide sticks in the middle between layers standing in a staggered row, past a nearer one that leaves the way clear', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 800, height: 400, background: '#ffffff' });
+      await pp.addLayer({ name: 'A', x: 40, y: 20, width: 100, height: 360, fill: '#cc3333' });
+      await pp.addLayer({ name: 'B', x: 180, y: 40, width: 20, height: 100, fill: '#33aa55' });
+      await pp.addLayer({ name: 'C', x: 320, y: 250, width: 40, height: 130, fill: '#3355cc' });
+      pp.app.settings.snap = true;
+      if (!pp.app.settings.rulers) await pp.run('rulers');
+      pp.app.viewport.setZoom(1);
+      await pp.settle();
+    });
+    // the middle between A's right edge (140) and C's left one (320), below B
+    await pullFromRuler(app, 'v', 233, 300, { hold: true });
+    expect((await doc(app)).guides.v).toEqual([230]);
+    expect((await gaps(app)).map(g => [g.axis, g.from, g.to, g.at])).toEqual([['x', 140, 230, 315], ['x', 230, 320, 315]]);
+    await app.mouse.up();
+    await settle(app);
+    expect((await doc(app)).guides.v).toEqual([230]);
+  });
+
+  for (const px of [false, true]) {
+    test(`Crop over the whole picture${px ? ' to a size in pixels' : ''}, cutting away what a layer has beyond it, leaves the guides their colours`, async ({ app }) => {
+      const red = { r: 255, g: 32, b: 32 };
+      await app.evaluate(async ([red, px]) => {
+        const pp = window.__photopane, a = pp.app;
+        await pp.newDocument({ width: 200, height: 150, background: '#ffffff' });
+        await pp.addLayer({ name: 'Out', x: 150, y: 40, width: 120, height: 60, fill: '#cc3333' });
+        a.doc!.addGuide('v', 60, red); a.doc!.addGuide('h', 40);
+        a.guidesEdited(a.doc!, 'h.newGuide');
+        await pp.setTool('crop', { deletePixels: true, portrait: false, ...(px ? { ratio: 'custom', customKind: 'px', customW: 400, customH: 300 } : { ratio: 'free' }) });
+      }, [red, px] as const);
+      const frame = () => app.evaluate(() => window.__photopane.cropFrame());
+      if (!(await frame())) await drag(app, [0, 0], [200, 150]);
+      expect(await frame()).toEqual({ x: 0, y: 0, w: 200, h: 150 });
+      await app.keyboard.press('Enter');
+      await expect.poll(async () => (await hist(app)).steps.at(-1)).toBe('tool.crop');
+      const k = px ? 2 : 1, d = await doc(app);
+      expect(d).toMatchObject({ width: 200 * k, height: 150 * k, guides: { v: [60 * k], h: [40 * k] } });
+      expect(await app.evaluate(() => { const l = window.__photopane.layers().find(l => l.name === 'Out')!; return l.x + l.width; }), 'cut at the edge').toBe(200 * k);
+      expect(d.guideColors.v).toEqual([red]);
+      expect(d.guideColors.h).toEqual([{ r: 0, g: 212, b: 255 }]);
+    });
+  }
+});
+
 test.describe('A guide in the middle of other work is a History step of its own, which changes the guides alone', () => {
   const BLUE = [32, 64, 224, 255], RED = [224, 32, 32, 255], CLEAR = [0, 0, 0, 0];
   /** The picture at a point is of this colour (waited for: what a key press changes is drawn a moment later). */

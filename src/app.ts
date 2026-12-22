@@ -718,7 +718,6 @@ export class App {
     };
     if (sameAxis('h') && sameAxis('v')) return;
     d.history.pushGuides(label);
-    d.guideEdits++;
     if (keepsGuides(d)) d.dirty = true;
     this.update('history', 'overlay', 'tabs');
   }

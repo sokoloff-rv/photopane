@@ -94,8 +94,9 @@ describe('guides in a PSD', () => {
     const d = open(file);
     expect(d.guides).toEqual({ v: [10], h: [5] });
     expect(psdGuides(save(d))).toEqual(psdGuides(file));
-    // (the guide moved from 5 to 6 down is a new one)
+    // (a green guide at 5 down replaced with an ordinary one at 6)
     d.guides = { v: [10, 20], h: [6] };
+    d.guideColors.v[0] = red;
     const bytes = save(d);
     expect(psdResource(bytes, GUIDE_IDS)).not.toBeNull();
     const now = psdGuides(bytes)!;
@@ -110,6 +111,21 @@ describe('guides in a PSD', () => {
     expect(got[0]).toBe(ids[0]);
     for (const id of got.slice(1)) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(new Set([...got, ids[1]]).size).toBe(4);
+  });
+
+  it('an ordinary guide put where the file has a coloured one is a new guide, of the usual colour; where the file has an ordinary one, that one', () => {
+    const red = { r: 255, g: 0, b: 0 }, cyan = { r: 74, g: 255, b: 255 };
+    const ids = ['aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002'];
+    const d = open(psdFile({ guides: { guides: [{ location: 60, direction: 'vertical', color: red, id: ids[0] }, { location: 80, direction: 'vertical', id: ids[1] }] } }));
+    d.guides = { h: [], v: [] };
+    d.addGuide('v', 60); d.addGuide('v', 80);
+    const [a, b] = psdGuides(save(d))!.guides!;
+    expect(a).toMatchObject({ location: 60, color: cyan });
+    expect(a.id).not.toBe(ids[0]);
+    expect(b).toEqual({ location: 80, direction: 'vertical', color: cyan, id: ids[1] });
+    // (and so at the next save)
+    expect(psdGuides(save(d))!.guides).toEqual([a, b]);
+    expect(open(save(d)).guideColor('v', 0)).toEqual(cyan);
   });
 
   it('a new guide keeps the id it was given at the next save; moved, it gets another', () => {
@@ -165,7 +181,7 @@ describe('guides in a PSD', () => {
     const of = () => psdGuides(save(d))!.guides!.map(g => [g.direction, g.location, g.color, g.id]);
     expect(of()).toEqual([['vertical', 10, red, id(1)], ['vertical', 10, green, id(3)], ['horizontal', 10, blue, id(2)]]);
     // one of the two removed: the first one stays as it was
-    d.guides = { v: [10], h: [10] };
+    d.removeGuide('v', 1);
     expect(of()).toEqual([['vertical', 10, red, id(1)], ['horizontal', 10, blue, id(2)]]);
   });
 
@@ -179,13 +195,15 @@ describe('guides in a PSD', () => {
     }));
     const d = open(psdFile());
     d.psdGuides = { guides: file };
-    d.guides = { v: file.filter(g => g.direction === 'vertical').map(g => g.location).reverse(), h: file.filter(g => g.direction === 'horizontal').map(g => g.location).reverse() };
+    const back = (dir: string) => file.filter(g => g.direction === dir).reverse();
+    d.guides = { v: back('vertical').map(g => g.location), h: back('horizontal').map(g => g.location) };
+    d.guideColors = { v: back('vertical').map(g => g.color), h: back('horizontal').map(g => g.color) };
     const t0 = performance.now();
     const out = psdGuides(save(d))!.guides!;
     const ms = performance.now() - t0;
     expect(out).toHaveLength(n);
     // each guide with its own colour and id: the vertical ones first, then the horizontal, as the document has them
-    const want = [...file.filter(g => g.direction === 'vertical').reverse(), ...file.filter(g => g.direction === 'horizontal').reverse()];
+    const want = [...back('vertical'), ...back('horizontal')];
     expect(out.every((g, i) => g.id === want[i].id && g.color!.r === want[i].color.r && g.location === want[i].location && g.direction === want[i].direction)).toBe(true);
     expect(ms, `${ms.toFixed(0)} ms`).toBeLessThan(3000);
   });

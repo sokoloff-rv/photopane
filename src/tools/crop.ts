@@ -4,6 +4,7 @@ import { Tool, PEvent, type PointerPosition } from './tool';
 import { Rect, normRect, alphaBounds } from '../core/util';
 import { cropDocument } from '../core/ops';
 import { Layer } from '../core/layer';
+import type { Doc } from '../core/document';
 import { warpMask } from '../core/maskpixels';
 import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../core/geom';
 import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
@@ -115,6 +116,13 @@ interface CropOpts {
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
 /** Delete or Backspace alone (with Alt or Ctrl they fill with a colour). */
 const plainDelete = (e: KeyboardEvent) => (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey;
+
+/** What the layers have beyond the canvas (`r`, all of it) is cut away; the guides stay where they are, in their colours. */
+function trimToCanvas(d: Doc, r: Rect) {
+  const g = d.guides, c = d.guideColors;
+  cropDocument(d, r, true);
+  d.guides = g; d.guideColors = c;
+}
 
 export class CropTool extends Tool<CropOpts> {
   readonly id = 'crop';
@@ -506,9 +514,7 @@ export class CropTool extends Tool<CropOpts> {
     // the frame staying as if Apply had not been pressed
     if (whole && d.width === W && d.height === H) {
       if (trim) {
-        const g = d.guides;
-        cropDocument(d, r, true);
-        d.guides = g;
+        trimToCanvas(d, r);
         app.commit('tool.crop', d);
       }
       this.rect = null; this.drag = null; app.update('overlay', 'options');
@@ -557,7 +563,7 @@ export class CropTool extends Tool<CropOpts> {
     const inner = { x: -Math.round(r.x), y: -Math.round(r.y), w: d.width, h: d.height };
     if (!whole) cropDocument(d, r, this.o.deletePixels);
     // (a whole-frame trim keeps the guides, which the resize to the preset then scales)
-    else if (trim) { const g = d.guides; cropDocument(d, r, true); d.guides = g; }
+    else if (trim) trimToCanvas(d, r);
     if (extends_ && this.o.fill === 'bg') {
       const l = new Layer('raster', t('layers.background'), d.width, d.height);
       const g = l.content.ctx; g.fillStyle = css(app.bg); g.fillRect(0, 0, d.width, d.height);

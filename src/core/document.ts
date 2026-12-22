@@ -99,8 +99,6 @@ export class Doc {
    * guide's color and id): written back to a PSD with the guides that are still where they were (see docToPsd).
    */
   psdGuides: PsdGuides | null = null;
-  /** How many times the guides were changed by hand (see App.guidesEdited). */
-  guideEdits = 0;
 
   private _composite: HTMLCanvasElement | null = null;
   private _compositeValid = false;

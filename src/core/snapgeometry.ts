@@ -494,7 +494,8 @@ export function snapGuideTo(
   // 5: midpoint of a gap between two facing visible objects
   for (let i = 0; i < P.objs.length; i++) {
     const o = P.objs[i];
-    for (const j of facing(o, P.objs, 1, 0, 1, i)) {
+    // (past the nearest one too, where it leaves the way clear)
+    for (const j of facing(o, P.objs, 1, 0, SIDE_MAX, i)) {
       const n = P.objs[j], a = o.a1, b = n.a0;
       if (b - a < minMidSpan) continue;
       const mid = (a + b) / 2;
@@ -508,7 +509,12 @@ export function snapGuideTo(
   }
 
   // 6: symmetric margins from opposite edges (same axis) and matching outer margins from perpendicular guides
-  const hasSameAt = (v: number) => innerSame.some(g => Math.abs(g - v) < 1);
+  // (a guide less than a pixel from v, looked for by halves: a PSD can have thousands of them)
+  const hasSameAt = (v: number) => {
+    let lo = 0, hi = innerSame.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (innerSame[m] <= v - 1) lo = m + 1; else hi = m; }
+    return lo < innerSame.length && innerSame[lo] < v + 1;
+  };
   for (const g of innerSame) {
     if (Math.abs(g - size / 2) < 1) continue;
     const t = size - g;

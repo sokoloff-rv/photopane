@@ -38,7 +38,8 @@ const layerPixels = (page: Page, name: string) => page.evaluate(name => {
   const data = l.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
   return { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height, data };
 }, name);
-const at = (p: { w: number; data: ArrayLike<number> }, x: number, y: number) => Array.from(p.data).slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4);
+/** (the four numbers alone: a copy of the whole picture for each pixel looked at took a minute) */
+const at = (p: { w: number; data: ArrayLike<number> }, x: number, y: number) => { const i = (y * p.w + x) * 4; return [p.data[i], p.data[i + 1], p.data[i + 2], p.data[i + 3]]; };
 
 /** A white 120 × 80 picture with a red layer «Photo» over all of it. */
 async function picture(page: Page) {

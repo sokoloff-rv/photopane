@@ -12,12 +12,15 @@ export type CloudId = keyof typeof CLOUD;
 export const isCloud = (e: string): e is CloudId => Object.hasOwn(CLOUD, e);
 
 export type Service = CloudId | 'topaz';
-export const SERVICES: Record<Service, { name: string; web: boolean }> = { ...CLOUD, topaz: { name: 'Topaz Labs', web: true } };
+// (Topaz Labs refuses the requests of a page, before the browser sends the picture at all: the desktop app's only)
+export const SERVICES: Record<Service, { name: string; web: boolean }> = { ...CLOUD, topaz: { name: 'Topaz Labs', web: false } };
 export const isService = (e: string): e is Service => Object.hasOwn(SERVICES, e);
 const usable = (s: Service) => SERVICES[s].web || inTauri();
 /** The services that can be used here: in the browser, those that work in it. */
 export const offered = () => (Object.keys(SERVICES) as Service[]).filter(usable);
 export const cloudOffered = () => (Object.keys(CLOUD) as CloudId[]).filter(usable);
+/** Those that cannot: in the browser, the ones that work in the desktop app only. */
+export const desktopOnly = () => (Object.keys(SERVICES) as Service[]).filter(s => !usable(s));
 
 /** Upscaling and Enhance Quality: local Real-ESRGAN, local RealPLKSR, or a service. */
 export type UpscaleEngine = 'local' | 'localPhoto' | Service;

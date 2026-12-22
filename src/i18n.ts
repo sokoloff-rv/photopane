@@ -859,6 +859,8 @@ const D: Record<string, [string, string]> = {
   'ai.use.recraft': ['Удаление фона, выделение объектов, дорисовка при кадрировании, увеличение разрешения (результат до 4096 px по длинной стороне) и повышение качества снимков до 2048 px.', 'Background removal, subject selection, extending the picture when cropping, upscaling (results up to 4096 px on the long side), and quality enhancement for images up to 2048 px.'],
   'ai.use.bria': ['Удаление фона, выделение объектов, дорисовка при кадрировании, увеличение разрешения (снимков до 16 Мп в 2x, до 4 Мп в 4x) и повышение качества снимков до 16 Мп.', 'Background removal, subject selection, extending the picture when cropping, upscaling (images up to 16 MP at 2x, up to 4 MP at 4x), and quality enhancement for images up to 16 MP.'],
   'ai.use.topaz': ['Увеличение разрешения (2x и 4x) и повышение качества, в том числе для снимков в высоком разрешении.', 'Upscaling (2x and 4x) and quality enhancement, also for images that are already high-resolution.'],
+  'ai.desktopOnly': ['{0} работает только в десктопной версии PhotoPane.', '{0} works only in the PhotoPane desktop app.'],
+  'ai.deleteKey': ['Удалить сохранённый ключ', 'Delete saved key'],
   'ai.getKey': ['Ключ создаётся здесь:', 'Create a key here:'],
   'ai.noBalance': ['{0} не сообщает остаток на счёте другим программам: он виден на сайте сервиса.', '{0} doesn\'t report the balance to other apps: see it on the service\'s website.'],
   'ai.free': ['На новом счёте первые {0} операций бесплатны. Какие из ваших были бесплатными, PhotoPane не знает и считает расход по прайсу.', 'A new account gets its first {0} operations free. PhotoPane can\'t tell which of yours were, so it adds up list prices.'],

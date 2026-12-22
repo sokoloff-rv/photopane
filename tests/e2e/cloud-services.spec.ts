@@ -990,3 +990,99 @@ test('Bria\'s result that the browser may not fetch: said to be paid for, with w
   expect(await spent(app, 'bria')).toEqual([18, 1]);
   expect(await steps(app)).toEqual(before);
 });
+
+test.describe('Topaz Labs works in the desktop app only (#12926)', () => {
+  const NOTE = 'Topaz Labs works only in the PhotoPane desktop app.';
+
+  test('in the browser it is not offered, which is said next to the choice; chosen before, the local model takes its place without an error', async ({ app }) => {
+    await app.evaluate(() => {
+      const a = window.__photopane.app;
+      a.settings.ai = { topazKey: 'tz-mine', upscaleEngine: 'topaz', enhanceEngine: 'topaz' };
+      a.settings.batch = { enhance: true, enhanceEngine: 'topaz' };
+      a.saveSettings();
+    });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await picture(app);
+    for (const [cmd, title] of [['upscale', 'Upscale (AI)'], ['enhanceQuality', 'Enhance Quality']] as const) {
+      await app.evaluate(c => window.__photopane.run(c), cmd);
+      const win = dialog(app, title);
+      await expect(win.locator('select').first()).toHaveValue('local');
+      await expect(win.locator('select').first().locator('option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)']);
+      await expect(win.getByText(NOTE)).toBeVisible();
+      await app.keyboard.press('Escape');
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    }
+    // (it never removed backgrounds: nothing is said of it there)
+    await app.evaluate(() => window.__photopane.run('removeBg'));
+    await expect(dialog(app, 'Remove Background')).not.toContainText('Topaz');
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const batch = dialog(app, 'Batch Processing'), enhance = batch.locator('.batch-row', { hasText: 'Enhance quality' });
+    await expect(enhance.locator('select')).toHaveValue('local');
+    await expect(batch.getByText(NOTE)).toBeVisible();
+    await expect(batch).not.toContainText('API key');
+    await enhance.locator('.check').click();
+    await expect(batch.getByText(NOTE)).toBeHidden();
+    await app.keyboard.press('Escape');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+
+    await app.evaluate(() => window.__photopane.run('settings'));
+    const topaz = dialog(app, 'Settings').locator('[data-service=topaz]');
+    await topaz.scrollIntoViewIfNeeded();
+    await expect(topaz).toContainText(NOTE);
+    await expect(topaz.locator('input')).toHaveCount(0);
+    await expect(app.locator('.toast')).toHaveCount(0);
+    // (its key is kept, for a settings file taken to the desktop app, until it is deleted there)
+    expect(await app.evaluate(() => window.__photopane.app.settings.ai.topazKey)).toBe('tz-mine');
+    await topaz.getByRole('button', { name: 'Delete saved key' }).click();
+    await expect(topaz.getByRole('button')).toHaveCount(0);
+    await expect(topaz).toContainText(NOTE);
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    expect(await app.evaluate(() => JSON.stringify(window.__photopane.app.settings))).not.toContain('tz-mine');
+    await app.evaluate(() => window.__photopane.run('settings'));
+    await topaz.scrollIntoViewIfNeeded();
+    await expect(topaz.getByRole('button')).toHaveCount(0);
+  });
+
+  test('a service of the list that works in the desktop app only: said in the batch when only the background is removed, too', async ({ app }) => {
+    // (as with `web: false` in its file)
+    await app.evaluate(() => { (window.__photopane.internals.cloudlist.CLOUD.bria as { web: boolean }).web = false; window.__photopane.run('batch'); });
+    const batch = dialog(app, 'Batch Processing'), step = (label: string) => batch.locator('.batch-row', { hasText: label }).locator('.check'), said = batch.getByText('Bria works only in the PhotoPane desktop app.');
+    await expect(said.locator('visible=true')).toHaveCount(0);
+    await step('Remove background').click();
+    await expect(said.locator('visible=true')).toHaveText('Bria works only in the PhotoPane desktop app.');
+    await expect(batch.locator('.batch-row', { hasText: 'Remove background' }).locator('option')).toHaveText(['BiRefNet Lite', 'IS-Net', 'Recraft (external API)']);
+    // (once, with Topaz Labs, when something is enlarged as well)
+    await step('Upscale').click();
+    await expect(said.locator('visible=true')).toHaveText(`Bria works only in the PhotoPane desktop app. ${NOTE}`);
+  });
+
+  test('in the desktop app it is as it was: offered, remembered, its key and balance in the settings', async ({ app }) => {
+    await picture(app);
+    await standIn(app, [], { desktop: true });
+    const win = await open(app, 'upscale', 'Upscale (AI)', 'topaz');
+    await expect(win.locator('select').first().locator('option').last()).toHaveText('Topaz Labs (external API)');
+    await expect(win).not.toContainText(NOTE);
+    await expect(win).toContainText('Topaz model: Low Resolution');
+    await expect(win).toContainText('Cost: 3 credits · 100 credits remaining');
+    await ok(win);
+    await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.upscale');
+    await idle(app);
+    const [r, ...more] = await requests(app);
+    expect(more).toEqual([]);
+    expect([r.service, r.url, r.w, r.h]).toEqual(['topaz', 'https://api.topazlabs.com/image/v1/enhance', 400, 300]);
+    expect(r.headers).toMatchObject({ 'x-api-key': KEYS.topazKey });
+    expect(r.fields).toMatchObject({ output_width: '800', output_height: '600' });
+    await expect.poll(() => spent(app, 'topaz')).toEqual([3, 1]);
+    await app.evaluate(() => window.__photopane.run('settings'));
+    const topaz = dialog(app, 'Settings').locator('[data-service=topaz]');
+    await topaz.scrollIntoViewIfNeeded();
+    await expect(topaz).toContainText('Balance: 97 credits');
+    await expect(topaz.locator('.ai-key input')).toHaveValue(KEYS.topazKey);
+    await expect(dialog(app, 'Settings').locator('.ai-usage')).toContainText('Topaz Labs: 3 credits, 1 request');
+  });
+});

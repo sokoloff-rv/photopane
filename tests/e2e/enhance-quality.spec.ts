@@ -79,7 +79,7 @@ test.describe('Enhance Quality (AI)', () => {
     const win = await openWindow(app);
     // what it does, the same engines as Upscale, and no choice of scale
     await expect(win).toContainText('the layer is upscaled with the chosen engine and scaled back. The image size doesn\'t change.');
-    await expect(win.locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)', 'Topaz Labs (external API)']);
+    await expect(win.locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)']);
     await expect(win.locator('select')).toHaveCount(1);
     await expect(win).toContainText('Runs offline after a one-time');
     await runLocal(app, win, { download: true });
@@ -406,7 +406,7 @@ test.describe('Enhance Quality (AI)', () => {
     for (const [x, y] of [[29, 60], [2072, 60], [800, 9], [800, 110]]) expect(at(after, x, y)).toEqual(at(before, x, y));
   });
 
-  test('Topaz with a layer too large for it: the window says so without preparing the picture to send, and OK sends nothing', async ({ app }) => {
+  test('Topaz, in the desktop app, with a layer too large for it: the window says so without preparing the picture to send, and OK sends nothing', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 400, height: 100 });
@@ -414,7 +414,6 @@ test.describe('Enhance Quality (AI)', () => {
       const w = 8200, h = 10, px = new Uint8ClampedArray(w * h * 4);
       for (let y = 0; y < h; y++) { px.set([224, 32, 32, 255], y * w * 4); px.set([224, 32, 32, 255], (y * w + w - 1) * 4); }
       await pp.addLayer({ name: 'Wide', width: w, height: h, pixels: px });
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { topazKey: 'tz-test-key' };
       // the pictures made ready to send are counted: each is a new ImageData of the layer's whole size (see modelInput)
       const win = window as unknown as { prepared: number }, Real = window.ImageData;
       win.prepared = 0;
@@ -422,8 +421,7 @@ test.describe('Enhance Quality (AI)', () => {
         constructor(a: any, b: any, c?: any) { super(a, b, c); if (this.width * this.height >= w * h) win.prepared++; }
       } as typeof ImageData;
     });
-    let requests = 0;
-    await app.route('https://api.topazlabs.com/**', route => { requests++; return route.abort(); });
+    await standIn(app, [], { desktop: true });
     const prepared = () => app.evaluate(() => (window as unknown as { prepared: number }).prepared);
     const win = await openWindow(app);
     await win.locator('select').selectOption({ label: 'Topaz Labs (external API)' });
@@ -435,7 +433,7 @@ test.describe('Enhance Quality (AI)', () => {
     await expect(toasts(app, 'The image is too large for this engine')).toBeVisible();
     await expect(win).toBeVisible();
     expect(await prepared()).toBe(0);
-    expect(requests).toBe(0);
+    expect(await requests(app)).toEqual([]);
   });
 
   test('Upscale (AI) still enlarges the picture through the window the two commands share', async ({ app }) => {
@@ -505,7 +503,7 @@ test.describe('batch processing: Enhance quality', () => {
     await row('Enhance quality').locator('.check').click();
     await expect(box('Enhance quality')).toBeChecked();
     await expect(box('Upscale')).not.toBeChecked();
-    await expect(row('Enhance quality').locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)', 'Topaz Labs (external API)']);
+    await expect(row('Enhance quality').locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)']);
     await row('Upscale').locator('.check').click();
     await expect(box('Enhance quality')).not.toBeChecked();
     await row('Enhance quality').locator('.check').click();

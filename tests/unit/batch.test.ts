@@ -334,8 +334,15 @@ describe('batch: remembered options', () => {
 
   it('Enhance quality is off until chosen, with a local model; with Upscale chosen too, Upscale stays', () => {
     expect(batchOps(undefined)).toMatchObject({ enhance: false, enhanceEngine: 'local' });
-    expect(batchOps({ enhance: true, enhanceEngine: 'topaz' })).toMatchObject({ enhance: true, enhanceEngine: 'topaz', upscale: false });
+    expect(batchOps({ enhance: true, enhanceEngine: 'bria' })).toMatchObject({ enhance: true, enhanceEngine: 'bria', upscale: false });
     expect(batchOps({ enhance: true, enhanceEngine: 'gone' }).enhanceEngine).toBe('local');
     expect(batchOps({ enhance: true, upscale: true })).toMatchObject({ enhance: false, upscale: true });
+  });
+
+  it('a service that is gone, or is in the desktop app only, gives way to the local model', () => {
+    const saved = { enhanceEngine: 'topaz', upscaleEngine: 'stability', bgEngine: 'stability' };
+    expect(batchOps(saved)).toMatchObject({ enhanceEngine: 'local', upscaleEngine: 'local', bgEngine: 'localFast' });
+    (window as any).__TAURI_INTERNALS__ = {};
+    try { expect(batchOps(saved)).toMatchObject({ enhanceEngine: 'topaz', upscaleEngine: 'local', bgEngine: 'localFast' }); } finally { delete (window as any).__TAURI_INTERNALS__; }
   });
 });

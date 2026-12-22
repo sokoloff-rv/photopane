@@ -6,7 +6,7 @@ import { calling, picture } from '../helpers/cloud';
 
 vi.mock('../../src/i18n', () => ({ t: (k: string, ...a: unknown[]) => [k, ...a].join('|') }));
 import { cloudInpaint, cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, fit, outpaintPlan, outpaintReduced, promptProblem, upscaleMost } from '../../src/ai/cloudops';
-import { CLOUD, cloudOffered, offered, subjectEngines, upscaleEngines, type CloudId } from '../../src/ai/cloudlist';
+import { CLOUD, cloudOffered, desktopOnly, offered, subjectEngines, upscaleEngines, type CloudId } from '../../src/ai/cloudlist';
 import type { CloudService, Limits, Sides } from '../../src/ai/cloudservice';
 
 /**
@@ -314,10 +314,11 @@ describe('the list of services', () => {
     const ids = Object.keys(CLOUD) as CloudId[], one = CLOUD[ids[0]] as { web: boolean }, was = one.web;
     try {
       one.web = false;
-      for (const list of [cloudOffered(), offered(), upscaleEngines(), subjectEngines()]) expect(list).not.toContain(ids[0]);
+      for (const list of [cloudOffered(), offered(), upscaleEngines(), subjectEngines()]) for (const id of [ids[0], 'topaz']) expect(list).not.toContain(id);
+      expect(desktopOnly()).toEqual([ids[0], 'topaz']);
       (window as any).__TAURI_INTERNALS__ = {};
       expect(cloudOffered()).toEqual(ids);
-      expect(offered()).toEqual([...ids, 'topaz']);
+      expect([offered(), desktopOnly()]).toEqual([[...ids, 'topaz'], []]);
       expect([upscaleEngines(), subjectEngines()]).toEqual([['local', 'localPhoto', ...ids, 'topaz'], ['local', 'localFast', ...ids]]);
     } finally { one.web = was; delete (window as any).__TAURI_INTERNALS__; }
   });

@@ -19,7 +19,7 @@ import {
   NAME, moneyText, accountBalance, tellsBalance, topazEstimate, onSpent, within, Balance, keyOf,
   defaultUpscaleEngine, defaultEnhanceEngine, defaultSubjectEngine,
 } from '../ai/cloud';
-import { CLOUD, isCloud, isService, offered, cloudOffered, upscaleEngines, subjectEngines, type CloudId, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
+import { CLOUD, isCloud, isService, offered, cloudOffered, desktopOnly, upscaleEngines, subjectEngines, type CloudId, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
 import { cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, outpaintReduced, promptProblem } from '../ai/cloudops';
 import { inTauri, type Sides } from '../ai/cloudservice';
 import { spentOver } from '../ai/usage';
@@ -295,6 +295,19 @@ export function aiSettingsPane() {
     return { id, i: key.i, balance, say, row };
   });
   const loadBalances = () => { for (const s of services) s.balance?.load(); };
+  // (a service that does not work in the browser: said, without a field for its key; a key saved for it all the same, by
+  // an earlier version or from a settings file, can be deleted)
+  const elsewhere = desktopOnly().map(id => {
+    const note = el('div', { class: 'muted sm' }), forget = el('button', { class: 'btn sm', type: 'button', style: { alignSelf: 'flex-start' } });
+    const say = () => {
+      note.textContent = t('ai.desktopOnly', NAME[id]);
+      forget.textContent = t('ai.deleteKey');
+      forget.style.display = hasKey(id) ? '' : 'none';
+    };
+    forget.addEventListener('click', () => { delete aiSettings()[`${id}Key`]; app.saveSettings(); say(); });
+    say();
+    return { say, row: el('div', { class: 'ai-svc', 'data-service': id }, svcHead(NAME[id], 'ai.use.' + id), note, forget) };
+  });
 
   // --- Local models: grouped by task, with cached state, pre-download and delete ---
   const downloads = new Map<ModelId, { ac: AbortController; pct: number }>();
@@ -421,7 +434,7 @@ export function aiSettingsPane() {
   const cloudPane = el('div', { class: 'ai-pane' },
     el('div', { class: 'prefs-sub' }, t('ai.cloudServices')),
     el('div', { class: 'muted sm' }, t('ai.keysKept')),
-    ...services.map(s => s.row),
+    ...services.map(s => s.row), ...elsewhere.map(s => s.row),
     el('div', { class: 'ai-usage-head' },
       el('div', { class: 'adj-section' }, t('ai.usage')),
       periodSelect),
@@ -448,7 +461,7 @@ export function aiSettingsPane() {
       period = aiSettings().usagePeriod ?? '30';
       periodSelect.value = period;
       showUsage();
-      for (const s of services) s.say();
+      for (const s of [...services, ...elsewhere]) s.say();
       void renderModels();
       if (balances && balancesAsked) loadBalances();
     },
@@ -469,6 +482,11 @@ export const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
 /** The engines as the windows list them. */
 export const upscaleOptions = () => upscaleEngines().map(e => ({ value: e, label: isService(e) ? t('ai.externalApi', NAME[e]) : e === 'local' ? 'Real-ESRGAN' : 'RealPLKSR' }));
 export const subjectOptions = () => subjectEngines().map(e => ({ value: e, label: isCloud(e) ? t('ai.externalApi', NAME[e]) : e === 'local' ? 'BiRefNet Lite' : 'IS-Net' }));
+/** Next to a choice of engines in the browser: the services that are in the desktop app only (for `op`'s windows, those that do it); null when none is. */
+export function desktopNote(op: 'upscale' | 'other'): HTMLElement | null {
+  const names = desktopOnly().filter(s => op === 'upscale' || isCloud(s)).map(s => NAME[s]);
+  return names.length ? el('div', { class: 'muted sm' }, names.map(n => t('ai.desktopOnly', n)).join(' ')) : null;
+}
 /** A w × h picture enlarged `scale` times would be too large for a canvas. */
 export const upscaleTooBig = (w: number, h: number, scale: number) =>
   w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
@@ -665,6 +683,7 @@ function engineWindow(w: EngineWindow) {
     w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<UpscaleEngine>(upscaleOptions(), engine, v => { engine = v; refresh(); })),
+    desktopNote('upscale'),
     w.scales ? el('div', { class: 'form-row' }, el('label', {}, t('ai.scale')),
       select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], '2', v => { scale = +v as 2 | 4; refresh(); })) : null,
     size, model, problem, cost, short, note);
@@ -1095,6 +1114,7 @@ function subjectDialog(w: SubjectWindow) {
     w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<SubjectEngine>(subjectOptions(), engine, v => { engine = v; refresh(); })),
+    desktopNote('other'),
     cost, short, note, maskWarn);
   refresh();
   openDialog({
@@ -1599,6 +1619,7 @@ export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintCho
     const body = el('div', { class: 'form' },
       el('div', { class: 'form-row' }, el('label', {}, t('ai.outpaint.service')),
         select<CloudId>(services.map(s => ({ value: s, label: NAME[s] })), service, v => { service = v; refresh(); })),
+      desktopNote('other'),
       el('div', { class: 'form-row' }, el('label', {}, t('ai.outpaint.what')), prompt),
       hint, problem, cost, short, sent);
     refresh();

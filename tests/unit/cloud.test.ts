@@ -36,6 +36,13 @@ describe('an engine remembered', () => {
     app.settings = {};
     expect([defaultUpscaleEngine(), defaultEnhanceEngine(), defaultSubjectEngine()]).toEqual(['local', 'local', 'localFast']);
   });
+
+  it('Topaz Labs is used in the desktop app; in the browser the local model takes its place, and the choice is not lost', () => {
+    app.settings.ai = { upscaleEngine: 'topaz', enhanceEngine: 'topaz' };
+    expect([defaultUpscaleEngine(), defaultEnhanceEngine()]).toEqual(['local', 'local']);
+    (window as any).__TAURI_INTERNALS__ = {};
+    try { expect([defaultUpscaleEngine(), defaultEnhanceEngine()]).toEqual(['topaz', 'topaz']); } finally { delete (window as any).__TAURI_INTERNALS__; }
+  });
 });
 
 describe('a call of a service', () => {

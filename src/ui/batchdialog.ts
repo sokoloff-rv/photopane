@@ -11,7 +11,7 @@ import { checkbox, select, segmented } from './controls';
 import { icon } from './icons';
 import {
   busy, collectSpending, keySettings, upscaleCanvas, upscaleProblem, upscaleTooBig, upscaleModelId, isLocalUpscale, subjectMatte,
-  enhanceWith, enhanceProblem, balancesOnce, upscaleOptions, subjectOptions,
+  enhanceWith, enhanceProblem, balancesOnce, upscaleOptions, subjectOptions, desktopNote,
 } from './aidialogs';
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
@@ -119,6 +119,10 @@ export function batchDialog() {
     if (!v) formatBefore = null;
     update();
   }), bgOpts);
+  // the services that are in the desktop app only: under what enlarges when that is on, else under the background's removal
+  // those that do it
+  const note = (op: Parameters<typeof desktopNote>[0]) => { const n = desktopNote(op); return n && sub('', n); };
+  const elsewhere = note('upscale'), elsewhereBg = note('other');
   // what the cloud services chosen charge, and what is left on the account (said, not enforced); a missing key
   const cloud = el('div', { class: 'batch-sub batch-cloud sm' });
 
@@ -185,6 +189,8 @@ export function batchDialog() {
     enable(enhOpts, ops.enhance);
     enable(upOpts, ops.upscale);
     enable(bgOpts, ops.removeBg);
+    if (elsewhere) elsewhere.style.display = ops.enhance || ops.upscale ? '' : 'none';
+    if (elsewhereBg) elsewhereBg.style.display = ops.removeBg && !ops.enhance && !ops.upscale ? '' : 'none';
     enable(longOpts, ops.resize);
     enable(enlarge, ops.resize);
     fmtSel.disabled = ops.overwrite;
@@ -206,7 +212,7 @@ export function batchDialog() {
     group(t('batch.files'),
       el('div', { class: 'batch-row' }, el('div', { class: 'batch-src' }, folderBtn, filesBtn), srcInfo)),
     group(t('batch.processing'),
-      enhRow, upRow, bgRow, cloud,
+      enhRow, upRow, elsewhere, bgRow, elsewhereBg, cloud,
       longRow, enlarge,
       adjustRow),
     group(t('batch.save'),

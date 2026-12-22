@@ -27,6 +27,7 @@ import * as colorspace from './core/colorspace';
 import * as desktop from './io/desktop';
 import * as docdialogs from './ui/docdialogs';
 import * as models from './ai/models';
+import * as cloudlist from './ai/cloudlist';
 import * as ortclient from './ai/ortclient';
 import type { PEvent } from './tools/tool';
 import { TransformTool } from './tools/transform';
@@ -201,7 +202,7 @@ export function installTestHooks(app: App) {
     /** the editor itself (an escape hatch: prefer the methods below, which stay the same between versions) */
     app,
     /** the app's own module instances, for what has no method here (not a stable surface) */
-    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, colorspace, docdialogs, desktop, models, ortclient },
+    internals: { Doc, Layer, Selection, newRasterLayer, defaultEffect, defaultEffects, contentAwareFill, files, saverules, batch, psd, colorspace, docdialogs, desktop, models, ortclient, cloudlist },
 
     /* ---------------- AI models ---------------- */
     /**

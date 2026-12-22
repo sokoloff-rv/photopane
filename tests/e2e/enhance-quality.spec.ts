@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
-import { test, expect, dialog, expectColor, clickAt, quartersFile, unb64, decode } from './helpers';
+import { test, expect, dialog, expectColor, clickAt, quartersFile, unb64, decode, batchFolder as folder, batchWritten as written } from './helpers';
+import { pictureSent, requests, standIn } from './cloudstub';
 
 /**
  * Image → Enhance Quality (AI), the local AI models' files and the batch's Enhance quality step, with the models and
@@ -78,7 +79,7 @@ test.describe('Enhance Quality (AI)', () => {
     const win = await openWindow(app);
     // what it does, the same engines as Upscale, and no choice of scale
     await expect(win).toContainText('the layer is upscaled with the chosen engine and scaled back. The image size doesn\'t change.');
-    await expect(win.locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Topaz Labs (external API)', 'Stability AI (external API)']);
+    await expect(win.locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)', 'Topaz Labs (external API)']);
     await expect(win.locator('select')).toHaveCount(1);
     await expect(win).toContainText('Runs offline after a one-time');
     await runLocal(app, win, { download: true });
@@ -281,43 +282,21 @@ test.describe('Enhance Quality (AI)', () => {
       const w = 64, h = 48, px = new Uint8ClampedArray(w * h * 4);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x >= 16 || y >= 16) px.set([224, 32, 32, 255], (y * w + x) * 4);
       await pp.addLayer({ name: 'Photo', x: 20, y: 10, width: w, height: h, pixels: px });
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
     });
     await stub(app);
-    // Stability AI stood in for: 100 credits on the account; the upscaler answers with a green picture 4× the size sent
-    const answer = unb64(await app.evaluate(async () => {
-      const c = document.createElement('canvas');
-      c.width = 256; c.height = 192;
-      const g = c.getContext('2d')!;
-      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 256, 192);
-      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
-      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
-    }));
-    let credits = 100;
-    const sent: { url: string; size: number }[] = [];
-    await app.route('https://api.stability.ai/**', async route => {
-      const url = route.request().url();
-      if (url.endsWith('/v1/user/balance')) return route.fulfill({ json: { credits }, headers: { 'access-control-allow-origin': '*' } });
-      sent.push({ url, size: route.request().postDataBuffer()?.length ?? 0 });
-      credits -= 2;
-      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
-    });
-    await app.route('https://api.stability.ai/**', route => (route.request().method() === 'OPTIONS'
-      ? route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
-      : route.fallback()));
+    // (the upscaler answers with a green picture)
+    await standIn(app);
 
     const before = await layerPixels(app, 'Photo');
     const win = await openWindow(app);
-    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
-    await expect(win).toContainText('This layer will be sent to Stability AI and use credits from your account.');
-    await expect(win).toContainText('Cost: 2 credits · 100 credits remaining');
-    expect(sent).toEqual([]);
+    await win.locator('select').selectOption({ label: 'Recraft (external API)' });
+    await expect(win).toContainText('This layer will be sent to Recraft, and the cost will be charged to your account there.');
+    await expect(win).toContainText('Cost: 4 units ($0.004) · 1,000 units ($1.00) remaining');
+    expect(await requests(app)).toEqual([]);
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
-    await expect(toasts(app, /Stability AI: spent 2 credits, 98 credits remaining/)).toBeVisible();
-    expect(sent.length).toBe(1);
-    expect(sent[0].url).toContain('/v2beta/stable-image/upscale/fast');
-    expect(sent[0].size).toBeGreaterThan(100);
+    await expect(toasts(app, 'Recraft: spent 4 units ($0.004), 996 units ($0.996) remaining')).toBeVisible();
+    expect((await requests(app)).map(q => [q.url, q.w, q.h])).toEqual([['https://external.api.recraft.ai/v1/images/crispUpscale', 64, 48]]);
 
     const after = await layerPixels(app, 'Photo');
     expect([after.x, after.y, after.w, after.h]).toEqual([20, 10, 64, 48]);
@@ -325,7 +304,7 @@ test.describe('Enhance Quality (AI)', () => {
     // the corner that was transparent stays transparent
     for (const [x, y] of [[0, 0], [15, 15], [8, 3]]) expect(at(after, x, y)).toEqual([0, 0, 0, 0]);
     // the engine is remembered for this command, apart from Upscale's
-    expect(await app.evaluate(() => { const ai = (window.__photopane.app.settings as { ai: Record<string, unknown> }).ai; return [ai.enhanceEngine, ai.upscaleEngine]; })).toEqual(['stability', undefined]);
+    expect(await app.evaluate(() => { const ai = (window.__photopane.app.settings as { ai: Record<string, unknown> }).ai; return [ai.enhanceEngine, ai.upscaleEngine]; })).toEqual(['recraft', undefined]);
     expect((await stats(app)).workers).toBe(0);
     await app.evaluate(() => window.__photopane.undo());
     expect((await layerPixels(app, 'Photo')).data).toEqual(before.data);
@@ -341,55 +320,19 @@ test.describe('Enhance Quality (AI)', () => {
       const blue = (x: number, y: number) => (x >= 30 && x < 34 && y >= 20 && y < 24) || (x >= 18 && x < 28 && y >= 8 && y < 18) || (x >= 82 && x < 92 && y >= 62 && y < 72);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(blue(x, y) ? [20, 40, 230, 255] : [224, 32, 32, 255], (y * w + x) * 4);
       await pp.addLayer({ name: 'Photo', width: w, height: h, pixels: px });
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
       await pp.select({ ellipse: [30, 20, 50, 40] });
     });
     await stub(app);
-    // the box around the ellipse with a margin of 16 px: 82 × 72 is sent; the answer, 4× that, is green
-    const answer = unb64(await app.evaluate(async () => {
-      const c = document.createElement('canvas');
-      c.width = 328; c.height = 288;
-      const g = c.getContext('2d')!;
-      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 328, 288);
-      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
-      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
-    }));
-    let requests = 0;
-    await app.route('https://api.stability.ai/**', async route => {
-      const r = route.request();
-      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
-      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
-      requests++;
-      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
-    });
-    // the picture in the request, taken from the form as the page sends it (WebKit does not give a form's files to
-    // the route)
-    await app.evaluate(() => {
-      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
-      w.uploads = [];
-      window.fetch = (input, init) => {
-        const image = init?.body instanceof FormData ? init.body.get('image') : null;
-        if (image instanceof Blob) w.uploads.push(image);
-        return real(input, init);
-      };
-    });
+    // the box around the ellipse with a margin of 16 px: 82 × 72 is sent; the answer is green
+    await standIn(app);
     const before = await layerPixels(app, 'Photo');
     const win = await openWindow(app);
-    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
-    await expect(win).toContainText('This layer (only its selected part) will be sent to Stability AI');
+    await win.locator('select').selectOption({ label: 'Recraft (external API)' });
+    await expect(win).toContainText('This layer (only its selected part) will be sent to Recraft');
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
-    expect(requests).toBe(1);
-    const shown = await app.evaluate(async () => {
-      const uploads = (window as unknown as { uploads: Blob[] }).uploads;
-      if (uploads.length !== 1) throw new Error(`${uploads.length} pictures sent`);
-      const bmp = await createImageBitmap(uploads[0]);
-      const c = document.createElement('canvas');
-      c.width = bmp.width; c.height = bmp.height;
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      g.drawImage(bmp, 0, 0);
-      return { w: c.width, h: c.height, data: Array.from(g.getImageData(0, 0, c.width, c.height).data) };
-    });
+    expect((await requests(app)).length).toBe(1);
+    const shown = await pictureSent(app);
     expect([shown.w, shown.h]).toEqual([82, 72]);
     // nothing blue in it: no pixel outside the selection is sent as it is
     for (let p = 0; p < shown.w * shown.h; p++) {
@@ -409,31 +352,17 @@ test.describe('Enhance Quality (AI)', () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 120, height: 80 });
       await pp.addLayer({ name: 'Photo', fill: 'rgb(224,32,32)' });
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
       const a = new Uint8Array(120 * 80);
       for (let y = 0; y < 80; y++) for (let x = 0; x < 120; x++) a[y * 120 + x] = x <= 20 ? 0 : x < 84 ? (x - 20) * 4 : 255;
       pp.app.doc!.selection = pp.internals.Selection.fromAlphaArray(a, 120, 80);
       pp.app.update('overlay');
     });
     await stub(app);
-    // the box around what is selected (x 21…119) with the margin: 115 × 80 is sent; the answer, 4× that, is green
-    const answer = unb64(await app.evaluate(async () => {
-      const c = document.createElement('canvas');
-      c.width = 460; c.height = 320;
-      const g = c.getContext('2d')!;
-      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 460, 320);
-      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
-      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
-    }));
-    await app.route('https://api.stability.ai/**', async route => {
-      const r = route.request();
-      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
-      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
-      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
-    });
+    // the box around what is selected (x 21…119) with the margin is sent; the answer is green
+    await standIn(app);
     const before = await layerPixels(app, 'Photo');
     const win = await openWindow(app);
-    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await win.locator('select').selectOption({ label: 'Recraft (external API)' });
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
     const after = await layerPixels(app, 'Photo');
@@ -445,65 +374,36 @@ test.describe('Enhance Quality (AI)', () => {
   });
 
   test('a cloud service with a selection the service can take: the margin around it is made narrower, not the selection refused', async ({ app }) => {
-    // Stability AI takes 1536 px a side at most: a selection 1530 px wide on a wider layer fits, 16 px of margin on
-    // each side would not; one 1540 px wide does not fit at all (and is refused as before, with its margin)
+    // Recraft takes 2048 px a side at most: a selection 2042 px wide on a wider layer fits, 16 px of margin on each side
+    // would not; one 2060 px wide does not fit at all (and is refused, with its margin)
     await app.evaluate(async () => {
       const pp = window.__photopane;
-      await pp.newDocument({ width: 1600, height: 120 });
+      await pp.newDocument({ width: 2120, height: 120 });
       await pp.addLayer({ name: 'Photo', fill: 'rgb(224,32,32)' });
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
-      await pp.select({ rect: [30, 10, 1540, 100] });
+      await pp.select({ rect: [30, 10, 2060, 100] });
     });
     await stub(app);
-    // (a margin of 3 px: 1536 × 106 is sent, the answer 4× that)
-    const answer = unb64(await app.evaluate(async () => {
-      const c = document.createElement('canvas');
-      c.width = 6144; c.height = 424;
-      const g = c.getContext('2d')!;
-      g.fillStyle = 'rgb(20,180,90)'; g.fillRect(0, 0, 6144, 424);
-      const blob = await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'));
-      return window.__photopane.base64(new Uint8Array(await blob.arrayBuffer()));
-    }));
-    let requests = 0;
-    await app.route('https://api.stability.ai/**', async route => {
-      const r = route.request();
-      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
-      if (r.url().endsWith('/v1/user/balance')) return route.fulfill({ json: { credits: 100 }, headers: { 'access-control-allow-origin': '*' } });
-      requests++;
-      return route.fulfill({ body: Buffer.from(answer), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
-    });
-    await app.evaluate(() => {
-      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
-      w.uploads = [];
-      window.fetch = (input, init) => {
-        const image = init?.body instanceof FormData ? init.body.get('image') : null;
-        if (image instanceof Blob) w.uploads.push(image);
-        return real(input, init);
-      };
-    });
-    const tooBig = 'Stability AI accepts images up to 1536 px per side and 1 MP, and this image is 1572 × 120.';
+    await standIn(app);
+    const tooBig = 'Recraft can upscale images up to 2048 × 117 px by 2x, and this one is 2092 × 120. Choose another engine.';
     let win = await openWindow(app);
-    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
+    await win.locator('select').selectOption({ label: 'Recraft (external API)' });
     await expect(win).toContainText(tooBig);
     await expect(win.locator('.btn.primary')).toBeDisabled();
     await win.getByRole('button', { name: 'Cancel', exact: true }).click();
 
-    await app.evaluate(() => window.__photopane.select({ rect: [30, 10, 1530, 100] }));
+    await app.evaluate(() => window.__photopane.select({ rect: [30, 10, 2042, 100] }));
     const before = await layerPixels(app, 'Photo');
     win = await openWindow(app);
-    await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
-    await expect(win).toContainText('Cost: 2 credits · 100 credits remaining');
+    await win.locator('select').selectOption({ label: 'Recraft (external API)' });
+    await expect(win).toContainText('Cost: 4 units ($0.004) · 1,000 units ($1.00) remaining');
     await expect(win.locator('.warn-text')).toHaveText(['', '']);
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
-    expect(requests).toBe(1);
-    expect(await app.evaluate(async () => {
-      const uploads = (window as unknown as { uploads: Blob[] }).uploads, bmp = await createImageBitmap(uploads[0]);
-      return [uploads.length, bmp.width, bmp.height];
-    })).toEqual([1, 1536, 106]);
+    // (a margin of 3 px)
+    expect((await requests(app)).map(q => [q.w, q.h])).toEqual([[2048, 106]]);
     const after = await layerPixels(app, 'Photo');
-    for (const [x, y] of [[30, 10], [800, 60], [1559, 109]]) expectColor(at(after, x, y), [20, 180, 90, 255], 3, `the selection at ${x},${y}`);
-    for (const [x, y] of [[29, 60], [1560, 60], [800, 9], [800, 110]]) expect(at(after, x, y)).toEqual(at(before, x, y));
+    for (const [x, y] of [[30, 10], [800, 60], [2071, 109]]) expectColor(at(after, x, y), [20, 180, 90, 255], 3, `the selection at ${x},${y}`);
+    for (const [x, y] of [[29, 60], [2072, 60], [800, 9], [800, 110]]) expect(at(after, x, y)).toEqual(at(before, x, y));
   });
 
   test('Topaz with a layer too large for it: the window says so without preparing the picture to send, and OK sends nothing', async ({ app }) => {
@@ -589,36 +489,6 @@ test.describe('a model the browser will not keep', () => {
 });
 
 test.describe('batch processing: Enhance quality', () => {
-  /** A folder of pictures kept in the page, in place of the system's folder window; what the batch writes is kept there too. */
-  async function folder(page: Page, files: Record<string, string>) {
-    await page.evaluate(files => {
-      const pp = window.__photopane, written: Record<string, string> = {};
-      (window as unknown as { batchWritten: Record<string, string> }).batchWritten = written;
-      const file = (name: string, out: boolean) => ({
-        kind: 'file', name,
-        async getFile() { return new File([pp.bytes(out ? written[name] : files[name]) as BlobPart], name); },
-        async createWritable() {
-          let data: Uint8Array;
-          return { async write(d: Uint8Array) { data = d; }, async close() { written[name] = pp.base64(data); } };
-        },
-      });
-      const dir = {
-        name: 'Photos',
-        async *entries() { for (const name of Object.keys(files)) yield [name, file(name, false)]; },
-        async getDirectoryHandle() {
-          return {
-            async getFileHandle(name: string, o?: { create: boolean }) {
-              if (!o?.create && !(name in written)) throw new DOMException(name, 'NotFoundError');
-              return file(name, true);
-            },
-          };
-        },
-      };
-      Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => dir });
-    }, files);
-  }
-  const written = (page: Page) => page.evaluate(() => (window as unknown as { batchWritten: Record<string, string> }).batchWritten);
-
   test('enhances every picture at its own size; with background removal and no cache, each model is downloaded once for the whole batch', async ({ app }) => {
     await stub(app, { cacheRefuses: true });
     await folder(app, { 'a.png': await quartersFile(app, 64, 48), 'b.png': await quartersFile(app, 48, 64), 'c.png': await quartersFile(app, 80, 40) });
@@ -635,7 +505,7 @@ test.describe('batch processing: Enhance quality', () => {
     await row('Enhance quality').locator('.check').click();
     await expect(box('Enhance quality')).toBeChecked();
     await expect(box('Upscale')).not.toBeChecked();
-    await expect(row('Enhance quality').locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Topaz Labs (external API)', 'Stability AI (external API)']);
+    await expect(row('Enhance quality').locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)', 'Topaz Labs (external API)']);
     await row('Upscale').locator('.check').click();
     await expect(box('Enhance quality')).not.toBeChecked();
     await row('Enhance quality').locator('.check').click();

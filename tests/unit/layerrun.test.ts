@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLang } from '../../src/i18n';
-import { cloudNote, eachLayer, partlyDone, reasons } from '../../src/ai/layerrun';
+import { cloudNote, dropStale, eachLayer, partlyDone, reasons, type LayerRun } from '../../src/ai/layerrun';
 
 /** An AI command over several layers (ai/layerrun.ts): the run itself, and its texts in both languages. */
 const fail = (message: string, everyFile = false) => Object.assign(new Error(message), { everyFile });
@@ -54,13 +54,33 @@ describe('a run over several layers', () => {
   });
 });
 
+describe('results that no longer fit', () => {
+  beforeEach(() => { setLang('en'); });
+  const ran = (): LayerRun<string, string> => ({ done: ['a', 'b', 'c'].map(item => ({ item, res: item.toUpperCase() })), left: ['d'], errors: [fail('busy')] });
+
+  it('go to the layers left, with the reason; the others stay', () => {
+    const r = ran();
+    dropStale(r, x => x !== 'b', never);
+    expect([r.done.map(x => x.res), r.left, r.errors.length]).toEqual([['A', 'C'], ['d', 'b'], 2]);
+    expect(reasons(r.errors)).toContain('The document changed while the request was running');
+  });
+
+  it('nothing changed: all of it as it was; a layer that is there no more is not left either', () => {
+    const r = ran(), same = ran();
+    dropStale(r, () => true, never);
+    expect(r).toEqual({ ...same, errors: [expect.any(Error)] });
+    dropStale(r, x => x !== 'a', x => x === 'a' || x === 'd');
+    expect([r.done.map(x => x.item), r.left]).toEqual([['b', 'c'], []]);
+  });
+});
+
 describe('what is said of the layers', () => {
   afterEach(() => { setLang('en'); });
 
   it('sent to a cloud service, whichever: their number in the right form, and only what is selected when that is so', () => {
     setLang('ru');
-    const ru = (...a: Parameters<typeof cloudNote>) => cloudNote(...a).replace(', и с вашего аккаунта спишутся кредиты.', '|');
-    expect(cloudNote('Recraft', 1, { one: true })).toBe('PhotoPane отправит в Recraft этот слой, и с вашего аккаунта спишутся кредиты.');
+    const ru = (...a: Parameters<typeof cloudNote>) => cloudNote(...a).replace(', стоимость спишется с вашего счёта в этом сервисе.', '|');
+    expect(cloudNote('Recraft', 1, { one: true })).toBe('PhotoPane отправит в Recraft этот слой, стоимость спишется с вашего счёта в этом сервисе.');
     expect(ru('Bria', 1, {})).toBe('PhotoPane отправит в Bria 1 слой|');
     expect(ru('Bria', 3, {})).toBe('PhotoPane отправит в Bria 3 слоя|');
     expect(ru('Bria', 5, { part: true })).toBe('PhotoPane отправит в Bria 5 слоёв (только выделенную часть каждого)|');
@@ -69,8 +89,8 @@ describe('what is said of the layers', () => {
     expect(ru('Bria', 2, { unseen: 3 })).toBe('PhotoPane отправит в Bria 2 слоя| Не видно на холсте, поэтому не будет обработано: 3 слоя.');
     expect(ru('Bria', 2, { hidden: true })).toBe('PhotoPane отправит в Bria 2 слоя| Отправятся и те части, которых не видно на холсте: скрытые маской или вышедшие за его край.');
     setLang('en');
-    expect(cloudNote('Bria', 1, {})).toBe('1 layer will be sent to Bria and use credits from your account.');
-    expect(cloudNote('Bria', 5, { part: true })).toBe('5 layers (only the selected part of each) will be sent to Bria and use credits from your account.');
+    expect(cloudNote('Bria', 1, {})).toBe('1 layer will be sent to Bria, and the cost will be charged to your account there.');
+    expect(cloudNote('Bria', 5, { part: true })).toBe('5 layers (only the selected part of each) will be sent to Bria, and the cost will be charged to your account there.');
   });
 
   it('done in part: how many, which not (three names at most), and each reason once', () => {

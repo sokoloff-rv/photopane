@@ -13,7 +13,7 @@ import { resampleSharp } from '../ui/resample';
 import { extractExif, insertExif } from './exif';
 import { readPpi, withPpi } from './resolution';
 import { hasWebGpu } from '../ai/models';
-import type { UpscaleEngine, SubjectEngine } from '../ai/cloud';
+import { isService, subjectEngines, upscaleEngines, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
 import { t } from '../i18n';
 
 export type BatchFormat = 'same' | 'jpeg' | 'png' | 'webp';
@@ -48,8 +48,6 @@ export const BATCH_DEFAULTS: BatchOps = {
  */
 export const BATCH_RANGES = { long: [16, 30000], quality: [10, 100] } as const;
 const FORMATS: BatchFormat[] = ['same', 'jpeg', 'png', 'webp'];
-const UPSCALE_ENGINES: UpscaleEngine[] = ['local', 'localPhoto', 'topaz', 'stability'];
-const SUBJECT_ENGINES: SubjectEngine[] = ['local', 'localFast', 'stability'];
 /** A long side the batch can make: a whole number within the window's range. */
 const longOk = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= BATCH_RANGES.long[0] && (v as number) <= BATCH_RANGES.long[1];
 
@@ -67,11 +65,12 @@ export function batchOps(saved: Record<string, any> | undefined): BatchOps {
   if (!FORMATS.includes(o.format)) o.format = BATCH_DEFAULTS.format;
   if (!(Number.isInteger(o.quality) && o.quality >= BATCH_RANGES.quality[0] && o.quality <= BATCH_RANGES.quality[1])) o.quality = BATCH_DEFAULTS.quality;
   if (o.scale !== 4) o.scale = 2;
-  if (!UPSCALE_ENGINES.includes(o.upscaleEngine)) o.upscaleEngine = 'local';
-  if (!UPSCALE_ENGINES.includes(o.enhanceEngine)) o.enhanceEngine = 'local';
+  // (an engine that is there to choose: a service may have closed, or not work in the browser)
+  if (!upscaleEngines().includes(o.upscaleEngine)) o.upscaleEngine = 'local';
+  if (!upscaleEngines().includes(o.enhanceEngine)) o.enhanceEngine = 'local';
   // (one of the two, as the window offers them)
   if (o.enhance && o.upscale) o.enhance = false;
-  if (!SUBJECT_ENGINES.includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
+  if (!subjectEngines().includes(o.bgEngine)) o.bgEngine = hasWebGpu() ? 'local' : 'localFast';
   if (!longOk(o.long)) o.long = BATCH_DEFAULTS.long;
   return o;
 }
@@ -357,8 +356,7 @@ export async function runBatch(
     return n;
   };
   /** a step sends every file to a cloud service, which charges for it */
-  const cloud = (e: UpscaleEngine) => e === 'topaz' || e === 'stability';
-  const paid = (ops.enhance && cloud(ops.enhanceEngine)) || (ops.upscale && cloud(ops.upscaleEngine)) || (ops.removeBg && ops.bgEngine === 'stability');
+  const paid = (ops.enhance && isService(ops.enhanceEngine)) || (ops.upscale && isService(ops.upscaleEngine)) || (ops.removeBg && isService(ops.bgEngine));
   let done = 0, i = 0;
   const total = src.items.length;
   for (; i < total; i++) {

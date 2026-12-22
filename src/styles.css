@@ -460,6 +460,7 @@ html.layer-drop, html.layer-drop * { cursor: var(--cursor-copy) !important; }
 .btn:hover { background: var(--fill-active); }
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.primary:hover { background: var(--accent-hover); }
+.btn:disabled { opacity: 0.45; pointer-events: none; }
 .btn.lg { padding: 7px 16px; font-size: calc(13px + var(--text-d)); border-radius: 8px; }
 .btn.sm { padding: 3px 10px; font-size: calc(12px + var(--text-d)); }
 
@@ -801,6 +802,8 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .ai-label { color: var(--text2); margin-top: 4px; }
 .ai-key { display: flex; gap: 6px; }
 .ai-key .text-input { flex: 1; font-family: ui-monospace, monospace; }
+/* (the desktop app opens no pages: the address is there to be selected and copied) */
+.ai-key-page > span { user-select: text; -webkit-user-select: text; cursor: var(--cursor-text); overflow-wrap: anywhere; }
 body.busy-cursor, body.busy-cursor * { cursor: var(--cursor-progress) !important; }
 /* Adjust presets */
 .preset-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: calc(28px + var(--line-d)); padding: 0 8px 0 10px; margin: 0 0 4px; border: 0; border-radius: 6px; background: var(--fill); color: var(--text); text-align: left; }

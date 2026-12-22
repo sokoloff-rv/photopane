@@ -14,7 +14,8 @@ import { openDialog, confirmDialog, toast, resetDialogPositions } from './dialog
 import { resetPanelLayout } from './panels/panel';
 import { checkbox, select, numberField } from './controls';
 import { aiSettingsPane } from './aidialogs';
-import { keyOf, type Service } from '../ai/cloud';
+import type { Service } from '../ai/cloudlist';
+import { secretsOf } from '../io/settingsfile';
 import { inTauri, windowsDesktop, isPortable, associatePsd } from '../io/desktop';
 import { autoUpdateOn, setAutoUpdate } from '../io/updater';
 import { createTools } from '../tools';
@@ -135,7 +136,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
       build();
       // (the key fields show the keys the settings have now: imported, or the ones kept; filled first, the balances
       // are asked for with them)
-      for (const s of ['stability', 'topaz'] as Service[]) ai.keyField(s).value = keyOf(s) || '';
+      ai.showKeys();
       ai.refresh(true);
     }));
     const g = group(t('xfer.title'), el('div', { class: 'prefs-buttons' }, out, into),
@@ -197,7 +198,7 @@ export function settingsDialog(o: { key?: Service; onClose?: () => void } = {}) 
     if (o.key) {
       // (the list is the offset parent of what is in it)
       body.scrollTop = ai.cloud.offsetTop;
-      ai.keyField(o.key).focus({ preventScroll: true });
+      ai.keyField(o.key)?.focus({ preventScroll: true });
     }
   });
 }
@@ -272,7 +273,8 @@ function resetAllSettings() {
   const s = app.settings;
   const kept: Record<string, unknown> = {};
   for (const k of ['adjustPresets', 'cropPresets']) if (s[k] !== undefined) kept[k] = s[k];
-  if (s.ai?.stabilityKey || s.ai?.topazKey) kept.ai = { stabilityKey: s.ai.stabilityKey, topazKey: s.ai.topazKey };
+  const keys = secretsOf(s);
+  if (Object.keys(keys).length) kept.ai = keys;
   app.settings = kept;
   const fresh = new Map(createTools().map(tl => [tl.id, tl.o]));
   for (const tl of app.tools) {

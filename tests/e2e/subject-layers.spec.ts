@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, dialog, expectColor } from './helpers';
+import { pictureSent, requests, standIn } from './cloudstub';
 
 /**
  * Remove Background and Select Subject on selected layers and regions, with the local matting models
@@ -382,24 +383,14 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
       await pp.newDocument({ width: 300, height: 150, background: '#e02020' });
       // blue between the two parts of the selection: within the box around it, but not selected
       await pp.fillRect(undefined, { x: 125, y: 20, w: 30, h: 100 }, '#1428e6');
-      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
-      // the service stood in for: the picture comes back as it was sent, all of it the subject
-      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
-      w.uploads = [];
-      window.fetch = async (input, init) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (!url.startsWith('https://api.stability.ai/')) return real(input, init);
-        if (url.endsWith('/v1/user/balance')) return Response.json({ credits: 100 });
-        const image = (init!.body as FormData).get('image') as Blob;
-        w.uploads.push(image);
-        return new Response(image, { headers: { 'content-type': 'image/png' } });
-      };
     });
+    // the service stood in for: all of the picture is the subject
+    await standIn(app, ['whole']);
     await selectParts(app, { rect: [40, 20, 80, 100], strength: 1 }, { rect: [160, 20, 80, 100], strength: 0.5 });
     await app.evaluate(() => window.__photopane.run('selectSubject'));
     const win = dialog(app, 'Select Subject');
-    await win.locator('select').selectOption('stability');
-    await expect(win).toContainText('Cost: 5 credits');
+    await win.locator('select').selectOption('recraft');
+    await expect(win).toContainText('Cost: 10 units ($0.01)');
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.length).toBe(3);
     await expect(app.locator('.busy')).toHaveCount(0);
@@ -409,19 +400,10 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     expect(info.alphas[1]).toBe(0);
     expect(Math.abs(info.alphas[2] - 128), `selected by half: ${info.alphas[2]}`).toBeLessThanOrEqual(3);
     expect(info.alphas[3]).toBe(0);
-    const sent = await app.evaluate(async () => {
-      const uploads = (window as unknown as { uploads: Blob[] }).uploads, bmp = await createImageBitmap(uploads[0]);
-      const c = document.createElement('canvas');
-      c.width = bmp.width; c.height = bmp.height;
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      g.drawImage(bmp, 0, 0);
-      const d = g.getImageData(0, 0, c.width, c.height).data;
-      let blue = 0, red = 0;
-      for (let p = 0; p < d.length; p += 4) { if (d[p + 2] > 80) blue++; else if (d[p] > 200 && d[p + 3] > 250) red++; }
-      return { count: uploads.length, blue, red };
-    });
-    // (what is selected is sent as it is, the part selected by half too)
-    expect(sent).toEqual({ count: 1, blue: 0, red: 2 * 80 * 100 });
+    // (what is selected is sent as it is, the part selected by half too, and its colour goes on over the rest)
+    expect((await requests(app)).length).toBe(1);
+    const { data } = await pictureSent(app);
+    for (let p = 0; p < data.length; p += 4) if (data[p] < 200 || data[p + 2] > 80 || data[p + 3] < 255) throw new Error(`a pixel sent as ${data.slice(p, p + 4)}`);
   });
 });
 

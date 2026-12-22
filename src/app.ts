@@ -26,6 +26,7 @@ import { showMacMenu } from './io/macmenu';
 import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
+import { dropOldKeys } from './io/settingsfile';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc, savingInOneRun } from './io/files';
 import { keptInPsd } from './io/saverules';
@@ -124,6 +125,8 @@ export class App {
 
   constructor(public root: HTMLElement) {
     try { this.settings = JSON.parse(localStorage.getItem('pp.settings') || '{}'); } catch { this.settings = {}; }
+    // (the API key of a cloud service PhotoPane does not work with any more is not kept)
+    if (dropOldKeys(this.settings)) try { localStorage.setItem('pp.settings', JSON.stringify(this.settings)); } catch {}
     if (this.settings.fg) this.fg = this.settings.fg;
     if (this.settings.bg) this.bg = this.settings.bg;
     // (the mouse wheel's mode was a choice of two: 'zoom' is Zoom with scroll wheel turned on)

@@ -33,11 +33,23 @@ export async function eachLayer<T, R>(items: T[], work: (item: T, i: number) => 
   return cancelled() ? null : run;
 }
 
+/**
+ * The results that no longer fit, as what they were made from has changed since (`fits` false), put with the items left:
+ * the others are applied all the same. `gone`: items that are no longer there at all are not left either.
+ */
+export function dropStale<T, R>(run: LayerRun<T, R>, fits: (item: T) => boolean, gone: (item: T) => boolean) {
+  const stale = run.done.filter(x => !fits(x.item)).map(x => x.item);
+  run.left = [...run.left, ...stale].filter(x => !gone(x));
+  if (!stale.length) return;
+  run.done = run.done.filter(x => !stale.includes(x.item));
+  run.errors.push(new Error(t('ai.changedMeanwhile')));
+}
+
 /** What went wrong, each reason said once. */
 export const reasons = (errors: unknown[]) => [...new Set(errors.map(e => String((e as Error)?.message || e).replace(/\.+$/, '')))].join('. ');
 
 /**
- * «Done: 1 of 3. Failed: Photo, Sky. Stability AI: …»: `key`, what was done to them; `left`, the names of the layers
+ * «Done: 1 of 3. Failed: Photo, Sky. Recraft: …»: `key`, what was done to them; `left`, the names of the layers
  * left (the first three, and how many more).
  */
 export function partlyDone(key: 'ai.partDone' | 'ai.partSelected' | 'ai.partNotFound', done: number, left: string[], errors: unknown[]): string {

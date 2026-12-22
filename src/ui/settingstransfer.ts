@@ -191,7 +191,8 @@ export async function importSettings(applied?: () => void): Promise<void> {
   applied?.();
   if (stored === 'lost') toast(t('xfer.errStoreAfter'), 'error', 8000);
   else if (answer.keys === 'wrong') toast(t('xfer.wrongPassword'), 'error', 7000);
-  else toast(t(answer.keys ? 'xfer.importedKeys' : 'xfer.imported'), 'info', 3500);
+  // (a file may have only keys of services that are gone)
+  else toast(t(answer.keys && Object.keys(answer.keys).length ? 'xfer.importedKeys' : 'xfer.imported'), 'info', 3500);
 }
 
 /** The file picked in the open window (the desktop app's, or the browser's file picker): its name and text. */

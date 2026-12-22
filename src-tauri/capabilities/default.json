@@ -46,10 +46,16 @@
       "identifier": "http:default",
       "allow": [
         {
-          "url": "https://api.stability.ai/*"
+          "url": "https://api.topazlabs.com/*"
         },
         {
-          "url": "https://api.topazlabs.com/*"
+          "url": "https://external.api.recraft.ai/*"
+        },
+        {
+          "url": "https://engine.prod.bria-api.com/*"
+        },
+        {
+          "url": "https://temp.bria.ai/*"
         }
       ]
     }

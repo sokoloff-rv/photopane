@@ -8,7 +8,7 @@ import type { Page } from '@playwright/test';
  */
 
 const FILE = 'photopane-settings.json';
-const STABILITY = 'sk-stability-e2e-0123456789';
+const RECRAFT = 'rc-recraft-e2e-0123456789';
 const TOPAZ = 'topaz-e2e-abcdef';
 
 const settings = (page: Page) => dialog(page, /^(Settings|Настройки)$/);
@@ -40,10 +40,10 @@ async function pickForImport(page: Page, text: string, name = FILE) {
 const importAsk = (page: Page) => page.locator('.dlg', { has: page.locator('.xfer') }).last();
 
 const appSettings = (page: Page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__photopane.app.settings)));
-const keys = (page: Page) => page.evaluate(() => { const ai = window.__photopane.app.settings.ai || {}; return [ai.stabilityKey, ai.topazKey]; });
+const keys = (page: Page) => page.evaluate(() => { const ai = window.__photopane.app.settings.ai || {}; return [ai.recraftKey, ai.topazKey]; });
 const setKeys = (page: Page, k: [string | undefined, string | undefined]) => page.evaluate(([s, tz]) => {
   const a = window.__photopane.app;
-  a.settings.ai = { ...(a.settings.ai || {}), stabilityKey: s, topazKey: tz };
+  a.settings.ai = { ...(a.settings.ai || {}), recraftKey: s, topazKey: tz };
   a.saveSettings();
 }, k);
 const html = (page: Page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? 'dark', textSize: document.documentElement.dataset.textSize ?? 'normal', lang: document.documentElement.lang }));
@@ -153,7 +153,7 @@ test.describe('Transfer Settings', () => {
   });
 
   test('without the option the API keys are not in the file, and importing it leaves the keys there are', async ({ app }) => {
-    await setKeys(app, [STABILITY, TOPAZ]);
+    await setKeys(app, [RECRAFT, TOPAZ]);
     await openSettings(app);
     await startExport(app);
     // there are keys: the question, the box unticked, no password fields
@@ -163,7 +163,7 @@ test.describe('Transfer Settings', () => {
     await expect(ask.locator('input[type=password]').first()).toBeHidden();
     await ask.getByRole('button', { name: 'Export' }).click();
     const { text, json } = await exported(app);
-    for (const secret of [STABILITY, TOPAZ, 'stabilityKey', 'topazKey']) expect(text).not.toContain(secret);
+    for (const secret of [RECRAFT, TOPAZ, 'recraftKey', 'topazKey']) expect(text).not.toContain(secret);
     expect(json.apiKeys).toBeUndefined();
 
     // other keys meanwhile: the import keeps them
@@ -177,7 +177,7 @@ test.describe('Transfer Settings', () => {
   });
 
   test('with the option the keys are in the file encrypted, and come back with the right password only', async ({ app }) => {
-    await setKeys(app, [STABILITY, TOPAZ]);
+    await setKeys(app, [RECRAFT, TOPAZ]);
     await openSettings(app);
     await startExport(app);
     const ask = dialog(app, 'Export Settings');
@@ -198,7 +198,7 @@ test.describe('Transfer Settings', () => {
     await ask.getByRole('button', { name: 'Export' }).click();
     const { text, json } = await exported(app);
     await expect(toasts(app).last()).toHaveText('Settings exported, with the API keys encrypted');
-    for (const secret of [STABILITY, TOPAZ, 'stabilityKey', 'topazKey']) expect(text).not.toContain(secret);
+    for (const secret of [RECRAFT, TOPAZ, 'recraftKey', 'topazKey']) expect(text).not.toContain(secret);
     expect(json.apiKeys).toMatchObject({ cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: 600000 });
 
     // the keys gone and the theme changed: imported with the right password, both come back, and the key fields show it
@@ -212,9 +212,9 @@ test.describe('Transfer Settings', () => {
     await imp.getByRole('button', { name: 'Import' }).click();
     await expect(imp).toHaveCount(0);
     await expect(toasts(app).last()).toHaveText('Settings imported, including the API keys');
-    expect(await keys(app)).toEqual([STABILITY, TOPAZ]);
+    expect(await keys(app)).toEqual([RECRAFT, TOPAZ]);
     expect((await html(app)).theme).toBe('dark');
-    await expect(settings(app).locator('.ai-key input').first()).toHaveValue(STABILITY);
+    await expect(settings(app).locator('[data-service=recraft] .ai-key input')).toHaveValue(RECRAFT);
 
     // a wrong password: said, the keys there are stay, the rest is imported (the theme)
     await setKeys(app, ['sk-mine', undefined]);
@@ -238,16 +238,16 @@ test.describe('Transfer Settings', () => {
 
   test('a key imported from a file shows its own account\'s balance, not the one of the key it replaced', async ({ app }) => {
     // (the balance was asked for with the old key still in the field, and the new key put there afterwards)
-    const OTHER = 'topaz-e2e-other-account';
-    const credits: Record<string, number> = { [TOPAZ]: 111, [OTHER]: 222 };
+    const OTHER = 'rc-recraft-e2e-other-account';
+    const credits: Record<string, number> = { [RECRAFT]: 111, [OTHER]: 222 };
     const asked: string[] = [];
-    await app.route('https://api.topazlabs.com/**', route => {
-      const key = route.request().headers()['x-api-key'] ?? '';
-      asked.push(key);
-      return route.fulfill({ json: { available_credits: credits[key] ?? 0, reserved_credits: 0 }, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+    await app.route('https://external.api.recraft.ai/**', route => {
+      const key = (route.request().headers().authorization ?? '').replace('Bearer ', '');
+      if (route.request().method() === 'GET') asked.push(key);
+      return route.fulfill({ json: { id: 'x', credits: credits[key] ?? 0 }, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
     });
     // a file with the other account's key, encrypted
-    await setKeys(app, [undefined, OTHER]);
+    await setKeys(app, [OTHER, undefined]);
     await openSettings(app);
     await startExport(app);
     const ask = dialog(app, 'Export Settings');
@@ -260,20 +260,61 @@ test.describe('Transfer Settings', () => {
     await expect(settings(app)).toHaveCount(0);
 
     // this computer's key, its balance shown
-    await setKeys(app, [undefined, TOPAZ]);
+    await setKeys(app, [RECRAFT, undefined]);
     await app.evaluate(() => window.__photopane.run('settings'));
-    const balance = settings(app).locator('.ai-balance').nth(1);
+    const balance = settings(app).locator('[data-service=recraft] .ai-balance');
     await balance.scrollIntoViewIfNeeded();
     await expect(balance).toContainText('111');
     await pickForImport(app, text);
     await importAsk(app).locator('input[type=password]').fill('correct horse');
     await importAsk(app).getByRole('button', { name: 'Import' }).click();
     await expect(toasts(app).last()).toHaveText('Settings imported, including the API keys');
-    await expect(settings(app).locator('.ai-key input').nth(1)).toHaveValue(OTHER);
+    await expect(settings(app).locator('[data-service=recraft] .ai-key input')).toHaveValue(OTHER);
     await expect(balance).toContainText('222');
     await app.waitForTimeout(300);
     await expect(balance).toContainText('222');
     expect(asked.at(-1)).toBe(OTHER);
+  });
+
+  test('the key of a service that is gone is dropped at start, and never gets into a file', async ({ app }) => {
+    const OLD = 'sk-of-a-closed-service';
+    const saved = () => app.evaluate(() => localStorage.getItem('pp.settings')!);
+    await app.evaluate(OLD => {
+      const s = JSON.parse(localStorage.getItem('pp.settings') || '{}');
+      localStorage.setItem('pp.settings', JSON.stringify({ ...s, ai: { stabilityKey: OLD, recraftKey: 'rc-mine', upscaleEngine: 'stability', enhanceEngine: 'stability', subjectEngine: 'stability' } }));
+    }, OLD);
+    expect(await saved()).toContain(OLD);
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    // (from the storage at once, not at the next change of a setting)
+    expect(await saved()).not.toContain(OLD);
+    expect((await appSettings(app)).ai).toMatchObject({ recraftKey: 'rc-mine' });
+
+    // put back into the running app (by an older version in another tab, say): still not in the file
+    await app.evaluate(OLD => { window.__photopane.app.settings.ai.stabilityKey = OLD; }, OLD);
+    await openSettings(app);
+    await startExport(app);
+    await dialog(app, 'Export Settings').getByRole('button', { name: 'Export' }).click();
+    const { text } = await exported(app);
+    for (const no of [OLD, 'stabilityKey', 'rc-mine', 'recraftKey']) expect(text).not.toContain(no);
+  });
+
+  test('a file with a key of a service that is gone and no other: it is not taken, and no keys are said to be imported', async ({ app }) => {
+    const apiKeys = await app.evaluate(async () => {
+      const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b)), text = (s: string) => new TextEncoder().encode(s);
+      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iterations = 10_000;
+      const base = await crypto.subtle.importKey('raw', text('correct horse'), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+      const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, text(JSON.stringify({ stabilityKey: 'sk-of-a-closed-service' }))));
+      return { cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations, salt: b64(salt), iv: b64(iv), data: b64(data) };
+    });
+    await openSettings(app);
+    await pickForImport(app, JSON.stringify({ app: 'PhotoPane', kind: 'settings', version: 1, settings: { historySteps: 33 }, apiKeys }));
+    await importAsk(app).locator('input[type=password]').fill('correct horse');
+    await importAsk(app).getByRole('button', { name: 'Import' }).click();
+    await expect(toasts(app).last()).toHaveText('Settings imported');
+    const s = await appSettings(app);
+    expect([s.historySteps, JSON.stringify(s).includes('stabilityKey')]).toEqual([33, false]);
   });
 
   test('a browser without a save window gets the file as a download', async ({ app }) => {
@@ -392,7 +433,7 @@ test.describe('Transfer Settings', () => {
       a.saveSettings();
     }, n);
     await many(2500);
-    await setKeys(app, [STABILITY, undefined]);
+    await setKeys(app, [RECRAFT, undefined]);
     await openSettings(app);
     await startExport(app);
     await expect(toasts(app).last()).toHaveText('The settings file would be larger than 1 MB and couldn\'t be imported later. Delete the adjustment presets or crop presets you don\'t need and try again.');
@@ -437,7 +478,7 @@ test.describe('Transfer Settings', () => {
   });
 
   test('while the password is checked the window says so, and a file asking for too many rounds is refused', async ({ app }) => {
-    await setKeys(app, [STABILITY, undefined]);
+    await setKeys(app, [RECRAFT, undefined]);
     await openSettings(app);
     await startExport(app);
     const ask = dialog(app, 'Export Settings');
@@ -491,7 +532,7 @@ test.describe('Transfer Settings', () => {
       settings: {
         tools: { brush: { size: 'huge', hardness: 0.5 } }, historySteps: 'all', rulers: 'yes', checker: 'dark',
         cropPresets: [{ kind: 'px', w: -1, h: 5 }, { kind: 'px', w: 640, h: 480 }], fg: { r: 'x' }, bg: { r: 1, g: 2, b: 3 },
-        ai: { stabilityKey: 'sk-planted' },
+        ai: { recraftKey: 'sk-planted' },
       },
     };
     await openSettings(app);
@@ -505,7 +546,7 @@ test.describe('Transfer Settings', () => {
     expect(s.cropPresets).toEqual([{ kind: 'px', w: 640, h: 480 }]);
     expect([s.fg, s.bg]).toEqual([{ r: 0, g: 0, b: 0 }, { r: 1, g: 2, b: 3 }]);
     // (a key in the open part of a file is never taken)
-    expect(s.ai?.stabilityKey).toBeUndefined();
+    expect(s.ai?.recraftKey).toBeUndefined();
     expect(await html(app)).toEqual({ theme: 'dark', textSize: 'large', lang: 'en' });
     // still working: a picture made and drawn on
     await app.evaluate(async () => { await window.__photopane.newDocument({ width: 100, height: 80 }); });
@@ -727,7 +768,7 @@ test.describe('Transfer Settings without encryption in the system', () => {
     await app.reload();
     await app.waitForFunction(() => !!window.__photopane);
     expect(await app.evaluate(() => !!crypto.subtle)).toBe(false);
-    await setKeys(app, [STABILITY, TOPAZ]);
+    await setKeys(app, [RECRAFT, TOPAZ]);
     await openSettings(app);
     await startExport(app);
     const ask = dialog(app, 'Export Settings');
@@ -736,7 +777,7 @@ test.describe('Transfer Settings without encryption in the system', () => {
     await ask.getByRole('button', { name: 'Export' }).click();
     const { text } = await exported(app);
     await expect(toasts(app).last()).toHaveText('Settings exported');
-    for (const secret of [STABILITY, TOPAZ, 'apiKeys']) expect(text).not.toContain(secret);
+    for (const secret of [RECRAFT, TOPAZ, 'apiKeys']) expect(text).not.toContain(secret);
 
     // a file with encrypted keys (made elsewhere): no password field, the reason said, the keys there are kept
     const withKeys = { ...JSON.parse(text), apiKeys: { cipher: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: 600000, salt: 'AAAAAAAAAAAAAAAAAAAAAA==', iv: 'AAAAAAAAAAAAAAAA', data: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA' } };

@@ -137,6 +137,37 @@ export function paste(page: Page, file: string | null, type = 'image/png') {
   }, [file, type] as const);
 }
 
+/** A folder of pictures kept in the page, in place of the system's folder window; what the batch writes is kept there too. */
+export async function batchFolder(page: Page, files: Record<string, string>) {
+  await page.evaluate(files => {
+    const pp = window.__photopane, written: Record<string, string> = {};
+    (window as unknown as { batchWritten: Record<string, string> }).batchWritten = written;
+    const file = (name: string, out: boolean) => ({
+      kind: 'file', name,
+      async getFile() { return new File([pp.bytes(out ? written[name] : files[name]) as BlobPart], name); },
+      async createWritable() {
+        let data: Uint8Array;
+        return { async write(d: Uint8Array) { data = d; }, async close() { written[name] = pp.base64(data); } };
+      },
+    });
+    const dir = {
+      name: 'Photos',
+      async *entries() { for (const name of Object.keys(files)) yield [name, file(name, false)]; },
+      async getDirectoryHandle() {
+        return {
+          async getFileHandle(name: string, o?: { create: boolean }) {
+            if (!o?.create && !(name in written)) throw new DOMException(name, 'NotFoundError');
+            return file(name, true);
+          },
+        };
+      },
+    };
+    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => dir });
+  }, files);
+}
+/** What a batch has written there: base64 by the file's name. */
+export const batchWritten = (page: Page) => page.evaluate(() => (window as unknown as { batchWritten: Record<string, string> }).batchWritten);
+
 /** A layer's own pixels as a list of rows of [r, g, b, a], cut to the box around what is not transparent. */
 export function layerContent(page: Page, layer?: number) {
   return page.evaluate(layer => {

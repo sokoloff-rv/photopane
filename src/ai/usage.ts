@@ -6,9 +6,9 @@
  * Kept apart from the settings and read afresh each time: two tabs of the web version each hold the settings as
  * they loaded them, and one saving them would write the other's charges away.
  */
-import type { Service } from './cloud';
+import type { Service } from './cloudlist';
 
-/** credits and requests */
+/** what was charged, counted as the service's prices are (cloud.ts, moneyText), and requests */
 type Count = [number, number];
 interface Usage { days: Record<string, Partial<Record<Service, Count>>>; total: Partial<Record<Service, Count>> }
 

@@ -1,5 +1,5 @@
 import { app } from '../app';
-import { el, createCanvas, ctx2d, cloneCanvas, readPixels, rectIntersect, rectUnion, Rect } from '../core/util';
+import { el, createCanvas, ctx2d, cloneCanvas, canvasToBlob, readPixels, rectIntersect, rectUnion, Rect } from '../core/util';
 import { t, tn, fmtNum } from '../i18n';
 import { openDialog, toast, busy } from './dialog';
 export { busy };
@@ -15,11 +15,13 @@ import { flatten } from '../core/ops';
 import { resizeDocument } from './docdialogs';
 import { applySelection } from '../tools/select';
 import {
-  aiSettings, hasKey, NeedKeyError, canvasBlob, stabilityRemoveBg, stabilityUpscale,
-  topazUpscale, topazModelFor, stabilityOutpaint, Service, STABILITY, sendableBlob,
-  NAME, STABILITY_PRICE, accountBalance, topazEstimate, onSpent, within, Balance, keyOf,
-  UpscaleEngine, SubjectEngine, defaultUpscaleEngine, defaultSubjectEngine,
+  aiSettings, hasKey, NeedKeyError, topazUpscale, topazModelFor, cloudCall,
+  NAME, moneyText, accountBalance, tellsBalance, topazEstimate, onSpent, within, Balance, keyOf,
+  defaultUpscaleEngine, defaultEnhanceEngine, defaultSubjectEngine,
 } from '../ai/cloud';
+import { CLOUD, isCloud, isService, offered, cloudOffered, upscaleEngines, subjectEngines, type CloudId, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
+import { cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, outpaintReduced, promptProblem } from '../ai/cloudops';
+import { inTauri, type Sides } from '../ai/cloudservice';
 import { spentOver } from '../ai/usage';
 import {
   ALL_MODEL_IDS, LOCAL_MODELS, MODEL_GROUPS, ModelId, allowDownload, downloadModel, hasWebGpu, heldModels, isModelDownloaded, listCachedModels,
@@ -27,18 +29,50 @@ import {
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
 import { enhanceCanvas, canEnhance, contentBounds, modelInput, selectedPart, PIECE_MARGIN } from '../ai/enhance';
-import { eachLayer, partlyDone, reasons, cloudNote } from '../ai/layerrun';
+import { eachLayer, dropStale, partlyDone, reasons, cloudNote } from '../ai/layerrun';
 import type { RgbProfile } from '../core/colormgmt';
 import { confirmModelDownload } from './modeldownload';
 import { settingsDialog } from './settings';
 import type { MattingModel } from '../ai/matting';
 
-/* ---------------- credits ---------------- */
-/** «1 234,5 кредита» */
-const creditsText = (credits: number, digits = 0) => tn('ai.credits', credits, digits);
-/** «Стоимость: 5 кредитов»: said where a cloud operation is called, and while it runs */
-export const costText = (credits: number) => t('ai.cost', creditsText(credits));
-const balanceText = (b: Balance) => creditsText(b.credits, 1) + (b.reserved ? `, ${t('ai.reserved', fmtNum(b.reserved))}` : '');
+/* ---------------- money ---------------- */
+/** «Стоимость: 40 единиц ($0,04)»: said where a cloud operation is called, and while it runs */
+const costText = (s: Service, n: number) => t('ai.cost', moneyText(s, n));
+const leftText = (s: Service, b: Balance) => t('ai.left', moneyText(s, b.left, true));
+const balanceText = (s: Service, b: Balance) => moneyText(s, b.left, true) + (b.reserved ? `, ${t('ai.reserved', fmtNum(b.reserved))}` : '');
+/** How many operations a service gives a new account for nothing (0: none): which of them were free, PhotoPane is not told, so what it counts there are list prices. */
+const freeOps = (s: Service) => (isCloud(s) && CLOUD[s].free) || 0;
+const freeText = (s: Service) => (freeOps(s) ? t('ai.freeOps', freeOps(s)) : '');
+
+/**
+ * The balances a window asks for, once for each key (one replaced in the settings meanwhile is asked about anew); null
+ * where it is not told or could not be found out.
+ */
+export function balancesOnce(): (s: Service) => Promise<Balance | null> {
+  const asked = new Map<string, Promise<Balance | null>>();
+  return s => {
+    if (!hasKey(s) || !tellsBalance(s)) return Promise.resolve(null);
+    const id = s + '|' + keyOf(s);
+    let p = asked.get(id);
+    if (!p) { p = within(accountBalance(s)).catch(() => null); asked.set(id, p); }
+    return p;
+  };
+}
+
+/**
+ * What a service will charge, said in `line` («Cost: 40 units ($0.04) · 960 units ($0.96) remaining»), and in `short` when
+ * the account has less than that; said, not enforced (the balance may be a moment old). `price` null: not found out;
+ * `still`: the window still says this when the balance comes.
+ */
+async function sayCost(s: Service, price: number | null, line: HTMLElement, short: HTMLElement, balance: (s: Service) => Promise<Balance | null>, still: () => boolean) {
+  const cost = price == null ? t('ai.costUnknown') : costText(s, price);
+  line.textContent = freeText(s) ? `${cost} · ${freeText(s)}` : cost;
+  const b = await balance(s);
+  if (!b || !still()) return;
+  line.textContent = `${cost} · ${leftText(s, b)}`;
+  if (price != null && b.left < price) { short.textContent = t('ai.notEnough'); short.style.display = ''; }
+}
+
 /** an error said under the service's name: without the name again */
 const withoutName = (s: Service, e: unknown) => {
   const m = String((e as Error)?.message ?? e).replace(NAME[s] + ': ', '');
@@ -52,7 +86,7 @@ let collected: Map<Service, { prices: Promise<number | null>[]; key: string }> |
 
 // every charge said as it happens, with what is left on the key it was made with (a cancelled request is charged
 // too, the service has done it). The balances are asked at once, the notices given in the order of the charges.
-const said: Record<Service, Promise<void>> = { stability: Promise.resolve(), topaz: Promise.resolve() };
+const said = new Map<Service, Promise<void>>();
 onSpent((s, price, key) => {
   usageView?.();
   if (collected) {
@@ -62,13 +96,15 @@ onSpent((s, price, key) => {
     return;
   }
   // (the balance after the price: Topaz has charged by the time it is known)
-  const both = price.then(async credits => ({ credits, b: await within(accountBalance(s, key)).catch(() => null) }));
-  said[s] = said[s].then(() => both).then(({ credits, b }) => {
+  const both = price.then(async n => ({ n, b: await within(accountBalance(s, key)).catch(() => null) }));
+  said.set(s, (said.get(s) ?? Promise.resolve()).then(() => both).then(({ n, b }) => {
     usageView?.();
-    const what = credits == null ? t('ai.spentUnknown') : t('ai.spent', tn('ai.credits', credits));
-    toast(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`, 'info', 5000);
-  });
+    toast(spentText(s, n, b), 'info', 5000);
+  }));
 });
+/** «Recraft: spent 40 units ($0.04), 960 units ($0.96) remaining»; «Bria: list price $0.018» */
+const spentText = (s: Service, n: number | null, b: Balance | null) =>
+  `${NAME[s]}: ${n == null ? t('ai.spentUnknown') : t(freeOps(s) ? 'ai.spentList' : 'ai.spent', moneyText(s, n))}${b ? ', ' + leftText(s, b) : ''}`;
 
 /**
  * The cloud charges made from now on (a batch): recorded as always, but not said one by one, nor the balance asked
@@ -83,33 +119,11 @@ export function collectSpending(): { end(): Promise<string[]> } {
       for (const [s, c] of mine) {
         const known = (await Promise.all(c.prices)).filter((n): n is number => n != null);
         const b = await within(accountBalance(s, c.key)).catch(() => null);
-        const what = known.length ? t('ai.spent', tn('ai.credits', known.reduce((a, n) => a + n, 0))) : t('ai.spentUnknown');
-        lines.push(`${NAME[s]}: ${what}${b ? ', ' + t('ai.left', tn('ai.credits', b.credits, 1)) : ''}`);
+        lines.push(spentText(s, known.length ? known.reduce((a, n) => a + n, 0) : null, b));
       }
       return lines;
     },
   };
-}
-
-/**
- * Before a cloud operation that has no window of its own: where the picture goes, what it costs and what is left
- * on the account (asked meanwhile); OK sends it. The upscale window says the same itself.
- */
-export function confirmCloud(title: string, s: Service, price: number): Promise<boolean> {
-  return new Promise(res => {
-    const left = el('div', { class: 'muted' }, t('ai.balanceLoading'));
-    const short = el('div', { class: 'warn-text sm' });
-    short.style.display = 'none';
-    const body = el('div', { class: 'form' },
-      el('p', { class: 'dlg-text' }, t('ai.confirmSend', NAME[s])),
-      el('div', {}, costText(price)),
-      left, short);
-    openDialog({ title, body, width: 380, onOk: () => res(true), onCancel: () => res(false) });
-    within(accountBalance(s)).then(b => {
-      left.textContent = t('ai.balance', balanceText(b));
-      if (b.credits < price) { short.textContent = t('ai.notEnough'); short.style.display = ''; }
-    }, () => { left.style.display = 'none'; });
-  });
 }
 
 /** Why nothing came of it, as a toast; a missing key opens the settings. */
@@ -156,6 +170,27 @@ function sharing(d: Doc, layers: Layer[], one: boolean, part: boolean) {
 }
 
 /**
+ * The layers as they are when a run begins, to tell at its end whether what was made from one still fits it: the canvas
+ * of the same size, the layer there and not changed (every change to it raises its version). What was changed elsewhere,
+ * a file placed meanwhile say, does not spoil a result, which may be paid for.
+ */
+function layersNow(d: Doc) {
+  const w = d.width, h = d.height, look = (l: Layer) => [l.version, l.x, l.y, l.visible, l.opacity, l.fillOpacity, l.blend, l.clipped].join();
+  const was = new Map(d.layers.map(l => [l, { version: l.version, look: look(l) }]));
+  const here = (l: Layer) => d.find(l.id) === l && d.width === w && d.height === h;
+  return {
+    /** its own pixels and its mask are the same (it may have been moved) */
+    same: (l: Layer) => here(l) && was.get(l)?.version === l.version,
+    /** it shows the same: nor have the layers in it changed, nor the groups it is in and the bases these are clipped to */
+    shownSame: (l: Layer) => {
+      const all = [l, ...l.descendants()];
+      for (let p = l; p && p !== d.root; p = p.parent!) all.push(p, clipBaseOf(p) ?? p);
+      return all.every(x => here(x) && was.get(x)?.look === look(x));
+    },
+  };
+}
+
+/**
  * The layers a run left undone, for the command's window to offer again: these alone, at their own price, with another
  * engine if wanted. `message`: what was done, what was not and why.
  */
@@ -196,17 +231,19 @@ export function keySettings(s: Service, onClosed?: () => void) {
  * settings (the list of models, the spending, the balances once asked for); `close` stops the downloads.
  */
 export function aiSettingsPane() {
-  const keyInput = (v: string | undefined, ph: string, save: (v: string | undefined) => void) => {
-    const i = el('input', { class: 'text-input', type: 'password', value: v || '', placeholder: ph, autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+  const keyInput = (v: string | undefined, save: (v: string | undefined) => void) => {
+    const i = el('input', { class: 'text-input', type: 'password', value: v || '', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
     i.addEventListener('keydown', e => e.stopPropagation());
     i.addEventListener('input', () => { save(i.value.trim() || undefined); app.saveSettings(); });
     const eye = el('button', { class: 'btn sm', type: 'button' }, t('ai.show'));
     eye.addEventListener('click', () => { i.type = i.type === 'password' ? 'text' : 'password'; eye.textContent = i.type === 'password' ? t('ai.show') : t('ai.hide'); });
     return { i, row: el('div', { class: 'ai-key' }, i, eye) };
   };
-  // (the settings object asked anew each time: Reset All Settings may have replaced it)
-  const st = keyInput(aiSettings().stabilityKey, 'sk-…', v => { aiSettings().stabilityKey = v; });
-  const tz = keyInput(aiSettings().topazKey, '', v => { aiSettings().topazKey = v; });
+  const svcHead = (name: string, tipKey: string) =>
+    el('div', { class: 'ai-svc-head' },
+      el('span', { class: 'ai-svc-title', title: t(tipKey), 'data-tip-pos': 'right' },
+        el('span', { class: 'ai-svc-name' }, name),
+        el('span', { class: 'ai-svc-info' }, icon('info', 14))));
 
   // live balance under each key
   const balanceLine = (svc: Service, input: HTMLInputElement) => {
@@ -223,7 +260,7 @@ export function aiSettingsPane() {
       text.className = 'muted';
       text.textContent = t('ai.balanceLoading');
       within(accountBalance(svc, key)).then(
-        b => { if (my === seq) text.textContent = t('ai.balance', balanceText(b)); },
+        b => { if (my === seq) text.textContent = t('ai.balance', balanceText(svc, b)); },
         e => { if (my === seq) { text.className = 'warn-text'; text.textContent = withoutName(svc, e); } });
     };
     let wait = 0;
@@ -238,7 +275,26 @@ export function aiSettingsPane() {
     text.textContent = t('ai.balanceLoading');
     return { line, load };
   };
-  const stBalance = balanceLine('stability', st.i), tzBalance = balanceLine('topaz', tz.i);
+  /** Each service that can be used here: its key, where one is made, and what is left on the account, or that it is not told. */
+  const services = offered().map(id => {
+    // (the settings object asked anew each time: Reset All Settings may have replaced it)
+    const key = keyInput(keyOf(id), v => { aiSettings()[`${id}Key`] = v; }), page = isCloud(id) && CLOUD[id].keyPage;
+    const balance = tellsBalance(id) ? balanceLine(id, key.i) : null;
+    // (a link in the browser; the desktop app opens no pages: the address, to be copied)
+    const short = page && page.replace('https://', '');
+    const where = page && el('div', { class: 'muted sm ai-key-page' }, t('ai.getKey') + ' ',
+      inTauri() ? el('span', {}, short) : el('a', { href: page, target: '_blank', rel: 'noopener' }, short));
+    const note = el('div', { class: 'muted sm' });
+    /** (said anew when the language changes) */
+    const say = () => {
+      note.textContent = [tellsBalance(id) ? '' : t('ai.noBalance', NAME[id]), freeOps(id) ? t('ai.free', freeOps(id)) : ''].filter(Boolean).join(' ');
+      note.style.display = note.textContent ? '' : 'none';
+    };
+    say();
+    const row = el('div', { class: 'ai-svc', 'data-service': id }, svcHead(NAME[id], 'ai.use.' + id), key.row, where || null, balance?.line ?? null, note);
+    return { id, i: key.i, balance, say, row };
+  });
+  const loadBalances = () => { for (const s of services) s.balance?.load(); };
 
   // --- Local models: grouped by task, with cached state, pre-download and delete ---
   const downloads = new Map<ModelId, { ac: AbortController; pct: number }>();
@@ -347,20 +403,14 @@ export function aiSettingsPane() {
   const usage = el('div', { class: 'ai-usage sm' });
   const showUsage = () => {
     usage.innerHTML = '';
-    for (const svc of ['stability', 'topaz'] as Service[]) {
-      const u = spentOver(svc, period === 'all' ? null : +period);
-      usage.append(el('div', {}, el('span', { class: 'muted' }, NAME[svc] + ': '),
-        u.requests ? `${creditsText(u.credits)}, ${tn('ai.requests', u.requests)}` : t('ai.usageNone')));
+    for (const { id } of services) {
+      const u = spentOver(id, period === 'all' ? null : +period);
+      usage.append(el('div', {}, el('span', { class: 'muted' }, NAME[id] + ': '),
+        u.requests ? `${freeOps(id) ? t('ai.usageList', moneyText(id, u.credits)) : moneyText(id, u.credits)}, ${tn('ai.requests', u.requests)}` : t('ai.usageNone')));
     }
   };
   showUsage();
   usageView = showUsage;
-
-  const svcHead = (name: string, tipKey: string) =>
-    el('div', { class: 'ai-svc-head' },
-      el('span', { class: 'ai-svc-title', title: t(tipKey), 'data-tip-pos': 'right' },
-        el('span', { class: 'ai-svc-name' }, name),
-        el('span', { class: 'ai-svc-info' }, icon('info', 14))));
 
   const periodSelect = select([{ value: '7', label: t('ai.period.7') }, { value: '30', label: t('ai.period.30') }, { value: 'all', label: t('ai.period.all') }], period, v => {
     period = v as typeof period;
@@ -371,8 +421,7 @@ export function aiSettingsPane() {
   const cloudPane = el('div', { class: 'ai-pane' },
     el('div', { class: 'prefs-sub' }, t('ai.cloudServices')),
     el('div', { class: 'muted sm' }, t('ai.keysKept')),
-    el('div', { class: 'ai-svc' }, svcHead('Stability AI', 'ai.stabilityUse'), st.row, stBalance.line),
-    el('div', { class: 'ai-svc' }, svcHead('Topaz Labs', 'ai.topazUse'), tz.row, tzBalance.line),
+    ...services.map(s => s.row),
     el('div', { class: 'ai-usage-head' },
       el('div', { class: 'adj-section' }, t('ai.usage')),
       periodSelect),
@@ -386,19 +435,22 @@ export function aiSettingsPane() {
     /** the list of models drawn: the cloud services are in their place below it */
     ready,
     /** the field of a service's key (opened for a missing one) */
-    keyField: (s: Service) => (s === 'stability' ? st.i : tz.i),
+    keyField: (s: Service) => services.find(x => x.id === s)?.i,
+    /** the key fields filled with the keys the settings have now */
+    showKeys() { for (const s of services) s.i.value = keyOf(s.id) || ''; },
     /** asks the services for the balances of the keys given (once; Refresh and a changed key ask again) */
     loadBalances() {
       if (balancesAsked) return;
       balancesAsked = true;
-      stBalance.load(); tzBalance.load();
+      loadBalances();
     },
     refresh(balances = false) {
       period = aiSettings().usagePeriod ?? '30';
       periodSelect.value = period;
       showUsage();
+      for (const s of services) s.say();
       void renderModels();
-      if (balances && balancesAsked) { stBalance.load(); tzBalance.load(); }
+      if (balances && balancesAsked) loadBalances();
     },
     close() {
       closed = true;
@@ -414,15 +466,23 @@ const MAX_SIDE = 16384, MAX_PX = 120e6;
 export const isLocalUpscale = (e: UpscaleEngine) => e === 'local' || e === 'localPhoto';
 export const upscaleModelId = (e: UpscaleEngine, scale: 2 | 4): ModelId =>
   e === 'localPhoto' ? (scale === 2 ? 'realplksr2' : 'realplksr4') : 'esrgan';
+/** The engines as the windows list them. */
+export const upscaleOptions = () => upscaleEngines().map(e => ({ value: e, label: isService(e) ? t('ai.externalApi', NAME[e]) : e === 'local' ? 'Real-ESRGAN' : 'RealPLKSR' }));
+export const subjectOptions = () => subjectEngines().map(e => ({ value: e, label: isCloud(e) ? t('ai.externalApi', NAME[e]) : e === 'local' ? 'BiRefNet Lite' : 'IS-Net' }));
 /** A w × h picture enlarged `scale` times would be too large for a canvas. */
 export const upscaleTooBig = (w: number, h: number, scale: number) =>
   w * scale > MAX_SIDE || h * scale > MAX_SIDE || w * h * scale * scale > MAX_PX;
+
+/** Whether anything is seen on a picture; one that is wholly transparent is not sent to a service, which would charge for it. */
+const seenOn = (c: HTMLCanvasElement) => anyPixel(c, { x: 0, y: 0, w: c.width, h: c.height });
+function mustBeSeen(s: Service, c: HTMLCanvasElement) { if (!seenOn(c)) throw new Error(t('ai.nothingSeen', NAME[s])); }
 
 /**
  * A picture enlarged by the engine (the Upscale window, Enhance Quality, batch processing): what it is doing and its
  * progress said through `ui`; null when cancelled (a cloud request is not stopped: it is charged by then). Errors are
  * thrown. `label`: what the work of a local model is called while it runs; `span`: where its progress lies in that
- * of the whole work, when the picture is one piece of several.
+ * of the whole work, when the picture is one piece of several; `asIs`: the result may be larger than asked (see
+ * cloudUpscale).
  */
 export async function upscaleCanvas(
   src: HTMLCanvasElement,
@@ -431,9 +491,9 @@ export async function upscaleCanvas(
   ui: ReturnType<typeof busy>,
   cancelled: () => boolean,
   signal?: AbortSignal,
-  o: { label?: string; span?: (p: number) => void } = {},
+  o: { label?: string; span?: (p: number) => void; asIs?: boolean } = {},
 ): Promise<HTMLCanvasElement | null> {
-  if (isLocalUpscale(engine)) {
+  if (!isService(engine)) {
     const { esrganUpscale } = await import('../ai/esrgan');
     const model = engine === 'localPhoto' ? 'realplksr' : 'esrgan';
     const mb = modelSizeMb(upscaleModelId(engine, scale));
@@ -447,29 +507,21 @@ export async function upscaleCanvas(
       cancelled, model, signal,
     );
   }
+  mustBeSeen(engine, src);
   ui.set(t('ai.sending', NAME[engine]));
-  // Stability takes at most 10 MiB a request (WebP or JPEG beyond that); Topaz takes no WebP, and no such limit
-  const blob = engine === 'stability' ? await sendableBlob(src) : await canvasBlob(src);
+  if (isCloud(engine)) {
+    ui.note(costText(engine, cloudPrice(CLOUD[engine], 'upscale', src.width, src.height, scale)));
+    return cloudUpscale(CLOUD[engine], cloudCall(engine, signal), src, scale, o.asIs);
+  }
+  const blob = await canvasToBlob(src);
   // (cancelled while the file was being made: nothing is sent)
   if (cancelled()) return null;
-  if (engine === 'stability') {
-    const why = upscaleProblem('stability', src.width, src.height);
-    if (why) throw new Error(why);
-    ui.note(costText(STABILITY_PRICE.upscale));
-    let out = await stabilityUpscale(blob);
-    if (scale === 2) { const half = createCanvas(src.width * 2, src.height * 2); const g = ctx2d(half); g.imageSmoothingQuality = 'high'; g.drawImage(out, 0, 0, half.width, half.height); out = half; }
-    return out;
-  }
   const model = topazModelFor(src).model;
   // (the estimate the window asked for, kept)
-  void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText(c)), () => {});
+  void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText('topaz', c)), () => {});
   return topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model);
 }
 
-/**
- * Why an engine cannot take a picture of this size, or null: Stability's fast upscaler takes 32–1536 px per
- * side and at most 1 MP (it gives 4×; 2× is that result halved).
- */
 /**
  * A cloud engine is sent what is seen (masks, opacity, hidden layers, styles as shown), and its result
  * replaces the picture: the document is flattened, after the result has come. A single plain layer covering
@@ -493,13 +545,9 @@ function sizeProblem(d: Doc, engine: UpscaleEngine, scale: number): string | nul
   return null;
 }
 
-export function upscaleProblem(engine: UpscaleEngine, w: number, h: number): string | null {
-  if (engine !== 'stability') return null;
-  const u = STABILITY.upscale, size = `${w} × ${h}`;
-  if (Math.min(w, h) < u.minSide) return t('ai.stabilityTooSmall', size);
-  if (Math.max(w, h) > u.maxSide || w * h > u.maxPx) return t('ai.stabilityTooBig', size);
-  return null;
-}
+/** Why an engine cannot enlarge a picture of this size as many times, or null (Topaz Labs and the local models take any). */
+export const upscaleProblem = (engine: UpscaleEngine, w: number, h: number, scale: 2 | 4): string | null =>
+  (isCloud(engine) ? cloudProblem(CLOUD[engine], 'upscale', w, h, { scale }) : null);
 
 /** What the window of Upscale and the one of Enhance Quality differ in (the rest they share: see engineWindow). */
 interface EngineWindow {
@@ -547,14 +595,7 @@ function engineWindow(w: EngineWindow) {
   // a moment old)
   const cost = el('div', { class: 'muted sm' });
   const short = el('div', { class: 'warn-text sm' });
-  // (asked once for each key: one replaced in the settings meanwhile is asked about anew)
-  const balances = new Map<string, Promise<Balance | null>>();
-  const balanceOf = (s: Service) => {
-    const id = s + '|' + keyOf(s);
-    let p = balances.get(id);
-    if (!p) { p = within(accountBalance(s)).catch(() => null); balances.set(id, p); }
-    return p;
-  };
+  const balanceOf = balancesOnce();
   let costSeq = 0;
   const getItems = (e: UpscaleEngine) => w.items?.(e) ?? [{ ...w.size(e), sent: () => w.sent(e) }];
   // the request(s) the price was said for: size, scale and Topaz's model (OK sends only those)
@@ -565,11 +606,14 @@ function engineWindow(w: EngineWindow) {
     const my = ++costSeq;
     short.style.display = 'none';
     const s = engine;
-    if (isLocalUpscale(s) || why || (s === 'topaz' && !hasKey('topaz'))) { cost.style.display = 'none'; return; }
+    if (!isService(s) || why || (s === 'topaz' && !hasKey('topaz'))) { cost.style.display = 'none'; return; }
     cost.style.display = '';
     const list = getItems(s);
-    let price: number | null = STABILITY_PRICE.upscale * list.length;
-    if (s === 'topaz') {
+    let price: number | null;
+    if (isCloud(s)) {
+      price = list.reduce((a, z) => a + cloudPrice(CLOUD[s], 'upscale', z.w, z.h, scale), 0);
+      quoted = quote(s, []);
+    } else {
       cost.textContent = t('ai.costLoading');
       // (OK waits for the price: nothing paid is sent before it is said; the estimate gives up by itself)
       pricing = true; updateOk();
@@ -580,14 +624,8 @@ function engineWindow(w: EngineWindow) {
       price = ests.every(p => p != null) ? ests.reduce<number>((a, b) => a + b!, 0) : null;
       quoted = asked;
       pricing = false; updateOk();
-    } else quoted = quote(s, []);
-    const priceText = price == null ? t('ai.costUnknown') : costText(price);
-    cost.textContent = priceText;
-    if (!hasKey(s)) return;
-    const b = await balanceOf(s);
-    if (my !== costSeq || !b) return;
-    cost.textContent = `${priceText} · ${t('ai.left', tn('ai.credits', b.credits, 1))}`;
-    if (price != null && b.credits < price) { short.textContent = t('ai.notEnough'); short.style.display = ''; }
+    }
+    await sayCost(s, price, cost, short, balanceOf, () => my === costSeq);
   };
   let okBtn: HTMLButtonElement | null = null;
   let blocked = false, pricing = false;
@@ -598,7 +636,7 @@ function engineWindow(w: EngineWindow) {
     size.textContent = w.sizeLine?.(scale) ?? '';
     size.style.display = w.sizeLine ? '' : 'none';
     const myNote = ++noteSeq;
-    if (isLocalUpscale(engine)) {
+    if (!isService(engine)) {
       const mid = upscaleModelId(engine, scale), asked = engine;
       note.textContent = w.localNote(asked, modelSizeMb(mid));
       void isModelDownloaded(mid).then(hit => {
@@ -626,12 +664,7 @@ function engineWindow(w: EngineWindow) {
   const body = el('div', { class: 'form' },
     w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
-      select<UpscaleEngine>([
-        { value: 'local', label: 'Real-ESRGAN' },
-        { value: 'localPhoto', label: 'RealPLKSR' },
-        { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
-        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
-      ], engine, v => { engine = v; refresh(); })),
+      select<UpscaleEngine>(upscaleOptions(), engine, v => { engine = v; refresh(); })),
     w.scales ? el('div', { class: 'form-row' }, el('label', {}, t('ai.scale')),
       select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], '2', v => { scale = +v as 2 | 4; refresh(); })) : null,
     size, model, problem, cost, short, note);
@@ -640,9 +673,9 @@ function engineWindow(w: EngineWindow) {
     title: w.title, body, width: 400, okLabel: w.okLabel,
     onOk: async () => {
       // no key yet: the settings, and this window shows the price once one is given (before OK can send)
-      if (!isLocalUpscale(engine) && !hasKey(engine as Service)) {
-        toast(t('ai.needKey', NAME[engine as Service]), 'error', 4000);
-        keySettings(engine as Service, refresh);
+      if (isService(engine) && !hasKey(engine)) {
+        toast(t('ai.needKey', NAME[engine]), 'error', 4000);
+        keySettings(engine, refresh);
         return false;
       }
       // (Enter reaches here even while OK is off)
@@ -655,7 +688,7 @@ function engineWindow(w: EngineWindow) {
       if (engine === 'topaz') {
         const picks = getItems(engine).map(it => topazModelFor(it.sent()));
         if (quoted !== quote(engine, picks)) { topazPicks = picks; refresh(); return false; }
-      } else if (!isLocalUpscale(engine) && quoted !== quote(engine, [])) { refresh(); return false; }
+      } else if (isCloud(engine) && quoted !== quote(engine, [])) { refresh(); return false; }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
       // choice changed meanwhile, behind the question, it is asked anew)
       const asked = engine, askedScale = scale;
@@ -673,6 +706,7 @@ function engineWindow(w: EngineWindow) {
 export function upscaleDialog() {
   const d = app.doc;
   if (!d) return;
+  const anything = madeOnce(d, () => seenOn(d.composite()));
   engineWindow({
     title: t('cmd.upscale'), d, engine: defaultUpscaleEngine(), scales: true,
     size: () => ({ w: d.width, h: d.height }),
@@ -682,8 +716,9 @@ export function upscaleDialog() {
       const cpuHint = engine === 'localPhoto' && !hasWebGpu() ? ' ' + t('ai.realplksrCpuNote') : '';
       return `${t('ai.upscaleDesc.' + engine)} ${mb == null ? t('ai.localNoteCached') : t('ai.localNote', mb)}${cpuHint}`;
     },
-    cloudNote: engine => (cloudFlattens(d) ? t('ai.cloudFlatten') + ' ' : '') + t(engine === 'topaz' ? 'ai.topazNote' : 'ai.stabilityNote'),
-    problem: (engine, scale) => upscaleProblem(engine, d.width, d.height) ?? sizeProblem(d, engine, scale),
+    cloudNote: engine => (cloudFlattens(d) ? t('ai.cloudFlatten') + ' ' : '') + t('ai.cloudNote', NAME[engine]),
+    problem: (engine, scale) => upscaleProblem(engine, d.width, d.height, scale) ?? sizeProblem(d, engine, scale)
+      ?? (isService(engine) && !anything() ? t('ai.nothingSeen', NAME[engine]) : null),
     run: (engine, scale) => {
       aiSettings().upscaleEngine = engine;
       app.saveSettings();
@@ -698,7 +733,7 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
   const ac = new AbortController();
   const ui = busy(t('ai.preparing'), () => { stop = true; ac.abort(); });
   try {
-    const why = upscaleProblem(engine, d.width, d.height) ?? sizeProblem(d, engine, scale);
+    const why = upscaleProblem(engine, d.width, d.height, scale) ?? sizeProblem(d, engine, scale);
     if (why) { toast(why, 'error', 6000); return; }
     // cloud engines: one call with the picture as seen (the size the window checked and named the Topaz model
     // for, nothing a mask hides); the document is flattened only once the result has come
@@ -709,7 +744,7 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
       // (the current History step: a change made meanwhile adds one; the version counter also moves when the
       // picture is only redrawn)
       const step0 = d.history.entries[d.history.index];
-      const c = await guarded(() => upscaleCanvas(src, scale, engine, ui, () => stop));
+      const c = await guarded(() => upscaleCanvas(src, scale, engine, ui, () => stop, ac.signal));
       if (!c || stop) { ui.close(); if (stop) toast(t('ai.cancelled')); return; }
       // (closed, or changed meanwhile: a file placed while the request ran is not replaced by a result
       // made without it)
@@ -757,14 +792,11 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
 }
 
 /* ---------------- enhance quality ---------------- */
-/** Enhance Quality remembers its engine apart from Upscale's: a local model until another is chosen here. */
-const defaultEnhanceEngine = (): UpscaleEngine => aiSettings().enhanceEngine || 'local';
-
 /**
- * How many times the engine enlarges the picture for Enhance Quality: 2×, or 4× for the engines that give nothing
- * else (Real-ESRGAN, Stability AI): their result is reduced to the picture's size in one step, not halved first.
+ * How many times the engine enlarges the picture for Enhance Quality: 2×, or 4× for Real-ESRGAN, which gives nothing else:
+ * its result is reduced to the picture's size in one step, not halved first (so is a cloud service's, whatever its size).
  */
-const enhanceScale = (e: UpscaleEngine): 2 | 4 => (e === 'local' || e === 'stability' ? 4 : 2);
+const enhanceScale = (e: UpscaleEngine): 2 | 4 => (e === 'local' ? 4 : 2);
 
 /**
  * The side of the pieces a picture is enhanced in by a local model: a whole number of the model's tiles, so that no
@@ -779,7 +811,7 @@ const enhancePiece = (e: UpscaleEngine) => (e === 'local' ? 1024 : e === 'localP
  */
 export function enhanceProblem(engine: UpscaleEngine, w: number, h: number): string | null {
   if (isLocalUpscale(engine)) return null;
-  return upscaleProblem(engine, w, h) ?? (upscaleTooBig(w, h, 2) ? t('ai.enhanceTooBig') : null);
+  return upscaleProblem(engine, w, h, 2) ?? (upscaleTooBig(w, h, 2) ? t('ai.enhanceTooBig') : null);
 }
 
 /** A picture in the document's colour profile as a cloud service is sent it: in sRGB (a copy; the same one without a profile). */
@@ -809,7 +841,7 @@ export function enhanceWith(
   const local = isLocalUpscale(engine), label = t('ai.enhancing'), profile = o.profile ?? null, scale = enhanceScale(engine);
   return enhanceCanvas(src, async (c, progress) => {
     if (local) return upscaleCanvas(c, scale, engine, ui, cancelled, signal, { span: progress });
-    const up = await upscaleCanvas(toSrgb(c, profile), scale, engine, ui, cancelled);
+    const up = await upscaleCanvas(toSrgb(c, profile), scale, engine, ui, cancelled, signal, { asIs: true });
     if (up && profile) {
       const g = ctx2d(up), data = g.getImageData(0, 0, up.width, up.height);
       convertPixels(data.data, null, profile);
@@ -942,19 +974,17 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
   try {
     const local = isLocalUpscale(engine);
     const modelTitle = local ? LOCAL_MODELS[upscaleModelId(engine, 2)].title : '';
-    // (the current History step: a change made meanwhile adds one)
-    const step0 = d.history.entries[d.history.index];
+    const now = layersNow(d);
     const run = await eachLayer(items, ({ src }, i) => {
       if (local) ui.note(items.length > 1 ? `${modelTitle} · ${t('ai.layerOf', i + 1, items.length)}` : modelTitle);
       else if (items.length > 1) ui.note(t('ai.layerOf', i + 1, items.length));
       return enhanceWith(src.crop, engine, ui, () => stop, ac.signal, { sel: src.sel, profile: d.colorProfile });
     }, () => stop);
     if (!run) { if (stop) toast(t('ai.cancelled')); return; }
+    if (!app.docs.includes(d)) return;
+    dropStale(run, x => now.same(x.layer), x => !d.find(x.layer.id));
     const left = run.left.map(x => x.layer);
-    if (!run.done.length && !repeated) { sayErrors(run.errors); return; }
-    // (closed, or changed meanwhile: the result, made from the layers as they were, is not put on another)
-    if (!app.docs.includes(d) || items.some(x => !d.find(x.layer.id))) return;
-    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors); return; }
     // into each layer's own pixels, where they were taken from: nothing else changes
     for (const { item: { layer: l, src }, res } of run.done) {
       const g = l.content.ctx;
@@ -981,22 +1011,7 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
 
 /* ---------------- background removal / subject ---------------- */
 /**
- * Background removal takes 64 px per side and at most 4.19 MP (it took 9.4 before, and larger photos were
- * refused): a reduced copy is sent and the mask scaled back.
- */
-function limitSize(c: HTMLCanvasElement, maxPx = STABILITY.removeBg.maxPx, minSide = STABILITY.removeBg.minSide): { c: HTMLCanvasElement; k: number } {
-  const px = c.width * c.height;
-  let k = px > maxPx ? Math.sqrt(maxPx / px) : 1;
-  if (Math.min(c.width, c.height) * k < minSide) k = minSide / Math.min(c.width, c.height);
-  if (k === 1) return { c, k };
-  // rounded down: rounded to the nearest, 2365 × 1774 came out a few pixels over the limit
-  const o = createCanvas(Math.max(minSide, Math.floor(c.width * k)), Math.max(minSide, Math.floor(c.height * k)));
-  const g = ctx2d(o); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, o.width, o.height);
-  return { c: o, k };
-}
-
-/**
- * Alpha of the subject (a canvas of the picture's size whose alpha is the mask): local ONNX or Stability AI. Null
+ * Alpha of the subject (a canvas of the picture's size whose alpha is the mask): a local model or a cloud service. Null
  * when cancelled; errors are thrown (batch processing lists them with their files).
  */
 export async function subjectMatte(
@@ -1007,7 +1022,7 @@ export async function subjectMatte(
   signal?: AbortSignal,
   note?: string,
 ): Promise<HTMLCanvasElement | null> {
-  if (engine !== 'stability') {
+  if (!isCloud(engine)) {
     const model: MattingModel = engine === 'local' ? 'birefnet' : 'isnet';
     const mb = modelSizeMb(model);
     ui.note(note ?? t(LOCAL_MODELS[model].nameKey));
@@ -1018,15 +1033,9 @@ export async function subjectMatte(
       signal,
     );
   }
-  const { c } = limitSize(src);
-  ui.set(t('ai.sending', NAME.stability));
-  const blob = await sendableBlob(c);
-  // (cancelled while the file was being made: nothing is sent)
-  if (signal?.aborted) return null;
-  const res = await stabilityRemoveBg(blob);
-  const out = createCanvas(src.width, src.height);
-  const g = ctx2d(out); g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, src.width, src.height);
-  return out;
+  mustBeSeen(engine, src);
+  ui.set(t('ai.sending', NAME[engine]));
+  return cloudRemoveBg(CLOUD[engine], cloudCall(engine, signal), src);
 }
 
 /** What the window of Remove Background and the one of Select Subject differ in. */
@@ -1038,8 +1047,8 @@ interface SubjectWindow {
   /** how many pictures the engine is given: that many requests to a cloud service */
   count(engine: SubjectEngine): number;
   /** what the cloud service is sent, or why there is nothing to send it */
-  cloudNote(engine: Service): string;
-  nothing(engine: Service): string;
+  cloudNote(engine: CloudId): string;
+  nothing(engine: CloudId): string;
   /** a layer the engine is given has a mask, which will be replaced */
   hasMask?(engine: SubjectEngine): boolean;
   run(engine: SubjectEngine): void;
@@ -1047,7 +1056,7 @@ interface SubjectWindow {
 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or
- * Stability AI, showing the one-time download size (or cached status) or the cloud cost and balance
+ * a cloud service, showing the one-time download size (or cached status) or the cloud cost and balance
  * before anything starts. Remembers the last choice.
  */
 function subjectDialog(w: SubjectWindow) {
@@ -1056,13 +1065,7 @@ function subjectDialog(w: SubjectWindow) {
   const cost = el('div', { class: 'muted sm' });
   const short = el('div', { class: 'warn-text sm' });
   const maskWarn = el('div', { class: 'warn-text sm' });
-  const balances = new Map<string, Promise<Balance | null>>();
-  const balanceOf = () => {
-    const id = 'stability|' + keyOf('stability');
-    let p = balances.get(id);
-    if (!p) { p = within(accountBalance('stability')).catch(() => null); balances.set(id, p); }
-    return p;
-  };
+  const balanceOf = balancesOnce();
   let seq = 0;
   // how many pictures the window has named (and priced)
   let count = 0;
@@ -1072,19 +1075,11 @@ function subjectDialog(w: SubjectWindow) {
     short.style.display = 'none';
     maskWarn.textContent = w.hasMask?.(engine) ? t('ai.replaceMaskShort') : '';
     maskWarn.style.display = maskWarn.textContent ? '' : 'none';
-    if (engine === 'stability') {
+    if (isCloud(engine)) {
       note.textContent = count ? w.cloudNote(engine) : '';
       cost.style.display = count ? '' : 'none';
       if (!count) { short.textContent = w.nothing(engine); short.style.display = ''; return; }
-      const price = STABILITY_PRICE.removeBg * count;
-      const priceText = costText(price);
-      cost.textContent = priceText;
-      if (!hasKey('stability')) return;
-      void balanceOf().then(b => {
-        if (my !== seq || !b) return;
-        cost.textContent = `${priceText} · ${t('ai.left', tn('ai.credits', b.credits, 1))}`;
-        if (b.credits < price) { short.textContent = t('ai.notEnough'); short.style.display = ''; }
-      });
+      void sayCost(engine, matteCost(engine, count), cost, short, balanceOf, () => my === seq);
       return;
     }
     cost.style.display = 'none';
@@ -1099,28 +1094,26 @@ function subjectDialog(w: SubjectWindow) {
   const body = el('div', { class: 'form' },
     w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
-      select<SubjectEngine>([
-        { value: 'local', label: 'BiRefNet Lite' },
-        { value: 'localFast', label: 'IS-Net' },
-        { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
-      ], engine, v => { engine = v; refresh(); })),
+      select<SubjectEngine>(subjectOptions(), engine, v => { engine = v; refresh(); })),
     cost, short, note, maskWarn);
   refresh();
   openDialog({
     title: w.title, body, width: 400, okLabel: w.okLabel,
     onOk: async () => {
       // (the picture changed since: what is sent and the price are said anew first)
-      if (engine === 'stability' && count !== w.count(engine)) { refresh(); return false; }
-      if (engine === 'stability' && !count) { toast(w.nothing(engine), 'error', 6000); return false; }
-      if (engine === 'stability' && !hasKey('stability')) {
-        toast(t('ai.needKey', NAME.stability), 'error', 4000);
-        keySettings('stability', refresh);
-        return false;
+      if (isCloud(engine)) {
+        if (count !== w.count(engine)) { refresh(); return false; }
+        if (!count) { toast(w.nothing(engine), 'error', 6000); return false; }
+        if (!hasKey(engine)) {
+          toast(t('ai.needKey', NAME[engine]), 'error', 4000);
+          keySettings(engine, refresh);
+          return false;
+        }
       }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
       // choice changed meanwhile, behind the question, it is asked anew)
       const asked = engine;
-      if (engine !== 'stability' && !(await confirmModelDownload(engine === 'local' ? 'birefnet' : 'isnet'))) return false;
+      if (!isCloud(engine) && !(await confirmModelDownload(engine === 'local' ? 'birefnet' : 'isnet'))) return false;
       if (engine !== asked) return false;
       aiSettings().subjectEngine = engine;
       app.saveSettings();
@@ -1179,21 +1172,24 @@ export function removeBackground(rest?: Rest) {
     return list;
   });
   const share = sharing(d, targets, rest ? targets.length === 1 : !app.layersPanel.several(), false);
-  const items = (engine: SubjectEngine) => { const given = share.given(engine === 'stability'); return all().filter(x => given.includes(x.l)); };
+  const items = (engine: SubjectEngine) => { const given = share.given(isCloud(engine)); return all().filter(x => given.includes(x.l)); };
   if (!all().length) { toast(t('app.emptyArea'), 'error'); return; }
   subjectDialog({
     title: t('cmd.removeBg'), lead: rest?.message, okLabel: rest && t('ai.repeat'),
     count: engine => items(engine).length,
-    cloudNote: engine => share.note(engine, items('stability').map(x => x.l)),
+    cloudNote: engine => share.note(engine, items(engine).map(x => x.l)),
     nothing: engine => share.problem(engine) ?? t('app.emptyArea'),
     hasMask: engine => items(engine).some(x => !!x.l.mask),
     run: engine => { void runRemoveBackground(d, items(engine), engine, !!rest); },
   });
 }
 
+/** What a service charges for the subjects of so many pictures. */
+const matteCost = (s: CloudId, pictures: number) => cloudPrice(CLOUD[s], 'removeBg', 1, 1) * pictures;
+
 /** The matte of each picture in turn (see eachLayer), with the model or the price and the layer's number said meanwhile. */
 function eachMatte<T>(items: T[], picture: (item: T) => HTMLCanvasElement, engine: SubjectEngine, label: string, ui: ReturnType<typeof busy>, signal: AbortSignal) {
-  const lead = engine === 'stability' ? costText(STABILITY_PRICE.removeBg * items.length) : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
+  const lead = isCloud(engine) ? costText(engine, matteCost(engine, items.length)) : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
   return eachLayer(items, (item, i) => {
     const note = items.length > 1 ? `${lead} · ${t('ai.layerOf', i + 1, items.length)}` : lead;
     ui.note(note);
@@ -1205,9 +1201,9 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
   if (!items.length) { toast(t('app.emptyArea'), 'error'); return; }
-  const step0 = d.history.entries[d.history.index];
+  const now = layersNow(d);
   const ac = new AbortController();
-  const ui = busy(t('ai.removingBg'), engine === 'stability' ? undefined : () => ac.abort());
+  const ui = busy(t('ai.removingBg'), () => ac.abort());
   try {
     const run = await eachMatte(items, ({ l, b }) => {
       const crop = createCanvas(b.w, b.h);
@@ -1215,10 +1211,10 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
       return toSrgb(crop, d.colorProfile);
     }, engine, t('ai.removingBg'), ui, ac.signal);
     if (!run) { if (ac.signal.aborted) toast(t('ai.cancelled')); return; }
+    if (!app.docs.includes(d)) return;
+    dropStale(run, x => now.same(x.l), x => !d.find(x.l.id));
     const left = run.left.map(x => x.l);
-    if (!run.done.length && !repeated) { sayErrors(run.errors); return; }
-    if (!app.docs.includes(d) || items.some(x => !d.find(x.l.id))) return;
-    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors); return; }
     for (const { item: { l, b }, res } of run.done) {
       l.mask = null;
       const m = l.addMask(d.width, d.height, 0);
@@ -1234,7 +1230,7 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
       offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), message => removeBackground({ d, layers: left, message }));
       return;
     }
-    if (engine !== 'stability') toast(t('ai.done'));
+    if (!isCloud(engine)) toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
@@ -1464,18 +1460,18 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
   if (!items.length) { toast(noSubject(within)); return; }
-  const step0 = d.history.entries[d.history.index];
+  const now = layersNow(d);
   const ac = new AbortController();
-  const ui = busy(t('ai.selecting'), engine === 'stability' ? undefined : () => ac.abort());
+  const ui = busy(t('ai.selecting'), () => ac.abort());
   try {
     // (a cloud service is sent nothing that is not selected; what is, at full strength)
     const run = await eachMatte(items, ({ crop, b }) =>
-      toSrgb(within && engine === 'stability' ? selectedPart(crop, selectedIn(within, b).map(v => (v ? 255 : 0))) : crop, d.colorProfile),
+      toSrgb(within && isCloud(engine) ? selectedPart(crop, selectedIn(within, b).map(v => (v ? 255 : 0))) : crop, d.colorProfile),
     engine, t('ai.selecting'), ui, ac.signal);
     if (!run) { if (ac.signal.aborted) toast(t('ai.cancelled')); return; }
-    if (!run.done.length && !rest) { sayErrors(run.errors); return; }
     if (!app.docs.includes(d)) return;
-    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    dropStale(run, x => x.unit.every(now.shownSame), x => x.unit.some(l => !d.find(l.id)));
+    if (!run.done.length && (!rest || !run.left.length)) { sayErrors(run.errors); return; }
     const full = createCanvas(d.width, d.height), fg = ctx2d(full);
     for (const { item: { b }, res } of run.done) fg.drawImage(res, b.x, b.y);
     if (within) {
@@ -1493,85 +1489,183 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
         selectSubject({ d, layers: run.left.flatMap(x => x.unit), message, within, found: !!sel || !!rest?.found }));
       return;
     }
-    if (sel && engine !== 'stability') toast(t('ai.done'));
+    if (sel && !isCloud(engine)) toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
 /* ---------------- outpainting (crop beyond the canvas) ---------------- */
 /**
- * After a crop that extended the canvas: generate the new area. `before` is the visible image before
- * the crop, `r` the crop rectangle in its coordinates.
+ * What a crop beyond the canvas has a cloud service draw, in the pixels of its result: `old`, where the canvas comes to
+ * lie in it; `part`, the picture the service is given and goes on from, `by` pixels from the result's edges; `left`:
+ * whether there is anything to draw at all.
  */
-type Frame = { x: number; y: number; w: number; h: number };
-type OutpaintPlan = {
-  ix: number; iy: number; iw: number; ih: number;
-  /** the size the part in the frame is sent at, and how far it is extended on each side (as sent) */
-  sw: number; sh: number; ext: { left: number; up: number; right: number; down: number };
-};
+export interface Outpaint { old: Rect; part: Rect; by: Sides; left: boolean }
 
 /**
- * The outpainting request for a crop frame `r` over a W × H picture: the part of the picture in the frame, how
- * far it is extended on each side, and the scale that keeps the request within Stability's limits (at most 2000
- * px per side extended, about 9 MP in all); or why it cannot be sent: the part in the frame must be at least
- * 64 px on each side (once scaled) and no longer than 2.5 : 1. Checked before the crop is made.
+ * Of an area of the document around `old` (its canvas): the picture there is to go on from, and whether anything around
+ * it is not opaque, in the area's own pixels. What layers show beyond the canvas (a photo larger than it, or cropped
+ * without deleting pixels, a shadow) is picture too: `shown` holds its pixels (null: no layer reaches there), and `part` is
+ * the canvas with as much of it as makes a larger rectangle, so that the service sees it and the join is where the picture ends.
  */
-export function outpaintPlan(W: number, H: number, r: Frame): OutpaintPlan | string {
-  const o = STABILITY.outpaint;
-  const ix = Math.max(0, Math.round(r.x)), iy = Math.max(0, Math.round(r.y));
-  const ix1 = Math.min(W, Math.round(r.x + r.w)), iy1 = Math.min(H, Math.round(r.y + r.h));
-  const iw = ix1 - ix, ih = iy1 - iy;
-  if (iw <= 0 || ih <= 0) return t('ai.outpaintNothing');
-  const e0 = { left: ix - Math.round(r.x), up: iy - Math.round(r.y), right: Math.round(r.x + r.w) - ix1, down: Math.round(r.y + r.h) - iy1 };
-  const totalW = iw + e0.left + e0.right, totalH = ih + e0.up + e0.down;
-  const k = Math.min(1, Math.sqrt(9_000_000 / (totalW * totalH)), o.maxExtend / Math.max(e0.left, e0.right, e0.up, e0.down, 1));
-  const ratio = Math.max(iw, ih) / Math.min(iw, ih);
-  // the numbers as sent, rounded: a side extended stays extended by at least a pixel. Within 2.5 : 1, rounding
-  // never takes the part past it (the short side is rounded up when it would); beyond it, the request is
-  // refused unless its rounded size is within (321 × 128 sent as 320 × 128)
-  let sw = Math.max(1, Math.round(iw * k)), sh = Math.max(1, Math.round(ih * k));
-  const sent = Math.max(sw, sh) / Math.min(sw, sh);
-  if (ratio > o.maxRatio && sent > o.maxRatio) {
-    // (the whole picture in the frame: it is the picture that is too long, a frame cannot help; as many
-    // decimals as it takes, so that 2.51 or 2.5025 is not shown as the 2.5 that is allowed)
-    let n = 2;
-    while (n < 5 && sent.toFixed(n) === o.maxRatio.toFixed(n)) n++;
-    const shown = sent.toFixed(n);
-    return t(iw === W && ih === H ? 'ai.outpaintRatioWhole' : 'ai.outpaintRatio', shown.replace('.', t('num.dot')));
+function aroundCanvas(d: Doc, old: Rect, area: Rect, picture: () => HTMLCanvasElement): { part: Rect; left: boolean; shown: Uint8ClampedArray | null } {
+  const { w, h } = area;
+  let x0 = old.x - area.x, y0 = old.y - area.y, x1 = x0 + old.w, y1 = y0 + old.h;
+  const beyond = d.root.children.some(l => {
+    const reach = l.visible && layerReach(l), r = reach && rectIntersect(reach, area);
+    return !!r && (r.x < old.x || r.y < old.y || r.x + r.w > old.x + old.w || r.y + r.h > old.y + old.h);
+  });
+  const shown = beyond ? readPixels(picture(), 0, 0, w, h).data : null;
+  let left = x1 - x0 < w || y1 - y0 < h;
+  if (shown) {
+    const solid = (x: number, y: number, step: number, n: number) => { for (let i = (y * w + x) * 4 + 3; n > 0; n--, i += step * 4) if (shown[i] < 255) return false; return true; };
+    while (x0 > 0 && solid(x0 - 1, y0, w, y1 - y0)) x0--;
+    while (x1 < w && solid(x1, y0, w, y1 - y0)) x1++;
+    while (y0 > 0 && solid(x0, y0 - 1, 1, x1 - x0)) y0--;
+    while (y1 < h && solid(x0, y1, 1, x1 - x0)) y1++;
+    left = false;
+    for (let y = 0; y < h && !left; y++) for (let x = 0; x < w; x++) {
+      if (y >= y0 && y < y1 && x === x0) x = x1;
+      if (x < w && shown[(y * w + x) * 4 + 3] < 255) { left = true; break; }
+    }
   }
-  if (sw / sh > o.maxRatio) sh = Math.ceil(sw / o.maxRatio);
-  if (sh / sw > o.maxRatio) sw = Math.ceil(sh / o.maxRatio);
-  if (Math.min(sw, sh) < o.minSide) return t('ai.outpaintSmall');
-  const side = (v: number) => (v > 0 ? Math.min(o.maxExtend, Math.max(1, Math.round(v * k))) : 0);
-  const ext = { left: side(e0.left), up: side(e0.up), right: side(e0.right), down: side(e0.down) };
-  return { ix, iy, iw, ih, sw, sh, ext };
+  return { part: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, left, shown };
+}
+const sidesOf = (p: Rect, w: number, h: number): Sides => ({ left: p.x, up: p.y, right: w - p.x - p.w, down: h - p.y - p.h });
+
+/**
+ * What a crop by the frame `r` leaves to be drawn, its result being brought to W × H (0: as large as the frame); null when
+ * there is no picture to go on from: the frame is off the canvas, or on a part of it where nothing is seen. The frame is
+ * rounded as cropDocument rounds it, and the result as resizeDocument does.
+ */
+export function outpaintArea(d: Doc, r: Rect, W = 0, H = 0): Outpaint | null {
+  const f = { x: Math.round(r.x), y: Math.round(r.y), w: Math.max(1, Math.round(r.w)), h: Math.max(1, Math.round(r.h)) };
+  const old = rectIntersect({ x: 0, y: 0, w: d.width, h: d.height }, f);
+  if (!old) return null;
+  W ||= f.w; H ||= f.h;
+  const a = aroundCanvas(d, old, f, () => renderArea(f, g => renderChildren(d.root.children, g, d.width, d.height)));
+  // (what `part` has beyond the canvas is opaque: seen)
+  if (a.left && a.part.w === old.w && a.part.h === old.h && !anyPixel(d.composite(), old)) return null;
+  const sx = W / f.w, sy = H / f.h, scaled = (p: Rect): Rect => {
+    const x = Math.round(p.x * sx), y = Math.round(p.y * sy);
+    return { x, y, w: Math.max(1, Math.round((p.x + p.w) * sx) - x), h: Math.max(1, Math.round((p.y + p.h) * sy) - y) };
+  };
+  const part = scaled(a.part);
+  return { old: scaled({ ...old, x: old.x - f.x, y: old.y - f.y }), part, by: sidesOf(part, W, H), left: a.left };
 }
 
-export async function outpaintAfterCrop(before: HTMLCanvasElement, r: Frame) {
-  const d = app.doc!;
-  const plan = outpaintPlan(before.width, before.height, r);
-  if (typeof plan === 'string') { toast(plan, 'error', 6000); return; }
-  const { ix, iy, iw, ih, sw, sh, ext } = plan;
-  const inner = createCanvas(iw, ih);
-  ctx2d(inner).drawImage(before, -ix, -iy);
-  let src = inner;
-  if (sw !== iw || sh !== ih) { src = createCanvas(sw, sh); const g = ctx2d(src); g.imageSmoothingQuality = 'high'; g.drawImage(inner, 0, 0, sw, sh); }
-  const ui = busy(t('ai.sending', NAME.stability));
-  ui.note(costText(STABILITY_PRICE.outpaint));
-  // (the crop's History step: a change made meanwhile adds one)
-  const step0 = d.history.entries[d.history.index];
+export interface OutpaintChoice { service: CloudId; prompt: string }
+
+/** The description typed for a document, offered again until its area is drawn: after a refusal, an error or Cancel the crop is made once more. */
+const described = new WeakMap<Doc, string>();
+
+/**
+ * Before a crop that adds an area for a cloud service to draw: which service, what is to appear there (optional), what is
+ * sent, what it costs and what is left; what the service cannot do is said, and OK waits. Null when cancelled.
+ */
+export function askOutpaint(d: Doc, { part, by }: Outpaint): Promise<OutpaintChoice | null> {
+  return new Promise(res => {
+    const services = cloudOffered(), saved = aiSettings().outpaintService;
+    let service = saved && services.includes(saved) ? saved : services[0];
+    const prompt = el('input', { class: 'text-input', type: 'text', spellcheck: 'false', value: described.get(d) ?? '' }) as HTMLInputElement;
+    prompt.addEventListener('input', () => { described.set(d, prompt.value); check(); });
+    const hint = el('div', { class: 'muted sm' }), sent = el('div', { class: 'muted sm' }), cost = el('div', { class: 'muted sm' });
+    const problem = el('div', { class: 'warn-text sm' }), short = el('div', { class: 'warn-text sm' });
+    const balanceOf = balancesOnce();
+    const tooLarge = (s: CloudId) => cloudProblem(CLOUD[s], 'outpaint', part.w, part.h, { by });
+    const why = () => {
+      const w = tooLarge(service);
+      if (!w) return promptProblem(CLOUD[service], prompt.value);
+      const others = services.filter(s => !tooLarge(s)).map(s => NAME[s]);
+      return others.length ? `${w} ${t('ai.cloudOther', others.join(', '))}` : w;
+    };
+    const price = () => cloudPrice(CLOUD[service], 'outpaint', part.w, part.h);
+    let okBtn: HTMLButtonElement | null = null, seq = 0;
+    const check = () => {
+      const w = why();
+      problem.textContent = w ?? '';
+      problem.style.display = w ? '' : 'none';
+      if (okBtn) okBtn.disabled = !!w;
+    };
+    const refresh = () => {
+      const s = CLOUD[service], my = ++seq, reduced = outpaintReduced(s, part.w, part.h, by);
+      prompt.maxLength = s.prompt.max;
+      prompt.placeholder = t(s.prompt.englishOnly ? 'ai.outpaint.exampleEn' : 'ai.outpaint.example');
+      hint.textContent = `${t('ai.outpaint.hint')} ${t(s.prompt.englishOnly ? 'ai.englishOnly' : 'ai.outpaint.anyLang', s.name)}`;
+      sent.replaceChildren(el('div', {}, t('ai.outpaint.sent', s.name)), ...(reduced ? [el('div', {}, t('ai.outpaint.reduced', reduced))] : []));
+      short.style.display = 'none';
+      void sayCost(service, price(), cost, short, balanceOf, () => my === seq);
+      check();
+    };
+    const body = el('div', { class: 'form' },
+      el('div', { class: 'form-row' }, el('label', {}, t('ai.outpaint.service')),
+        select<CloudId>(services.map(s => ({ value: s, label: NAME[s] })), service, v => { service = v; refresh(); })),
+      el('div', { class: 'form-row' }, el('label', {}, t('ai.outpaint.what')), prompt),
+      hint, problem, cost, short, sent);
+    refresh();
+    const dlg = openDialog({
+      title: t('cmd.outpaint'), body, width: 440, focus: prompt,
+      onOk: () => {
+        // (Enter reaches here even while OK is off)
+        if (why()) { check(); return false; }
+        if (!hasKey(service)) {
+          toast(t('ai.needKey', NAME[service]), 'error', 4000);
+          keySettings(service, refresh);
+          return false;
+        }
+        aiSettings().outpaintService = service;
+        app.saveSettings();
+        res({ service, prompt: prompt.value });
+      },
+      onCancel: () => res(null),
+    });
+    okBtn = dlg.root.querySelector('.dlg-foot .btn.primary');
+    check();
+  });
+}
+
+/**
+ * After a crop that extended the canvas: the new area drawn by the service chosen, on a layer of its own above the others,
+ * as a History step of its own. The layer is transparent wherever the picture is opaque, and all over `old`, where the
+ * canvas was: that stays exactly as the crop alone makes it. What shows half transparent beyond that (a shadow, a soft edge)
+ * is blended over the new area on the layer itself: it looks the same there, and the new area is opaque throughout.
+ */
+export async function outpaintAfterCrop(old: Rect, { service, prompt }: OutpaintChoice) {
+  const d = app.doc!, w = d.width, h = d.height, picture = d.composite(), top = d.root.children[d.root.children.length - 1];
+  const { part, left, shown } = aroundCanvas(d, old, { x: 0, y: 0, w, h }, () => picture);
+  if (!left) return;
+  const src = createCanvas(part.w, part.h);
+  ctx2d(src).drawImage(picture, -part.x, -part.y);
+  const ac = new AbortController();
+  const ui = busy(t('ai.sending', NAME[service]), () => ac.abort());
+  ui.note(costText(service, cloudPrice(CLOUD[service], 'outpaint', part.w, part.h)));
+  // (the crop's own History step)
+  const crop = d.history.entries[d.history.index];
   try {
-    const res = await guarded(async () => stabilityOutpaint(await sendableBlob(src), ext));
-    if (!res) return;
-    // (closed, or changed meanwhile: the result, made for the picture as it was cropped, is not put on another)
-    if (!app.docs.includes(d)) return;
-    if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    // on top of the others: Stability redraws the whole frame a little, the old picture's edges too, so under
-    // the old layers its result showed their hard edge instead of its smooth join
-    const l = new Layer('raster', t('ai.outpaintLayer'), d.width, d.height);
-    const g = l.content.ctx; g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, d.width, d.height);
-    d.root.children.push(l); l.parent = d.root;
+    const res = await guarded(async () => cloudOutpaint(CLOUD[service], cloudCall(service, ac.signal), toSrgb(src, d.colorProfile), sidesOf(part, w, h), prompt));
+    if (ac.signal.aborted) { ui.close(); toast(t('ai.cancelled')); return; }
+    if (!res || !app.docs.includes(d)) return;
+    // (the crop undone, or the canvas changed again meanwhile: the area is not there any more)
+    if (d.width !== w || d.height !== h || !d.history.entries.slice(0, d.history.index + 1).includes(crop)) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    if (d.colorProfile || shown) {
+      const g = ctx2d(res), data = g.getImageData(0, 0, w, h);
+      if (d.colorProfile) convertPixels(data.data, null, d.colorProfile);
+      const px = data.data;
+      if (shown) for (let i = 0; i < px.length; i += 4) {
+        const a = shown[i + 3];
+        if (a === 255) px[i + 3] = 0;
+        else if (a) for (let c = i; c < i + 3; c++) px[c] += (shown[c] - px[c]) * a / 255;
+      }
+      g.putImageData(data, 0, 0);
+    }
+    const l = new Layer('raster', t('ai.outpaintLayer'), w, h), all = d.root.children, at = all.indexOf(top);
+    l.content.ctx.drawImage(res, 0, 0);
+    // above the layers there were (one placed meanwhile stays on top)
+    all.splice(at < 0 ? all.length : at + 1, 0, l); l.parent = d.root;
     l.touch();
     d.setActive(l);
+    // (it alone is chosen, not together with the layers chosen before)
+    app.layersPanel.setSelected(d, [l]);
     app.commit('cmd.outpaint', d);
+    described.delete(d);
   } finally { ui.close(); }
 }

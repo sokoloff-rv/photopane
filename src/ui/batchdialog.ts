@@ -11,12 +11,15 @@ import { checkbox, select, segmented } from './controls';
 import { icon } from './icons';
 import {
   busy, collectSpending, keySettings, upscaleCanvas, upscaleProblem, upscaleTooBig, upscaleModelId, isLocalUpscale, subjectMatte,
-  enhanceWith, enhanceProblem,
+  enhanceWith, enhanceProblem, balancesOnce, upscaleOptions, subjectOptions,
 } from './aidialogs';
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
 import { BatchAi, BatchOps, BatchSource, BatchFormat, batchOps, pickSource, runBatch } from '../io/batch';
-import { Balance, NAME, STABILITY_PRICE, Service, SubjectEngine, UpscaleEngine, accountBalance, hasKey, keyOf, within } from '../ai/cloud';
+import { NAME, hasKey, moneyText } from '../ai/cloud';
+import { CLOUD, isCloud, isService, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
+import { cloudPrice, upscaleMost } from '../ai/cloudops';
+import type { CloudOp } from '../ai/cloudservice';
 import { LOCAL_MODELS, ModelId, downloadModel, isModelDownloaded, modelSizeMb } from '../ai/models';
 import { isAbortError, modelJob } from '../ai/ortclient';
 import { confirmModelDownloads } from './modeldownload';
@@ -28,19 +31,29 @@ function localModels(ops: BatchOps): ModelId[] {
   const ids: ModelId[] = [];
   if (ops.enhance && isLocalUpscale(ops.enhanceEngine)) ids.push(upscaleModelId(ops.enhanceEngine, 2));
   if (ops.upscale && isLocalUpscale(ops.upscaleEngine)) ids.push(upscaleModelId(ops.upscaleEngine, ops.scale));
-  if (ops.removeBg && ops.bgEngine !== 'stability') ids.push(subjectModel(ops.bgEngine));
+  if (ops.removeBg && !isCloud(ops.bgEngine)) ids.push(subjectModel(ops.bgEngine));
   return [...new Set(ids)];
 }
 
-/** The cloud services the chosen steps send the pictures to, with Stability's price for a file (Topaz: by its size). */
-function cloudUse(ops: BatchOps): Map<Service, number | null> {
-  const use = new Map<Service, number | null>();
+/**
+ * What a service charges for a file: a set price, or from this one up, by the file's size (`varies`); null: only that it is
+ * by its size. `most`: the largest picture it enlarges, in words (a larger file is not sent, but listed at the end).
+ */
+type FilePrice = { least: number; varies: boolean; most?: string } | null;
+
+/** The cloud services the chosen steps send the pictures to, with what they charge for a file. */
+function cloudUse(ops: BatchOps): Map<Service, FilePrice> {
+  const use = new Map<Service, FilePrice>();
+  const add = (e: UpscaleEngine | SubjectEngine, op: CloudOp, scale?: number) => {
+    if (!isService(e)) return;
+    if (!isCloud(e)) { use.set(e, null); return; }
+    const s = CLOUD[e], was = use.get(e), least = cloudPrice(s, op, 1, 1, scale);
+    use.set(e, { least: (was?.least ?? 0) + least, varies: !!was?.varies || s.price(op, 8000, 8000, scale) > least, most: scale ? upscaleMost(s, scale) : was?.most });
+  };
   // (the enhancement is an upscaling scaled back: the same request, at the same price)
-  for (const e of [ops.enhance ? ops.enhanceEngine : null, ops.upscale ? ops.upscaleEngine : null]) {
-    if (e === 'stability') use.set('stability', (use.get('stability') ?? 0) + STABILITY_PRICE.upscale);
-    if (e === 'topaz') use.set('topaz', null);
-  }
-  if (ops.removeBg && ops.bgEngine === 'stability') use.set('stability', (use.get('stability') ?? 0) + STABILITY_PRICE.removeBg);
+  if (ops.enhance) add(ops.enhanceEngine, 'upscale', 2);
+  if (ops.upscale) add(ops.upscaleEngine, 'upscale', ops.scale);
+  if (ops.removeBg) add(ops.bgEngine, 'removeBg');
   return use;
 }
 
@@ -85,21 +98,12 @@ export function batchDialog() {
   filesBtn.addEventListener('click', () => pick('files'));
 
   /* ----- processing ----- */
-  const engines = (value: UpscaleEngine, set: (v: UpscaleEngine) => void) => select<UpscaleEngine>([
-    { value: 'local', label: 'Real-ESRGAN' },
-    { value: 'localPhoto', label: 'RealPLKSR' },
-    { value: 'topaz', label: t('ai.externalApi', 'Topaz Labs') },
-    { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
-  ], value, v => { set(v); update(); });
+  const engines = (value: UpscaleEngine, set: (v: UpscaleEngine) => void) => select<UpscaleEngine>(upscaleOptions(), value, v => { set(v); update(); });
   const enhOpts = opts(engines(ops.enhanceEngine, v => { ops.enhanceEngine = v; }));
   const upOpts = opts(
-    select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], String(ops.scale), v => { ops.scale = +v as 2 | 4; }),
+    select([{ value: '2', label: '2x' }, { value: '4', label: '4x' }], String(ops.scale), v => { ops.scale = +v as 2 | 4; update(); }),
     engines(ops.upscaleEngine, v => { ops.upscaleEngine = v; }));
-  const bgOpts = opts(select<SubjectEngine>([
-    { value: 'local', label: 'BiRefNet Lite' },
-    { value: 'localFast', label: 'IS-Net' },
-    { value: 'stability', label: t('ai.externalApi', 'Stability AI') },
-  ], ops.bgEngine, v => { ops.bgEngine = v; update(); }));
+  const bgOpts = opts(select<SubjectEngine>(subjectOptions(), ops.bgEngine, v => { ops.bgEngine = v; update(); }));
   /** the format chosen before background removal switched it to PNG (put back when it is turned off again) */
   let formatBefore: BatchFormat | null = null;
   // quality enhancement or upscaling, one of the two: both enlarge the picture with the same models, and the
@@ -152,13 +156,7 @@ export function batchDialog() {
   ], ops.overwrite ? 'over' : 'folder', v => { ops.overwrite = v === 'over'; update(); });
 
   /* ----- what depends on the choices ----- */
-  const balances = new Map<string, Promise<Balance | null>>();
-  const balanceOf = (s: Service) => {
-    const id = s + '|' + keyOf(s);
-    let p = balances.get(id);
-    if (!p) { p = within(accountBalance(s)).catch(() => null); balances.set(id, p); }
-    return p;
-  };
+  const balanceOf = balancesOnce();
   let cloudSeq = 0;
   const showCloud = () => {
     const my = ++cloudSeq;
@@ -166,15 +164,19 @@ export function batchDialog() {
     const count = src?.items.length ?? 0;
     for (const [s, price] of cloudUse(ops)) {
       if (!hasKey(s)) { cloud.append(el('div', { class: 'warn-text' }, t('ai.needKey', NAME[s]))); continue; }
-      const what = price == null ? t('batch.topazPrice')
-        : count > 1 ? t('batch.costTotal', NAME[s], tn('ai.credits', price), tn('ai.credits', price * count))
-        : t('batch.costFile', NAME[s], tn('ai.credits', price));
-      const line = el('div', { class: 'muted' }, what);
+      const each = price && moneyText(s, price.least);
+      const cost = !each ? t('batch.topazPrice')
+        : price.varies ? t('batch.costFrom', NAME[s], each)
+        : count > 1 ? t('batch.costTotal', NAME[s], each, moneyText(s, price.least * count))
+        : t('batch.costFile', NAME[s], each);
+      const what = price?.most ? `${cost} · ${t('batch.upTo', price.most)}` : cost;
+      const free = isCloud(s) && CLOUD[s].free;
+      const line = el('div', { class: 'muted' }, free ? `${what} · ${t('ai.freeOps', free)}` : what);
       cloud.append(line);
       void balanceOf(s).then(b => {
         if (my !== cloudSeq || !b) return;
-        line.textContent = `${what} · ${t('ai.left', tn('ai.credits', b.credits, 1))}`;
-        if (price != null && b.credits < price * Math.max(1, count)) line.after(el('div', { class: 'warn-text' }, t('ai.notEnough')));
+        line.textContent = `${what} · ${t('ai.left', moneyText(s, b.left, true))}`;
+        if (price && b.left < price.least * Math.max(1, count)) line.after(el('div', { class: 'warn-text' }, t('ai.notEnough')));
       });
     }
     cloud.style.display = cloud.childElementCount ? '' : 'none';
@@ -272,7 +274,7 @@ async function run(src: BatchSource, ops: BatchOps) {
       },
       upscale: async c => {
         if (stop) return null;
-        const why = upscaleProblem(ops.upscaleEngine, c.width, c.height) ?? (upscaleTooBig(c.width, c.height, ops.scale) ? t('ai.tooBig') : null);
+        const why = upscaleProblem(ops.upscaleEngine, c.width, c.height, ops.scale) ?? (upscaleTooBig(c.width, c.height, ops.scale) ? t('ai.tooBig') : null);
         if (why) throw new Error(why);
         return upscaleCanvas(c, ops.scale, ops.upscaleEngine, step, () => stop, ac.signal);
       },

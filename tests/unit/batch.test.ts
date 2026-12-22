@@ -134,7 +134,7 @@ describe('batch: errors', () => {
   it('an error that every file would meet (the service refusing the key) stops the batch', async () => {
     const ai: BatchAi = { enhance: async c => c, upscale: async () => { throw Object.assign(new Error('bad key'), { everyFile: true }); }, matte: async c => c };
     const s = source(['a.jpg', 'b.jpg', 'c.jpg']);
-    const r = await runBatch(s.src, { ...OPS, upscale: true, upscaleEngine: 'stability' }, s.out, () => {}, never, ai);
+    const r = await runBatch(s.src, { ...OPS, upscale: true, upscaleEngine: 'recraft' }, s.out, () => {}, never, ai);
     expect(s.written).toEqual([]);
     expect(s.read).toEqual(['a.jpg']);
     expect(r.errors).toEqual([{ name: 'a.jpg', message: 'bad key' }]);
@@ -172,7 +172,7 @@ describe('batch: cancelling', () => {
     for (const overwrite of [false, true]) {
       cancelled = false; calls = 0;
       const s = source(['a.png', 'b.png']);
-      const r = await runBatch(s.src, { ...OPS, overwrite, removeBg: true, bgEngine: 'stability' }, overwrite ? null : s.out, () => {}, () => cancelled, ai);
+      const r = await runBatch(s.src, { ...OPS, overwrite, removeBg: true, bgEngine: 'recraft' }, overwrite ? null : s.out, () => {}, () => cancelled, ai);
       expect(s.written).toEqual([]);
       expect(s.overwritten).toEqual([]);
       expect(calls).toBe(1);
@@ -260,7 +260,7 @@ describe('batch: one picture', () => {
     const sent: string[] = [];
     const paid: BatchAi = { enhance: async c => { sent.push('x'); return c; }, upscale: async c => c, matte: async c => c };
     const f = source(['a.jpg', 'b.jpg', 'c.jpg'], { failWrite: n => n === 'a.jpg' });
-    const cloud = await runBatch(f.src, { ...OPS, enhance: true, enhanceEngine: 'stability' }, f.out, () => {}, never, paid);
+    const cloud = await runBatch(f.src, { ...OPS, enhance: true, enhanceEngine: 'recraft' }, f.out, () => {}, never, paid);
     expect([sent.length, cloud.stopped]).toEqual([1, true]);
     // (a local model costs nothing: the batch goes on to the other files)
     const g = source(['a.jpg', 'b.jpg', 'c.jpg'], { failWrite: n => n === 'a.jpg' });

@@ -2,20 +2,6 @@ import { defineConfig } from 'vite';
 import pkg from './package.json';
 import { webPages } from './vite-webpage';
 
-// Прокси для облачных сервисов (обход CORS при работе в браузере).
-const proxy = {
-  '/api/stability': {
-    target: 'https://api.stability.ai',
-    changeOrigin: true,
-    rewrite: (p: string) => p.replace(/^\/api\/stability/, ''),
-  },
-  '/api/topaz': {
-    target: 'https://api.topazlabs.com',
-    changeOrigin: true,
-    rewrite: (p: string) => p.replace(/^\/api\/topaz/, ''),
-  },
-};
-
 /**
  * A test build: a "Desktop builds" run started by hand (.github/workflows/desktop.yml) sets PHOTOPANE_BETA (the
  * release it leads to, 0.9.0), PHOTOPANE_BUILD (the run's number) and PHOTOPANE_SHA (the commit), and the app shows
@@ -32,8 +18,8 @@ function testBuild() {
 }
 
 export default defineConfig({
-  server: { port: 5178, strictPort: true, proxy },
-  preview: { port: 5178, proxy },
+  server: { port: 5178, strictPort: true },
+  preview: { port: 5178 },
   build: { target: 'es2022' },
   worker: { format: 'es' },
   // the web version's two pages (/ and /ru/), its app manifest, robots.txt and sitemap.xml; nothing in the desktop app

@@ -323,6 +323,23 @@ test.describe('text size', () => {
           await openWindow(app, () => app.locator('.swatch.fg').click());
           await check('color picker', '.dlg');
           await closeWindows(app);
+          // Crop's «Fill in with AI»: a panorama too long for the first service, then one that is sent reduced
+          await app.evaluate(() => window.__photopane.newDocument({ width: 5000, height: 300 }));
+          for (const w of [5000, 4400]) {
+            await openWindow(app, () => app.evaluate(async w => {
+              await window.__photopane.setTool('crop');
+              const t = window.__photopane.app.tool as unknown as { rect: unknown; o: { fill: string }; apply(): void };
+              t.o.fill = 'ai';
+              t.rect = { x: 0, y: -60, w, h: 420 };
+              t.apply();
+            }, w));
+            await check(`crop, ${w} px`, '.dlg');
+            for (const s of await app.locator('.dlg select').first().locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))) {
+              await app.locator('.dlg select').first().selectOption(s);
+              await check(`crop, ${w} px, ${s}`, '.dlg');
+            }
+            await closeWindows(app);
+          }
         }
         expect(found).toEqual([]);
       });

@@ -18,13 +18,12 @@ import { openDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { evalNumber, numberInput } from '../ui/numexpr';
 import { resizeDocument, docSizeProblem } from '../ui/docdialogs';
-import { outpaintAfterCrop, outpaintPlan, keySettings, confirmCloud } from '../ui/aidialogs';
-import { hasKey, STABILITY_PRICE, aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
-import { tn } from '../i18n';
+import { outpaintAfterCrop, outpaintArea, askOutpaint, type OutpaintChoice } from '../ui/aidialogs';
+import { aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
+import { cloudOffered } from '../ai/cloudlist';
 import { toast } from '../ui/dialog';
 import { extendWithContent, confirmFillModel, fillMethodOptions } from '../ui/contentfill';
 import { hasWebGpu } from '../ai/models';
-import { cloneCanvas } from '../core/util';
 
 /** A crop preset: an aspect ratio, or an exact size in pixels (the result is resampled to it). */
 interface CropPreset { value: string; label: string; r: number; px?: { w: number; h: number }; custom?: boolean }
@@ -481,11 +480,11 @@ export class CropTool extends Tool<CropOpts> {
   loadOptions(saved: any) {
     super.loadOptions(saved);
     // (an extension no longer offered, saved by an earlier build: the default)
-    if (!['transparent', 'bg', 'content', 'ai'].includes(this.o.fill)) this.o.fill = 'transparent';
+    if (!['transparent', 'bg', 'content', ...(cloudOffered().length ? ['ai'] : [])].includes(this.o.fill)) this.o.fill = 'transparent';
   }
 
-  /** the AI fill's price has been accepted for this frame: the crop goes ahead */
-  private aiConfirmed = false;
+  /** what the AI fill's window was answered with for this frame: the crop goes ahead */
+  private aiChoice: OutpaintChoice | null = null;
   /** the content-aware fill's model that is downloaded, or whose download was accepted: the crop goes ahead with it */
   private modelConfirmed: FillMethod | null = null;
   /** the latest Apply that checks for the model: an earlier one still checking gives way to it */
@@ -527,20 +526,18 @@ export class CropTool extends Tool<CropOpts> {
     const why = docSizeProblem(Math.round(r.w), Math.round(r.h), d) ?? (px ? docSizeProblem(W, H, d) : null);
     if (why) { toast(why, 'error', 6000); return; }
     const extends_ = r.x < 0 || r.y < 0 || r.x + r.w > d.width || r.y + r.h > d.height;
-    // AI outpainting: what Stability would refuse is said before the crop is made, the frame stays to be changed
-    if (extends_ && this.o.fill === 'ai' && !px) {
-      if (!hasKey('stability')) { toast(t('ai.needKey', 'Stability AI'), 'error', 4000); keySettings('stability'); return; }
-      const plan = outpaintPlan(d.width, d.height, r);
-      if (typeof plan === 'string') { toast(plan, 'error', 6000); return; }
-      // what it costs, asked before the crop is made (cancelled, the frame stays as it was)
-      if (!this.aiConfirmed) {
-        void confirmCloud(t('cmd.outpaint'), 'stability', STABILITY_PRICE.outpaint).then(ok => {
-          if (!ok || this.rect !== r || app.doc !== d) return;
-          this.aiConfirmed = true;
-          try { this.apply(); } finally { this.aiConfirmed = false; }
-        });
-        return;
-      }
+    // AI outpainting: the service, what it is to draw and the price are settled before the crop is made (cancelled, the
+    // frame stays as it was). Where nothing is left to draw (the frame goes beyond the canvas by less than a pixel, or
+    // the layers have picture all over there), it is a crop like any other
+    const choice = this.aiChoice, ai = extends_ && this.o.fill === 'ai' ? outpaintArea(d, r, px ? W : 0, px ? H : 0) : null;
+    if (extends_ && this.o.fill === 'ai' && !ai) { toast(t('ai.outpaintNothing'), 'error', 6000); return; }
+    if (ai?.left && !choice) {
+      void askOutpaint(d, ai).then(c => {
+        if (!c || this.rect !== r || app.doc !== d) return;
+        this.aiChoice = c;
+        try { this.apply(); } finally { this.aiChoice = null; }
+      });
+      return;
     }
     // content-aware by a local model not downloaded yet: the download is accepted before the crop is made (not asked
     // when the picture is empty: nothing to take the fill from, which the fill says at once)
@@ -558,7 +555,6 @@ export class CropTool extends Tool<CropOpts> {
       });
       return;
     }
-    const before = extends_ && this.o.fill === 'ai' ? cloneCanvas(d.composite()) : null;
     const rr = { ...r };
     // the view keeps its zoom, and what is left of the picture stays where it was on the screen
     const z = d.zoom, sx = d.panX + rr.x * z, sy = d.panY + rr.y * z;
@@ -582,8 +578,8 @@ export class CropTool extends Tool<CropOpts> {
       // around the whole picture, as if the crop were still waiting
       this.rect = null; this.drag = null; this.docId = d.id;
       app.update('overlay', 'options');
-      // AI outpainting of the new area (Stability AI) as its own history step
-      if (before && !px) outpaintAfterCrop(before, rr);
+      // AI outpainting of the new area as its own history step, at the size the picture has now (a preset's too)
+      if (ai && choice) void outpaintAfterCrop(ai.old, choice);
     };
     // the new area is filled from the picture before the crop goes into History, in the same step (the
     // progress window holds the editor meanwhile; cancelled, the area stays transparent). Should the fill fail,
@@ -670,7 +666,7 @@ export class CropTool extends Tool<CropOpts> {
     return select<CropOpts['fill']>([
       { value: 'transparent', label: t('opt.extendTransparent') }, { value: 'bg', label: t('opt.extendBg') },
       { value: 'content', label: t('opt.extendContent') },
-      { value: 'ai', label: `${t('opt.extendAi')} (${tn('ai.credits', STABILITY_PRICE.outpaint)})` },
+      ...(cloudOffered().length ? [{ value: 'ai' as const, label: t('opt.extendAi') }] : []),
     ], this.o.fill, v => { this.set('fill', v); showMethod(v); }, 'fit');
   }
 

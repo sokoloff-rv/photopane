@@ -15,15 +15,29 @@
  */
 
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
+import { CLOUD, SERVICES, type Service } from '../ai/cloudlist';
 
 export const SETTINGS_FILE_VERSION = 1;
 export const SETTINGS_FILE_NAME = 'photopane-settings.json';
 
 /** What of app.settings stays on this device (see above); the API keys go only encrypted, as `apiKeys`. */
 const LOCAL_ONLY = ['googleFonts', 'tool', 'guideSection'];
-/** The API keys, in app.settings.ai. */
-export const SECRET_KEYS = ['stabilityKey', 'topazKey'] as const;
-export type Secrets = Partial<Record<(typeof SECRET_KEYS)[number], string>>;
+/** The API keys, in app.settings.ai: one for each cloud service there is. */
+export type SecretKey = `${Service}Key`;
+export const SECRET_KEYS = Object.keys(SERVICES).map(s => `${s}Key` as SecretKey);
+export type Secrets = Partial<Record<SecretKey, string>>;
+/**
+ * A field that holds an API key, by its name: of a service PhotoPane works with or not any more. None of them ever goes
+ * into a file in clear text, or is taken from one.
+ */
+const isKeyField = (k: string) => /key$/i.test(k);
+
+/** The settings as they are loaded: without the keys of services PhotoPane does not work with any more. Whether there were any. */
+export function dropOldKeys(settings: Record<string, any>): boolean {
+  const old = isObj(settings.ai) ? Object.keys(settings.ai).filter(k => isKeyField(k) && !(SECRET_KEYS as string[]).includes(k)) : [];
+  for (const k of old) delete settings.ai[k];
+  return old.length > 0;
+}
 
 /** The API keys as the file holds them: encrypted, with what is needed to open them given the password. */
 export interface EncryptedKeys {
@@ -81,7 +95,7 @@ export async function makeSettingsFile(now: SettingsNow, o: { appVersion: string
   const settings: Record<string, any> = JSON.parse(JSON.stringify(now.settings ?? {}));
   for (const k of LOCAL_ONLY) delete settings[k];
   if (isObj(settings.ai)) {
-    for (const k of SECRET_KEYS) delete settings.ai[k];
+    for (const k of Object.keys(settings.ai)) if (isKeyField(k)) delete settings.ai[k];
     if (!Object.keys(settings.ai).length) delete settings.ai;
   }
   const file: SettingsFile = {
@@ -274,7 +288,8 @@ const CROP_NUM = [0.01, 30000] as const;
 const CROP_RATIO = within(...CROP_NUM);
 /** New Document's backgrounds (ui/docdialogs.ts): another leaves its list with nothing chosen */
 const NEW_DOC_BG = oneOf('white', 'black', 'transparent', 'bgcolor');
-const UPSCALE = ['local', 'localPhoto', 'topaz', 'stability'];
+/** the engines of the AI commands (one that does not work where the file is imported is passed over there) */
+const UPSCALE = ['local', 'localPhoto', ...Object.keys(SERVICES)];
 const SEL_MODES = ['new', 'add', 'subtract', 'intersect'];
 const TONE_RANGES = ['shadows', 'midtones', 'highlights'];
 /**
@@ -391,14 +406,14 @@ const KNOWN: Record<string, (v: unknown, c: ImportContext) => unknown> = {
     if (!isObj(v)) return undefined;
     const checks: Record<string, (x: unknown) => unknown> = {
       upscaleEngine: oneOf(...UPSCALE), enhanceEngine: oneOf(...UPSCALE),
-      subjectEngine: oneOf('local', 'localFast', 'stability'),
+      subjectEngine: oneOf('local', 'localFast', ...Object.keys(CLOUD)), outpaintService: oneOf(...Object.keys(CLOUD)),
       fillMethod: oneOf('patch', 'migan', 'lama'),
       usagePeriod: oneOf('7', '30', 'all'),
     };
     const out: Record<string, unknown> = {};
     for (const [k, x] of fields(v)) {
       // (the keys come only from the encrypted part, never from here)
-      if ((SECRET_KEYS as readonly string[]).includes(k)) continue;
+      if (isKeyField(k)) continue;
       const y = has(checks, k) ? checks[k](x) : prim(x) ? x : undefined;
       if (y !== undefined) out[k] = y;
     }

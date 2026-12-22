@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  makeSettingsFile, settingsFileText, parseSettingsFile, readSettingsFile, encryptKeys, decryptKeys, secretsOf,
+  makeSettingsFile, settingsFileText, parseSettingsFile, readSettingsFile, encryptKeys, decryptKeys, secretsOf, dropOldKeys,
   encryptionAvailable, mergeLists, MERGED_LISTS, MERGED_SAME, storeSettings, checkedParams, readAtMost, type ReadableFile,
   MAX_SETTINGS_FILE, settingsFileFits,
   SETTINGS_FILE_VERSION, type ImportContext, type SettingsFile,
@@ -12,7 +13,7 @@ import { APPLY_DEFAULTS, APPLY_RANGES } from '../../src/core/applyimage';
  * encrypted with a password, and how a file read back is checked.
  */
 
-const STABILITY = 'sk-STABILITY-secret-0123456789';
+const RECRAFT = 'rc-RECRAFT-secret-0123456789';
 const TOPAZ = 'tpz-TOPAZ-secret-abcdef';
 // (fewer PBKDF2 rounds than a real file: the same code, faster)
 const FAST = 20_000;
@@ -26,7 +27,7 @@ const settingsNow = () => ({
     adjustPresets: [{ name: 'Warm', p: { exposure: 0.3 } }],
     cropPresets: [{ kind: 'px', w: 1200, h: 800, name: 'Blog' }],
     batch: { format: 'jpeg', quality: 80, long: 1600 },
-    ai: { stabilityKey: STABILITY, topazKey: TOPAZ, upscaleEngine: 'topaz', usagePeriod: '7' },
+    ai: { recraftKey: RECRAFT, topazKey: TOPAZ, upscaleEngine: 'topaz', usagePeriod: '7' },
     hiddenTools: ['heal', 'stamp'],
     someLaterSetting: { a: 1 },
   },
@@ -75,14 +76,14 @@ describe('the settings file', () => {
     for (const password of [undefined, 'correct horse']) {
       const f = await makeSettingsFile(now, { appVersion: '0.9.2', password, iterations: FAST });
       const text = settingsFileText(f);
-      expect(text).not.toContain(STABILITY);
+      expect(text).not.toContain(RECRAFT);
       expect(text).not.toContain(TOPAZ);
-      expect(text).not.toContain('stabilityKey');
+      expect(text).not.toContain('recraftKey');
       expect(text).not.toContain('topazKey');
       expect(!!f.apiKeys).toBe(!!password);
     }
     // (and the app's own settings are not changed by being written)
-    expect(now.settings.ai.stabilityKey).toBe(STABILITY);
+    expect(now.settings.ai.recraftKey).toBe(RECRAFT);
   });
 
   it('has no encrypted part when there are no keys, even with a password', async () => {
@@ -111,12 +112,12 @@ describe('the API keys, encrypted', () => {
     // (through the file's text, as they travel)
     const read = parseSettingsFile(settingsFileText(f));
     if (!('file' in read)) throw new Error('not read');
-    expect(await decryptKeys(read.file.apiKeys, 'correct horse')).toEqual({ stabilityKey: STABILITY, topazKey: TOPAZ });
+    expect(await decryptKeys(read.file.apiKeys, 'correct horse')).toEqual({ recraftKey: RECRAFT, topazKey: TOPAZ });
   });
 
   it('a new file asks for 600 000 rounds of PBKDF2, and each encryption has its own salt and IV', async () => {
-    const a = await encryptKeys({ stabilityKey: STABILITY }, 'pw-pw-pw-pw');
-    const b = await encryptKeys({ stabilityKey: STABILITY }, 'pw-pw-pw-pw', FAST);
+    const a = await encryptKeys({ recraftKey: RECRAFT }, 'pw-pw-pw-pw');
+    const b = await encryptKeys({ recraftKey: RECRAFT }, 'pw-pw-pw-pw', FAST);
     expect(a.iterations).toBe(600_000);
     expect(a.salt).not.toBe(b.salt);
     expect(a.iv).not.toBe(b.iv);
@@ -124,13 +125,13 @@ describe('the API keys, encrypted', () => {
   });
 
   it('a wrong password opens nothing', async () => {
-    const block = await encryptKeys({ stabilityKey: STABILITY, topazKey: TOPAZ }, 'correct horse', FAST);
+    const block = await encryptKeys({ recraftKey: RECRAFT, topazKey: TOPAZ }, 'correct horse', FAST);
     expect(await decryptKeys(block, 'correct hors')).toBeNull();
     expect(await decryptKeys(block, '')).toBeNull();
   });
 
   it('a changed or damaged encrypted part opens nothing', async () => {
-    const block = await encryptKeys({ stabilityKey: STABILITY }, 'correct horse', FAST);
+    const block = await encryptKeys({ recraftKey: RECRAFT }, 'correct horse', FAST);
     const data = Uint8Array.from(atob(block.data), c => c.charCodeAt(0));
     data[3] ^= 1;
     const flipped = btoa(String.fromCharCode(...data));
@@ -144,12 +145,36 @@ describe('the API keys, encrypted', () => {
   });
 
   it('only the API keys come out of the encrypted part', async () => {
-    const block = await encryptKeys({ stabilityKey: STABILITY, other: 'x', topazKey: 5 } as any, 'correct horse', FAST);
-    expect(await decryptKeys(block, 'correct horse')).toEqual({ stabilityKey: STABILITY });
+    const block = await encryptKeys({ recraftKey: RECRAFT, other: 'x', topazKey: 5 } as any, 'correct horse', FAST);
+    expect(await decryptKeys(block, 'correct horse')).toEqual({ recraftKey: RECRAFT });
+  });
+
+  it('a key of a service PhotoPane works with no more never leaves the device in clear text, nor comes from a file', async () => {
+    const now = settingsNow();
+    Object.assign(now.settings.ai, { stabilityKey: 'sk-of-a-closed-service', laterKey: 'k-of-a-later-one' });
+    for (const password of [undefined, 'correct horse']) {
+      const f = await makeSettingsFile(now, { appVersion: '0.9.3', password, iterations: FAST }), text = settingsFileText(f);
+      for (const no of ['stabilityKey', 'laterKey', 'closed-service', 'later-one']) expect(text).not.toContain(no);
+      if (password) expect(await decryptKeys(f.apiKeys, password)).toEqual({ recraftKey: RECRAFT, topazKey: TOPAZ });
+    }
+    const imp = readSettingsFile(fileWith({ ai: { stabilityKey: 'sk-planted', laterKey: 'x', usagePeriod: '7' } }), ctx);
+    expect(imp.settings.ai).toEqual({ usagePeriod: '7' });
+  });
+
+  it('such a key is dropped as the settings are loaded; the others stay', () => {
+    const s = { ai: { stabilityKey: 'sk-of-a-closed-service', recraftKey: RECRAFT, topazKey: TOPAZ, upscaleEngine: 'stability' } };
+    expect(dropOldKeys(s)).toBe(true);
+    expect(s.ai).toEqual({ recraftKey: RECRAFT, topazKey: TOPAZ, upscaleEngine: 'stability' });
+    expect([dropOldKeys(s), dropOldKeys({}), dropOldKeys({ ai: null })]).toEqual([false, false, false]);
+  });
+
+  it('an engine of a service that is gone is not taken from a file', () => {
+    const imp = readSettingsFile(fileWith({ ai: { upscaleEngine: 'stability', enhanceEngine: 'bria', subjectEngine: 'stability', outpaintService: 'recraft' } }), ctx);
+    expect(imp.settings.ai).toEqual({ enhanceEngine: 'bria', outpaintService: 'recraft' });
   });
 
   it('secretsOf lists only the keys that are set', () => {
-    expect(secretsOf({ ai: { stabilityKey: '', topazKey: TOPAZ } })).toEqual({ topazKey: TOPAZ });
+    expect(secretsOf({ ai: { recraftKey: '', topazKey: TOPAZ } })).toEqual({ topazKey: TOPAZ });
     expect(secretsOf({})).toEqual({});
   });
 });
@@ -266,7 +291,7 @@ describe('reading a file', () => {
 
   it('API keys and this device\'s choices in the settings part of a file are never taken', () => {
     const imp = readSettingsFile(fileWith({
-      googleFonts: true, tool: 'crop', guideSection: 'x', ai: { stabilityKey: 'sk-planted', topazKey: 'planted', upscaleEngine: 'local' },
+      googleFonts: true, tool: 'crop', guideSection: 'x', ai: { recraftKey: 'sk-planted', topazKey: 'planted', upscaleEngine: 'local' },
     }), ctx);
     expect(imp.settings).toEqual({ ai: { upscaleEngine: 'local' } });
   });
@@ -384,14 +409,14 @@ describe('without encryption in the system (no WebCrypto)', () => {
   const noSubtle = () => vi.stubGlobal('crypto', { getRandomValues: (a: Uint8Array) => a });
 
   it('is told, the keys stay out of the file even with a password, and a file\'s keys are "unavailable", not a wrong password', async () => {
-    const block = await encryptKeys({ stabilityKey: STABILITY }, 'correct horse', FAST);
+    const block = await encryptKeys({ recraftKey: RECRAFT }, 'correct horse', FAST);
     expect(encryptionAvailable()).toBe(true);
     noSubtle();
     expect(encryptionAvailable()).toBe(false);
     const f = await makeSettingsFile(settingsNow(), { appVersion: '0.9.2', password: 'correct horse', iterations: FAST });
     expect(f.apiKeys).toBeUndefined();
     const text = settingsFileText(f);
-    expect(text).not.toContain(STABILITY);
+    expect(text).not.toContain(RECRAFT);
     expect(text).not.toContain(TOPAZ);
     expect(await decryptKeys(block, 'correct horse')).toBe('unavailable');
   });

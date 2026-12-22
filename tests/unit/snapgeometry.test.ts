@@ -824,6 +824,15 @@ describe('snapCornerTo & sideTargets: symmetric canvas margins', () => {
     expect(snapCornerTo({ x: 600, y: 90 }, { x: 920, y: 200 }, s, { tol: T, gaps: true })).toEqual({ x: 920, y: 200 });
   });
 
+  it('a box made larger than it is drawn sticks to no margin that it does not have as it is made', () => {
+    const s = scene([]), least = { w: 10, h: 58 };
+    // up from 410 to 387: 20 px high it would have 390 px above and below, but it is made 58 px high
+    expect(snapCornerTo({ x: 100, y: 410 }, { x: 300, y: 387 }, s, { tol: T, gaps: true }).y).toBe(390);
+    expect(snapCornerTo({ x: 100, y: 410 }, { x: 300, y: 387 }, s, { tol: T, gaps: true, least }).y).toBe(387);
+    // drawn as large as that or larger: as without it
+    expect(snapCornerTo({ x: 100, y: 440 }, { x: 897, y: 357 }, s, { tol: T, gaps: true, least })).toEqual({ x: 900, y: 360 });
+  });
+
   it('uses rounded anchor for whole-pixel frames so both margins come out exact integers', () => {
     const s = scene([]);
     // anchor 70.5 rounds to 71 -> symmetric right edge is 1000 - 71 = 929 (margins 71 and 71)

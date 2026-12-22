@@ -597,10 +597,11 @@ export function sideTargets(m: Rect, ax: Axis, side: 'min' | 'max', scene: Scene
  * The moving corner `cur` of a frame being drawn from `anchor` (a selection, a shape, a text box): each way sticks to
  * the nearest line (edge targets) or, with `gaps`, an equal gap or canvas margin (including equal margins from opposite
  * canvas edges when `own` is not false). Any gap or margin snap is verified against the final box so the corner never
- * sticks where no hint says why.
+ * sticks where no hint says why. `least`: the box is never made smaller than this (it grows right and down from its top
+ * left corner), so that is the box verified: a text box drawn lower than a line stuck to margins it did not have.
  */
 export function snapCornerTo(
-  anchor: Pt, cur: Pt, scene: Scene, o: { tol: number; gaps?: boolean; own?: boolean; whole?: boolean },
+  anchor: Pt, cur: Pt, scene: Scene, o: { tol: number; gaps?: boolean; own?: boolean; whole?: boolean; least?: { w: number; h: number } },
 ): Pt {
   const p = prep(scene);
   const a: Pt = o.whole ? { x: Math.round(anchor.x), y: Math.round(anchor.y) } : anchor;
@@ -640,7 +641,7 @@ export function snapCornerTo(
   if (rx.byGap || ry.byGap) {
     const check = () => {
       const bx = o.whole ? Math.round(rx.v) : rx.v, by = o.whole ? Math.round(ry.v) : ry.v;
-      const box: Rect = { x: Math.min(a.x, bx), y: Math.min(a.y, by), w: Math.abs(bx - a.x), h: Math.abs(by - a.y) };
+      const box: Rect = { x: Math.min(a.x, bx), y: Math.min(a.y, by), w: Math.max(o.least?.w ?? 0, Math.abs(bx - a.x)), h: Math.max(o.least?.h ?? 0, Math.abs(by - a.y)) };
       const h = snapHints(box, scene, {
         eps: heldEps(o.whole), gaps: true,
         x: rx.side ? [rx.side] : [], y: ry.side ? [ry.side] : [],

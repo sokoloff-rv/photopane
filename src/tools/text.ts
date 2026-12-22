@@ -133,17 +133,22 @@ export class TextTool extends Tool<TextOpts> {
     this.lastDrag = null;
   }
 
+  /** The least a text box is made: 10 pixels wide and a line of the type's size high. */
+  private leastBox() {
+    const td = { ...defaultText(), ...this.o };
+    return { w: 10, h: td.size * td.leading };
+  }
+
   /**
    * The text box being drawn, as it is drawn, stuck to and made: from where the press stuck to, to where the pointer
-   * sticks, at least 10 pixels wide and a line of the type's size high (growing right and down from its top left
-   * corner). Null when no box is being drawn.
+   * sticks, no smaller than the least one (growing right and down from its top left corner). Null when no box is
+   * being drawn.
    */
   private boxRect(): Rect | null {
     const s = this.dragStart, c = this.dragCur;
     if (!s || !c) return null;
-    const b = this.boxStart ?? s, r = normRect(b.x, b.y, c.x, c.y);
-    const td = { ...defaultText(), ...this.o };
-    return { x: r.x, y: r.y, w: Math.max(10, r.w), h: Math.max(td.size * td.leading, r.h) };
+    const b = this.boxStart ?? s, r = normRect(b.x, b.y, c.x, c.y), least = this.leastBox();
+    return { x: r.x, y: r.y, w: Math.max(least.w, r.w), h: Math.max(least.h, r.h) };
   }
 
   /** Click / double click / triple click inside the edited text. */
@@ -206,7 +211,7 @@ export class TextTool extends Tool<TextOpts> {
       this.dragFar = far;
       const snap = far && this.scene && !e.ctrl ? this.scene : null;
       const anchor = this.boxStart ?? s;
-      this.dragCur = snap ? snapCornerIn(anchor, e, snap) : { x: e.x, y: e.y };
+      this.dragCur = snap ? snapCornerIn(anchor, e, snap, { least: this.leastBox() }) : { x: e.x, y: e.y };
       clearSmart();
       if (snap) {
         const gapX = this.dragCur.x !== anchor.x ? [this.dragCur.x > anchor.x ? 'max' : 'min'] as const : [];

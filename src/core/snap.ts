@@ -87,7 +87,7 @@ export function snapPointIn(x: number, y: number, scene: Scene, mids = false): {
  * equal margins from opposite canvas edges).
  */
 export function snapCornerIn(
-  anchor: { x: number; y: number }, cur: { x: number; y: number }, scene: Scene, o: { gaps?: boolean; own?: boolean; whole?: boolean } = {},
+  anchor: { x: number; y: number }, cur: { x: number; y: number }, scene: Scene, o: { gaps?: boolean; own?: boolean; whole?: boolean; least?: { w: number; h: number } } = {},
 ): { x: number; y: number } {
   return snapEnabled() ? snapCornerTo(anchor, cur, scene, { gaps: true, ...o, tol: tol() }) : { x: cur.x, y: cur.y };
 }

@@ -1764,6 +1764,35 @@ test.describe('Symmetric canvas margins when creating frames and scaling in Free
     expect(row, 'what shows of it').toEqual([180, 420]);
   });
 
+  // (drawn 20 px high the box had 190 px above and below, and stuck there; it was made 57.6 px high, with 190 and 152.4)
+  test('a text box drawn lower than a line of its type sticks to no margin that the box made does not have', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 400, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('text', { size: 48, leading: 1.2 });
+      await pp.settle();
+    });
+    await press(app, 100, 210);
+    await dragTo(app, 300, 187);
+    expect(await gaps(app)).toEqual([]);
+    const y = await app.evaluate(() => (window.__photopane.app.tool as unknown as { dragCur: { y: number } }).dragCur.y);
+    expect(Math.abs(y - 187)).toBeLessThanOrEqual(0.5);
+    // (as high as a line or higher it does stick: 160 px above and below)
+    await dragTo(app, 300, 180);
+    await release(app);
+    await app.keyboard.press('Escape');
+    await press(app, 100, 240);
+    await dragTo(app, 300, 157);
+    expect((await gaps(app)).filter(g => g.axis === 'y').map(g => Math.round(g.size))).toEqual([160, 160]);
+    await release(app);
+    const made = await app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return { y: t.ay, h: t.box!.h }; });
+    expect(made.y).toBeCloseTo(160, 1);
+    expect(made.h).toBeCloseTo(80, 1);
+    await app.keyboard.press('Escape');
+  });
+
   test('marquee selection snaps symmetrically to canvas edges even over a full-width partial-height backdrop layer', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;

@@ -141,22 +141,23 @@ export class History {
    * Take over a copy of another document's history (Compare): the steps share their immutable tiles,
    * layer ids are remapped so both documents stay independent, and the current step is restored here. The pieces a
    * move put down float on in the copy too (moved again there, they are lifted off what they covered, see floatFor).
+   * `only`: the copy has this one step instead, and is as it left the picture.
    */
-  adopt(src: History) {
+  adopt(src: History, only?: HistoryEntry) {
     const ids = new Map<number, number>();
     const id = (n: number) => { let v = ids.get(n); if (v === undefined) { v = uid(); ids.set(n, v); } return v; };
     const layer = (l: LayerSnap): LayerSnap => ({ ...l, id: id(l.id), children: l.children.map(layer) });
     // (the steps of the guides share their layers in the copy too, see samePicture)
     const trees = new Map<LayerSnap[], LayerSnap[]>();
     const tree = (t: LayerSnap[]) => { let c = trees.get(t); if (!c) trees.set(t, c = t.map(layer)); return c; };
-    this.entries = src.entries.map(e => ({
+    this.entries = (only ? [only] : src.entries).map(e => ({
       label: e.label, bytes: e.bytes,
       snap: {
         ...e.snap, layers: tree(e.snap.layers), activeId: e.snap.activeId >= 0 ? id(e.snap.activeId) : -1, picked: e.snap.picked?.map(id),
         selObj: null, float: floatFor(e.snap.float, id),
       },
     }));
-    this.index = src.index;
+    this.index = only ? 0 : src.index;
     if (this.index >= 0) this.restore(this.entries[this.index].snap, true);
   }
 

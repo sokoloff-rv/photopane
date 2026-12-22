@@ -712,6 +712,8 @@ export class App {
     this.tool.cancel();
     const w = d.width, h = d.height, sx = d.scaleX, sy = d.scaleY, step = d.history.entries[d.history.index];
     fn(d);
+    // (composited anew from here on, not from the next frame: Ctrl+S pressed before it wrote the picture as it was)
+    d.invalidate();
     // (guides alone undone or redone: a change to save only where the file keeps them, see guidesEdited)
     if (keepsGuides(d) || !d.history.samePicture(step, d.history.entries[d.history.index])) d.dirty = true;
     if (d.width !== w || d.height !== h) {

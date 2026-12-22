@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
-import { Doc, cloneDoc } from '../../src/core/document';
+import { Doc, cloneDoc, docAtStep } from '../../src/core/document';
 import { Layer, newRasterLayer, TILE } from '../../src/core/layer';
 import { HISTORY_STEPS, setHistoryLimit } from '../../src/core/history';
 import { Selection } from '../../src/core/selection';
@@ -451,5 +451,39 @@ describe('History', () => {
     c.history.undo();
     expect(pixelOf(cl.canvas, 15, 15)).toEqual(NONE);
     expect(pixelOf(l.canvas, 15, 15)).toEqual(RED);
+  });
+
+  it('the picture at a step, apart: without what was done since and what is under way, the document left as it is', () => {
+    const { d, l } = setup();
+    d.ppi = 300; d.exif = new Uint8Array([1, 2]); d.guides = { h: [], v: [7] };
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    const step = d.history.entries[1];
+    // done since: a guide, another size and resolution, a layer; under way: a stroke, an opacity being dragged
+    d.addGuide('v', 60); d.width = 100; d.ppi = 72;
+    d.add(newRasterLayer('Layer 2', 10, 10)); d.history.push('more');
+    paint(l, 0, 0, 40, 40, '#00f'); l.opacity = 0.5;
+
+    const at = docAtStep(d, step);
+    expect([at.width, at.height, at.ppi, at.guides.v, at.exif]).toEqual([SIDE, SIDE, 300, [7], d.exif]);
+    expect(at.layers.map(x => [x.name, x.opacity])).toEqual([['Layer 1', 1]]);
+    expect(pixelOf(at.layers[0].canvas, 15, 15)).toEqual(RED);
+    expect(pixelOf(at.layers[0].canvas, 35, 35)).toEqual(NONE);
+
+    expect([d.width, d.ppi, d.guides.v, d.layers.length, l.opacity]).toEqual([100, 72, [7, 60], 2, 0.5]);
+    expect(pixelOf(l.canvas, 15, 15)).toEqual(BLUE);
+    expect(d.history.entries.map(e => e.label)).toEqual(['open', 'red', 'more']);
+    expect(d.history.entries[1]).toBe(step);
+  });
+
+  it('the picture at a step has its groups open or closed as they are now', () => {
+    const { d } = setup();
+    const outer = d.add(new Layer('group', 'Outer')), inner = d.add(new Layer('group', 'Inner'), outer, true);
+    d.history.push('groups');
+    outer.expanded = false;
+    const names = (x: Doc) => x.layers.filter(l => l.isGroup).map(l => [l.name, l.expanded]);
+    expect(names(docAtStep(d, d.history.entries[1]))).toEqual([['Outer', false], ['Inner', true]]);
+    // (one gone since: as it was)
+    d.remove(inner); d.history.push('removed');
+    expect(names(docAtStep(d, d.history.entries[1]))).toEqual([['Outer', false], ['Inner', true]]);
   });
 });

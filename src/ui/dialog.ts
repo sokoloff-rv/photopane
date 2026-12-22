@@ -77,7 +77,8 @@ function placeCard(card: HTMLElement, x: number, y: number) {
 }
 
 let openCount = 0;
-export const dialogOpen = () => openCount > 0;
+/** `besides`: more than so many are open (those the caller has open itself). */
+export const dialogOpen = (besides = 0) => openCount > besides;
 /** Something modal that is not a dialog (a busy overlay): the editor's shortcuts wait as for a dialog. */
 export function holdDialog(): () => void {
   openCount++;

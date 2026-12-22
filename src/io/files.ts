@@ -1,10 +1,12 @@
 import { app } from '../app';
-import { Doc } from '../core/document';
+import { Doc, docAtStep } from '../core/document';
+import type { HistoryEntry } from '../core/history';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
 import { openDialog, toast, busy, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
+import { pointerHeld } from '../ui/viewport';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
 import { docSizeProblem } from '../ui/docdialogs';
 import { extractExif, insertExif } from './exif';
@@ -562,17 +564,21 @@ async function writeTarget(target: any, blob: Blob, suggested: string): Promise<
   }
 }
 
+/** What a Ctrl+S has put into a file: the picture as this step has it. */
+interface Written { step: HistoryEntry; handle: any }
 /**
- * Files are written one at a time, in the order they were asked for: each save waits for the one before it, then
- * reads the picture as it is by then. (Written at once, a slow first save, a large PSD, could finish after a second
- * one made after a new change: the file is put in place as its writing ends, so the older picture was left in it,
- * the tab marked saved. One queue for every picture: two tabs may be of one file.)
+ * Files are written one at a time, in the order they were asked for: each save waits for the one before it. (Written at
+ * once, a slow first save, a large PSD, could finish after a second one made after a new change: the file is put in
+ * place as its writing ends, so the older picture was left in it, the tab marked saved. One queue for every picture:
+ * two tabs may be of one file.) `job` is told what the save it waited for wrote; nothing when it waited for none.
  */
-let writing: Promise<unknown> = Promise.resolve();
-function inTurn<T>(job: () => Promise<T>): Promise<T> {
+let writing: Promise<Written | void> = Promise.resolve();
+function inTurn(job: (before: Written | void) => Promise<Written | void>): Promise<unknown> {
   const r = writing.then(job);
   // (a write that failed does not hold up the next)
-  writing = r.catch(() => {});
+  const mine = writing = r.catch(() => {});
+  // (none waits behind it: what it wrote is forgotten, and Ctrl+S pressed later writes the file again)
+  void mine.then(() => { if (writing === mine) writing = Promise.resolve(); });
   return r;
 }
 
@@ -593,9 +599,31 @@ async function askToWrite(target: any) {
  * App.historyGo), so a picture still at the step it was written from has nothing more to save.
  */
 const savedStep = (d: Doc) => d.history.entries[d.history.index];
-/** Whether the file just written from `step` has all there is now. (Only a PSD keeps guides: another file does not lack those set since.) */
-const hasAll = (d: Doc, step: ReturnType<typeof savedStep>, f: Fmt) =>
-  savedStep(d) === step || (f !== 'psd' && d.history.samePicture(step, savedStep(d)));
+/** Whether a file written from `step` has all there is at `now`. (Only a PSD keeps guides: another file does not lack those set since.) */
+const hasAll = (d: Doc, step: HistoryEntry, f: Fmt, now = savedStep(d)) =>
+  now === step || (f !== 'psd' && d.history.samePicture(step, now));
+
+/**
+ * The picture to write for a save asked for at `step`, when its turn has come: a step, never what is not confirmed. The
+ * document itself while it is still as that step left it; a copy taken from History once it was changed since, or while
+ * something may be under way in it, which shows in the layers themselves and may be cancelled later: a tool's work, a
+ * window's preview, a crop whose new area is being filled (the busy screen is up), a slider or a guide being dragged.
+ * `own`: how many windows and busy screens the save itself has open.
+ */
+function pictureAt(d: Doc, step: HistoryEntry, own: number): Doc {
+  if (savedStep(d) !== step || dialogOpen(own) || pointerHeld() || (d === app.doc && app.tool.busy())) return docAtStep(d, step);
+  // (something cancelled a moment ago may still show in the picture put together before that)
+  if (d === app.doc) app.flushPending();
+  return d;
+}
+
+/** The document at `step` encoded (see pictureAt, encode). A copy made for it is let go here, not kept until the file is written. */
+async function encodeAt(d: Doc, step: HistoryEntry, own: number, ...how: [fmt: Fmt, quality: number, keepExif: boolean, size?: Size]): Promise<Blob> {
+  const pic = pictureAt(d, step, own), blob = await encode(pic, ...how);
+  // (the ids its new guides were written with, for the next save: see guidesTo in psd.ts)
+  d.psdGuides = pic.psdGuides;
+  return blob;
+}
 
 /**
  * The files written while several pictures are closed one after another (Close Others, quitting): a picture saved
@@ -644,6 +672,10 @@ function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> 
  * unless another is given (a tab closing while the one shown has a tool's work under way, see App.saveBeforeClosing).
  * `closing`: the document, or the app, closes once it is written, so the editor takes nothing meanwhile (a change made
  * then, in another document saved already perhaps, would be gone with no question).
+ *
+ * Ctrl+S saves the picture as it is when the keys are pressed. The editor goes on working while the write waits for its
+ * turn, or for the browser's question: what is done or begun meanwhile is not in the file, and what is done is one more
+ * change to save. (The save window, and `closing`, hold the editor until the file is written.)
  */
 export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing = false): Promise<boolean> {
   if (!d) return false;
@@ -659,19 +691,22 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
       flattenAgreed.add(d);
     }
     const handle = d.fileHandle, name = d.fileName!;
+    // (all there is in the picture now: a command finishes the tool's work first, and Ctrl+S does nothing with a window open)
+    const step = savedStep(d);
     const hold = closing ? busy(t('app.saving'), undefined, { after: 400 }) : null;
     try {
       await askToWrite(handle);
-      await inTurn(async () => {
-        // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
-        // once written only if it is still at that step: a change made, or undone, while the file is being written is
-        // one more to save)
-        const step = savedStep(d);
-        // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
-        const blob = await encode(d, fmt, qualityFor(fmt), true);
-        await writeTarget(handle, blob, name);
+      await inTurn(async before => {
+        // (Ctrl+S pressed twice: the file has this very picture already, from the save this one waited for)
+        if (before?.handle !== handle || !hasAll(d, before!.step, fmt, step)) {
+          // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
+          await writeTarget(handle, await encodeAt(d, step, hold ? 1 : 0, fmt, qualityFor(fmt), true), name);
+        }
         run?.push(handle);
-        if (hasAll(d, step, fmt)) d.dirty = false;
+        // (marked saved only if it is still at that step: a change made, or undone, meanwhile is one more to save; undone
+        // to the step the save before this one wrote, it was marked saved by that one, and the file is another now)
+        d.dirty = !hasAll(d, step, fmt);
+        return { step, handle };
       });
     } finally { hold?.close(); }
     rememberRecent(handle);
@@ -834,7 +869,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         await inTurn(async () => {
           // (marked saved only if still at the step it was written from, as by Ctrl+S)
           const step = savedStep(d);
-          await writeTarget(h, await encode(d, f, q, withExif, sz), name);
+          await writeTarget(h, await encodeAt(d, step, 1, f, q, withExif, sz), name);
           if (runWrites && h !== 'download') runWrites.push(h);
           if (!saveAs) return;
           // a file apart, the document as it was, with its own file, metadata, losses and unsaved changes: a flat file of

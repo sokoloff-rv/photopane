@@ -1,6 +1,6 @@
 import { Layer, LayerMask, newRasterLayer } from './layer';
 import { Selection } from './selection';
-import { History } from './history';
+import { History, type HistoryEntry } from './history';
 import { createCanvas, ctx2d, uid } from './util';
 import { compositeDocument, dropReduced, Space } from './render';
 import { RgbProfile, parseIcc, drawForDisplay } from './colormgmt';
@@ -458,6 +458,25 @@ export function cloneDoc(src: Doc, name: string): Doc {
 export function duplicateDoc(src: Doc, name: string): Doc {
   const d = cloneDoc(src, name);
   d.history.forget();
+  return d;
+}
+
+/**
+ * The picture as a step of its History left it, in a document apart: without what was done since, and without what is
+ * under way in it and may still be cancelled (the preview of a correction, a transform, a stroke, a text being typed).
+ * For writing it into a file. Its groups are open or closed as they are now: that is done by hand and is no step.
+ */
+export function docAtStep(src: Doc, step: HistoryEntry): Doc {
+  const d = new Doc(src.name, src.width, src.height);
+  d.history.adopt(src.history, step);
+  const now = new Map(src.layers.map(l => [l.id, l.expanded]));
+  const fold = (ls: Layer[], was: typeof step.snap.layers) => ls.forEach((l, i) => {
+    l.expanded = now.get(was[i].id) ?? l.expanded;
+    fold(l.children, was[i].children);
+  });
+  fold(d.root.children, step.snap.layers);
+  d.exif = src.exif;
+  d.psdGuides = src.psdGuides;
   return d;
 }
 

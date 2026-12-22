@@ -10,6 +10,7 @@ import { P, Quad, homography, applyH, pointInPoly, warp, rectQuad } from '../cor
 import { snapPointTo, snapRect, collectTargets, clearSmart, snapEnabled, smartLines, tol, Targets } from '../core/snap';
 import { contentTargets, snapEdges } from '../core/contentbounds';
 import { select, checkbox, iconButton, sep, labelled, isUndoKey } from '../ui/controls';
+import { waitsForPress } from '../ui/viewport';
 import { span, spacer, endGroup, textButton } from './transform';
 import { convexQuad, cropCorner } from './transformgeometry';
 import { css } from '../core/color';
@@ -204,7 +205,8 @@ export class CropTool extends Tool<CropOpts> {
   /**
    * Numbers typed in the options bar: an aspect ratio gives the largest frame of it in the middle (as a
    * preset does); a size in pixels gives a frame of exactly that many image pixels around the frame's centre
-   * (resized later, the result is scaled to that size on Apply, as with the pixel presets).
+   * (resized later, the result is scaled to that size on Apply, as with the pixel presets). The bar is left to the
+   * caller: drawn anew, or set in place (see options).
    */
   private setCustom(kind: 'ratio' | 'px', w: number, h: number) {
     if (!(w > 0 && h > 0)) return;
@@ -217,30 +219,30 @@ export class CropTool extends Tool<CropOpts> {
     if (kind === 'px' && d) {
       const c = this.rect ? { x: this.rect.x + this.rect.w / 2, y: this.rect.y + this.rect.h / 2 } : { x: d.width / 2, y: d.height / 2 };
       this.rect = roundRect({ x: c.x - w / 2, y: c.y - h / 2, w, h });
-      app.update('overlay', 'options');
-    } else this.fitRatio();
+    } else this.fitFrame();
+    app.update('overlay');
   }
 
-  /** The width × height fields and the unit, in the options bar. */
-  private sizeFields(): HTMLElement {
+  /** The width × height fields and the unit, in the options bar. `taken`: a number typed in them has been taken. */
+  private sizeFields(taken: () => void): HTMLElement {
     const v = this.fieldValues();
-    const field = (value: number, tip: string, other: () => number, isW: boolean) => {
-      const i = el('input', { class: 'num-input', type: 'text', value: String(+value.toFixed(2)), style: { width: 'calc(40px * var(--text-k, 1))' } }) as HTMLInputElement;
-      const box = el('div', { class: 'num-box crop-num', title: tip }, i);
-      const commit = () => {
-        const n = evalNumber(i.value);
-        if (n === null || !(n > 0)) { i.value = String(+value.toFixed(2)); return; }
-        const val = kindSel.value === 'px' ? Math.round(n) : n;
-        if (isW) this.setCustom(kindSel.value as 'ratio' | 'px', val, other()); else this.setCustom(kindSel.value as 'ratio' | 'px', other(), val);
-      };
-      i.addEventListener('change', commit);
+    const field = (side: 'w' | 'h', tip: string) => {
+      const i = el('input', { class: 'num-input', type: 'text', style: { width: 'calc(40px * var(--text-k, 1))' } }) as HTMLInputElement;
+      let shown = '';
+      const show = () => { i.value = shown = String(+this.fieldValues()[side].toFixed(2)); };
+      show();
+      i.addEventListener('change', () => {
+        const n = evalNumber(i.value), v = this.fieldValues();
+        if (n !== null && n > 0) { v[side] = v.kind === 'px' ? Math.round(n) : n; this.setCustom(v.kind, v.w, v.h); taken(); }
+        W.show(); H.show();
+      });
       i.addEventListener('keydown', e => {
         // (Undo and Redo are the editor's while nothing is typed, as in a number field)
-        if (isUndoKey(e) && i.value === String(+value.toFixed(2))) return;
+        if (isUndoKey(e) && i.value === shown) return;
         if (e.key === 'Enter') { e.preventDefault(); i.blur(); }
         e.stopPropagation();
       });
-      return { box, i };
+      return { box: el('div', { class: 'num-box crop-num', title: tip }, i), show };
     };
     const kindSel = select<'ratio' | 'px'>([{ value: 'ratio', label: t('opt.cropUnitRatio') }, { value: 'px', label: t('opt.cropUnitPx') }], v.kind, k => {
       // the same frame, its numbers in the other unit: its size in pixels, or that size as the smallest ratio
@@ -249,9 +251,9 @@ export class CropTool extends Tool<CropOpts> {
       const fw = Math.round(r?.w ?? d?.width ?? 1), fh = Math.round(r?.h ?? d?.height ?? 1);
       if (k === 'px') this.setCustom('px', fw, fh);
       else { const g = gcd(fw, fh) || 1; this.setCustom('ratio', fw / g, fh / g); }
+      app.update('options');
     });
-    const W = field(v.w, t('opt.cropWidth'), () => +H.i.value || v.h, true);
-    const H = field(v.h, t('opt.cropHeight'), () => +W.i.value || v.w, false);
+    const W = field('w', t('opt.cropWidth')), H = field('h', t('opt.cropHeight'));
     return el('div', { class: 'crop-size' }, W.box, el('span', { class: 'muted' }, v.kind === 'ratio' ? ':' : '×'), H.box, kindSel);
   }
 
@@ -635,24 +637,38 @@ export class CropTool extends Tool<CropOpts> {
   }
 
   options() {
-    const r = this.rect;
-    const kind = this.fieldValues().kind;
-    const method = this.methodSelect();
+    const method = this.methodSelect(), presets = this.presetSelect();
+    // what goes by the numbers in the fields: the buttons of a preset of one's own and, with a ratio, the frame's size
+    // in pixels
+    const beside = el('span', { style: { display: 'contents' } });
+    const showBeside = () => {
+      const r = this.rect;
+      beside.replaceChildren(
+        ...(this.preset()?.custom ? [
+          iconButton('pencil', t('opt.cropEdit'), () => this.editPresetsDialog()),
+          iconButton('trash', t('opt.cropDelete'), () => this.deletePreset()),
+        ] : []),
+        ...(r && this.fieldValues().kind === 'ratio' ? [span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`)] : []));
+    };
+    showBeside();
+    // (a number typed changes only what goes by it, in place: the bar, drawn anew as the field was left for the other one
+    // or by a press on Apply, took that one away with the number typed in it next, or the button before its click. Once
+    // that press is over, as the list, wider now, would move what is pressed from under the mouse)
+    const taken = () => {
+      if (waitsForPress([app.optionsbar.el], () => setTimeout(taken))) return;
+      if (presets.value !== 'custom') { presets.options[RATIOS.length - 1].after(el('option', { value: 'custom' }, t('opt.cropCustomValues'))); presets.value = 'custom'; }
+      showBeside();
+    };
     return [
-      this.presetSelect(),
-      this.sizeFields(),
+      presets,
+      this.sizeFields(taken),
       iconButton('leftright', t('opt.swapRatio'), () => {
         // typed numbers are swapped themselves; a preset turns; with no constraint the frame itself turns
-        if (this.o.ratio === 'custom') { this.setCustom(this.o.customKind, this.o.customH, this.o.customW); return; }
+        if (this.o.ratio === 'custom') { this.setCustom(this.o.customKind, this.o.customH, this.o.customW); app.update('options'); return; }
         if (!this.ratio()) { this.turnFrame(); return; }
         this.set('portrait', !this.o.portrait); this.fitRatio();
       }),
-      ...(this.preset()?.custom ? [
-        iconButton('pencil', t('opt.cropEdit'), () => this.editPresetsDialog()),
-        iconButton('trash', t('opt.cropDelete'), () => this.deletePreset()),
-      ] : []),
-      // with a ratio in the fields, the frame's size in pixels next to them
-      r && kind === 'ratio' ? span(`${Math.round(r.w)} × ${Math.round(r.h)} ${t('dlg.px')}`) : null,
+      beside,
       sep(),
       checkbox(t('opt.deleteCropped'), this.o.deletePixels, v => this.set('deletePixels', v)),
       labelled(t('opt.extend'), this.extendSelect(method), method),
@@ -824,7 +840,8 @@ export class CropTool extends Tool<CropOpts> {
    * A new preset or orientation always gives the largest frame of that ratio, centred on the image (fitting
    * it into the current frame made the frame shrink with every orientation swap).
    */
-  private fitRatio() {
+  private fitRatio() { this.fitFrame(); app.update('overlay', 'options'); }
+  private fitFrame() {
     const ratio = this.ratio();
     const d = app.doc;
     if (ratio && d) {
@@ -832,7 +849,6 @@ export class CropTool extends Tool<CropOpts> {
       if (h > d.height) { h = d.height; w = h * ratio; }
       this.rect = roundRect({ x: (d.width - w) / 2, y: (d.height - h) / 2, w, h });
     }
-    app.update('overlay', 'options');
   }
 }
 

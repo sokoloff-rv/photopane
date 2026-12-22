@@ -50,6 +50,8 @@ export class NavigatorPanel extends Panel {
     // everything the second tap itself does to the slider.
     let tap = { at: -1e9, x: 0, y: 0 };
     this.slider.addEventListener('pointerup', e => {
+      // (let go by the pointer it gives up the keyboard, which Chromium gave it: Ctrl+Z is the editor's next)
+      this.slider.blur();
       if (e.pointerType === 'mouse') return;
       const isTap = e.timeStamp - press.at < 300 && Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 10;
       const second = isTap && e.timeStamp - tap.at < 400 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 16;
@@ -165,8 +167,8 @@ export class NavigatorPanel extends Panel {
       g.restore();
     }
     const dz = app.viewport.deviceZoom();
-    // (also while the slider has the focus, which a click leaves on it: the zoom set by its double click, by the window
-    // resized after it or by the wheel moves the thumb; while it is dragged this is the value it already has)
+    // (also while the slider has the focus, reached with Tab: the zoom set by the window resized or by the wheel moves
+    // the thumb; while it is dragged this is the value it already has)
     const sv = String(Math.round(Math.log2(dz) * 100));
     if (this.slider.value !== sv) this.slider.value = sv;
     if (document.activeElement !== this.pct) this.pct.value = Math.round(dz * 1000) / 10 + '%';

@@ -240,7 +240,40 @@ test.describe('a single click and a drag of the zoom slider', () => {
     expectInStep(dragged, 'after the drag');
   });
 
-  test('leave the thumb following the zoom set elsewhere (the slider keeps the focus after a click)', async ({ app }) => {
+  // (Chromium leaves a slider pressed with the mouse focused, and the editor takes no keys from a field)
+  test('leave the keys to the editor: Ctrl+Z undoes right after them; reached with Tab, the slider keeps its arrow keys', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 3000, height: 2000, name: 'Large' });
+      await pp.addLayer({ name: 'One', fill: '#3366cc' });
+      await pp.addLayer({ name: 'Two', fill: '#cc3333' });
+    });
+    const step = () => app.evaluate(() => window.__photopane.history().index);
+    const n = await step();
+    const p = await sliderPoint(app, 0.85), q = await sliderPoint(app, 0.5);
+    await app.mouse.click(p.x, p.y);
+    await app.keyboard.press('Control+z');
+    await expect.poll(step, 'after a click').toBe(n - 1);
+    // (let go away from the slider too)
+    await app.mouse.move(p.x, p.y);
+    await app.mouse.down();
+    await app.mouse.move(q.x, q.y + 60, { steps: 5 });
+    await app.mouse.up();
+    await settle(app);
+    const dragged = await state(app);
+    await app.keyboard.press('Control+z');
+    await expect.poll(step, 'after a drag').toBe(n - 2);
+
+    await app.locator('.nav-zoom button').first().focus();
+    await app.keyboard.press('Tab');
+    await expect(slider(app)).toBeFocused();
+    for (let i = 0; i < 3; i++) await app.keyboard.press('ArrowRight');
+    await settle(app);
+    await expect(slider(app)).toBeFocused();
+    expect((await state(app)).slider).toBe(dragged.slider + 3);
+  });
+
+  test('leave the thumb following the zoom set elsewhere', async ({ app }) => {
     await app.evaluate(() => window.__photopane.newDocument({ width: 3000, height: 2000, name: 'Large' }));
     const p = await sliderPoint(app, 0.85);
     await app.mouse.click(p.x, p.y);

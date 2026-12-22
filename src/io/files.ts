@@ -3,7 +3,7 @@ import { Doc } from '../core/document';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
-import { openDialog, toast, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
+import { openDialog, toast, busy, dialogOpen, sideDialogOpen, nudgeSideDialog, confirmDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
 import { docSizeProblem } from '../ui/docdialogs';
@@ -12,7 +12,7 @@ import { readPpi, withPpi } from './resolution';
 import { ensureDocFonts } from '../ui/fontprompt';
 import { convertToSRGB } from '../core/colormgmt';
 import { resampleSharp } from '../ui/resample';
-import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, pickedOwnFile, sameFile, saveBaseName } from './saverules';
+import { Fmt, JPEG_NAME, baseName, fmtOf, hasLayers, isOwnFile, keptInPsd, pickedOwnFile, sameFile, saveBaseName, savesInPlace, typedBaseName } from './saverules';
 import { rememberRecent } from './recent';
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.psd';
@@ -516,6 +516,9 @@ async function jpegToPdf(jpeg: Blob, w: number, h: number): Promise<Blob> {
 /** Desktop app (Tauri) without the File System Access API (macOS WebView): system save dialog + file write. */
 const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 
+/** A browser without a save window of its own (Safari, Firefox): a file goes to the downloads, and is not written to again. */
+const onlyDownloads = () => !inTauri() && !(window as any).showSaveFilePicker;
+
 /**
  * Where a picture is to be written: the file given, else the one picked in the system's save window (the desktop
  * app's, by path, with no question from the webview; or the browser's); 'download' in a browser without one, null
@@ -633,34 +636,44 @@ function askFlatten(d: Doc, fmt: Fmt): Promise<'flatten' | 'saveAs' | 'cancel'> 
 
 /**
  * Ctrl+S writes the changes into the picture's own file, in its format; without a file, for a format PhotoPane does
- * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing), the save window, where the format is chosen.
- * A document with layers asks once before they are flattened into a flat file (on closing, the save window offers
- * PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window, which offers a
- * copy, until it is saved there. Resolves true once saved, false if not. `d`: the document saved, the one shown unless
- * another is given (a tab closing while the one shown has a tool's work under way, see App.saveBeforeClosing).
+ * not write (GIF, BMP, AVIF), and asNew (Save As, Save on closing a document not kept in a PSD), the save window, where
+ * the format is chosen. A document with layers asks once before they are flattened into a flat file (on closing, the
+ * save window offers PSD for it anyway); one opened from a PSD with what PhotoPane does not keep gets the save window,
+ * which offers a copy, until a PSD is saved there. Resolves true once a file is written, false if not (a document kept
+ * in a PSD and saved there as a flat file is still unsaved: see fileDialog). `d`: the document saved, the one shown
+ * unless another is given (a tab closing while the one shown has a tool's work under way, see App.saveBeforeClosing).
+ * `closing`: the document, or the app, closes once it is written, so the editor takes nothing meanwhile (a change made
+ * then, in another document saved already perhaps, would be gone with no question).
  */
-export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<boolean> {
+export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing = false): Promise<boolean> {
   if (!d) return false;
   const fmt = d.fileName ? fmtOf(d.fileName) : null;
-  if (!asNew && d.fileHandle && d.fileName && fmt && !d.psdLosses.length) {
+  if (!asNew && fmt && savesInPlace(d)) {
+    // (several pictures closing: a file just written for another tab of it goes through the save window, which asks)
+    const run = runWrites;
+    if (run && (await writtenInThisRun(d.fileHandle))) return fileDialog(true, d);
     if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
       if (a === 'saveAs') return fileDialog(true, d);
       flattenAgreed.add(d);
     }
-    const handle = d.fileHandle, name = d.fileName;
-    await askToWrite(handle);
-    await inTurn(async () => {
-      // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
-      // once written only if it is still at that step: a change made, or undone, while the file is being written is
-      // one more to save)
-      const step = savedStep(d);
-      // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
-      const blob = await encode(d, fmt, qualityFor(fmt), true);
-      await writeTarget(handle, blob, name);
-      if (hasAll(d, step, fmt)) d.dirty = false;
-    });
+    const handle = d.fileHandle, name = d.fileName!;
+    const hold = closing ? busy(t('app.saving'), undefined, { after: 400 }) : null;
+    try {
+      await askToWrite(handle);
+      await inTurn(async () => {
+        // (the picture is read as the encoding starts, once the saves asked for before are written; it is marked saved
+        // once written only if it is still at that step: a change made, or undone, while the file is being written is
+        // one more to save)
+        const step = savedStep(d);
+        // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
+        const blob = await encode(d, fmt, qualityFor(fmt), true);
+        await writeTarget(handle, blob, name);
+        run?.push(handle);
+        if (hasAll(d, step, fmt)) d.dirty = false;
+      });
+    } finally { hold?.close(); }
     rememberRecent(handle);
     toast(t('app.saved'));
     app.update('tabs');
@@ -672,7 +685,9 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc): Promise<
 export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
 
 /**
- * Save As: the file the document is kept in (PSD with layers by default); Ctrl+S then writes there.
+ * Save As: the file the document is kept in (PSD with layers by default); Ctrl+S then writes there. A document kept in
+ * a PSD (see keptInPsd) moves only to another PSD: a flat format is written as a file apart, and the document stays as
+ * it was, with its PSD and its unsaved changes.
  * Export As: a copy to publish or send (a PDF page, JPEG, PNG or WebP), optionally at another size; the
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
@@ -681,8 +696,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   if (!d) return Promise.resolve(false);
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered
-  // JPEG would flatten it and mark it saved (layers lost on closing without a warning)
-  let fmt: Fmt = saveAs ? (hasLayers(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
+  // JPEG would flatten it and mark it saved (layers lost on closing without a warning); so is one kept in a PSD
+  let fmt: Fmt = saveAs ? (hasLayers(d) || keptInPsd(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
   if (!formats.includes(fmt)) fmt = formats[0];
   let quality = qualityFor(fmt);
   // the qualities set in this window, kept per format once it is confirmed (not on Cancel)
@@ -701,7 +716,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   const dimsEl = el('span', { class: 'muted' });
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
-  const targetName = () => (nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_') || baseValue) + EXT[fmt];
+  const foot = el('p', { class: 'muted sm' });
+  const targetName = () => (typedBaseName(d, nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_'), fmt) || baseValue) + EXT[fmt];
   // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
   // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
   const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);
@@ -729,6 +745,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
     segBtns.forEach((b, i) => b.classList.toggle('on', formats[i] === fmt));
     extEl.textContent = EXT[fmt];
     hint.textContent = t('fmt.hint.' + fmt);
+    foot.textContent = !saveAs ? t('dlg.exportHint') : fmt === 'psd' || !keptInPsd(d) ? t(onlyDownloads() ? 'dlg.saveHintDownload' : 'dlg.saveHint')
+      : t(savesInPlace(d) ? 'dlg.saveHintApart' : 'dlg.saveHintApartAsk', d.fileName!);
     qualityRow.innerHTML = '';
     if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
     qualityRow.style.display = qualityRow.childElementCount ? '' : 'none';
@@ -775,7 +793,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
     el('div', { class: 'form-row' }, el('label', {}, ''), hint),
     sizeRow, qualityRow, exifRow,
     el('div', { class: 'form-row' }, el('label', {}, t('dlg.fileSize')), el('div', { class: 'save-result' }, sizeEl, dimsEl)),
-    el('p', { class: 'muted sm' }, t(saveAs ? 'dlg.saveHint' : 'dlg.exportHint')));
+    foot);
   renderRows();
   updateSize();
   // (settled once written, or false once the window is cancelled: closing a picture waits for it)
@@ -800,11 +818,16 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         withExif = keepExif;
       }
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
-      const f = fmt, q = quality, sz = saveAs ? undefined : size;
+      const q = quality, sz = saveAs ? undefined : size;
+      let f = fmt, apart = false, misnamed = false, savedAs = name;
       try {
         // the file is picked at once, the picture read and written in its turn (see inTurn)
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
+        savedAs = h.name || name;
+        // (a PSD picked in the system's window for another format, its own perhaps, is written as a PSD: a picture without
+        // its layers never takes a PSD's place)
+        if (fmtOf(savedAs) === 'psd') f = 'psd';
         // (the picture's own JPEG picked in the system's window keeps its metadata too, as Ctrl+S over it does)
         if (f === 'jpeg' && !withExif && (await pickedOwnFile(h, d.fileHandle))) withExif = true;
         await askToWrite(h);
@@ -814,7 +837,18 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           await writeTarget(h, await encode(d, f, q, withExif, sz), name);
           if (runWrites && h !== 'download') runWrites.push(h);
           if (!saveAs) return;
-          if (h !== 'download') { d.fileHandle = h; d.fileName = h.name || name; d.name = baseName(d.fileName!); rememberRecent(h); }
+          // a file apart, the document as it was, with its own file, metadata, losses and unsaved changes: a flat file of
+          // one kept in a PSD; and a PSD given a name that is no PSD's in the system's window ("photo.jpg", "photo"),
+          // which PhotoPane opens only once renamed
+          misnamed = f === 'psd' && fmtOf(savedAs) !== 'psd';
+          apart = misnamed || (f !== 'psd' && keptInPsd(d));
+          if (apart) {
+            if (!misnamed) rememberRecent(h);
+            // (the picture's own JPEG picked for that PSD: Ctrl+S would write a JPEG over it, so it is its file no more)
+            else if (await sameFile(h, d.fileHandle)) { d.fileHandle = null; d.dirty = true; }
+            return;
+          }
+          if (h !== 'download') { d.fileHandle = h; d.fileName = savedAs; d.name = baseName(savedAs); rememberRecent(h); }
           // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
           // the picture came from
           else { d.fileHandle = null; d.fileName = name; }
@@ -834,7 +868,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000);
         return false;
       }
-      toast(t(saveAs ? 'app.saved' : 'app.exported'));
+      if (apart) toast(`${t(misnamed ? 'app.savedPsdTo' : 'app.savedTo', savedAs)} ${savesInPlace(d) ? t('app.saveStill', d.fileName!) : t('app.saveAsks')}`, 'info', misnamed ? 10000 : 7000);
+      else toast(t(saveAs ? 'app.saved' : 'app.exported'));
       app.update('tabs');
       done(true);
     },

@@ -43,6 +43,13 @@ const D: Record<string, [string, string]> = {
   'drop.layer': ['Добавить на новый слой', 'Add to a new layer'],
   'drop.layers': ['Добавить на новые слои', 'Add to new layers'],
   'app.saved': ['Сохранено', 'Saved'],
+  'app.saving': ['Сохранение файла…', 'Saving the file…'],
+  // a file saved apart from the document's own: a JPEG, PNG, WebP or PDF of one kept in a PSD, or a PSD named otherwise
+  // in the system's window; then what Ctrl+S does (writes into the document's file, or opens the save window)
+  'app.savedTo': ['Сохранено в {0}.', 'Saved to {0}.'],
+  'app.savedPsdTo': ['PSD записан в файл {0}. Чтобы его открыть, добавьте к имени файла .psd.', 'The PSD was written to {0}. To open that file, add .psd to its name.'],
+  'app.saveStill': ['Ctrl+S по-прежнему сохраняет в {0}', 'Ctrl+S still saves to {0}'],
+  'app.saveAsks': ['Ctrl+S предложит сохранить PSD', 'Ctrl+S will offer to save a PSD'],
   'app.copied': ['Скопировано', 'Copied'],
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
@@ -1174,6 +1181,9 @@ const D: Record<string, [string, string]> = {
   'dlg.exportSize': ['Размер', 'Size'],
   'dlg.exportOk': ['Экспортировать', 'Export'],
   'dlg.saveHint': ['Документ останется связан с этим файлом — Ctrl+S будет сохранять изменения прямо в него.', 'The document stays linked to this file, so Ctrl+S will save right back into it.'],
+  'dlg.saveHintDownload': ['Файл попадёт в загрузки. Записать изменения в него же этот браузер не даёт, поэтому Ctrl+S снова откроет это окно.', 'The file goes to your downloads. This browser can\'t write changes back into it, so Ctrl+S will open this window again.'],
+  'dlg.saveHintApart': ['Сохраняет отдельный файл. Документ останется связан с {0}: Ctrl+S, как и раньше, сохраняет в PSD.', 'Saves a separate file. The document stays linked to {0}, so Ctrl+S still saves as PSD.'],
+  'dlg.saveHintApartAsk': ['Сохраняет отдельный файл. Документ останется связан с {0}: Ctrl+S предложит сохранить PSD.', 'Saves a separate file. The document stays linked to {0}, and Ctrl+S will offer to save a PSD.'],
   'dlg.exportHint': ['Сохраняет отдельную копию для публикации или отправки, не меняя исходный документ.', 'Saves a separate copy for sharing or publishing without changing your open document.'],
   // Ctrl+S into a JPEG, PNG, WebP or PDF of a document with layers
   'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],

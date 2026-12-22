@@ -28,6 +28,7 @@ import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc, savingInOneRun } from './io/files';
+import { keptInPsd } from './io/saverules';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
 import { MAX_BRUSH_SIZE } from './ui/sizecurve';
@@ -68,7 +69,7 @@ function keepExpanded(src: Doc, copy: Doc) {
 }
 
 /** The picture's own file is a PSD, which keeps its guides (no other format does). */
-const keepsGuides = (d: Doc) => /\.psd$/i.test(d.fileName ?? '');
+const keepsGuides = keptInPsd;
 
 export class App {
   docs: Doc[] = [];
@@ -505,10 +506,13 @@ export class App {
       const a = await askSaveChanges(doc.name);
       if (a === 'cancel') return false;
       if (a === 'discard') return true;
-      // (through the save window, where the format is chosen: a PSD beside the original JPEG, say; the picture's own
-      // name and format write over its file)
-      try { return (await saveDoc(true, doc)) && !doc.dirty; }
-      catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); return false; }
+      // (a document kept in a PSD is saved into it, as by Ctrl+S; any other through the save window, where the format is
+      // chosen: a PSD beside the original JPEG, say; the picture's own name and format write over its file. Where the
+      // window opens for a PSD too, one with what PhotoPane does not keep or with no file to write into, a flat file
+      // saved there leaves the document unsaved: it stays open)
+      try { return (await saveDoc(!keptInPsd(doc), doc, true)) && !doc.dirty; }
+      // (named: of several closed one after another, it may not be the one shown)
+      catch (err: any) { console.error(err); toast(`${doc.fileName ?? doc.name}: ${err?.message || err}`, 'error', 5000); return false; }
     } finally {
       // (the question, and the save window after it, took the keyboard from a text being typed in the picture that
       // stayed shown: it gets it back, so that the next key is typed, D and X among them, not taken for a shortcut)

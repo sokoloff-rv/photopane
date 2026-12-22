@@ -115,7 +115,7 @@ test.describe('the tab says the extension of the document\'s file', () => {
     expect(await ext(app)).toBeNull();
   });
 
-  test('Save As changes it at once: a PSD beside the picture, then a picture again; a download has none', async ({ app }) => {
+  test('Save As changes it at once: a picture in another format, then a PSD, which it stays after a picture is saved; a download has none', async ({ app }) => {
     await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'photo.png'); }, await quartersFile(app, 64, 48));
     const saveAs = async (format: string, name?: string) => {
       await app.keyboard.press('Control+Shift+s');
@@ -125,16 +125,24 @@ test.describe('the tab says the extension of the document\'s file', () => {
       await save.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(app.locator('.dlg')).toHaveCount(0);
     };
+    const edit = () => app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#000000'));
     expect(await ext(app)).toBe('.png');
-    await saveAs('PSD');
-    expect(await ext(app)).toBe('.psd');
     await saveAs('JPEG');
     expect(await ext(app)).toBe('.jpg');
     // (what it says is where Ctrl+S writes)
-    await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#000000'));
+    await edit();
     await app.keyboard.press('Control+s');
     await waitForWrites(app, 'photo.jpg', 2);
-    await app.evaluate(() => window.__photopane.savePicker('none'));
+    await saveAs('PSD');
+    expect(await ext(app)).toBe('.psd');
+    await saveAs('WebP');
+    expect([await ext(app), await title(app)]).toEqual(['.psd', 'photo.psd — 64×48']);
+    await edit();
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'photo.psd', 2);
+    expect((await memoryFile(app, 'photo.webp'))?.writes).toBe(1);
+
+    await app.evaluate(async b => { const pp = window.__photopane; await pp.closeAll(); pp.savePicker('none'); await pp.openFile(b, 'photo.png'); }, await quartersFile(app, 64, 48));
     await saveAs('WebP', 'cover');
     // (the tab and its tooltip name the same picture, not the file downloaded)
     await expect(active(app)).toHaveText('photo');

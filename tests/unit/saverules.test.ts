@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { fmtOf, hasLayers, isOwnFile, baseName, ownExtension, saveBaseName, sameFile } from '../../src/io/saverules';
+import { fmtOf, hasLayers, isOwnFile, keptInPsd, baseName, ownExtension, saveBaseName, sameFile, savesInPlace, typedBaseName } from '../../src/io/saverules';
 import { Layer, newRasterLayer, defaultEffect } from '../../src/core/layer';
 
 const doc = (...layers: Layer[]) => ({ layers });
@@ -46,6 +46,44 @@ describe('the extension of the document\'s own file, for the tab', () => {
     ['a GIF', { fileHandle: {}, fileName: 'anim.gif' }], ['a BMP', { fileHandle: {}, fileName: 'old.bmp' }], ['an AVIF', { fileHandle: {}, fileName: 'new.avif' }],
   ])('there is none for %s', (_what, d) => {
     expect(ownExtension(d)).toBe('');
+  });
+});
+
+describe('a document kept in a PSD', () => {
+  it('has a PSD for its file, in any spelling (one downloaded, or opened without access to its file, too)', () => {
+    for (const fileName of ['art.psd', 'ART.PSD', 'a.b.psd']) expect(keptInPsd({ fileName })).toBe(true);
+  });
+  it('is not a new picture, a copy, or one kept in another format', () => {
+    for (const fileName of [null, '', 'photo.jpg', 'photo.psd.jpg', 'psd', 'anim.gif']) expect(keptInPsd({ fileName })).toBe(false);
+  });
+});
+
+describe('whether Ctrl+S writes into the document\'s file with no save window', () => {
+  const psd = { fileHandle: {}, fileName: 'art.psd', psdLosses: [] as string[] };
+  it('it does with a file of a format that is written', () => {
+    expect(savesInPlace(psd)).toBe(true);
+    expect(savesInPlace({ ...psd, fileName: 'photo.JPG' })).toBe(true);
+  });
+  it('not without a file to write into, for another format, or over a PSD with what is not kept', () => {
+    expect(savesInPlace({ ...psd, fileHandle: null })).toBe(false);
+    expect(savesInPlace({ ...psd, fileName: null })).toBe(false);
+    expect(savesInPlace({ ...psd, fileName: 'anim.gif' })).toBe(false);
+    expect(savesInPlace({ ...psd, psdLosses: ['alpha'] })).toBe(false);
+  });
+});
+
+describe('a name typed in the save window', () => {
+  const none = { fileHandle: null, fileName: null };
+  it.each<[string, Parameters<typeof typedBaseName>[2], string]>([
+    ['photo.psd', 'psd', 'photo'], ['photo.PSD', 'psd', 'photo'], ['photo.jpg', 'jpeg', 'photo'], ['photo.jpeg', 'jpeg', 'photo'], ['a.b.png', 'png', 'a.b'],
+    ['.psd', 'psd', ''],
+  ])('%s for %s is %s: the format\'s own extension is not doubled', (typed, fmt, base) => expect(typedBaseName(none, typed, fmt)).toBe(base));
+  it.each<[string, Parameters<typeof typedBaseName>[2]]>([['photo', 'psd'], ['photo.jpg', 'psd'], ['photo.psd', 'jpeg'], ['Poster.v2', 'png']])('%s for %s stays whole', (typed, fmt) => {
+    expect(typedBaseName(none, typed, fmt)).toBe(typed);
+  });
+  it('a file named with the extension twice keeps its name', () => {
+    expect(typedBaseName({ fileHandle: {}, fileName: 'photo.psd.psd' }, 'photo.psd', 'psd')).toBe('photo.psd');
+    expect(typedBaseName({ fileHandle: {}, fileName: 'photo.psd' }, 'photo.psd', 'psd')).toBe('photo');
   });
 });
 

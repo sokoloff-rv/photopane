@@ -25,6 +25,21 @@ export const fmtOf = (name: string): Fmt | null => (/\.psd$/i.test(name) ? 'psd'
   : /\.pdf$/i.test(name) ? 'pdf' : JPEG_NAME.test(name) ? 'jpeg' : null);
 
 /**
+ * Whether the document is kept in a PSD: opened from one, or saved as one at least once. It stays tied to that PSD (or
+ * to the next one it is saved as): Ctrl+S writes there, and Save As into a flat format makes a file apart, which changes
+ * nothing about the document. So no picture without its layers takes the PSD's place, and the document is not marked
+ * saved while its PSD is not.
+ */
+export const keptInPsd = (d: Pick<Doc, 'fileName'>): boolean => !!d.fileName && fmtOf(d.fileName) === 'psd';
+
+/**
+ * Whether Ctrl+S writes into the document's own file with no save window: it has one, in a format PhotoPane writes, and
+ * is no PSD with what PhotoPane does not keep.
+ */
+export const savesInPlace = (d: Pick<Doc, 'fileHandle' | 'fileName' | 'psdLosses'>): boolean =>
+  !!d.fileHandle && !!d.fileName && !!fmtOf(d.fileName) && !d.psdLosses.length;
+
+/**
  * The extension of the document's own file, as its name has it (".psd", ".JPG"), for the tab: what Ctrl+S saves. ''
  * where that is not known until the save window: with no file to write into (a new picture, a copy, one the browser
  * opened without access to its file or saved as a download) and for a format PhotoPane does not write. A PSD with what
@@ -51,6 +66,14 @@ export function hasLayers(d: Pick<Doc, 'layers'>): boolean {
 export function isOwnFile(d: Pick<Doc, 'fileHandle' | 'fileName'>, fmt: Fmt, name: string): boolean {
   return !!d.fileHandle && !!d.fileName && fmtOf(d.fileName) === fmt && baseName(d.fileName) === baseName(name);
 }
+
+/**
+ * What was typed in the save window's name field, without the extension the window adds itself, typed all the same
+ * ("photo.psd" for a PSD, "photo.jpeg" for a JPEG). Another one is a part of the name, as is that of a file named so
+ * already ("photo.psd.psd", offered as "photo.psd").
+ */
+export const typedBaseName = (d: Pick<Doc, 'fileHandle' | 'fileName'>, typed: string, fmt: Fmt): string =>
+  (fmtOf(typed) === fmt && !isOwnFile(d, fmt, `${typed}.${fmt}`) ? baseName(typed) : typed);
 
 /**
  * A desktop path as one file has it however it is written: a Windows path in lower case with backslashes, any path in

@@ -614,7 +614,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }
-.toast { background: var(--toast-bg); backdrop-filter: blur(20px); color: var(--text); padding: 7px 14px; border-radius: 8px; box-shadow: var(--shadow); transition: opacity 0.25s, transform 0.25s; }
+.toast { background: var(--toast-bg); backdrop-filter: blur(20px); color: var(--text); padding: 7px 14px; border-radius: 8px; box-shadow: var(--shadow); transition: opacity 0.25s, transform 0.25s; overflow-wrap: anywhere; }
 .toast.error { color: var(--error-text); }
 /* what keeps a window's action from working, said in it (the same colour as an error toast) */
 .warn-text { color: var(--error-text); line-height: 1.4; }
@@ -902,6 +902,7 @@ body.busy-cursor, body.busy-cursor * { cursor: var(--cursor-progress) !important
 .save-formats { flex: 1; }
 .save-formats .seg-btn { flex: 1; }
 .save-hint { flex: 1; line-height: 1.35; }
+.save-form > p { overflow-wrap: anywhere; }
 .save-dims { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 .save-result { display: flex; gap: 10px; align-items: baseline; }
 

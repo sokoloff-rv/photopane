@@ -5,7 +5,7 @@ import { gradientCanvas } from './gradient';
 import { createCanvas, ctx2d, Rect, rectIntersect, alphaBounds } from './util';
 import { css, RGB } from './color';
 import { distanceTransform } from './selection';
-import { hooks, previews, Space, ComposeOpts } from './render';
+import { canvasHolds, heldArea, hooks, previews, Space, ComposeOpts } from './render';
 import { blurChannel, blurReach, canvasBlurWorks, drawBlurred } from './blur';
 
 /*
@@ -24,16 +24,6 @@ function extent(fx: LayerEffects): number {
   for (const s of on(fx.stroke)) if (s.position !== 'inside') e = Math.max(e, s.size);
   if (fx.bevel.enabled && fx.bevel.style !== 'inner') e = Math.max(e, fx.bevel.size * 1.5);
   return Math.ceil(e) + 4;
-}
-
-/**
- * Sides of the area effects are made over beyond which the layer goes on (it was cut there by the document's or the
- * view's edge): inner effects carry its edge on past them instead of taking that cut for the layer's edge.
- */
-interface Open { l: boolean; t: boolean; r: boolean; b: boolean }
-/** The sides of area R that content extending over E is cut at. */
-function openSides(R: Rect, E: Rect): Open {
-  return { l: E.x < R.x, t: E.y < R.y, r: E.x + E.w > R.x + R.w, b: E.y + E.h > R.y + R.h };
 }
 
 /* ---------- a layer's effects made, and drawn over what lies below ---------- */
@@ -174,11 +164,30 @@ const previewCache = new WeakMap<Layer, Kept>();
 /** The opacity of the layer's own pixels under its effects (groups have none of their own). */
 const fillOf = (l: Layer) => (l.isGroup ? 1 : l.fillOpacity);
 
-/** The area a layer's effects are made over at full size, and the key of the result there. */
-function fullArea(l: Layer, W: number, H: number, o: ComposeOpts): { R: Rect; key: string } | null {
-  const fx = l.effects, ext = extent(fx);
-  const base: Rect = l.isGroup ? { x: 0, y: 0, w: W, h: H } : { x: l.x - ext, y: l.y - ext, w: l.canvas.width + ext * 2, h: l.canvas.height + ext * 2 };
-  const R = rectIntersect(base, { x: 0, y: 0, w: W, h: H });
+/**
+ * How far past the edge of a canvas holding the layer its effects have to be made to be right within it: one pixel, for
+ * the layer's edge to be found where it ends at the canvas's own edge too (an inner stroke runs along it as along any
+ * other); more where the shape grown by a spread, or a bevel's shading around it, is blurred and moved from out there.
+ */
+function roomPast(fx: LayerEffects): number {
+  let e = 0;
+  for (const s of on(fx.dropShadow)) if (s.spread > 0) e = Math.max(e, s.distance + blurReach((s.size * (100 - s.spread)) / 200) + 1);
+  const g = fx.outerGlow, b = fx.bevel;
+  if (g.enabled && g.spread > 0 && g.technique !== 'precise') e = Math.max(e, blurReach((g.size * (100 - g.spread)) / 200) + 1);
+  if (b.enabled && b.style !== 'inner' && b.soften > 0) e = Math.max(e, blurReach(b.soften / 2) + 1);
+  return Math.ceil(e) + 1;
+}
+
+/** The area the effects of a layer over r are made over: with what they reach around it, as far as `held` and roomPast. */
+function roomFor(r: Rect, fx: LayerEffects, held: Rect): Rect | null {
+  const ext = extent(fx), p = [roomPast(fx), 1].find(p => canvasHolds(held.w + p * 2, held.h + p * 2)) ?? 0;
+  return rectIntersect({ x: r.x - ext, y: r.y - ext, w: r.w + ext * 2, h: r.h + ext * 2 }, { x: held.x - p, y: held.y - p, w: held.w + p * 2, h: held.h + p * 2 });
+}
+
+/** The area a layer's effects are made over at full size, and the key of the result there. `held`: see heldArea. */
+function fullArea(l: Layer, held: Rect, o: ComposeOpts): { R: Rect; key: string } | null {
+  const fx = l.effects;
+  const R = roomFor(l.isGroup ? held : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height }, fx, held);
   if (!R) return null;
   return { R, key: `${l.version}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${l.mask ? l.mask.enabled : ''}` };
 }
@@ -191,26 +200,27 @@ function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
 
 /**
  * Draw layer l, held by t, with its effects onto g (see hooks.compose): t holds the whole document at full size (sp
- * null), or the screen's preview in space sp (see render.ts), where they are made at its scale: a shadow 40 px wide at
- * full size is 10 px wide at 25 %, as it is seen there.
+ * null, or a full one: with what the layer has past the picture's edge), or the screen's preview in space sp (see
+ * render.ts), where they are made at its scale: a shadow 40 px wide at full size is 10 px wide at 25 %, as it is seen
+ * there.
  */
 export function composeEffects(l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) {
   const fx = l.effects;
   if (!hasEffects(fx)) return;
   const shape = o.shape ?? t;
   const content = o.shape ? { c: t.canvas, x: o.x, y: o.y } : null;
-  if (sp) { previewEffects(l, shape, g, W, H, sp, o, content); return; }
+  if (sp && !sp.full) { previewEffects(l, shape, g, W, H, sp, o, content); return; }
   // while a preview (free transform…) replaces the layer, its pixels are elsewhere than the layer canvas
-  // and change every frame: use the whole document and skip the cache
-  const live = previews.has(l.id);
+  // and change every frame: found on the canvas, and the cache skipped
+  const live = previews.has(l.id), ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
+  const held = { x: -ox, y: -oy, w: sp?.w ?? W, h: sp?.h ?? H };
   let R: Rect | null, key = '';
   if (live && !l.isGroup) {
     const ab = alphaBounds(shape.canvas);
     if (!ab) return;
-    const ext = extent(fx);
-    R = rectIntersect({ x: ab.x - ext, y: ab.y - ext, w: ab.w + ext * 2, h: ab.h + ext * 2 }, { x: 0, y: 0, w: W, h: H });
+    R = roomFor({ x: ab.x - ox, y: ab.y - oy, w: ab.w, h: ab.h }, fx, held);
   } else {
-    const a = fullArea(l, W, H, o);
+    const a = fullArea(l, held, o);
     R = a && a.R;
     if (a && !l.isGroup) key = a.key;
   }
@@ -218,19 +228,19 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D, g: CanvasR
   const hit = key ? cache.get(l) : undefined;
   let kept = hit && hit.key === key ? hit : null;
   if (!kept) {
-    const E = l.isGroup ? groupExtent(l) ?? { x: 0, y: 0, w: W, h: H } : live ? { x: 0, y: 0, w: W, h: H } : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
-    kept = { key, ...make(shape.canvas, R, E, fx, null, fillOf(l), o) };
+    const m = make(shape.canvas, { ...R, x: R.x + ox, y: R.y + oy }, fx, { x: ox, y: oy, w: W, h: H }, null, fillOf(l), o);
+    kept = { key, made: m.made, x: m.x - ox, y: m.y - oy };
     if (key) cache.set(l, kept);
   }
-  compose(g, kept.made, { x: kept.x + o.x, y: kept.y + o.y, sx: 1, sy: 1 }, o.opacity, content, o.part ?? null);
+  compose(g, kept.made, { x: kept.x + ox + o.x, y: kept.y + oy + o.y, sx: 1, sy: 1 }, o.opacity, content, o.part ?? null);
 }
 
 /**
  * Make the effects of the pixels of canvas c over area R (in its pixels), narrowed to where the pixels are with as much
- * around them as the effects reach (a layer's canvas is often much larger than what is on it). E: what the layer's
- * content extends over (see Open); bounds: see effectsOf, in R.
+ * around them as the effects reach (a layer's canvas is often much larger than what is on it). `doc`: the document, and
+ * bounds: see effectsOf, both in c's pixels.
  */
-function make(c: HTMLCanvasElement, R: Rect, E: Rect, fx: LayerEffects, bounds: Rect | null, fill: number, o: ComposeOpts): { made: Made; x: number; y: number } {
+function make(c: HTMLCanvasElement, R: Rect, fx: LayerEffects, doc: Rect, bounds: Rect | null, fill: number, o: ComposeOpts): { made: Made; x: number; y: number } {
   let src = crop(c, R);
   const b = alphaBounds(src);
   if (!b) return { made: { w: 0, h: 0, src: null, steps: [] }, x: R.x, y: R.y };
@@ -238,10 +248,10 @@ function make(c: HTMLCanvasElement, R: Rect, E: Rect, fx: LayerEffects, bounds: 
   const T = rectIntersect({ x: b.x - ext, y: b.y - ext, w: b.w + ext * 2, h: b.h + ext * 2 }, { x: 0, y: 0, w: R.w, h: R.h })!;
   if (T.w !== R.w || T.h !== R.h) {
     src = crop(src, T);
-    if (bounds) bounds = { ...bounds, x: bounds.x - T.x, y: bounds.y - T.y };
     R = { x: R.x + T.x, y: R.y + T.y, w: T.w, h: T.h };
   }
-  return { made: effectsOf(src, fx, bounds, fill, openSides(R, E), o.op, !!o.shape), x: R.x, y: R.y };
+  const at = (r: Rect) => ({ ...r, x: r.x - R.x, y: r.y - R.y });
+  return { made: effectsOf(src, fx, at(doc), bounds && at(bounds), fill, o.op, !!o.shape), x: R.x, y: R.y };
 }
 
 /** Effects for the screen's preview: `shape` holds the layer in space sp (its transform maps document points there). */
@@ -250,7 +260,7 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   const CW = shape.canvas.width, CH = shape.canvas.height;
   // the full-size result still holds (another layer is the one changing): shown reduced, as it is
   const live = previews.has(l.id);
-  const fa = !live && !l.isGroup ? fullArea(l, W, H, o) : null;
+  const fa = !live && !l.isGroup ? fullArea(l, heldArea(l, W, H, null), o) : null;
   const hit = fa ? cache.get(l) : undefined;
   if (fa && hit && hit.key === fa.key) {
     compose(g, hit.made, { x: hit.x * sp.sx + sp.ox + o.x, y: hit.y * sp.sy + sp.oy + o.y, sx: sp.sx, sy: sp.sy }, o.opacity, content);
@@ -258,25 +268,16 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   }
   const k = Math.sqrt(sp.sx * sp.sy);
   const fx = scaledEffects(l.effects, k);
-  const ext = extent(fx);
-  // the area in the canvas's pixels: the layer's (or, for a preview, its pixels') with the effects around, in the document
-  let base: Rect;
-  if (l.isGroup) base = { x: 0, y: 0, w: CW, h: CH };
-  else if (live) {
-    const ab = alphaBounds(shape.canvas);
-    if (!ab) return;
-    base = { x: ab.x - ext, y: ab.y - ext, w: ab.w + ext * 2, h: ab.h + ext * 2 };
-  } else {
-    const x0 = Math.floor(l.x * sp.sx + sp.ox) - ext, y0 = Math.floor(l.y * sp.sy + sp.oy) - ext;
-    const x1 = Math.ceil((l.x + l.canvas.width) * sp.sx + sp.ox) + ext, y1 = Math.ceil((l.y + l.canvas.height) * sp.sy + sp.oy) + ext;
-    base = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  // the area in the canvas's pixels: the layer's (or, for a preview, its pixels') with the effects around
+  const held = { x: 0, y: 0, w: CW, h: CH };
+  let base: Rect | null = held;
+  if (live && !l.isGroup) base = alphaBounds(shape.canvas);
+  else if (!l.isGroup) {
+    const x0 = Math.floor(l.x * sp.sx + sp.ox), y0 = Math.floor(l.y * sp.sy + sp.oy);
+    base = { x: x0, y: y0, w: Math.ceil((l.x + l.canvas.width) * sp.sx + sp.ox) - x0, h: Math.ceil((l.y + l.canvas.height) * sp.sy + sp.oy) - y0 };
   }
-  const dx0 = Math.floor(sp.ox), dy0 = Math.floor(sp.oy);
-  const doc = { x: dx0, y: dy0, w: Math.ceil(W * sp.sx + sp.ox) - dx0, h: Math.ceil(H * sp.sy + sp.oy) - dy0 };
-  const inDoc = rectIntersect(base, doc);
-  const R = inDoc && rectIntersect(inDoc, { x: 0, y: 0, w: CW, h: CH });
+  const R = base && roomFor(base, fx, held);
   if (!R) return;
-  const cut = R.w !== inDoc!.w || R.h !== inDoc!.h;
   const key = l.isGroup || live ? '' : `${fa?.key}|${R.x},${R.y},${R.w},${R.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
   const ph = key ? previewCache.get(l) : undefined;
   let kept = ph && ph.key === key ? ph : null;
@@ -284,37 +285,18 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
     // gradients (overlays, strokes) follow the bounds of the layer's content: when part of the layer lies out of view,
     // they are found on the whole layer, not on the part in view (the gradient would move as the view does)
     let bounds: Rect | null = null;
+    const cut = Math.max(l.x, 0) * sp.sx + sp.ox < -0.01 || Math.max(l.y, 0) * sp.sy + sp.oy < -0.01
+      || Math.min(l.x + l.canvas.width, W) * sp.sx + sp.ox > CW + 0.01 || Math.min(l.y + l.canvas.height, H) * sp.sy + sp.oy > CH + 0.01;
     if (usesBounds(fx) && !l.isGroup && !live && cut) {
       const b = contentBounds(l, W, H);
-      if (b) {
-        const x0 = b.x * sp.sx + sp.ox - R.x, y0 = b.y * sp.sy + sp.oy - R.y;
-        bounds = { x: x0, y: y0, w: b.w * sp.sx, h: b.h * sp.sy };
-      }
+      if (b) bounds = { x: b.x * sp.sx + sp.ox, y: b.y * sp.sy + sp.oy, w: b.w * sp.sx, h: b.h * sp.sy };
     }
-    // (where the layer, or a group's layers, are cut by the view or the document; a preview, by the document)
-    const ge = l.isGroup ? groupExtent(l) : null;
-    const E = live || (l.isGroup && !ge) ? doc
-      : ge ? { x: ge.x * sp.sx + sp.ox, y: ge.y * sp.sy + sp.oy, w: ge.w * sp.sx, h: ge.h * sp.sy }
-      : { x: l.x * sp.sx + sp.ox, y: l.y * sp.sy + sp.oy, w: l.canvas.width * sp.sx, h: l.canvas.height * sp.sy };
-    kept = { key, ...make(shape.canvas, R, E, fx, bounds, fillOf(l), o) };
+    const dx = Math.floor(sp.ox), dy = Math.floor(sp.oy);
+    const doc = { x: dx, y: dy, w: Math.ceil(W * sp.sx + sp.ox) - dx, h: Math.ceil(H * sp.sy + sp.oy) - dy };
+    kept = { key, ...make(shape.canvas, R, fx, doc, bounds, fillOf(l), o) };
     if (key) previewCache.set(l, kept);
   }
   compose(g, kept.made, { x: kept.x + o.x, y: kept.y + o.y, sx: 1, sy: 1 }, o.opacity, content);
-}
-
-/** What a group's visible layers cover (document pixels): the union of their canvases; null when none is shown. */
-function groupExtent(g: Layer): Rect | null {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  const walk = (p: Layer) => {
-    for (const c of p.children) {
-      if (!c.visible) continue;
-      if (c.isGroup) { walk(c); continue; }
-      x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y);
-      x1 = Math.max(x1, c.x + c.canvas.width); y1 = Math.max(y1, c.y + c.canvas.height);
-    }
-  };
-  walk(g);
-  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
 }
 
 /** Whether some effect lays a gradient over the content's bounds. */
@@ -377,9 +359,10 @@ function contentBounds(l: Layer, W: number, H: number): Rect | null {
  * outer glow, the outer bevel and the strokes' outer parts below the pixels; the pixels at the fill's opacity in the
  * layer's mode `op` with the effects inside them (gradient and color overlays, satin, inner glow, inner shadows, inner
  * bevel); the strokes' inner parts on top. `bounds`: those of the content in src, which gradients follow (found in
- * src when null). `open`: see Open. `clip`: src is the shape of a clipping mask's base, its pixels given when drawing.
+ * src when null: within `doc`, the document's area there, as src may hold a part of what lies past it). `clip`: src is
+ * the shape of a clipping mask's base, its pixels given when drawing.
  */
-function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, bounds: Rect | null, fill: number, open: Open, op: GlobalCompositeOperation, clip: boolean): Made {
+function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, doc: Rect, bounds: Rect | null, fill: number, op: GlobalCompositeOperation, clip: boolean): Made {
   const w = src.width, h = src.height;
   const data = ctx2d(src).getImageData(0, 0, w, h);
   const A = new Uint8Array(w * h);
@@ -396,7 +379,7 @@ function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, bounds: Rect | null
   if (ow.enabled) addPart(steps, coverageCanvas(outerGlow(src, A, ow, cover < 1 ? keep() : null), w, h, ow.color), modeOf(ow.blend, ow.color), ow.opacity);
   const bevel = fx.bevel.enabled ? bevelMaps(src, A, w, h, fx.bevel) : null;
   if (bevel && fx.bevel.style !== 'inner') bevelParts(steps, bevel.outerHL, bevel.outerSH, fx.bevel, w, h);
-  if (usesBounds(fx)) bounds ??= alphaBounds(src, 8) || { x: 0, y: 0, w, h };
+  if (usesBounds(fx)) bounds ??= boundsIn(A, w, h, doc) ?? { x: 0, y: 0, w, h };
   const dist = distances(A, w, h);
   const strokes = on(fx.stroke).reverse().map(s => ({ s, m: strokeMaps(A, w, h, s, s.position !== 'inside' ? keep() : null, dist) }));
   for (const { s, m } of strokes) if (m.outer) addPart(steps, strokeCanvas(m.outer, s, bounds, w, h), modeOf(s.blend, s.fill === 'color' ? s.color : null), s.opacity);
@@ -406,10 +389,10 @@ function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, bounds: Rect | null
   for (const s of on(fx.gradientOverlay).reverse()) addPart(inner, gradientCanvas(s, bounds!, w, h), modeOf(s.blend, null), s.opacity);
   for (const s of on(fx.colorOverlay).reverse()) addPart(inner, filled(css(s.color), w, h), modeOf(s.blend, s.color), s.opacity);
   const st = fx.satin;
-  if (st.enabled) addPart(inner, coverageCanvas(satin(A, w, h, open, st), w, h, st.color), modeOf(st.blend, st.color), st.opacity);
+  if (st.enabled) addPart(inner, coverageCanvas(satin(A, w, h, st), w, h, st.color), modeOf(st.blend, st.color), st.opacity);
   const ig = fx.innerGlow;
-  if (ig.enabled) addPart(inner, coverageCanvas(innerGlow(A, w, h, open, ig), w, h, ig.color), modeOf(ig.blend, ig.color), ig.opacity);
-  for (const s of on(fx.innerShadow).reverse()) addPart(inner, innerShadow(A, w, h, open, s), modeOf(s.blend, s.color), s.opacity);
+  if (ig.enabled) addPart(inner, coverageCanvas(innerGlow(A, w, h, ig), w, h, ig.color), modeOf(ig.blend, ig.color), ig.opacity);
+  for (const s of on(fx.innerShadow).reverse()) addPart(inner, innerShadow(A, w, h, s), modeOf(s.blend, s.color), s.opacity);
   if (bevel && fx.bevel.style !== 'outer') bevelParts(inner, bevel.innerHL, bevel.innerSH, fx.bevel, w, h);
   const parts = inner as Part[];
 
@@ -486,6 +469,20 @@ function underShape(A: Uint8Array, w: number, h: number, cover: number): Float32
     keep[i] = k;
   }
   return keep;
+}
+
+/** The box around the pixels of an alpha map (w × h) above 8 (of 255) within `part` of it; null when there are none. */
+function boundsIn(A: Uint8Array, w: number, h: number, part: Rect): Rect | null {
+  const px = Math.max(0, part.x), py = Math.max(0, part.y), qx = Math.min(w, part.x + part.w), qy = Math.min(h, part.y + part.h);
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = py; y < qy; y++) for (let x = px, i = y * w + px; x < qx; x++, i++) {
+    if (A[i] <= 8) continue;
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    y1 = y;
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
 /** The highest of the eight values around pixel i. */
@@ -565,23 +562,10 @@ function grown(A: Uint8Array, w: number, h: number, r: number): Float32Array {
 
 /* ---------- glows and inner shadows ---------- */
 
-/**
- * The layer's alpha over the area grown by P on every side (W = w + 2P): nothing beyond the sides where the layer
- * ends, its edge carried on beyond those where it goes on (see Open).
- */
-function grownAlpha(A: Uint8Array, w: number, h: number, P: number, open: Open): Uint8Array {
-  const W = w + P * 2, H = h + P * 2;
-  const a = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) {
-    let sy = y - P;
-    if (sy < 0) { if (!open.t) continue; sy = 0; } else if (sy >= h) { if (!open.b) continue; sy = h - 1; }
-    const o = y * W, so = sy * w;
-    for (let x = 0; x < W; x++) {
-      let sx = x - P;
-      if (sx < 0) { if (!open.l) continue; sx = 0; } else if (sx >= w) { if (!open.r) continue; sx = w - 1; }
-      a[o + x] = A[so + sx];
-    }
-  }
+/** The layer's alpha over the area grown by P on every side (W = w + 2P): nothing beyond. */
+function grownAlpha(A: Uint8Array, w: number, h: number, P: number): Uint8Array {
+  const W = w + P * 2, a = new Uint8Array(W * (h + P * 2));
+  for (let y = 0; y < h; y++) a.set(A.subarray(y * w, (y + 1) * w), (y + P) * W + P);
   return a;
 }
 
@@ -611,13 +595,13 @@ function blurredAlpha(m: HTMLCanvasElement, ox: number, oy: number, w: number, h
  * Inner shadow: what lies outside the shape, grown into it by the choke, blurred by the rest of the size and moved
  * away from the light, over the whole of the shape (its transparency is applied later).
  */
-function innerShadow(A: Uint8Array, w: number, h: number, open: Open, s: InnerShadowFx): HTMLCanvasElement {
+function innerShadow(A: Uint8Array, w: number, h: number, s: InnerShadowFx): HTMLCanvasElement {
   const a = (s.angle * Math.PI) / 180;
   const dx = -Math.cos(a) * s.distance, dy = Math.sin(a) * s.distance;
   const hard = (s.size * s.choke) / 100, sigma = (s.size - hard) / 2;
   const P = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) + hard + blurReach(sigma)) + 2;
   const W = w + P * 2, H = h + P * 2;
-  const m = coverageCanvas(outsideOf(grownAlpha(A, w, h, P, open), W, H, hard), W, H, s.color);
+  const m = coverageCanvas(outsideOf(grownAlpha(A, w, h, P), W, H, hard), W, H, s.color);
   const c = createCanvas(w, h);
   drawBlurred(ctx2d(c), m, dx - P, dy - P, sigma);
   return c;
@@ -662,12 +646,12 @@ function outerGlow(src: HTMLCanvasElement, A: Uint8Array, s: OuterGlowFx, keep: 
  * Inner glow (0..1), over the whole of the shape: from the edges inwards (what lies outside, grown in by the choke and
  * blurred by the rest of the size, or by distance when precise), or from the middle out to the edges (the opposite).
  */
-function innerGlow(A: Uint8Array, w: number, h: number, open: Open, s: InnerGlowFx): Float32Array {
+function innerGlow(A: Uint8Array, w: number, h: number, s: InnerGlowFx): Float32Array {
   const hard = (s.size * s.choke) / 100;
   let v: Float32Array;
   if (s.technique === 'precise') {
     const P = Math.ceil(s.size) + 2, W = w + P * 2;
-    const a = grownAlpha(A, w, h, P, open);
+    const a = grownAlpha(A, w, h, P);
     const out = new Uint8Array(a.length);
     for (let i = 0; i < a.length; i++) out[i] = a[i] < 128 ? 1 : 0;
     const d = distanceTransform(out, W, h + P * 2);
@@ -681,7 +665,7 @@ function innerGlow(A: Uint8Array, w: number, h: number, open: Open, s: InnerGlow
   } else {
     const sigma = (s.size - hard) / 2;
     const P = Math.ceil(hard + blurReach(sigma)) + 2, W = w + P * 2, H = h + P * 2;
-    v = blurredAlpha(coverageCanvas(outsideOf(grownAlpha(A, w, h, P, open), W, H, hard), W, H, s.color), -P, -P, w, h, sigma);
+    v = blurredAlpha(coverageCanvas(outsideOf(grownAlpha(A, w, h, P), W, H, hard), W, H, s.color), -P, -P, w, h, sigma);
   }
   const center = s.source === 'center';
   for (let i = 0; i < v.length; i++) { const g = glowOf(v[i], s.range); v[i] = center ? 1 - g : g; }
@@ -813,11 +797,11 @@ function bevelParts(list: Step[], hl: Float32Array, sh: Float32Array, b: BevelFx
  * Satin (0..1), over the whole of the shape: two copies of it moved apart along the angle by the distance and blurred
  * by the size, where they differ, through its contour (inverted: the opposite).
  */
-function satin(A: Uint8Array, w: number, h: number, open: Open, s: SatinFx): Float32Array {
+function satin(A: Uint8Array, w: number, h: number, s: SatinFx): Float32Array {
   const a = (s.angle * Math.PI) / 180;
   const dx = Math.cos(a) * s.distance, dy = -Math.sin(a) * s.distance, sigma = s.size / 2;
   const P = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) + blurReach(sigma)) + 2, W = w + P * 2, H = h + P * 2;
-  const ga = grownAlpha(A, w, h, P, open);
+  const ga = grownAlpha(A, w, h, P);
   const cov = new Float32Array(ga.length);
   for (let i = 0; i < ga.length; i++) cov[i] = ga[i] / 255;
   const m = coverageCanvas(cov, W, H, s.color);

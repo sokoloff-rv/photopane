@@ -417,7 +417,8 @@ export class TransformTool extends Tool {
     // picture at its full size (drawn again once zoomed in or moved, see viewChanged)
     const v = app.viewport, shown = v.doc === d, z = shown ? d.zoom * v.dpr : s, fine = 0.25 * s / z;
     let tolOf: (t: Rect) => number = () => fine, inView: Rect | null = null;
-    const full = cw === d.width && ch === d.height && T.isIdentity;
+    // (the whole picture at its full size; a layer with effects may have room around it there: see render.ts, heldArea)
+    const full = T.a === 1 && T.b === 0 && T.c === 0 && T.d === 1 && T.e >= 0 && T.f >= 0 && T.e + d.width <= cw && T.f + d.height <= ch;
     if (s >= 0.999 && shown) {
       const seen = viewRect(v, d), coarse = Math.max(fine, 1), iv = inView = deviceBox(T, seen);
       tolOf = t => (rectIntersect(t, iv) ? fine : coarse);

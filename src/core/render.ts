@@ -1,5 +1,5 @@
 import { Layer, LayerEffects, compositeOp, hasEffects } from './layer';
-import { createCanvas, ctx2d } from './util';
+import { createCanvas, ctx2d, rectIntersect, rectUnion } from './util';
 import type { Doc } from './document';
 
 /** Temporary replacement drawing of a layer (free transform preview etc.), in document coordinates. */
@@ -8,9 +8,10 @@ export const previews = new Map<number, (g: CanvasRenderingContext2D) => void>()
 /**
  * Where the picture is drawn: document point (x, y) lands on pixel (x·sx + ox, y·sy + oy) of a w × h canvas. The
  * screen's preview while the picture keeps changing (a drag, a slider) is the part of it in view at the size it is
- * shown there (see Doc.previewComposite); the composite itself is the whole picture at full size.
+ * shown there (see Doc.previewComposite); the composite itself is the whole picture at full size (`full`: that one, with
+ * room around it for what a layer with effects has past the picture's edge, see grownFor).
  */
-export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number }
+export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number; full?: boolean }
 
 /**
  * How a layer with effects is drawn onto what lies below it (see hooks.compose): with this opacity, its own pixels
@@ -28,7 +29,7 @@ export interface ComposeOpts {
  * Hooks for layer style rendering, installed by the effects module. `compose` draws layer l, held by t, with its
  * effects onto g, which holds what lies below it (shadows and glows blend with that in their own modes): t at full
  * size over the document (sp null), or in space sp. `reach`: how far (document pixels) the effects reach past the
- * layer's pixels.
+ * layer's pixels, or into them.
  */
 export const hooks: {
   compose: ((l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => void) | null;
@@ -56,19 +57,30 @@ function poolFor(W: number, H: number) {
   trimPool();
 }
 /**
+ * A picture at full size with room around it (Space.full) is drawn on canvases larger than it by a multiple of this,
+ * the same both ways, or on one kept with more room: layers that go past its edges, each by its own amount, share them.
+ * (Made to measure, one as large as the picture was made anew for every such layer on each dab of a brush.)
+ */
+const ROOM_STEP = 256;
+/**
  * A cleared temporary canvas of the size being composited, drawn on in document coordinates (W × H at full size, or
  * the current space). (One of that size from the pool: the screen's preview and the full picture use different sizes.)
  */
 function acquire(W: number, H: number): CanvasRenderingContext2D {
-  const sp = space, cw = sp ? sp.w : W, ch = sp ? sp.h : H;
-  const i = pool.findIndex(c => c.width === cw && c.height === ch);
+  const sp = space;
+  let cw = sp ? sp.w : W, ch = sp ? sp.h : H, room = 0;
+  if (sp?.full) {
+    const r = Math.ceil(Math.max(cw - W, ch - H) / ROOM_STEP) * ROOM_STEP;
+    if (canvasHolds(W + r, H + r)) { room = r; cw = W + r; ch = H + r; }
+  }
+  const i = pool.findIndex(c => (room ? c.width - W >= room && c.width - W === c.height - H : c.width === cw && c.height === ch));
   const c = i >= 0 ? pool.splice(i, 1)[0] : createCanvas(cw, ch);
   const g = ctx2d(c);
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;
   g.globalCompositeOperation = 'source-over';
   g.filter = 'none';
-  g.clearRect(0, 0, cw, ch);
+  g.clearRect(0, 0, c.width, c.height);
   if (sp) g.setTransform(sp.sx, 0, 0, sp.sy, sp.ox, sp.oy);
   g.imageSmoothingQuality = 'low';
   return g;
@@ -311,12 +323,24 @@ function straightColour(src: HTMLCanvasElement, a: Box, level: number): CanvasRe
 
 /**
  * Where drawNode can leave pixels of a layer (`own`: its own pixels alone, without its effects), in document
- * coordinates; null where that is not known at once (a group, a preview drawing): anywhere.
+ * coordinates (a group: where its visible layers can); null where that is not known at once (a preview drawing): anywhere.
  */
 function reachOf(l: Layer, own: boolean): Box | null {
-  if (l.isGroup || previews.has(l.id)) return null;
+  if (previews.has(l.id)) return null;
+  let b: Box = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
+  if (l.isGroup) {
+    let u: Box | null = null;
+    for (const c of l.children) {
+      if (!c.visible) continue;
+      const r = reachOf(c, false);
+      if (!r) return null;
+      if (r.w > 0 && r.h > 0) u = rectUnion(u, r);
+    }
+    if (!u) return { x: 0, y: 0, w: 0, h: 0 };
+    b = u;
+  }
   const e = !own && hasEffects(l.effects) && hooks.reach ? Math.ceil(hooks.reach(l.effects)) : 0;
-  return { x: l.x - e, y: l.y - e, w: l.canvas.width + 2 * e, h: l.canvas.height + 2 * e };
+  return { x: b.x - e, y: b.y - e, w: b.w + 2 * e, h: b.h + 2 * e };
 }
 
 /**
@@ -398,15 +422,16 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
 function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
   const fx = hasEffects(base.effects) && !!hooks.compose;
   const fill = base.isGroup ? 1 : base.fillOpacity;
-  const outer = space, grow = fx ? grownFor(base.effects, W, H) : null;
+  const outer = space, part = partial, grow = fx ? grownFor(base, W, H) : null;
   if (grow) space = grow.sp;
   const level = scratchLevel++;
   try {
     const shape = acquire(W, H);
-    // (whole, not only within the part being composited again: the base's effects are made from it)
-    const part = partial;
+    // (whole, not only within the part being composited again: the base's effects are made from it; on larger canvases,
+    // the clipped layers too: that part is in the document's own pixels)
     if (fx) partial = null;
-    try { drawNode(base, shape, W, H, true, true); } finally { partial = part; }
+    drawNode(base, shape, W, H, true, true);
+    if (!grow) partial = part;
     const t = acquire(W, H);
     blitPx(t, shape.canvas, 1, 'source-over');
     // (a clipped layer changes t only where it meets the base, and only the part being composited again is used)
@@ -471,31 +496,45 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
       t.restore();
     }
     const tsp = space;
-    space = outer;
+    space = outer; partial = part;
     if (fx) hooks.compose!(base, t, g, W, H, tsp, { opacity: base.opacity, op: compositeOp(base.blend), x: grow?.x ?? 0, y: grow?.y ?? 0, shape, part: partial });
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);
   } finally {
-    space = outer;
+    space = outer; partial = part;
     if (--scratchLevel === 0) dropScratch();
   }
 }
 
+/** Whether a browser draws on a canvas this large: 32767 pixels a side, 16384 × 16384 in all. */
+export const canvasHolds = (w: number, h: number) => w <= 32767 && h <= 32767 && w * h <= 16384 * 16384;
+
 /**
- * Composited into only a part of the picture (the screen's preview of what is in view), a layer with effects is
- * drawn with as much around that part as they reach (a shadow cast into view by pixels just outside it): the space
- * grown by that much, within the document, and where that part lies in it. Null when nothing needs to be added.
+ * The area of the canvas a layer with effects is drawn on, in the pixels of the space composited into (null: the
+ * document at full size): that space, with what the layer has past its edges as far as the effects reach. A shadow is
+ * cast into view by pixels just outside it, and a stroke follows the layer's own edge past the picture's, which without
+ * them would be taken for it.
  */
-function grownFor(fx: LayerEffects, W: number, H: number): { sp: Space; x: number; y: number } | null {
-  const sp = space;
-  if (!sp || !hooks.reach) return null;
-  const r = hooks.reach(fx);
-  const mx = Math.ceil(r * sp.sx), my = Math.ceil(r * sp.sy);
-  const x0 = Math.max(-mx, Math.floor(sp.ox)), y0 = Math.max(-my, Math.floor(sp.oy));
-  const x1 = Math.min(sp.w + mx, Math.ceil(W * sp.sx + sp.ox)), y1 = Math.min(sp.h + my, Math.ceil(H * sp.sy + sp.oy));
-  if (x0 >= 0 && y0 >= 0 && x1 <= sp.w && y1 <= sp.h) return null;
-  return { sp: { w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0), sx: sp.sx, sy: sp.sy, ox: sp.ox - x0, oy: sp.oy - y0 }, x: x0, y: y0 };
+export function heldArea(l: Layer, W: number, H: number, sp: Space | null): Box {
+  const all = { x: 0, y: 0, w: sp ? sp.w : W, h: sp ? sp.h : H };
+  const sx = sp?.sx ?? 1, sy = sp?.sy ?? 1, ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
+  const r = hooks.reach ? hooks.reach(l.effects) : 0, mx = Math.ceil(r * sx), my = Math.ceil(r * sy);
+  let near: Box | null = { x: -mx, y: -my, w: all.w + 2 * mx, h: all.h + 2 * my };
+  const own = reachOf(l, true);
+  if (own) {
+    const x = Math.floor(own.x * sx + ox), y = Math.floor(own.y * sy + oy);
+    near = rectIntersect(near, { x, y, w: Math.ceil((own.x + own.w) * sx + ox) - x, h: Math.ceil((own.y + own.h) * sy + oy) - y });
+  }
+  const a = near ? rectUnion(all, near)! : all;
+  return canvasHolds(a.w, a.h) ? a : all;
+}
+
+/** The space a layer with effects is drawn in (see heldArea) and where it lies in the one composited into; null: that one. */
+function grownFor(l: Layer, W: number, H: number): { sp: Space; x: number; y: number } | null {
+  const sp = space ?? { w: W, h: H, sx: 1, sy: 1, ox: 0, oy: 0, full: true }, a = heldArea(l, W, H, space);
+  if (a.w === sp.w && a.h === sp.h) return null;
+  return { sp: { ...sp, w: a.w, h: a.h, ox: sp.ox - a.x, oy: sp.oy - a.y }, x: a.x, y: a.y };
 }
 
 /**
@@ -512,7 +551,7 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
       renderChildren(l.children, g, W, H);
       return;
     }
-    const outer = space, grow = fx ? grownFor(l.effects, W, H) : null;
+    const outer = space, grow = fx ? grownFor(l, W, H) : null;
     if (grow) space = grow.sp;
     try {
       const t = acquire(W, H);
@@ -540,7 +579,7 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
   // it, which are made from what it holds)
   let inPart = !!partial && !fx;
   for (let p = l.parent; inPart && p; p = p.parent) if (hasEffects(p.effects)) inPart = false;
-  const outer = space, grow = fx ? grownFor(l.effects, W, H) : null;
+  const outer = space, grow = fx ? grownFor(l, W, H) : null;
   if (grow) space = grow.sp;
   try {
     const t = inPart ? acquireIn(W, H, partial!) : acquire(W, H);

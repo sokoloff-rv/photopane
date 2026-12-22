@@ -7,6 +7,7 @@ import { hasEffects, type Layer } from './layer';
 import { cloneLayer, cropDocument, layerBounds } from './ops';
 import { relinkCopies } from './links';
 import { effectsReach } from './effects';
+import { canvasHolds } from './render';
 import { convertPixels } from './colorspace';
 import { groupReveal, pixelBounds } from './edges';
 import { unionBoxes, visibleBoxes } from './snapgeometry';
@@ -83,23 +84,17 @@ function shownBoundsOfCopies(d: Doc, copies: Layer[]): Rect | null {
 }
 
 /**
- * The largest picture drawn to find what styled copies show (see drawnBoundsOfCopies): a larger canvas a browser
- * refuses to draw, and reading one back takes gigabytes.
- */
-const DRAWN_BOUNDS_SIDE = 32767, DRAWN_BOUNDS_AREA = 16384 * 16384;
-
-/**
  * The box around what copies with a layer style show, as drawn (the style with them: a shadow cast to a side, the fill
  * at 0 %), in the document they came from; null when nothing of them shows. They are drawn alone, with room around
  * their pixels for what their styles reach (as docOfLayers does), and stay as they were. Copies lying too far apart
- * to be drawn together (two corners of a huge picture, see DRAWN_BOUNDS_AREA) are not drawn: then it is the box
+ * to be drawn together (two corners of a huge picture, see canvasHolds) are not drawn: then it is the box
  * around each one's pixels with the room its style may reach to all round.
  */
 function drawnBoundsOfCopies(copies: Layer[]): Rect | null {
   const b = boundsOfLayers(copies);
   if (!b) return null;
   const r = reachOfLayers(copies), ox = b.x - r, oy = b.y - r, W = b.w + 2 * r, H = b.h + 2 * r;
-  if (W > DRAWN_BOUNDS_SIDE || H > DRAWN_BOUNDS_SIDE || W * H > DRAWN_BOUNDS_AREA) {
+  if (!canvasHolds(W, H)) {
     return unionBoxes(copies.flatMap(c => {
       const own = boundsOfLayers([c]), e = reachOfLayers([c]);
       return own ? [{ x: own.x - e, y: own.y - e, w: own.w + 2 * e, h: own.h + 2 * e }] : [];

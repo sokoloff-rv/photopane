@@ -90,7 +90,15 @@ export function applyImageDialog() {
     return cpu!.out;
   };
   setSource();
-  if (!mask) previews.set(l.id, g => g.drawImage(gpu ? gpu.canvas : cpu!.out, 0, 0));
+  // (over the document area only, as OK puts it: what the layer has beyond it stays, and its effects follow that)
+  if (!mask) previews.set(l.id, g => {
+    g.drawImage(l.canvas, l.x, l.y);
+    g.save();
+    g.beginPath(); g.rect(0, 0, W, H); g.clip();
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(gpu ? gpu.canvas : cpu!.out, 0, 0);
+    g.restore();
+  });
   render();
 
   /* ----- the window ----- */

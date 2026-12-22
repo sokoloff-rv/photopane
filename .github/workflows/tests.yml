@@ -19,13 +19,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  checks:
     # a pull request from a branch of this repository is checked by its push already: only those from forks run here
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    # (the browser tests in two browsers take most of it: about 45 minutes by mid-December 2026, with the large
-    # pictures of the Free Transform tests)
-    timeout-minutes: 75
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,35 +38,61 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      # the browsers are kept between runs, under the version of Playwright that asks for them
+  # each browser on a machine of its own: together they took over 50 minutes by the end of December 2026, and one run was
+  # stopped by the machine among the large pictures of the Free Transform tests
+  browser:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    name: browser (${{ matrix.browser }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # the browser is kept between runs, under the version of Playwright that asks for it
       # (and under the runner's image: browsers built for one Ubuntu image are not restored onto another)
       - name: Playwright version
         id: playwright
         run: |
           echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
           echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-      - name: Browsers from the cache
+      - name: Browser from the cache
         id: browsers
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}-chromium-webkit
-      - name: Install the browsers
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}
+      - name: Install the browser
         if: steps.browsers.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium webkit
-      # (the browsers come from the cache; the system libraries they need do not)
-      - name: Install the browsers' system libraries
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      # (the browser comes from the cache; the system libraries it needs do not)
+      - name: Install the browser's system libraries
         if: steps.browsers.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium webkit
+        run: npx playwright install-deps ${{ matrix.browser }}
 
       - name: Browser tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- --project=${{ matrix.browser }}
+
+      # (a run stopped from outside, exit code 143 or 137, says nothing itself: whether the machine ran out of memory)
+      - name: Memory of the machine
+        if: ${{ !success() }}
+        run: |
+          free -m
+          sudo dmesg | grep -iE 'out of memory|killed process|oom' || echo 'No process was stopped for want of memory.'
 
       - name: Keep the report of failed browser tests
-        if: failure()
+        if: ${{ !success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-results
+          name: playwright-results-${{ matrix.browser }}
           path: test-results/
           retention-days: 7
           if-no-files-found: ignore

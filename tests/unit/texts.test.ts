@@ -21,12 +21,14 @@ describe('interface texts', () => {
   });
 
   it('a file that is open already: the messages name the files, and Help → Learn says that its tab is shown', () => {
-    for (const [L, one, many, given] of [[0, 'Файл «a.psd» уже открыт', 'Эти файлы уже открыты: a.psd, b.png', 'Файл «a.psd» был открыт в другой вкладке.'],
-      [1, '"a.psd" is already open', 'These files are already open: a.psd, b.png', '"a.psd" was open in another tab.']] as const) {
+    for (const [L, one, many, given, emptied] of [[0, 'Файл «a.psd» уже открыт', 'Эти файлы уже открыты: a.psd, b.png', 'Файл «a.psd» был открыт в другой вкладке.', 'Файл «a.psd» записать не удалось, и сейчас он пуст.'],
+      [1, '"a.psd" is already open', 'These files are already open: a.psd, b.png', '"a.psd" was open in another tab.', '"a.psd" could not be written and is empty now.']] as const) {
       setLang((['ru', 'en'] as Lang[])[L]);
       expect(t('app.alreadyOpen', 'a.psd')).toBe(one);
       expect(t('app.alreadyOpenMany', 'a.psd, b.png')).toBe(many);
       expect(t('app.fileGiven', 'a.psd')).toContain(given);
+      expect(t('app.fileEmptied', 'a.psd')).toContain(emptied);
+      expect(t('app.fileEmptiedOther', 'a.psd')).toContain(['Оба документа помечены как несохранённые', 'Both documents are marked as unsaved'][L]);
     }
     const learn = GUIDE.flatMap(s => s.items).find(i => i.t[1] === 'Open and create')!.d;
     expect(learn[0]).toContain('Файл, который уже открыт, второй раз не откроется: PhotoPane покажет его вкладку');

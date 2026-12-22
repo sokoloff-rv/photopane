@@ -890,14 +890,21 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
       const q = quality, sz = saveAs ? undefined : size;
       let f = fmt, apart = false, misnamed = false, given = false, savedAs = name;
+      // whether a browser's save window gave the file, which it has emptied, and the documents of that file in other tabs
+      let emptied = false, others: Doc[] = [];
       try {
         // the file is picked at once, the picture read and written in its turn (see inTurn)
         const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
         if (!h) return false;
         savedAs = h.name || name;
-        // (a browser's save window has emptied the file picked by now: a document of it in another tab is unsaved from here
-        // on, should the writing fail as well)
-        if (!h.tauriPath) for (const o of await tiedTo(h, app.docs, d)) { o.dirty = true; app.update('tabs'); }
+        // (a document of a file emptied so is unsaved from here on, as the page may be closed before the file is written. This
+        // one is saved once it is; Export, which saves nothing, leaves it be)
+        if (!own && h !== 'download' && !h.tauriPath) {
+          emptied = true;
+          others = await tiedTo(h, app.docs, d);
+          for (const o of others) o.dirty = true;
+          if (saveAs && (await sameFile(h, d.fileHandle))) d.dirty = true;
+        }
         // (a PSD picked in the system's window for another format, its own perhaps, is written as a PSD: a picture without
         // its layers never takes a PSD's place)
         if (fmtOf(savedAs) === 'psd') f = 'psd';
@@ -939,6 +946,13 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
         // (the window stays open: another name, format or folder can be tried, or the window cancelled)
         console.error(err);
         toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000);
+        // (the picture may be in no file now, though nothing in it has changed: the file may be the one it came from, which is
+        // not known of one dropped into the browser's window)
+        if (emptied) {
+          for (const o of [d, ...others]) o.dirty = true;
+          toast(t(others.length ? 'app.fileEmptiedOther' : 'app.fileEmptied', savedAs), 'error', 10000);
+          app.update('tabs');
+        }
         return false;
       }
       if (apart) toast(`${t(misnamed ? 'app.savedPsdTo' : 'app.savedTo', savedAs)} ${savesInPlace(d) ? t('app.saveStill', d.fileName!) : t('app.saveAsks')}`, 'info', misnamed ? 10000 : 7000);

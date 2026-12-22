@@ -461,6 +461,88 @@ test.describe('Ctrl+S: where the picture is written', () => {
     await expect.poll(async () => (await doc(app)).dirty).toBe(false);
   });
 
+  for (const [what, command, title] of [['Save As', 'saveAs', 'Save As'], ['Export', 'export', 'Export']]) {
+    test(`${what} into the picture's own file, picked in the browser's window, that fails: the file is empty, so the picture is unsaved, and a message says so`, async ({ app }) => {
+      await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+      // (the window empties the file picked in it as it closes, before the page is told which it is)
+      await app.evaluate(() => {
+        const w = window as any, f = window.__photopane.file('picture.png')!, begin = f.handle.createWritable, held = new Promise<void>(r => { w.__release = r; });
+        f.failWith = 'The disk is full';
+        w.showSaveFilePicker = async () => {
+          f.bytes = new Uint8Array(0);
+          return { ...f.handle, createWritable: async () => { w.__writing = true; await held; return begin(); } };
+        };
+      });
+      await app.evaluate(c => window.__photopane.run(c), command);
+      const save = dialog(app, title);
+      await save.getByRole('button', { name: 'PNG', exact: true }).click();
+      await save.locator('input.text-input').fill('another');
+      await save.locator('.btn.primary').click();
+      // (Save As: from the start, as the page may be closed before the file is written)
+      await app.waitForFunction(() => (window as any).__writing === true);
+      expect((await doc(app)).dirty).toBe(command === 'saveAs');
+      await app.evaluate(() => (window as any).__release());
+      await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"picture.png" could not be written and is empty now. The document is marked as unsaved: save it again.']);
+      expect((await memoryFile(app, 'picture.png'))!.bytes).toHaveLength(0);
+      await save.getByRole('button', { name: 'Cancel', exact: true }).click();
+      expect(await doc(app)).toMatchObject({ fileName: 'picture.png', hasFile: true, dirty: true });
+      await expect(app.locator('.tab.on .tab-name')).toHaveText('picture •');
+      // (closing it asks)
+      await app.evaluate(() => window.__photopane.run('close'));
+      await dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "picture" before closing?' }).getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(app.locator('.dlg')).toHaveCount(0);
+
+      await app.evaluate(() => { window.__photopane.file('picture.png')!.failWith = null; });
+      await app.keyboard.press('Control+s');
+      await waitForWrites(app, 'picture.png');
+      await expect.poll(async () => (await doc(app)).dirty).toBe(false);
+      expectColor((await decode(app, (await memoryFile(app, 'picture.png'))!.bytes, [[2, 2]])).colors[0], [224, 32, 32, 255], 0);
+    });
+  }
+
+  test('a picture dropped into the browser\'s window, saved over the file it came from, that fails: it is unsaved, and a message says so', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    await app.locator('.viewport:not(.hidden)').drop({ files: { name: 'dropped.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') } });
+    await expect(app.locator('.tab.on .tab-name')).toHaveText('dropped');
+    // (which file it came from the program is not told)
+    expect(await doc(app)).toMatchObject({ hasFile: false, dirty: false });
+    await app.evaluate(() => {
+      const pp = window.__photopane, w = window as any;
+      pp.savePicker('memory');
+      const pick = w.showSaveFilePicker;
+      w.showSaveFilePicker = async (o: { suggestedName?: string }) => { const h = await pick(o); pp.file(o.suggestedName!)!.failWith = 'The disk is full'; return h; };
+    });
+    await app.keyboard.press('Control+s');
+    const save = dialog(app, 'Save As');
+    await save.getByRole('button', { name: 'PNG', exact: true }).click();
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"dropped.png" could not be written and is empty now. The document is marked as unsaved: save it again.']);
+    await save.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(app.locator('.tab.on .tab-name')).toHaveText('dropped •');
+    await app.evaluate(() => window.__photopane.run('close'));
+    await expect(dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "dropped" before closing?' })).toBeVisible();
+  });
+
+  test('Save As under the picture\'s own name, or Ctrl+S, that fails leaves the file as it was: a picture with no changes stays saved', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), png);
+    await app.evaluate(() => { window.__photopane.file('picture.png')!.failWith = 'The disk is full'; });
+    await app.keyboard.press('Control+s');
+    await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full']);
+    await app.evaluate(() => { window.__photopane.file('picture.png')!.failWith = 'The disk is gone'; });
+    await app.keyboard.press('Control+Shift+s');
+    const save = dialog(app, 'Save As');
+    await save.getByRole('button', { name: 'PNG', exact: true }).click();
+    await save.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(app.locator('.toast.error').last()).toHaveText('Error: The disk is gone');
+    expect(await writes(app, 'picture.png')).toBe(0);
+    await save.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    expect(await app.locator('.toast', { hasText: 'is empty now' }).count()).toBe(0);
+    expect(b64((await memoryFile(app, 'picture.png'))!.bytes)).toBe(png);
+    expect(await doc(app)).toMatchObject({ hasFile: true, dirty: false });
+  });
+
   test('after Save As fell back to a download, Ctrl+S asks again and does not write into the file the picture came from', async ({ app }) => {
     await app.evaluate(b => { window.__photopane.savePicker('none'); return window.__photopane.openFile(b, 'photo.jpg'); }, await quartersFile(app, 64, 48, 'image/jpeg'));
     await app.keyboard.press('Control+Shift+s');

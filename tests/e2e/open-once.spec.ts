@@ -371,6 +371,7 @@ test.describe('in the desktop app', () => {
     await app.evaluate(() => window.__photopane.run('saveAs'));
     await confirmSave(app, 'PNG', 'b');
     await expect(message(app, 'The disk is full')).toBeVisible();
+    await expect(app.locator('.toast.error')).toHaveCount(1);
     await dialog(app, 'Save As').getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await info(app, b)).toMatchObject({ hasFile: true, dirty: false });
     expect(b64(await disk(app, B))).toBe(png);
@@ -608,6 +609,11 @@ test.describe('a file saved over from another tab, in a browser', () => {
     await browserWindows(page, { save: first[0] });
     return ids;
   }
+  /** Writing into the file ends only once `__release` is called; `__writing`: it has begun. */
+  const holdWrite = (page: Page, name: string) => page.evaluate(name => {
+    const w = window as any, h = window.__photopane.file(name)!.handle, begin = h.createWritable, held = new Promise<void>(r => { w.__release = r; });
+    h.createWritable = async () => { const ws = await begin(); w.__writing = true; return { write: ws.write, close: async () => { await held; await ws.close(); } }; };
+  }, name);
   /** The first document as it is left: whole, unsaved, with no file; Ctrl+S in it opens the save window, closing it asks. */
   async function leftWhole(page: Page, id: number, name: string, color: number[] = QUARTERS.red) {
     expect(await info(page, id)).toMatchObject({ name, hasFile: false, dirty: true, steps: ['h.open'] });
@@ -692,9 +698,15 @@ test.describe('a file saved over from another tab, in a browser', () => {
   test('a write that fails: the file picked is empty by then, so the document that had it is unsaved, and still tied to it', async ({ app }) => {
     const [one] = await two(app, ['one.png', await quartersFile(app, 64, 48)], ['two.png', await quartersFile(app, 64, 48)]);
     await app.evaluate(() => { window.__photopane.file('one.png')!.failWith = 'The disk is full'; });
+    await holdWrite(app, 'one.png');
     await app.keyboard.press('Control+Shift+s');
     await confirmSave(app, 'PNG', 'one');
+    // (at once: the page may be closed before the file is written)
+    await app.waitForFunction(() => (window as any).__writing === true);
+    expect((await info(app, one)).dirty).toBe(true);
+    await app.evaluate(() => (window as any).__release());
     await expect(message(app, 'The disk is full')).toHaveCount(1);
+    await expect(message(app, '"one.png", open in another tab, could not be written and is empty now. Both documents are marked as unsaved: save them again.')).toHaveCount(1);
     await expect(tab(app, 'one').locator('.tab-name')).toHaveText('one •');
     await dialog(app, 'Save As').getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await info(app, one)).toMatchObject({ hasFile: true, dirty: true });
@@ -710,10 +722,7 @@ test.describe('a file saved over from another tab, in a browser', () => {
     const [one, second] = await two(app, ['one.png', await quartersFile(app, 64, 48)], ['two.png', await quartersFile(app, 64, 48)]);
     await show(app, one);
     await paint(app, '#000000');
-    await app.evaluate(() => {
-      const w = window as any, h = window.__photopane.app.doc!.fileHandle, begin = h.createWritable, held = new Promise<void>(r => { w.__release = r; });
-      h.createWritable = async () => { const ws = await begin(); w.__writing = true; return { write: ws.write, close: async () => { await held; await ws.close(); } }; };
-    });
+    await holdWrite(app, 'one.png');
     await app.keyboard.press('Control+s');
     await app.waitForFunction(() => (window as any).__writing === true);
     await show(app, second);

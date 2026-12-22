@@ -53,6 +53,9 @@ const D: Record<string, [string, string]> = {
   'app.savedPsdTo': ['PSD записан в файл {0}. Чтобы его открыть, добавьте к имени файла .psd.', 'The PSD was written to {0}. To open that file, add .psd to its name.'],
   'app.saveStill': ['Ctrl+S по-прежнему сохраняет в {0}', 'Ctrl+S still saves to {0}'],
   'app.saveAsks': ['Ctrl+S предложит сохранить PSD', 'Ctrl+S will offer to save a PSD'],
+  // a file picked in a browser's save window, which empties it, and not written then
+  'app.fileEmptied': ['Файл «{0}» записать не удалось, и сейчас он пуст. Документ помечен как несохранённый: сохраните его ещё раз.', '"{0}" could not be written and is empty now. The document is marked as unsaved: save it again.'],
+  'app.fileEmptiedOther': ['Файл «{0}», открытый в другой вкладке, записать не удалось, и сейчас он пуст. Оба документа помечены как несохранённые: сохраните их ещё раз.', '"{0}", open in another tab, could not be written and is empty now. Both documents are marked as unsaved: save them again.'],
   // a document saved or exported into the file of a document in another tab
   'app.fileGiven': ['Файл «{0}» был открыт в другой вкладке. Документ в ней не изменился, но больше не связан с этим файлом, и Ctrl+S там спросит, куда его сохранить.', '"{0}" was open in another tab. The document there is unchanged but no longer linked to this file, so Ctrl+S there will ask where to save it.'],
   'app.copied': ['Скопировано', 'Copied'],

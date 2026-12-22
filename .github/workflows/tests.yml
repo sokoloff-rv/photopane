@@ -38,17 +38,20 @@ jobs:
       - name: Unit tests
         run: npm test
 
-  # each browser on a machine of its own: together they took over 50 minutes by the end of December 2026, and one run was
-  # stopped by the machine among the large pictures of the Free Transform tests
+  # each browser on a machine of its own, WebKit, three times slower there, on two: together they took over 50 minutes by
+  # the end of December 2026, and runs that long were stopped from outside more than once
   browser:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, webkit]
-    name: browser (${{ matrix.browser }})
+        include:
+          - { browser: chromium, part: 1, of: 1 }
+          - { browser: webkit, part: 1, of: 2 }
+          - { browser: webkit, part: 2, of: 2 }
+    name: browser (${{ matrix.browser }} ${{ matrix.part }} of ${{ matrix.of }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -79,7 +82,7 @@ jobs:
         run: npx playwright install-deps ${{ matrix.browser }}
 
       - name: Browser tests
-        run: npm run test:e2e -- --project=${{ matrix.browser }}
+        run: npm run test:e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.part }}/${{ matrix.of }}
 
       # (a run stopped from outside, exit code 143 or 137, says nothing itself: whether the machine ran out of memory)
       - name: Memory of the machine
@@ -92,7 +95,7 @@ jobs:
         if: ${{ !success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-results-${{ matrix.browser }}
+          name: playwright-results-${{ matrix.browser }}-${{ matrix.part }}
           path: test-results/
           retention-days: 7
           if-no-files-found: ignore

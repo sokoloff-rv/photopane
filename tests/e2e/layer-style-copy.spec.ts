@@ -12,8 +12,10 @@ const history = (app: Page) => app.evaluate(() => window.__photopane.history());
 const layer = (app: Page, name: string) => app.evaluate(n => window.__photopane.layers().find(l => l.name === n)!, name);
 const selectedNames = (app: Page) => app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name));
 /** The layers with all their properties (but which one is active), and the picture. */
-const state = (app: Page) => app.evaluate(() => {
-  const pp = window.__photopane, p = pp.pixels();
+const state = (app: Page) => app.evaluate(async () => {
+  const pp = window.__photopane;
+  await pp.settle();
+  const p = pp.pixels();
   return { layers: pp.layers().map(l => ({ ...l, active: false })), picture: { width: p.width, height: p.height, data: p.data } };
 });
 async function expectState(app: Page, want: Awaited<ReturnType<typeof state>>) {

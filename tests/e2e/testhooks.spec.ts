@@ -22,7 +22,9 @@ test.describe('the test access', () => {
       window.requestAnimationFrame = () => ++id;
     });
     await app.evaluate(() => window.__photopane.undo());
-    expect(difference(await pixels(app), before).max, 'the picture right after undo()').toBe(0);
+    // (read as it is: `pixels` would draw it first)
+    const now = await app.evaluate(() => { const p = window.__photopane.pixels(); return { width: p.width, height: p.height, data: p.data }; });
+    expect(difference(now, before).max, 'the picture right after undo()').toBe(0);
     // and so are the panels
     await app.evaluate(() => window.__photopane.addLayer({ name: 'Late' }));
     expect(await app.locator('.lrow-name', { hasText: /^Late$/ }).count()).toBe(1);

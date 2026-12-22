@@ -37,9 +37,9 @@ export const pixel = (page: Page, x: number, y: number, layer?: number) =>
 
 /** A picture read from the page. A plain array of its numbers takes seconds to come on a busy machine (each is packed by itself), a typed one no time. */
 export type Pixels = { width: number; height: number; data: ArrayLike<number> };
-/** The whole picture as shown (or a layer's own pixels). */
+/** The whole picture as shown (or a layer's own pixels), what waits for the next frame drawn. */
 export const pixels = (page: Page, layer?: number) =>
-  page.evaluate(layer => { const p = window.__photopane.pixels({ layer }); return { width: p.width, height: p.height, data: p.data }; }, layer);
+  page.evaluate(async layer => { await window.__photopane.settle(); const p = window.__photopane.pixels({ layer }); return { width: p.width, height: p.height, data: p.data }; }, layer);
 
 /** The largest and the mean difference between two pictures of the same size, over all channels. */
 export function difference(a: Pixels, b: Pixels) {

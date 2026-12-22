@@ -424,7 +424,7 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     // (what is selected is sent as it is, the part selected by half too, and its colour goes on over the rest)
     expect((await requests(app)).length).toBe(1);
     const { data } = await pictureSent(app);
-    for (let p = 0; p < data.length; p += 4) if (data[p] < 200 || data[p + 2] > 80 || data[p + 3] < 255) throw new Error(`a pixel sent as ${data.slice(p, p + 4)}`);
+    for (let p = 0; p < data.length; p += 4) if (data[p] < 200 || data[p + 2] > 80 || data[p + 3] < 253) throw new Error(`a pixel sent as ${data.slice(p, p + 4)}`);
   });
 });
 

@@ -20,8 +20,10 @@ const chosen = (app: Page) => app.evaluate(() => ({
 /** A layer by its name (the first one of that name, from the bottom). */
 const layer = (app: Page, name: string) => app.evaluate(n => window.__photopane.layers().find(l => l.name === n)!, name);
 /** Everything Undo has to give back: the layers with all their properties, and the picture. */
-const state = (app: Page) => app.evaluate(() => {
-  const pp = window.__photopane, p = pp.pixels();
+const state = (app: Page) => app.evaluate(async () => {
+  const pp = window.__photopane;
+  await pp.settle();
+  const p = pp.pixels();
   return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: p.data } };
 });
 async function expectState(app: Page, before: Awaited<ReturnType<typeof state>>) {
@@ -275,8 +277,10 @@ test.describe('Merge Layers', () => {
         pp.app.commit('h.layerProps');
         await pp.settle();
       }, how);
-      const merged = () => app.evaluate(() => {
-        const pp = window.__photopane, p = pp.pixels(), own = pp.pixels({ layer: pp.layer().id });
+      const merged = () => app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.settle();
+        const p = pp.pixels(), own = pp.pixels({ layer: pp.layer().id });
         return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: p.data }, own: { width: own.width, height: own.height, data: own.data } };
       });
       // Merge Down with Upper alone selected (as it is, the last one added)

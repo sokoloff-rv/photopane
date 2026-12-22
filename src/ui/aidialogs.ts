@@ -1583,7 +1583,7 @@ export function outpaintArea(d: Doc, r: Rect, W = 0, H = 0): Outpaint | null {
 
 export interface OutpaintChoice { service: CloudId; prompt: string }
 
-/** What the windows that ask what to draw differ in: Crop's «Fill in with AI» and Generative Fill. */
+/** What the windows that ask what to draw differ in: Crop's «Extend with AI» and Generative Fill. */
 interface DrawWindow {
   d: Doc;
   title: string;

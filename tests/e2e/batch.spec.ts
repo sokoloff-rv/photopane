@@ -134,7 +134,7 @@ test('Batch Processing resizes a folder into a separate folder, keeping original
   await app.locator('.menu.open .mi-label', { hasText: /^Batch Processing/ }).click();
   const batch = dialog(app, 'Batch Processing');
   await batch.getByRole('button', { name: 'Choose folder' }).click();
-  await expect(batch.getByText('Folder "Photos": 2 images')).toBeVisible();
+  await expect(batch.getByText('Images in "Photos": 2')).toBeVisible();
   await expect(batch.getByText('Files will be saved to: Photos/processed')).toBeVisible();
   const size = batch.locator('.batch-row', { hasText: 'Reduce by the long side' }).getByRole('textbox');
   await size.fill('32');
@@ -144,7 +144,7 @@ test('Batch Processing resizes a folder into a separate folder, keeping original
   // first use, encoded and written through this test's files, which took up to ten seconds on a busy machine; so its
   // result, the files, is waited for, and the message comes right after the last one is written)
   await expect.poll(async () => (await readdir(output)).sort(), { timeout: 30_000 }).toEqual(['landscape (2).png', 'landscape.png', 'portrait.png']);
-  await expect(app.locator('.toast', { hasText: 'Done — 2 images processed' })).toBeVisible();
+  await expect(app.locator('.toast', { hasText: 'Done. Images processed: 2' })).toBeVisible();
 
   for (const [name, bytes] of Object.entries(originals)) {
     expect(await readFile(join(source, name))).toEqual(bytes);
@@ -197,12 +197,12 @@ test.describe('batch processing: a remembered long side it cannot make', () => {
     await app.locator('.menu.open .mi-label', { hasText: /^Batch Processing/ }).click();
     const batch = dialog(app, 'Batch Processing');
     await batch.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(batch.getByText('Folder "Photos": 2 images')).toBeVisible();
+    await expect(batch.getByText('Images in "Photos": 2')).toBeVisible();
     await expect(batch.locator('.batch-row', { hasText: 'Reduce by the long side' }).getByRole('textbox')).toHaveValue('2000');
     await expect(batch.locator('.batch-quality input')).toHaveValue('90');
     await batch.getByRole('button', { name: 'Process', exact: true }).click();
     await expect.poll(async () => (await readdir(output)).sort(), { timeout: 30_000 }).toEqual(['square.png', 'wide.png']);
-    await expect(app.locator('.toast', { hasText: 'Done — 2 images processed' })).toBeVisible();
+    await expect(app.locator('.toast', { hasText: 'Done. Images processed: 2' })).toBeVisible();
 
     for (const [name, bytes] of Object.entries(originals)) expect(await readFile(join(source, name))).toEqual(bytes);
     const square = await decode(app, await readFile(join(output, 'square.png')));

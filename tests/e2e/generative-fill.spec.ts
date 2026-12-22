@@ -389,7 +389,7 @@ test('something fails here before the request or after the answer: the window sa
   // no memory for the mask: nothing is sent
   await app.evaluate(() => { const s = window.__photopane.app.doc!.selection!; s.alpha = () => { delete (s as { alpha?: unknown }).alpha; throw new RangeError('Array buffer allocation failed'); }; });
   await okButton(app).click();
-  await expect(dialog(app, TITLE)).toContainText('The fill couldn\'t be done: Array buffer allocation failed.');
+  await expect(dialog(app, TITLE)).toContainText('Couldn\'t fill the area: Array buffer allocation failed.');
   await idle(app);
   expect([await requests(app), await spent(app, 'recraft')]).toEqual([[], [0, 0]]);
   await expect(field(app)).toHaveValue('a wooden bench');
@@ -405,7 +405,7 @@ test('something fails here before the request or after the answer: the window sa
     } as typeof make;
   });
   await go(app);
-  await expect(dialog(app, TITLE)).toContainText('Recraft: the operation was charged, but the result couldn\'t be added to the document — trying again will charge you once more.');
+  await expect(dialog(app, TITLE)).toContainText('Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again.');
   await idle(app);
   expect([await steps(app), (await against(app, EDGE)).all, await spent(app, 'recraft')]).toEqual([before, 0, [40, 1]]);
   await expect(field(app)).toHaveValue('a wooden bench');

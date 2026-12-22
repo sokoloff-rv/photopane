@@ -323,7 +323,7 @@ test.describe('text size', () => {
           await openWindow(app, () => app.locator('.swatch.fg').click());
           await check('color picker', '.dlg');
           await closeWindows(app);
-          // Crop's «Fill in with AI»: a panorama too long for the first service, then one that is sent reduced
+          // Crop's «Extend with AI»: a panorama too long for the first service, then one that is sent reduced
           await app.evaluate(() => window.__photopane.newDocument({ width: 5000, height: 300 }));
           for (const w of [5000, 4400]) {
             await openWindow(app, () => app.evaluate(async w => {

@@ -490,7 +490,7 @@ export class CropTool extends Tool<CropOpts> {
     if (!['transparent', 'bg', 'content', ...(cloudOffered().length ? ['ai'] : [])].includes(this.o.fill)) this.o.fill = 'transparent';
   }
 
-  /** what the AI fill's window was answered with for this frame: the crop goes ahead */
+  /** what the window of «Extend with AI» was answered with for this frame: the crop goes ahead */
   private aiChoice: OutpaintChoice | null = null;
   /** the content-aware fill's model that is downloaded, or whose download was accepted: the crop goes ahead with it */
   private modelConfirmed: FillMethod | null = null;

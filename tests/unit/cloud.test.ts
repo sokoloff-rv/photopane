@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const app = vi.hoisted(() => ({ settings: {} as { ai?: Record<string, unknown> } }));
 vi.mock('../../src/app', () => ({ app }));
 import { accountBalance, cloudCall, defaultEnhanceEngine, defaultSubjectEngine, defaultUpscaleEngine, moneyText, NeedKeyError, onSpent, tellsBalance, topazUpscale } from '../../src/ai/cloud';
+import { CLOUD } from '../../src/ai/cloudlist';
+import { upscaleMost } from '../../src/ai/cloudops';
+import { ALL_MODEL_IDS, LOCAL_MODELS, modelSizeMb } from '../../src/ai/models';
 import { spentOver } from '../../src/ai/usage';
 import { setLang, tAll } from '../../src/i18n';
 import { GUIDE } from '../../src/ui/guidetext';
@@ -92,18 +95,58 @@ describe('texts', () => {
     expect(learn.d[1]).toContain('The service receives the selected area and the part of the image around it');
   });
 
-  it('Learn says that a result one does not like is undone or hidden before the next try, and names Generative Fill where the price is seen', () => {
-    const { items } = GUIDE.find(s => s.id === 'ai')!, [fill, prices] = ['Generative Fill (AI)', 'Prices, balance, and spending'].map(n => items.find(i => i.t[1] === n)!);
-    expect(fill.d[0]).toContain('Сначала отмените прежний результат (Ctrl+Z) или скройте его слой');
-    expect(fill.d[1]).toContain('Undo the previous result (Ctrl+Z) or hide its layer first');
-    expect(prices.d[0]).toContain('перед генеративной заливкой и дорисовкой при кадрировании PhotoPane показывает окно с выбором сервиса, ценой и остатком');
-    expect(prices.d[1]).toContain('in the window that opens before Generative Fill and before extending with AI when cropping');
+  /** an item of Learn's AI section by its English title */
+  const learnAi = (title: string) => GUIDE.find(s => s.id === 'ai')!.items.find(i => i.t[1] === title)!.d;
+
+  it('Learn says that a result one does not like is undone or hidden before the next try, and that the price is seen before a cloud command runs', () => {
+    const [fill, prices] = ['Generative Fill (AI)', 'Prices, balance, and spending'].map(learnAi);
+    expect(fill[0]).toContain('Сначала отмените прежний результат (Ctrl+Z) или скройте его слой');
+    expect(fill[1]).toContain('Undo the previous result (Ctrl+Z) or hide its layer first');
+    expect(prices[0]).toContain('Цена облачной команды видна в её окне до запуска');
+    expect(prices[1]).toContain('The price of a cloud command is in its window before you run it');
+  });
+
+  it('Learn gives the sizes of the models and the limits of the services that the program goes by', () => {
+    const [up, bg, fill] = ['Upscale (AI)', 'Remove Background (AI)', 'Content-Aware Fill'].map(learnAi);
+    for (const [text, name, id] of [[up, 'Real-ESRGAN', 'esrgan'], [bg, 'BiRefNet Lite', 'birefnet'], [bg, 'IS-Net', 'isnet'], [fill, 'MI-GAN', 'migan'], [fill, 'LaMa', 'lama']] as const) {
+      expect(text[0]).toContain(`${name} (${modelSizeMb(id)} МБ)`);
+      expect(text[1]).toContain(`${name} (${modelSizeMb(id)} MB)`);
+    }
+    // (its two models are of one size)
+    expect([modelSizeMb('realplksr2'), modelSizeMb('realplksr4')]).toEqual([28, 28]);
+    expect(up[0]).toContain('отдельные модели по 28 МБ'); expect(up[1]).toContain('separate models for 2x and 4x, 28 MB each');
+    setLang('en');
+    expect([2, 4].map(k => [upscaleMost(CLOUD.recraft, k), upscaleMost(CLOUD.bria, k)])).toEqual([['2048 px on the long side', '16 MP'], ['1024 px on the long side', '4 MP']]);
+    expect(up[0]).toContain('до 2048 пикселей по длинной стороне при увеличении в 2 раза и до 1024 — в 4 раза'); expect(up[1]).toContain('up to 2048 pixels on the long side at 2x and up to 1024 at 4x');
+    expect(up[0]).toContain('до 16 мегапикселей при увеличении в 2 раза и до 4 — в 4 раза'); expect(up[1]).toContain('up to 16 megapixels at 2x and up to 4 at 4x');
+    // the same in the notes of the settings
+    for (const n of ['4096', '2048']) for (const text of tAll('ai.use.recraft')) expect(text).toContain(n);
+    for (const text of tAll('ai.use.bria')) expect(text).toMatch(/16 (Мп|MP).*4 (Мп|MP).*16 (Мп|MP)/);
+  });
+
+  it('Crop\'s extension has one name in English wherever it is met: its list, its window and step, Learn', () => {
+    expect(['opt.extendAi', 'cmd.outpaint'].map(k => tAll(k)[1])).toEqual(['Extend with AI', 'Extend with AI']);
+    expect(tAll('ai.outpaintLayer')).toEqual(['Дорисовка ИИ', 'AI extension']);
+    const crop = learnAi('Extending with AI when cropping');
+    expect(crop[0]).toContain(`вариант «${tAll('opt.extendAi')[0]}»`); expect(crop[1]).toContain('choose Extend with AI in the Extend list');
+    expect(JSON.stringify(GUIDE) + readFileSync('src/i18n.ts', 'utf8')).not.toMatch(/AI fill|Fill in with AI/);
+  });
+
+  it('Learn says that Batch Processing sends images whole and, where the price depends on the size, what its window tells of it', () => {
+    const [sent, prices] = ['What is sent to the cloud', 'Prices, balance, and spending'].map(learnAi);
+    expect(sent[0]).toContain('«Пакетная обработка» отправляет каждое изображение целиком'); expect(sent[1]).toContain('Batch Processing sends every image whole');
+    expect(prices[0]).toContain('для Topaz Labs говорит только, что цена заранее неизвестна'); expect(prices[1]).toContain('for Topaz Labs it only says that the price isn\'t known beforehand');
+  });
+
+  it('both READMEs and Learn say where the local models come from', () => {
+    for (const text of [...learnAi('Local models'), readFileSync('README.md', 'utf8'), readFileSync('README.ru.md', 'utf8')]) expect(text).toContain('Hugging Face');
+    for (const id of ALL_MODEL_IDS) expect(LOCAL_MODELS[id].url).toMatch(/^https:\/\/huggingface\.co\//);
   });
 
   it('a result paid for and lost: another try is said to be charged again', () => {
     for (const key of ['ai.err.paidUnread', 'ai.err.download', 'ai.err.downloadApp', 'ai.fill.paidFailed']) {
       const all = tAll(key);
-      expect(all, key).toEqual([expect.stringMatching(/[Пп]овтор спишет деньги ещё раз$/), expect.stringMatching(/[Tt]rying again will charge you once more$/)]);
+      expect(all, key).toEqual([expect.stringMatching(/Если повторить, деньги спишутся ещё раз$/), expect.stringMatching(/If you try again, you'll be charged again$/)]);
     }
   });
 

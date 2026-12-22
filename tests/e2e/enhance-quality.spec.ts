@@ -78,10 +78,10 @@ test.describe('Enhance Quality (AI)', () => {
 
     const win = await openWindow(app);
     // what it does, the same engines as Upscale, and no choice of scale
-    await expect(win).toContainText('the layer is upscaled with the chosen engine and scaled back. The image size doesn\'t change.');
+    await expect(win).toContainText('The layer is upscaled with the chosen engine and scaled back, so the image size doesn\'t change.');
     await expect(win.locator('select option')).toHaveText(['Real-ESRGAN', 'RealPLKSR', 'Recraft (external API)', 'Bria (external API)']);
     await expect(win.locator('select')).toHaveCount(1);
-    await expect(win).toContainText('Runs offline after a one-time');
+    await expect(win).toContainText('The model is downloaded once (');
     await runLocal(app, win, { download: true });
     await expect(toasts(app, 'Done')).toBeVisible();
 
@@ -111,7 +111,7 @@ test.describe('Enhance Quality (AI)', () => {
     });
     expect([cached.length, cached.bytes]).toEqual([String(cached.size), cached.size]);
     const again = await openWindow(app);
-    await expect(again).toContainText('Runs offline (model already downloaded).');
+    await expect(again).toContainText('The model is already downloaded and works offline.');
     await runLocal(app, again, { download: false });
     expect((await stats(app)).downloads).toEqual({ esrgan: 1 });
     expect((await history(app)).steps.slice(-2)).toEqual(['cmd.enhanceQuality', 'cmd.enhanceQuality']);
@@ -461,7 +461,7 @@ test.describe('a model the browser will not keep', () => {
     expect(await notices(app)).toBe(1);
     // again: no question about a download, no download, no second notice
     const again = await openWindow(app);
-    await expect(again).toContainText('Runs offline (model already downloaded).');
+    await expect(again).toContainText('The model is already downloaded and works offline.');
     await runLocal(app, again, { download: false });
     expect((await stats(app)).downloads).toEqual({ esrgan: 1 });
     // another model the browser refuses too: downloaded, and nothing said a second time
@@ -493,7 +493,7 @@ test.describe('batch processing: Enhance quality', () => {
     await app.evaluate(() => window.__photopane.run('batch'));
     const batch = dialog(app, 'Batch Processing');
     await batch.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(batch.getByText('Folder "Photos": 3 images')).toBeVisible();
+    await expect(batch.getByText('Images in "Photos": 3')).toBeVisible();
 
     // Enhance quality or Upscale, one of the two: turning one on turns the other off
     const box = (label: string) => batch.locator('.batch-row', { hasText: label }).locator('input[type=checkbox]');
@@ -517,7 +517,7 @@ test.describe('batch processing: Enhance quality', () => {
     // (both models in one question; their names are written with hyphens that do not break)
     await expect(ask).toContainText(/Real.ESRGAN \(\d+ MB\), IS.Net \(\d+ MB\)/);
     await ask.getByRole('button', { name: 'Download', exact: true }).click();
-    await expect(toasts(app, 'Done — 3 images processed')).toBeVisible({ timeout: 30_000 });
+    await expect(toasts(app, 'Done. Images processed: 3')).toBeVisible({ timeout: 30_000 });
 
     // each model downloaded once, though the browser kept neither and the batch went from one to the other for every
     // picture; said once

@@ -165,8 +165,7 @@ describe('Help → Learn', () => {
   });
 
   it('is told in short paragraphs, both languages paragraph by paragraph', () => {
-    // (the AI items are written with the cloud services and go by their own measure)
-    for (const s of GUIDE.filter(s => s.id !== 'ai')) for (const it of s.items) {
+    for (const s of GUIDE) for (const it of s.items) {
       const [ru, en] = it.d.map(d => d.split('\n\n'));
       expect(en.length, it.t[1]).toBe(ru.length);
       for (const p of [...ru, ...en]) expect(p.length, `${it.t[1]}: ${p.slice(0, 40)}…`).toBeLessThanOrEqual(900);

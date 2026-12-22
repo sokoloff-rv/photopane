@@ -23,7 +23,7 @@ const newDocument = (page: Page, name: string, background = '#ffffff') =>
 const show = (page: Page, id: number) => page.evaluate(id => window.__photopane.activate(id), id);
 const question = (page: Page, name: string) => dialog(page, 'PhotoPane').filter({ hasText: `Save changes to the document "${name}" before closing?` });
 const message = (page: Page, text: string) => page.locator('.toast', { hasText: text });
-const GIVEN = 'was open in another tab. The document there is unchanged but no longer linked to this file, so Ctrl+S there will ask where to save it.';
+const GIVEN = 'was open in another tab. The document there is unchanged but no longer linked to this file, so PhotoPane will ask where to save it.';
 const RED = [255, 0, 0, 255], BLACK = [0, 0, 0, 255];
 
 async function openRecent(page: Page, name: string) {
@@ -706,7 +706,7 @@ test.describe('a file saved over from another tab, in a browser', () => {
     expect((await info(app, one)).dirty).toBe(true);
     await app.evaluate(() => (window as any).__release());
     await expect(message(app, 'The disk is full')).toHaveCount(1);
-    await expect(message(app, '"one.png", open in another tab, could not be written and is empty now. Both documents are marked as unsaved: save them again.')).toHaveCount(1);
+    await expect(message(app, '"one.png" couldn\'t be written and is empty now. It is open in another tab too. Save both documents again: they are marked as unsaved.')).toHaveCount(1);
     await expect(tab(app, 'one').locator('.tab-name')).toHaveText('one •');
     await dialog(app, 'Save As').getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await info(app, one)).toMatchObject({ hasFile: true, dirty: true });

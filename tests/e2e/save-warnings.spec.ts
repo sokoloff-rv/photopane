@@ -482,7 +482,7 @@ test.describe('Ctrl+S: where the picture is written', () => {
       await app.waitForFunction(() => (window as any).__writing === true);
       expect((await doc(app)).dirty).toBe(command === 'saveAs');
       await app.evaluate(() => (window as any).__release());
-      await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"picture.png" could not be written and is empty now. The document is marked as unsaved: save it again.']);
+      await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"picture.png" couldn\'t be written and is empty now. Save the document again: it is marked as unsaved.']);
       expect((await memoryFile(app, 'picture.png'))!.bytes).toHaveLength(0);
       await save.getByRole('button', { name: 'Cancel', exact: true }).click();
       expect(await doc(app)).toMatchObject({ fileName: 'picture.png', hasFile: true, dirty: true });
@@ -516,7 +516,7 @@ test.describe('Ctrl+S: where the picture is written', () => {
     const save = dialog(app, 'Save As');
     await save.getByRole('button', { name: 'PNG', exact: true }).click();
     await save.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"dropped.png" could not be written and is empty now. The document is marked as unsaved: save it again.']);
+    await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full', '"dropped.png" couldn\'t be written and is empty now. Save the document again: it is marked as unsaved.']);
     await save.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(app.locator('.tab.on .tab-name')).toHaveText('dropped •');
     await app.evaluate(() => window.__photopane.run('close'));

@@ -5,7 +5,7 @@ import { GREEN, KEYS, cancelWhileBusy, go, middle, money, others, pictureSent, r
 /**
  * Every window that sends pictures to a cloud service, with each of the services, stood in for in the page
  * (cloudstub.ts): what is sent and where, that the price said before is the one counted, what is refused before anything
- * is sent, errors, Cancel, and Crop's «Fill in with AI» from the frame to the new layer.
+ * is sent, errors, Cancel, and Crop's «Extend with AI» from the frame to the new layer.
  */
 const RED = [224, 32, 32, 255], BLUE = [32, 64, 224, 255], WHITE = [255, 255, 255, 255];
 const SERVICES = [
@@ -226,12 +226,12 @@ for (const s of SERVICES) test.describe(s.name, () => {
   });
 });
 
-test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => {
+test.describe('Crop beyond the canvas with «Extend with AI» (#12800)', () => {
   /** The crop frame up over the picture, then pulled past its edges by the mouse; the list set by hand. */
   async function frame(page: Page, by: { left?: number; right?: number; down?: number }) {
     await page.evaluate(() => window.__photopane.setTool('crop'));
     await page.evaluate(() => { const d = window.__photopane.app.doc!; d.zoom = 1; window.__photopane.app.update('all'); });
-    await page.locator('.optionsbar select').filter({ hasText: 'Fill in with AI' }).selectOption({ label: 'Fill in with AI' });
+    await page.locator('.optionsbar select').filter({ hasText: 'Extend with AI' }).selectOption({ label: 'Extend with AI' });
     // a frame drawn over the whole picture, then its sides dragged out
     await page.evaluate(() => { const t = window.__photopane.app.tool as unknown as { rect: unknown }, d = window.__photopane.app.doc!; t.rect ??= { x: 0, y: 0, w: d.width, h: d.height }; window.__photopane.app.update('overlay', 'options'); });
     const doc = await page.evaluate(() => { const d = window.__photopane.document(); return { w: d.width, h: d.height }; });
@@ -287,7 +287,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     for (const [x, y] of [[0, 0], [f.left - 1, 150], [f.left - 1, 299], [f.left, 300], [f.w - 1, 300], [f.w - 1, f.h - 1], [0, f.h - 1]]) expect(after.data[(y * after.w + x) * 4 + 3], `${x}, ${y}`).toBe(255);
     expectColor(after.data.slice(0, 4), GREEN, 3);
     const layers = await app.evaluate(() => window.__photopane.layers().map(l => l.name));
-    expect(layers).toEqual(['Background', 'AI fill']);
+    expect(layers).toEqual(['Background', 'AI extension']);
     // undone in two steps: the area, then the crop
     await app.evaluate(() => window.__photopane.undo());
     expect(await app.evaluate(() => window.__photopane.layers().length)).toBe(1);
@@ -420,7 +420,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await expect(app.locator('.dlg')).toHaveCount(0);
     expect(await requests(app)).toEqual([]);
     expect(await againstPlain(app, { x: 0, y: 0, w: 500, h: 400 })).toEqual({ size: [0, 0], changed: 0, gaps: 0, drawn: 0, soft: 0 });
-    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).not.toContain('AI fill');
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).not.toContain('AI extension');
   });
 
   test('a photo that comes back for a part of the new area: that part is sent with the rest of it, and only what is past it is drawn', async ({ app }) => {
@@ -529,7 +529,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     for (const ratio of ['free', 'px:1200x630']) {
       await setFrame(app, rect, { ratio });
       await apply(app);
-      await expect(toasts(app, 'AI fill can\'t run: there\'s no image inside the crop frame to continue from').last()).toBeVisible();
+      await expect(toasts(app, 'Can\'t extend with AI: there\'s no image inside the crop frame to continue from').last()).toBeVisible();
       await expect(app.locator('.dlg')).toHaveCount(0);
       expect([await steps(app), await requests(app), await frameNow()]).toEqual([before, [], rect]);
     }
@@ -631,7 +631,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
     await win.locator('select').selectOption('bria');
     await expect(why).toBeHidden();
-    await expect(win).not.toContainText('reduced');
+    await expect(win).not.toContainText('smaller size');
     await expect(win.locator('.dlg-foot .btn.primary')).toBeEnabled();
     await win.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(app.locator('.dlg')).toHaveCount(0);
@@ -639,7 +639,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await apply(app);
     await expect(win).toContainText('The photo will be sent at a smaller size, 4096 × 279 px, so the new area may look less sharp than the photo itself.');
     await win.locator('select').selectOption('bria');
-    await expect(win).not.toContainText('reduced');
+    await expect(win).not.toContainText('smaller size');
     expect(await requests(app)).toEqual([]);
   });
 
@@ -703,7 +703,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await ok(dialog(app, 'Extend with AI'));
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
-    expect(await app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['AI fill']);
+    expect(await app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['AI extension']);
     await app.evaluate(() => window.__photopane.run('deleteLayer'));
     expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'One', 'Two']);
   });
@@ -719,7 +719,7 @@ test.describe('Crop beyond the canvas with «Fill in with AI» (#12800)', () => 
     await go(app);
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
     await idle(app);
-    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'AI fill', 'Placed']);
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'AI extension', 'Placed']);
     expect([await at(app, f.w - 5, 5), await at(app, 399, 5)]).toEqual([WHITE, BLUE]);
     expectColor(await at(app, f.w - 5, 200), GREEN, 3);
   });
@@ -870,7 +870,7 @@ test.describe('batch processing through the services', () => {
     await page.evaluate(() => window.__photopane.run('batch'));
     const win = dialog(page, 'Batch Processing');
     await win.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(win.getByText('Folder "Photos": 3 images')).toBeVisible();
+    await expect(win.getByText('Images in "Photos": 3')).toBeVisible();
     await row(page, 'Reduce by the long side').locator('.check').click();
     for (const [label, engine] of Object.entries(on)) {
       await row(page, label).locator('.check').click();
@@ -884,10 +884,10 @@ test.describe('batch processing through the services', () => {
     const win = await batch(app, { 'Remove background': 'recraft', 'Enhance quality': 'bria' });
     const cloud = win.locator('.batch-cloud');
     await expect(cloud).toContainText('Recraft: 10 units ($0.01) per file, 30 units ($0.03) in all · 1,000 units ($1.00) remaining');
-    await expect(cloud).toContainText('Bria: from $0.064 per file, depending on its size · images up to 16 MP · a new account gets its first 100 operations free');
+    await expect(cloud).toContainText('Bria: from $0.064 per file, depending on its size · only images up to 16 MP · a new account gets its first 100 operations free');
     await win.getByRole('button', { name: 'Process', exact: true }).click();
     // (Bria's upscaler is asked about each picture 7 s later)
-    await expect(toasts(app, 'Done — 3 images processed')).toBeVisible({ timeout: 50_000 });
+    await expect(toasts(app, 'Done. Images processed: 3')).toBeVisible({ timeout: 50_000 });
     const sent = await requests(app);
     expect(sent.map(r => [r.service, r.op, r.w, r.h])).toEqual([[300, 260], [320, 300], [280, 280]].flatMap(([w, h]) => [['bria', 'upscale', w, h], ['recraft', 'removeBg', w, h]]));
     expect([await spent(app, 'bria'), await spent(app, 'recraft')]).toEqual([[3 * 64, 3], [30, 3]]);
@@ -921,7 +921,7 @@ test.describe('batch processing through the services', () => {
       return window.__photopane.base64(new Uint8Array(await (await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'))).arrayBuffer()));
     }) });
     await win.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(win.getByText('Folder "Photos": 1 images')).toBeVisible();
+    await expect(win.getByText('Images in "Photos": 1')).toBeVisible();
     await win.getByRole('button', { name: 'Process', exact: true }).click();
     await expect(toasts(app, /^Done/).first()).toBeVisible({ timeout: 20_000 });
     const { colors } = await decode(app, unb64((await batchWritten(app))['glass.png']), [[60, 130], [240, 130]]);
@@ -939,7 +939,7 @@ test.describe('batch processing through the services', () => {
       const win = await batch(app, { [step]: 'recraft' }), before = (await requests(app)).length;
       await batchFolder(app, { 'empty.png': empty, 'full.png': await quartersFile(app, 300, 260) });
       await win.getByRole('button', { name: 'Choose folder' }).click();
-      await expect(win.getByText('Folder "Photos": 2 images')).toBeVisible();
+      await expect(win.getByText('Images in "Photos": 2')).toBeVisible();
       await win.getByRole('button', { name: 'Process', exact: true }).click();
       const result = dialog(app, 'Batch Processing').filter({ hasText: 'empty.png' });
       await expect(result).toContainText('empty.png: Nothing is visible in the image, so there\'s nothing to send to Recraft.');
@@ -956,9 +956,9 @@ test.describe('batch processing through the services', () => {
     const win = await batch(app, { Upscale: 'recraft' });
     await batchFolder(app, { 'big.png': await quartersFile(app, 1100, 600), 'small.png': await quartersFile(app, 300, 200) });
     await win.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(win.getByText('Folder "Photos": 2 images')).toBeVisible();
+    await expect(win.getByText('Images in "Photos": 2')).toBeVisible();
     // (the limit is said next to the price)
-    await expect(win.locator('.batch-cloud')).toContainText('Recraft: 4 units ($0.004) per file, 8 units ($0.008) in all · images up to 2048 px on the long side · 1,000 units ($1.00) remaining');
+    await expect(win.locator('.batch-cloud')).toContainText('Recraft: 4 units ($0.004) per file, 8 units ($0.008) in all · only images up to 2048 px on the long side · 1,000 units ($1.00) remaining');
     await row(app, 'Upscale').locator('select').first().selectOption('4');
     await expect(win.locator('.batch-cloud')).toContainText('images up to 1024 px on the long side');
     await win.getByRole('button', { name: 'Process', exact: true }).click();
@@ -985,7 +985,7 @@ test.describe('Settings: the cloud services', () => {
     await expect(service(app, 'recraft')).toContainText('Balance: 990 units ($0.99)');
     await expect(service(app, 'recraft').getByRole('link')).toHaveAttribute('href', 'https://www.recraft.ai/app/api/api-keys');
     await expect(service(app, 'bria').getByRole('link')).toHaveAttribute('href', 'https://platform.bria.ai/organization-management/api-keys');
-    await expect(service(app, 'bria')).toContainText('Bria doesn\'t report the balance to other apps: see it on the service\'s website. A new account gets its first 100 operations free. PhotoPane can\'t tell which of yours were, so it adds up list prices.');
+    await expect(service(app, 'bria')).toContainText('Bria shows the account balance only on its own website. A new account gets its first 100 operations free. PhotoPane can\'t tell which of yours were free, so it counts them all at list prices.');
     await expect(service(app, 'bria').locator('.ai-balance')).toHaveCount(0);
     const usage = dialog(app, 'Settings').locator('.ai-usage');
     await expect(usage).toContainText('Recraft: 10 units ($0.01), 1 request');
@@ -994,8 +994,8 @@ test.describe('Settings: the cloud services', () => {
     // in the other language at once
     await dialog(app, 'Settings').locator('select').first().selectOption('ru');
     const ru = dialog(app, 'Настройки');
-    await expect(ru.locator('[data-service=bria]')).toContainText('Ключ создаётся здесь: platform.bria.ai/organization-management/api-keys');
-    await expect(ru.locator('[data-service=bria]')).toContainText('Bria не сообщает остаток на счёте другим программам: он виден на сайте сервиса. На новом счёте первые 100 операций бесплатны. Какие из ваших были бесплатными, PhotoPane не знает и считает расход по прайсу.');
+    await expect(ru.locator('[data-service=bria]')).toContainText('Создать ключ можно здесь: platform.bria.ai/organization-management/api-keys');
+    await expect(ru.locator('[data-service=bria]')).toContainText('Bria показывает остаток на счёте только на своём сайте. На новом счёте первые 100 операций бесплатны. PhotoPane не знает, какие из ваших операций были бесплатными, поэтому считает расход по прайсу.');
     await expect(ru.locator('[data-service=recraft]')).toContainText('Остаток: 990 единиц ($0,99)');
     await expect(ru.locator('.ai-usage')).toContainText('Bria: $0,018 по прайсу, 1 запрос');
   });
@@ -1069,7 +1069,7 @@ test('Bria\'s result that the browser may not fetch: said to be paid for, with w
   await standIn(app, ['lost']);
   const before = await steps(app);
   await ok(await open(app, 'removeBg', 'Remove Background', 'bria'));
-  await expect(toasts(app, 'Error: Bria: the image is ready and paid for, but the browser couldn\'t download it — try the PhotoPane desktop app. Trying again will charge you once more')).toBeVisible({ timeout: 20_000 });
+  await expect(toasts(app, 'Error: Bria: the image is ready and paid for, but the browser couldn\'t download it — try the PhotoPane desktop app. If you try again, you\'ll be charged again')).toBeVisible({ timeout: 20_000 });
   expect(await spent(app, 'bria')).toEqual([18, 1]);
   expect(await steps(app)).toEqual(before);
 });
@@ -1150,7 +1150,7 @@ test.describe('Topaz Labs works in the desktop app only (#12926)', () => {
     const win = await open(app, 'upscale', 'Upscale (AI)', 'topaz');
     await expect(win.locator('select').first().locator('option').last()).toHaveText('Topaz Labs (external API)');
     await expect(win).not.toContainText(NOTE);
-    await expect(win).toContainText('Topaz model: Low Resolution');
+    await expect(win).toContainText('PhotoPane picked Topaz\'s Low Resolution model');
     await expect(win).toContainText('Cost: 3 credits · 100 credits remaining');
     await ok(win);
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.upscale');

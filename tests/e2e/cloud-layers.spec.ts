@@ -155,7 +155,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     await pick(app, 'Two', 'Folder');
     const win = await open(app, 'enhanceQuality', 'Enhance Quality');
     await expect(win).toContainText(`${cost(2 * UP)} · 1,000 units ($1.00) remaining`);
-    await expect(win).toContainText('2 layers will be sent to Recraft, and the cost will be charged to your account there. Not visible on the canvas, so not processed: 1 layer.');
+    await expect(win).toContainText('2 layers will be sent to Recraft, and the cost will be charged to your account there. PhotoPane will skip 1 layer not visible on the canvas.');
     await ok(win);
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.enhanceQuality');
     await idle(app);
@@ -188,7 +188,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     await pick(app, 'Two', 'Folder');
     const win = await open(app, 'removeBg', 'Remove Background');
     await expect(win).toContainText(`${cost(2 * BG)} · 1,000 units ($1.00) remaining`);
-    await expect(win).toContainText('2 layers will be sent to Recraft, and the cost will be charged to your account there. Not visible on the canvas, so not processed: 1 layer.');
+    await expect(win).toContainText('2 layers will be sent to Recraft, and the cost will be charged to your account there. PhotoPane will skip 1 layer not visible on the canvas.');
     await ok(win);
     await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.removeBg');
     await idle(app);
@@ -254,8 +254,8 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
         const win = await open(app, cmd, title);
         await expect(win, what).toContainText(`${left} layer${left > 1 ? 's' : ''} will be sent to Recraft`);
         await expect(win, what).toContainText(cost(left * price));
-        if (left < 3) await expect(win, what).toContainText(`Not visible on the canvas, so not processed: ${3 - left} layer${left < 2 ? 's' : ''}.`);
-        else await expect(win, what).not.toContainText('Not visible');
+        if (left < 3) await expect(win, what).toContainText(`PhotoPane will skip ${3 - left} layer${left < 2 ? 's' : ''} not visible on the canvas.`);
+        else await expect(win, what).not.toContainText('will skip');
         await win.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(app.locator('.dlg')).toHaveCount(0);
       }
@@ -302,7 +302,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
 
       await pick(app, 'One', 'Private');
       const both = await open(app, cmd, title);
-      await expect(both).toContainText('1 layer will be sent to Recraft, and the cost will be charged to your account there. Not visible on the canvas, so not processed: 1 layer.');
+      await expect(both).toContainText('1 layer will be sent to Recraft, and the cost will be charged to your account there. PhotoPane will skip 1 layer not visible on the canvas.');
       await expect(both).toContainText(cost(price));
       await both.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(app.locator('.dlg')).toHaveCount(0);
@@ -310,7 +310,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     }
     await pick(app, 'Private');
     await app.evaluate(() => window.__photopane.run('selectSubject'));
-    await expect(toasts(app, 'The selected layer isn\'t visible on the canvas. Make it visible first to select its subject.')).toBeVisible();
+    await expect(toasts(app, 'The selected layer isn\'t visible on the canvas. To select its subject, make the layer visible first.')).toBeVisible();
     await expect(app.locator('.dlg')).toHaveCount(0);
     // (two of them; and one beside a layer with nothing on it)
     await setLayer(app, 'One', { visible: false });
@@ -319,13 +319,13 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
       await pick(app, ...names);
       await expect(toasts(app, 'None of the selected layers is visible')).toHaveCount(0);
       await app.evaluate(() => window.__photopane.run('selectSubject'));
-      await expect(toasts(app, 'None of the selected layers is visible on the canvas. Make the one you need visible first to select its subject.')).toBeVisible();
+      await expect(toasts(app, 'None of the selected layers is visible on the canvas. To select a subject, make its layer visible first.')).toBeVisible();
       await expect(toasts(app, 'None of the selected layers is visible')).toHaveCount(0, { timeout: 10_000 });
     }
     await setLayer(app, 'One', { visible: true });
     await pick(app, 'One', 'Private');
     const win = await open(app, 'selectSubject', 'Select Subject');
-    await expect(win).toContainText('1 layer will be sent to Recraft, and the cost will be charged to your account there. Not visible on the canvas, so not processed: 1 layer.');
+    await expect(win).toContainText('1 layer will be sent to Recraft, and the cost will be charged to your account there. PhotoPane will skip 1 layer not visible on the canvas.');
     expect(await requests(app)).toEqual([]);
     await ok(win);
     await expect.poll(() => sent(app)).toEqual(['One']);
@@ -455,7 +455,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     await cloud(app);
     await pick(app, 'One', 'Two', 'Private');
     const win = await open(app, 'removeBg', 'Remove Background');
-    await expect(win).toContainText('Not visible on the canvas, so not processed: 1 layer.');
+    await expect(win).toContainText('PhotoPane will skip 1 layer not visible on the canvas.');
     await expect(win).not.toContainText(says);
     await win.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(app.locator('.dlg')).toHaveCount(0);
@@ -611,7 +611,7 @@ test.describe('a cloud request fails among others (#12694)', () => {
     await pick(app, 'One', 'Two');
     await ok(await open(app, 'selectSubject', 'Select Subject'));
     const again = dialog(app, 'Select Subject');
-    await expect(again).toContainText('Selected on 1 of 2 layers. Failed: Two. Recraft: the service isn\'t responding right now');
+    await expect(again).toContainText('Subject selected on 1 of 2 layers. Failed: Two. Recraft: the service isn\'t responding right now');
     await expect(again).toContainText(cost(BG));
     // the left half of each is its subject
     expect(await selected(app, [X[0] + 10, 50], [X[0] + 50, 50], [X[1] + 10, 50])).toEqual([255, 0, 0]);
@@ -663,7 +663,7 @@ test.describe('a cloud request fails among others (#12694)', () => {
   });
 
   test('another picture opened while the requests run: what is ready goes into its own, and the rest is only said', async ({ app }) => {
-    for (const [cmd, title, says] of [['removeBg', 'Remove Background', 'Done: 1 of 2. Failed: Two.'], ['selectSubject', 'Select Subject', 'Selected on 1 of 2 layers. Failed: Two.']] as const) {
+    for (const [cmd, title, says] of [['removeBg', 'Remove Background', 'Done: 1 of 2. Failed: Two.'], ['selectSubject', 'Select Subject', 'Subject selected on 1 of 2 layers. Failed: Two.']] as const) {
       await picture(app, 'One', 'Two');
       const own = (await app.evaluate(() => window.__photopane.document())).id;
       await cloud(app, 'wait', 'server');
@@ -691,7 +691,7 @@ test.describe('a cloud request fails among others (#12694)', () => {
     await app.evaluate(() => window.__photopane.select({ rect: [0, 0, 300, 50] }));
     await ok(await open(app, 'selectSubject', 'Select Subject'));
     const again = dialog(app, 'Select Subject');
-    await expect(again).toContainText('Selected on 1 of 2 layers. Failed: One.');
+    await expect(again).toContainText('Subject selected on 1 of 2 layers. Failed: One.');
     await expect(again).toContainText('This layer (only its selected part) will be sent');
     expect(await selected(app, [X[0] + 10, 30], [X[1] + 10, 30], [X[1] + 10, 70])).toEqual([0, 255, 0]);
     await again.getByRole('button', { name: 'Try Again', exact: true }).click();
@@ -732,7 +732,7 @@ test.describe('a cloud request fails among others (#12694)', () => {
   });
 
   test('an answer charged for that cannot be read is said to be paid, so that trying again is a choice', async ({ app }) => {
-    const why = 'the operation was charged, but the returned image couldn\'t be read — trying again will charge you once more';
+    const why = 'the operation was charged, but the returned image couldn\'t be read. If you try again, you\'ll be charged again';
     for (const [cmd, title, engine, service, name, price, how] of [
       ['removeBg', 'Remove Background', RECRAFT, 'recraft', 'Recraft', BG, 'broken'],
       ['removeBg', 'Remove Background', RECRAFT, 'recraft', 'Recraft', BG, 'cut'],

@@ -79,15 +79,17 @@ describe('what is said of the layers', () => {
 
   it('sent to a cloud service, whichever: their number in the right form, and only what is selected when that is so', () => {
     setLang('ru');
-    const ru = (...a: Parameters<typeof cloudNote>) => cloudNote(...a).replace(', стоимость спишется с вашего счёта в этом сервисе.', '|');
-    expect(cloudNote('Recraft', 1, { one: true })).toBe('PhotoPane отправит в Recraft этот слой, стоимость спишется с вашего счёта в этом сервисе.');
+    const ru = (...a: Parameters<typeof cloudNote>) => cloudNote(...a).replace(', а стоимость спишется с вашего счёта в этом сервисе.', '|');
+    expect(cloudNote('Recraft', 1, { one: true })).toBe('PhotoPane отправит в Recraft этот слой, а стоимость спишется с вашего счёта в этом сервисе.');
     expect(ru('Bria', 1, {})).toBe('PhotoPane отправит в Bria 1 слой|');
     expect(ru('Bria', 3, {})).toBe('PhotoPane отправит в Bria 3 слоя|');
     expect(ru('Bria', 5, { part: true })).toBe('PhotoPane отправит в Bria 5 слоёв (только выделенную часть каждого)|');
     expect(ru('Bria', 1, { one: true, part: true })).toBe('PhotoPane отправит в Bria этот слой (только выделенную часть)|');
     expect(ru('Bria', 2, { images: true })).toBe('PhotoPane отправит в Bria 2 изображения выбранных слоёв|');
-    expect(ru('Bria', 2, { unseen: 3 })).toBe('PhotoPane отправит в Bria 2 слоя| Не видно на холсте, поэтому не будет обработано: 3 слоя.');
+    expect(ru('Bria', 2, { unseen: 3 })).toBe('PhotoPane отправит в Bria 2 слоя| Слои, которых совсем не видно на холсте, не отправятся: 3 слоя.');
     expect(ru('Bria', 2, { hidden: true })).toBe('PhotoPane отправит в Bria 2 слоя| Отправятся и те части, которых не видно на холсте: скрытые маской или вышедшие за его край.');
+    // (both at once: parts that do not show go, layers that do not show at all stay)
+    expect(ru('Bria', 1, { hidden: true, unseen: 1 })).toBe('PhotoPane отправит в Bria 1 слой| Отправятся и те части, которых не видно на холсте: скрытые маской или вышедшие за его край. Слои, которых совсем не видно на холсте, не отправятся: 1 слой.');
     setLang('en');
     expect(cloudNote('Bria', 1, {})).toBe('1 layer will be sent to Bria, and the cost will be charged to your account there.');
     expect(cloudNote('Bria', 5, { part: true })).toBe('5 layers (only the selected part of each) will be sent to Bria, and the cost will be charged to your account there.');
@@ -96,17 +98,17 @@ describe('what is said of the layers', () => {
   it('done in part: how many, which not (three names at most), and each reason once', () => {
     setLang('ru');
     expect(partlyDone('ai.partDone', 2, ['Фото'], [new Error('Bria: сервис временно не отвечает')])).toBe('Готово 2 из 3. Не получилось: Фото. Bria: сервис временно не отвечает.');
-    expect(partlyDone('ai.partSelected', 1, ['Фото'], [new Error('Нет.')])).toBe('Выделено по 1 из 2 слоёв. Не получилось: Фото. Нет.');
+    expect(partlyDone('ai.partSelected', 1, ['Фото'], [new Error('Нет.')])).toBe('Объект выделен на 1 из 2 слоёв. Не получилось: Фото. Нет.');
     expect(partlyDone('ai.partNotFound', 1, ['Фото'], [new Error('Нет')])).toBe('Объект не найден на 1 из 2 слоёв. Не получилось: Фото. Нет.');
     expect(partlyDone('ai.partDone', 1, ['Отпуск 1', 'Отпуск 2', 'Отпуск 3', 'Отпуск 4', 'Отпуск 5'], [new Error('Нет')])).toBe('Готово 1 из 6. Не получилось: Отпуск 1, Отпуск 2, Отпуск 3 и ещё 2. Нет.');
     // (the number of all the layers in its own form)
     const of = (n: number) => partlyDone('ai.partSelected', n - 1, ['Фото'], [new Error('Нет')]).split('.')[0];
     expect([1, 2, 5, 11, 21, 22].map(of)).toEqual([
-      'Выделено по 0 из 1 слоя', 'Выделено по 1 из 2 слоёв', 'Выделено по 4 из 5 слоёв', 'Выделено по 10 из 11 слоёв', 'Выделено по 20 из 21 слоя', 'Выделено по 21 из 22 слоёв',
+      'Объект выделен на 0 из 1 слоя', 'Объект выделен на 1 из 2 слоёв', 'Объект выделен на 4 из 5 слоёв', 'Объект выделен на 10 из 11 слоёв', 'Объект выделен на 20 из 21 слоя', 'Объект выделен на 21 из 22 слоёв',
     ]);
     setLang('en');
     expect(partlyDone('ai.partDone', 1, ['A', 'B', 'C', 'D'], [new Error('x'), new Error('x'), new Error('y')])).toBe('Done: 1 of 5. Failed: A, B, C and 1 more. x. y.');
-    expect(partlyDone('ai.partSelected', 0, ['A'], [new Error('x')])).toBe('Selected on 0 of 1 layer. Failed: A. x.');
+    expect(partlyDone('ai.partSelected', 0, ['A'], [new Error('x')])).toBe('Subject selected on 0 of 1 layer. Failed: A. x.');
     expect(reasons([new Error('x.'), 'y', new Error('x')])).toBe('x. y');
   });
 });

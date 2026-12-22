@@ -96,6 +96,13 @@ export class History {
   /** Whether two steps have the same picture: only steps of the guides (pushGuides) lie between them. */
   samePicture(a: HistoryEntry | undefined, b: HistoryEntry | undefined): boolean { return !!a && a.snap.layers === b?.snap.layers; }
 
+  /** The document's layers its current step has: without one only begun (a text box with nothing typed in it yet). */
+  get layers(): Layer[] {
+    const ids = new Set<number>(), add = (ls: LayerSnap[]) => { for (const l of ls) { ids.add(l.id); add(l.children); } };
+    add(this.entries[this.index]?.snap.layers ?? []);
+    return this.doc.layers.filter(l => ids.has(l.id));
+  }
+
   /** The step goes after the current one, in place of the undone ones. */
   private add(e: HistoryEntry) {
     this.entries.splice(this.index + 1);

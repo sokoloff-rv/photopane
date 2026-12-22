@@ -202,6 +202,7 @@ export class App {
     // View → Show Layer Edges: the frame of the layer whose row the pointer is over
     installLayerEdges(this.layersPanel.body);
 
+    window.addEventListener('keydown', e => this.saveKeys(e), true);
     window.addEventListener('keydown', e => this.onKeyDown(e));
     window.addEventListener('keyup', e => this.onKeyUp(e));
     // a button of the layers list (an effect's cross or eye, the fold arrow) reached with the keyboard (Tab) takes
@@ -896,7 +897,8 @@ export class App {
     return !(App.CHAIN_COMMANDS.has(id) && open.every(d => d.chain));
   }
 
-  run(id: string) {
+  /** `goesOn`: the tool's work under way is not finished, and has the keyboard again once the command is done (see saveKeys). */
+  run(id: string, goesOn = false) {
     const c = this.commands.get(id);
     if (!c) { toast(t('app.soon')); return; }
     // the same window again: point at it; an edit that cannot join the open windows: point at them
@@ -907,7 +909,7 @@ export class App {
     // the way (rasterize the type?) holds the command back until it is answered
     // (what only changes the view or shows something, Help's windows and the update check, leaves the tool's
     // work as it is; undo cancels it)
-    if (this.tool.busy() && !App.VIEW_COMMANDS.has(id) && !['undo', 'redo', 'guide'].includes(id)) {
+    if (!goesOn && this.tool.busy() && !App.VIEW_COMMANDS.has(id) && !['undo', 'redo', 'guide'].includes(id)) {
       this.tool.finish();
       if (this.tool.busy()) return;
       // (what was finished may have taken away what the command needs: a transform that moved the selection off)
@@ -918,7 +920,8 @@ export class App {
     try { res = c.run(); }
     catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); }
     finally { this.startingCmd = null; }
-    Promise.resolve(res).catch(err => { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); });
+    void Promise.resolve(res).catch(err => { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); })
+      .then(() => { if (goesOn) this.tool.keyboardBack(); });
   }
 
   static comboFromEvent(e: KeyboardEvent): string {
@@ -933,6 +936,29 @@ export class App {
     if (e.shiftKey) parts.push('Shift');
     parts.push(k);
     return parts.join('+');
+  }
+
+  /**
+   * Ctrl+S and Ctrl+Shift+S, seen before anything on the page. In the text being typed, the fields of the options bar
+   * and the panels, and Learn, which all keep their keys to themselves, they save as File → Save and Save As do. The
+   * field is left for a moment, which applies what was typed in it, and has the keyboard again after. A text being typed
+   * becomes a step as it is so far and goes on, its caret where it was, also once a window the save opened has closed;
+   * what else the tool has under way is finished by the command. (Elsewhere the keys come to onKeyDown.) With a window
+   * open that holds the editor nothing is saved. The browser's own window for saving the page opens nowhere.
+   */
+  private saveKeys(e: KeyboardEvent) {
+    const combo = App.comboFromEvent(e), id = combo === 'Ctrl+S' ? 'save' : combo === 'Ctrl+Shift+S' ? 'saveAs' : null;
+    if (!id) return;
+    e.preventDefault();
+    if (dialogOpen()) return;
+    const tgt = e.target as HTMLElement, field = !!tgt.closest?.('input, textarea, select, [contenteditable="true"], .dlg');
+    if (field) tgt.blur();
+    const goesOn = this.tool.stepSoFar();
+    if (!field && !goesOn) return;
+    e.stopPropagation();
+    closeContextMenu();
+    this.run(id, goesOn);
+    if (field && !dialogOpen()) tgt.focus({ preventScroll: true });
   }
 
   private onKeyDown(e: KeyboardEvent) {

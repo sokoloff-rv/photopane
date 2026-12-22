@@ -278,6 +278,7 @@ export class TextTool extends Tool<TextOpts> {
 
   private startEditor(l: Layer) {
     this.editing = l;
+    this.named = null;
     this.before = JSON.stringify(l.text);
     this.lastText = l.text!.text;
     const ta = el('textarea', { class: 'text-input-proxy', spellcheck: false, autocomplete: 'off' }) as HTMLTextAreaElement;
@@ -428,11 +429,27 @@ export class TextTool extends Tool<TextOpts> {
       else app.update('canvas', 'layers');
       return;
     }
-    if (this.isNew || JSON.stringify(l.text) !== this.before) {
-      // name new layers after their content
-      if (this.isNew) l.name = l.text.text.split('\n')[0].slice(0, 32) || l.name;
-      app.commit('h.text');
-    }
+    this.step(l, l.text);
+  }
+
+  /** The text being edited as it is now becomes a History step, if it has changed since the last one. */
+  private step(l: Layer, tx: TextData) {
+    const now = JSON.stringify(tx);
+    if (!this.isNew && now === this.before) return;
+    // name new layers after their content (and anew at the next step, when the text has been saved half typed)
+    if (this.isNew || l.name === this.named) l.name = this.named = tx.text.split('\n')[0].slice(0, 32) || l.name;
+    this.isNew = false;
+    this.before = now;
+    app.commit('h.text');
+  }
+  /** The name step() gave the layer during this edit. */
+  private named: string | null = null;
+
+  /** (with nothing typed there is no step: the file is written as History has the picture, without the empty layer) */
+  override stepSoFar() {
+    const l = this.editing;
+    if (l?.text?.text.trim()) this.step(l, l.text);
+    return !!l;
   }
 
   private closeEditor() {

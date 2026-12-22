@@ -684,14 +684,17 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
     // (several pictures closing: a file just written for another tab of it goes through the save window, which asks)
     const run = runWrites;
     if (run && (await writtenInThisRun(d.fileHandle))) return fileDialog(true, d);
-    if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d)) {
+    if (fmt !== 'psd' && !flattenAgreed.has(d) && hasLayers(d.history)) {
       const a = await askFlatten(d, fmt);
       if (a === 'cancel') return false;
       if (a === 'saveAs') return fileDialog(true, d);
       flattenAgreed.add(d);
+      // (a text being typed goes on while the file is written)
+      app.tool.keyboardBack();
     }
     const handle = d.fileHandle, name = d.fileName!;
-    // (all there is in the picture now: a command finishes the tool's work first, and Ctrl+S does nothing with a window open)
+    // (all there is in the picture now: a command finishes the tool's work first, a text that goes on has had its step
+    // made, see App.saveKeys, and Ctrl+S does nothing with a window open)
     const step = savedStep(d);
     const hold = closing ? busy(t('app.saving'), undefined, { after: 400 }) : null;
     try {
@@ -732,7 +735,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   const formats: Fmt[] = saveAs ? ['psd', 'pdf', 'jpeg', 'png', 'webp'] : ['pdf', 'jpeg', 'png', 'webp'];
   // a document with layers (see hasLayers) is saved as PSD unless another format is picked here: a remembered
   // JPEG would flatten it and mark it saved (layers lost on closing without a warning); so is one kept in a PSD
-  let fmt: Fmt = saveAs ? (hasLayers(d) || keptInPsd(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
+  let fmt: Fmt = saveAs ? (hasLayers(d.history) || keptInPsd(d) ? 'psd' : (app.settings.saveFmt as Fmt) || 'psd') : ((app.settings.exportFmt as Fmt) || 'pdf');
   if (!formats.includes(fmt)) fmt = formats[0];
   let quality = qualityFor(fmt);
   // the qualities set in this window, kept per format once it is confirmed (not on Cancel)
@@ -890,7 +893,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           // (what the PSD it came from had is lost only if written over it, as asked; Ctrl+S then writes in place)
           d.psdLosses = [];
           // a flat format picked here for a document with layers: Ctrl+S into that file does not ask again
-          if (f !== 'psd' && hasLayers(d)) flattenAgreed.add(d);
+          if (f !== 'psd' && hasLayers(d.history)) flattenAgreed.add(d);
           // the picture's metadata is its file's: a new JPEG written without it has none for Ctrl+S to keep
           if (f === 'jpeg' && !withExif) d.exif = null;
           if (hasAll(d, step, f)) d.dirty = false;

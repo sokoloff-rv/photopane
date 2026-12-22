@@ -486,4 +486,13 @@ describe('History', () => {
     d.remove(inner); d.history.push('removed');
     expect(names(docAtStep(d, d.history.entries[1]))).toEqual([['Outer', false], ['Inner', true]]);
   });
+
+  it('the layers of the current step are those of the document but one only begun', () => {
+    const { d, l } = setup();
+    const g = d.add(new Layer('group', 'Group')), in1 = d.add(newRasterLayer('In', 4, 4), g, true);
+    d.history.push('group');
+    d.add(newRasterLayer('Begun', 4, 4));
+    expect(d.layers).toHaveLength(4);
+    expect(d.history.layers).toEqual([l, g, in1]);
+  });
 });

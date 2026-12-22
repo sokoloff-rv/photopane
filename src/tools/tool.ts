@@ -92,6 +92,11 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
    * is finished as Enter would finish it where the tool has such a step (a transform is applied), else dropped.
    */
   finish() { this.cancel(); }
+  /**
+   * Ctrl+S: work that goes on after it (a text being typed) becomes a History step as it is so far, and true is
+   * returned. False: there is none, and the command finishes what the tool has under way, as any command does.
+   */
+  stepSoFar(): boolean { return false; }
   /** Is an operation in progress that blocks switching documents etc. */
   busy() { return false; }
   /**

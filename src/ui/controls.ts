@@ -5,6 +5,9 @@ import { openColorPicker } from './colorpicker';
 import { sizeToPos, posToSize } from './sizecurve';
 import { evalNumber } from './numexpr';
 
+/** The end of a drag: the button let go, or the finger's drag taken by the browser (to scroll): no more of it comes. */
+const LET_GO = ['pointerup', 'pointercancel'] as const;
+
 /**
  * Compact numeric field: a label that changes the value when dragged sideways, and an arrow that opens a slider (or
  * a list of usual values) under the field.
@@ -46,15 +49,30 @@ export function numberField(opts: {
   const box = el('div', { class: 'num-box' }, input, opts.unitOutside ? null : unit, arrow);
   const root = el('div', { class: 'num-field' }, label, box, opts.unitOutside ? unit : null, pop) as any;
 
+  /** The value shown has been given, but not for good yet: a drag, or a key held down, is under way. */
+  let pending = false;
   /** A value as the field takes it: on its steps, within its limits. */
   const fit = (v: number) => clamp(Math.round(v / step) * step, opts.min, opts.max);
-  const apply = (v: number, final: boolean) => {
+  const apply = (v: number, final: boolean, bySlider = false) => {
     v = fit(v);
     value = v;
+    pending = !final;
     input.value = v.toFixed(dec);
-    range.value = String(toPos(v));
+    if (!bySlider) range.value = String(toPos(v));
     opts.onChange(v, final);
   };
+  /** What was under way is over: the value is given for good. */
+  const finish = () => {
+    window.removeEventListener('keyup', keyUp, true);
+    if (pending) apply(value, true);
+  };
+  const keyUp = (e: KeyboardEvent) => { if (e.key.startsWith('Arrow')) finish(); };
+  /**
+   * A step by an arrow key, for good once the key is let go or the field is left: held down it is one change, not one
+   * for each repeat, which filled History. (Let go anywhere: a field taken out of the page meanwhile, with a panel
+   * drawn anew, gets no more keys, and WebKit does not tell it that it was left.)
+   */
+  const stepBy = (d: number) => { window.addEventListener('keyup', keyUp, true); apply(value + d, false); };
   root.set = (v: number) => { value = v; input.value = v.toFixed(dec); range.value = String(toPos(v)); };
   /** The field made one for another unit (it has one, and no size scale); its value is then `set` in that unit. */
   root.adapt = (o: { min: number; max: number; step: number; unit: string }) => {
@@ -139,19 +157,32 @@ export function numberField(opts: {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      apply(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1), true);
+      stepBy((e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1));
     }
     e.stopPropagation();
   });
-  range.addEventListener('input', () => apply(fromPos(parseFloat(range.value)), false));
+  for (const n of [input, range]) n.addEventListener('blur', finish);
+  // the slider gives its value as it moves, and for good when it is let go. Its `change` alone does not tell that:
+  // WebKit sends none when a script has set the slider's value during the drag (so it is not set meanwhile: a size
+  // that did not fall right on a position of the slider was lost), and no browser does when it is let go where it was
+  // taken, or was taken out of the page
+  const letGo = () => {
+    for (const ev of LET_GO) window.removeEventListener(ev, letGo);
+    finish();
+    // (let go by the mouse it gives up the keyboard, which Chromium gave it: Ctrl+Z is the editor's next. In a window
+    // it keeps it, for its arrow keys: the editor's own keys wait there)
+    if (!range.closest('.dlg')) range.blur();
+  };
+  range.addEventListener('pointerdown', () => { for (const ev of LET_GO) window.addEventListener(ev, letGo); });
+  range.addEventListener('input', () => apply(fromPos(parseFloat(range.value)), false, true));
   if (lg) range.addEventListener('keydown', e => {
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
     if (!dir) return;
     e.preventDefault(); e.stopPropagation();
     // about 4 % per press (at least one step), so small and large sizes move alike
-    apply(value + dir * Math.max(step, Math.round(value * 0.04 / step) * step), true);
+    stepBy(dir * Math.max(step, Math.round(value * 0.04 / step) * step));
   });
-  range.addEventListener('change', () => apply(fromPos(parseFloat(range.value)), true));
+  range.addEventListener('change', finish);
   arrow.addEventListener('click', e => {
     e.stopPropagation();
     if (root.classList.contains('open')) { closePopup(); return; }
@@ -191,9 +222,9 @@ export function numberField(opts: {
         changed = true;
         apply(v, false);
       };
-      const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); if (changed) opts.onChange(value, true); };
+      const onUp = () => { window.removeEventListener('pointermove', onMove); for (const ev of LET_GO) window.removeEventListener(ev, onUp); finish(); };
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      for (const ev of LET_GO) window.addEventListener(ev, onUp);
     });
   }
   return root;

@@ -504,6 +504,55 @@ test.describe('the top of the panel with several layers selected', () => {
     await expect.poll(async () => [(await layer(app, 'A')).opacity, (await layer(app, 'C')).opacity]).toEqual([1, 1]);
   });
 
+  // (it made a step, which marked the picture as changed and took Redo away)
+  test('the Opacity slider, or its label, moved away and back makes no step and keeps Redo; with layers of different opacity it sets them all, as one step', async ({ app }) => {
+    await squares(app);
+    await only(app, 'C');
+    const field = app.locator('.layers-top .num-field');
+    const opacities = async () => [(await layer(app, 'A')).opacity, (await layer(app, 'C')).opacity];
+    /** The slider's thumb at its right end (100 %), or the label, moved to the left and back. */
+    const awayAndBack = async (what: 'slider' | 'label') => {
+      if (what === 'slider') await field.locator('.num-arrow').click();
+      const b = (await field.locator(what === 'slider' ? 'input.range' : '.num-label').boundingBox())!;
+      const x = what === 'slider' ? b.x + b.width - 7 : b.x + b.width / 2, y = b.y + b.height / 2;
+      await app.mouse.move(x, y);
+      await app.mouse.down();
+      await app.mouse.move(x - 25, y, { steps: 4 });
+      await expect.poll(async () => (await layer(app, 'C')).opacity).toBeLessThan(1);
+      await app.mouse.move(x, y, { steps: 4 });
+      await app.mouse.up();
+      await app.evaluate(() => window.__photopane.settle());
+    };
+    // a step to do again, and a picture saved as it is now
+    await field.locator('input.num-input').fill('50');
+    await field.locator('input.num-input').press('Enter');
+    await expect.poll(opacities).toEqual([1, 0.5]);
+    await app.keyboard.press('Control+z');
+    await expect.poll(opacities).toEqual([1, 1]);
+    await app.evaluate(() => { window.__photopane.app.doc!.dirty = false; });
+    const before = await history(app);
+    for (const what of ['slider', 'label'] as const) {
+      await awayAndBack(what);
+      expect(await opacities(), what).toEqual([1, 1]);
+      expect(await history(app), what).toEqual(before);
+      expect(await app.evaluate(() => window.__photopane.document().dirty), what).toBe(false);
+    }
+    await app.keyboard.press('Control+Shift+z');
+    await expect.poll(opacities).toEqual([1, 0.5]);
+    await app.keyboard.press('Control+z');
+    await expect.poll(opacities).toEqual([1, 1]);
+
+    // A at 80 %, C (the active one) at 100 %
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setLayer(pp.layers().find(l => l.name === 'A')!.id, { opacity: 0.8 }); });
+    await choose(app, 'A', 'C');
+    const steps = (await history(app)).index;
+    await awayAndBack('slider');
+    expect(await opacities()).toEqual([1, 1]);
+    await oneStep(app, steps, 'h.layerProps');
+    await app.keyboard.press('Control+z');
+    await expect.poll(opacities).toEqual([0.8, 1]);
+  });
+
   test('a click on the Opacity label, or a press moved only up or down, changes nothing; dragged sideways it sets them all, as one step', async ({ app }) => {
     await squares(app);
     await app.evaluate(async () => { const pp = window.__photopane; await pp.setLayer(pp.layers().find(l => l.name === 'A')!.id, { opacity: 0.8 }); });

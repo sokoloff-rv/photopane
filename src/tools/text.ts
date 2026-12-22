@@ -51,6 +51,8 @@ function keyboardFree() {
   if (!a || a === document.body || a.closest('.dlg-overlay.closing')) return true;
   return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable;
 }
+/** All that the options change letter by letter in a text, to tell whether they did. */
+const stylesOf = (l: Layer | null) => (l?.text ? JSON.stringify([getRuns(l.text), !!l.text.psdPixels]) : '');
 /** The same colour as far as the foreground colour can tell (it is kept in whole numbers). */
 const sameColor = (a: RGB, b: RGB) => Math.round(a.r) === Math.round(b.r) && Math.round(a.g) === Math.round(b.g) && Math.round(a.b) === Math.round(b.b);
 
@@ -541,9 +543,9 @@ export class TextTool extends Tool<TextOpts> {
 
   /**
    * `target`: what the change was asked for (see styleTarget); when the options no longer apply to that, nothing
-   * changes. Whether it changed anything.
+   * changes. Whether it changed anything. `part`: the change goes on (see slide), only the picture shows it.
    */
-  private setStyle(patch: Partial<CharStyle>, target = this.styleTarget()): boolean {
+  private setStyle(patch: Partial<CharStyle>, target = this.styleTarget(), part = false): boolean {
     const now = this.styleTarget();
     if (now.doc !== target.doc || now.layer !== target.layer || now.editing !== target.editing || String(now.range) !== String(target.range)) return false;
     for (const [k, v] of Object.entries(patch)) if (k in this.o) this.set(k as keyof TextOpts, v as never);
@@ -552,11 +554,40 @@ export class TextTool extends Tool<TextOpts> {
     const r = this.range();
     if (r) applyStyle(l.text, r[0], r[1], patch);
     else applyStyleAll(l.text, patch);
+    if (part) { this.redraw(l); return true; }
     if (this.editing) this.redraw(l); else { renderTextLayer(l); app.commit('h.text'); }
     // (the selection put back as it was, its direction too: a Shift-click extends it from where it was begun)
     if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd, dir = ta.selectionDirection; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b, dir), 0); }
     app.update('options');
     return true;
+  }
+
+  /** What a number of the options being dragged goes to, and what that was like before it (see slide). */
+  private sliding: ReturnType<TextTool['styleTarget']> & { was: string } | null = null;
+
+  /**
+   * A number of the options changes: the text follows it while its slider (or its label) is dragged, and let go it is
+   * one History step, none when all is as it was (while the text is edited, the step is the edit's). It goes to what
+   * it was begun on, the letters selected or else the whole layer, whatever is chosen meanwhile.
+   * The options are not drawn anew for it, as the field shows it: the slider stays open for the next drag, and a field
+   * typed in keeps the keyboard (each arrow key counts, not only the first).
+   */
+  private slide(patch: Partial<CharStyle>, final: boolean) {
+    const s = this.sliding ??= { ...this.styleTarget(), was: stylesOf(this.targetLayer()) };
+    const taken = this.setStyle(patch, s, true);
+    if (!final) return;
+    this.sliding = null;
+    if (!taken) app.update('options');
+    if (s.editing) this.numberLeft();
+    else if (s.layer && s.doc!.layers.includes(s.layer) && stylesOf(s.layer) !== s.was) app.commit('h.text', s.doc, true);
+  }
+
+  /**
+   * A number of the options has been given, or its field left (with Enter): the text being edited gets the keyboard
+   * back, unless the user has gone on to another control with Tab.
+   */
+  private numberLeft() {
+    setTimeout(() => { if (!document.activeElement?.matches(':focus-visible')) this.keyboardBack(); }, 0);
   }
 
   options() {
@@ -591,6 +622,11 @@ export class TextTool extends Tool<TextOpts> {
       });
       return b;
     };
+    const number = (o: Parameters<typeof numberField>[0]) => {
+      const f = numberField(o);
+      f.addEventListener('focusout', () => this.numberLeft());
+      return f;
+    };
     // weight: the whole range instead of a bold on/off button
     const w = fontWeight(td as CharStyle);
     const weights = [100, 200, 300, 400, 500, 600, 700, 800, 900];
@@ -603,7 +639,7 @@ export class TextTool extends Tool<TextOpts> {
     return [
       fontSel,
       weightSel,
-      numberField({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => { if (fin) this.setStyle({ size: v }); } }),
+      number({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => this.slide({ size: v }, fin) }),
       // the colour is the foreground colour: picked here, it is that too, and recolours the text only while it is
       // edited (the letters selected, or all of it); with no text edited it is the colour of the next text, and a text
       // layer merely chosen keeps its colour (its letters are recoloured by clicking into it)
@@ -619,8 +655,8 @@ export class TextTool extends Tool<TextOpts> {
         { value: 'center', icon: 'alignC', title: t('opt.alignCenter') },
         { value: 'right', icon: 'alignR', title: t('opt.alignRight') },
       ], td.align, v => this.setAlign(v)),
-      numberField({ label: t('opt.leading'), value: Math.round(td.leading * 100), min: 50, max: 2000, unit: '%', presets: [80, 100, 115, 125, 150, 175, 200, 250, 300], onChange: (v, fin) => { if (fin) this.setStyle({ leading: v / 100 }); } }),
-      numberField({ label: t('opt.tracking'), title: t('opt.trackingTip'), value: td.tracking, min: -200, max: 1000, presets: [-100, -75, -50, -25, -10, 0, 10, 25, 50, 75, 100, 200], onChange: (v, fin) => { if (fin) this.setStyle({ tracking: v }); } }),
+      number({ label: t('opt.leading'), value: Math.round(td.leading * 100), min: 50, max: 2000, unit: '%', presets: [80, 100, 115, 125, 150, 175, 200, 250, 300], onChange: (v, fin) => this.slide({ leading: v / 100 }, fin) }),
+      number({ label: t('opt.tracking'), title: t('opt.trackingTip'), value: td.tracking, min: -200, max: 1000, presets: [-100, -75, -50, -25, -10, 0, 10, 25, 50, 75, 100, 200], onChange: (v, fin) => this.slide({ tracking: v }, fin) }),
       ...(this.editing ? [spacer(), textButton(t('opt.apply'), () => this.commit(), true)] : []),
     ];
   }

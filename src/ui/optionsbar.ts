@@ -7,6 +7,12 @@ export class OptionsBar {
   constructor(public el: HTMLElement) {}
 
   render() {
+    // (a slider, or a field's label, is being dragged: the bar is drawn anew once it is let go. Taken from under the
+    // pointer, by a font that has just loaded, it did not get the rest of the drag)
+    if (this.el.querySelector('.range:active, .num-label:active')) {
+      window.addEventListener('pointerup', () => app.update('options'), { once: true });
+      return;
+    }
     this.el.innerHTML = '';
     const so = app.sideOptions;
     if (so) {

@@ -158,13 +158,20 @@ export class LayersPanel extends Panel {
       blend.prepend(mixed);
       mixed.selected = true;
     }
+    /** The opacity of each before the change under way (a slider dragged), to tell whether it changed anything. */
+    let was: string | null = null;
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
       onChange: (v, final) => {
         if (!l || !this.finishTool(l)) return;
+        const opacities = () => all().map(x => x.opacity).join();
+        was ??= opacities();
         for (const x of all()) { x.opacity = v / 100; x.touch(); }
         app.update('canvas');
-        if (final) app.commit('h.layerProps');
+        if (!final) return;
+        // (moved away and back, it is no step: one marked the picture as changed and took Redo away)
+        if (opacities() !== was) app.commit('h.layerProps');
+        was = null;
       },
     });
     if (l && ls.some(x => pct(x) !== pct(l))) {
@@ -490,6 +497,7 @@ export class LayersPanel extends Panel {
 
   /** Right-click menu on a layer row. */
   private layerMenu(d: Doc, l: Layer, e: MouseEvent) {
+    if (!this.leaveText(d, l)) return;
     if (d.activeId !== l.id) {
       // (on one of the selected layers it becomes the active one and all of them stay selected: the menu is for them;
       // on another one, that layer alone)
@@ -570,7 +578,16 @@ export class LayersPanel extends Panel {
     app.commit('h.layerColor', d, true);
   }
 
+  /**
+   * Before another layer, l, is chosen: text being typed is finished, as by a click beside it (its options went on
+   * changing it, not the text chosen). False: l is gone.
+   */
+  private leaveText(d: Doc, l: Layer): boolean {
+    return app.tool.id !== 'text' || d.activeId === l.id || this.finishTool(l, true);
+  }
+
   private activate(d: Doc, l: Layer, e: MouseEvent, mask: boolean) {
+    if (!this.leaveText(d, l)) return;
     let ids = d.picked;
     if (e.ctrlKey || e.metaKey) {
       if (d.activeId !== l.id) ids.add(d.activeId);

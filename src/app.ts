@@ -708,6 +708,9 @@ export class App {
       else this.viewport.centerPicture();
     }
     this.update('canvas', 'layers', 'history', 'overlay', 'tabs');
+    // (the Type tool's options show the text's own size, font and the rest; another tool's stay as they are, with a
+    // slider open in them)
+    if (this.tool.id === 'text') this.update('options');
   }
 
   /**

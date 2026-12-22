@@ -1,5 +1,5 @@
 import { test, expect, dialog } from './helpers';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * Numeric fields (ui/controls.ts → numberField): the slider or list under a field's arrow is always seen whole, and
@@ -181,5 +181,146 @@ test.describe('numeric fields', () => {
     await expect.poll(() => dlg.evaluate(e => e.getAnimations().filter(a => a.playState !== 'finished').length)).toBe(0);
     await location.locator('.num-arrow').click();
     expect(await popup(app)).toMatchObject({ inside: true, seen: true });
+  });
+
+  /** The slider under a field opened if it is not, its thumb taken with the mouse, moved by `dx` pixels and let go. */
+  async function slide(page: Page, field: Locator, ...dx: number[]) {
+    const track = field.locator('input.range');
+    if (!(await track.isVisible())) await field.locator('.num-arrow').click();
+    const b = (await track.boundingBox())!, y = b.y + b.height / 2;
+    const at = await track.evaluate(e => { const r = e as HTMLInputElement; return (+r.value - +r.min) / (+r.max - +r.min); });
+    const x = b.x + 7 + at * (b.width - 14);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (const d of dx) await page.mouse.move(x + d, y, { steps: 4 });
+    await page.mouse.up();
+    await page.evaluate(() => window.__photopane.settle());
+  }
+  const optionsField = (page: Page, label: string) => page.locator('.optionsbar .num-field', { has: page.locator('.num-label', { hasText: new RegExp(`^${label}$`) }) });
+  const layersOpacity = (page: Page) => page.locator('.layers-top .num-field');
+
+  // (one of the two ends of a drag it waited for never came, and what waited held the field, and with it a picture
+  // closed since and its History)
+  test('a slider or a label dragged and let go, or an arrow key, leaves nothing on the page waiting for the end of it', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 100 });
+      await pp.addLayer({ name: 'Mark', fill: '#3366cc' });
+      await pp.setTool('brush');
+      const w = window as unknown as { __waiting: Set<unknown> }, waiting = w.__waiting = new Set<unknown>();
+      const add = window.addEventListener, remove = window.removeEventListener, ends = ['pointerup', 'pointercancel', 'keyup'], ids = new Map<unknown, Record<string, object>>();
+      const id = (type: string, f: unknown) => { if (!ids.has(f)) ids.set(f, {}); return (ids.get(f)![type] ??= { type }); };
+      window.addEventListener = function (this: Window, type: string, f: EventListener, o?: AddEventListenerOptions) {
+        if (ends.includes(type)) { waiting.add(id(type, f)); if (typeof o === 'object' && o.once) add.call(window, type, () => waiting.delete(id(type, f)), { once: true }); }
+        add.call(window, type, f, o);
+      } as typeof window.addEventListener;
+      window.removeEventListener = function (this: Window, type: string, f: EventListener, o?: EventListenerOptions) { waiting.delete(id(type, f)); remove.call(window, type, f, o); } as typeof window.removeEventListener;
+    });
+    const waiting = () => app.evaluate(() => (window as unknown as { __waiting: Set<unknown> }).__waiting.size);
+    await slide(app, layersOpacity(app), -30);
+    expect((await app.evaluate(() => window.__photopane.layer())).opacity).toBeLessThan(1);
+    expect(await waiting()).toBe(0);
+    await slide(app, optionsField(app, 'Size'), 20);
+    expect(await waiting()).toBe(0);
+    const b = (await optionsField(app, 'Size').locator('.num-label').boundingBox())!;
+    await app.mouse.move(b.x + 5, b.y + 5);
+    await app.mouse.down();
+    expect(await waiting()).toBe(2);
+    await app.mouse.move(b.x + 30, b.y + 5, { steps: 3 });
+    await app.mouse.up();
+    expect(await waiting()).toBe(0);
+    const input = optionsField(app, 'Size').locator('.num-input');
+    await input.focus();
+    await app.keyboard.down('ArrowUp');
+    expect(await waiting()).toBe(1);
+    await app.keyboard.up('ArrowUp');
+    expect(await waiting()).toBe(0);
+    await app.keyboard.down('ArrowUp');
+    await input.blur();
+    expect(await waiting()).toBe(0);
+    await app.keyboard.up('ArrowUp');
+  });
+
+  // (WebKit tells a field taken out of the page neither that the key was let go nor that it was left: the opacity
+  // changed with no step of its own, and Undo took it back together with the transform)
+  test('an arrow key whose field is drawn anew while it is down still makes its step', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 100 });
+      await pp.addLayer({ name: 'Mark', x: 40, y: 20, width: 80, height: 40, fill: '#3366cc' });
+      await pp.setTool('move');
+    });
+    const state = () => app.evaluate(() => { const l = window.__photopane.layer(); return { width: l.width, opacity: l.opacity }; });
+    await app.keyboard.press('Control+t');
+    await optionsField(app, 'W').locator('.num-input').fill('50');
+    // (the transform is applied before the opacity changes, and the panel shows it)
+    await layersOpacity(app).locator('.num-input').click();
+    await app.keyboard.down('ArrowDown');
+    await app.evaluate(() => window.__photopane.settle());
+    await app.keyboard.up('ArrowDown');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await state()).toEqual({ width: 40, opacity: 0.99 });
+    expect(await app.evaluate(() => window.__photopane.history().steps.slice(-2))).toEqual(['cmd.freeTransform', 'h.layerProps']);
+    await app.keyboard.press('Control+z');
+    await expect.poll(state).toEqual({ width: 40, opacity: 1 });
+  });
+
+  // (Chromium leaves a slider dragged with the mouse focused, and the editor takes no keys from a field)
+  test('after a slider in the options or in the Layers panel was dragged the keys are the editor\'s: Ctrl+Z undoes, and the slider stays open', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 200, height: 100 });
+      await pp.addLayer({ name: 'Mark', fill: '#3366cc' });
+      await pp.setTool('brush');
+    });
+    const step = () => app.evaluate(() => window.__photopane.history().index);
+    const n = await step(), size = optionsField(app, 'Size');
+    await slide(app, size, 25);
+    await app.keyboard.press('Control+z');
+    await expect.poll(step).toBe(n - 1);
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(size.locator('input.range')).toBeVisible();
+    await app.keyboard.press('Control+Shift+z');
+    await expect.poll(step).toBe(n);
+    await slide(app, layersOpacity(app), -30);
+    await expect.poll(step).toBe(n + 1);
+    await app.keyboard.press('Control+z');
+    await expect.poll(step).toBe(n);
+    // reached with the keyboard it keeps it: each arrow key moves it
+    await size.locator('.num-arrow').click();
+    await size.locator('.num-input').focus();
+    await app.keyboard.press('Tab');
+    const range = size.locator('input.range');
+    await expect(range).toBeFocused();
+    for (let i = 0; i < 3; i++) {
+      const was = +(await range.inputValue());
+      await app.keyboard.press('ArrowRight');
+      expect(+(await range.inputValue())).toBeGreaterThan(was);
+    }
+    await expect(range).toBeFocused();
+  });
+
+  test('Enter is still OK, and Esc Cancel, right after a slider of a window was dragged', async ({ app }) => {
+    await app.evaluate(async () => {
+      await window.__photopane.newDocument({ width: 200, height: 100 });
+      await window.__photopane.addLayer({ name: 'Mark', fill: '#3366cc' });
+    });
+    const size = () => app.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; });
+    for (const [key, changed] of [['Escape', false], ['Enter', true]] as const) {
+      await app.evaluate(() => { void window.__photopane.run('imageSize'); });
+      const dlg = await opened(app, 'Image Size');
+      await slide(app, row(app, 'Image Size', 'Scale').locator('.num-field'), 30);
+      await app.keyboard.press(key);
+      await expect(dlg).toHaveCount(0);
+      if (changed) await expect.poll(async () => (await size())[0]).toBeGreaterThan(200); else expect(await size()).toEqual([200, 100]);
+    }
+    // a side window
+    await app.evaluate(() => { void window.__photopane.run('layerStyle'); });
+    const style = await opened(app, 'Layer Style', false);
+    await style.locator('.ls-item', { hasText: 'Gradient Overlay' }).click();
+    await slide(app, style.locator('.num-field', { has: app.locator('.num-label', { hasText: /^Location$/ }) }), 30);
+    await app.keyboard.press('Enter');
+    await expect(style).toHaveCount(0);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('cmd.layerStyle');
   });
 });

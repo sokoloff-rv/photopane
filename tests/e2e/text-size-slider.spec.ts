@@ -1,0 +1,384 @@
+import { test, expect } from './helpers';
+import type { Page } from '@playwright/test';
+
+/*
+ * The numbers of the Type tool's options (size, leading, tracking): a size dragged on the slider under the field is
+ * always taken, by the whole text layer or by the letters selected, and the text follows the drag.
+ */
+
+type Text = { name: string; text: string; size: number; y: number; box?: { w: number; h: number }; sizes?: [number, number][] };
+const TWO: Text[] = [{ name: 'First', text: 'First text', size: 48, y: 60 }, { name: 'Second', text: 'Second text', size: 30, y: 260 }];
+
+/** A picture with these text layers, the last one chosen, the Type tool in hand, nothing edited. */
+const build = (app: Page, texts: Text[] = TWO) => app.evaluate(async texts => {
+  const pp = window.__photopane, { Layer } = pp.internals;
+  await pp.newDocument({ width: 800, height: 460, background: '#e8e0d0' });
+  await pp.setTool('text');
+  const tool = pp.app.tool as unknown as { edit: (l: unknown) => void };
+  const d = pp.app.doc!;
+  for (const t of texts) {
+    const l = new Layer('text', t.name);
+    const s = { font: 'Arial', size: t.size, color: { r: 20, g: 30, b: 120 }, bold: false, italic: false, underline: false, leading: 1.2, tracking: 0 };
+    l.text = { ...s, text: t.text, ax: 40, ay: t.y, align: 'left', box: t.box ?? null };
+    if (t.sizes) l.text.runs = t.sizes.map(([len, size]) => ({ len, s: { ...s, vScale: 1, size } }));
+    d.add(l);
+    // (edited and finished: drawn)
+    tool.edit(l);
+    pp.app.tool.cancel();
+  }
+  pp.app.commit('h.text');
+  pp.app.update('all');
+  await pp.settle();
+}, texts);
+
+const field = (app: Page, label = 'Size') => app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: new RegExp(`^${label}$`) }) });
+const shown = async (app: Page) => +(await field(app).locator('.num-input').inputValue());
+/** The size of each letter of a text layer (the chosen one if not named). */
+const sizes = (app: Page, name?: string) => app.evaluate(name => {
+  const d = window.__photopane.app.doc!, td = d.layers.find(l => (name ? l.name === name : l.id === d.activeId))!.text!;
+  return (td.runs?.length ? td.runs : [{ len: td.text.length, s: { size: td.size } }]).flatMap(r => Array.from({ length: r.len }, () => r.s.size));
+}, name);
+const steps = (app: Page) => app.evaluate(() => window.__photopane.history().index);
+const settle = (app: Page) => app.evaluate(() => window.__photopane.settle());
+const inText = (app: Page) => expect(app.locator('.text-input-proxy')).toBeFocused();
+
+/** The thumb of the Size slider (opened if it is not) taken with the mouse; `to`: moved on to this share of the track. */
+async function take(app: Page) {
+  const f = field(app), track = f.locator('input.range');
+  if (!(await track.isVisible())) await f.locator('.num-arrow').click();
+  const b = (await track.boundingBox())!, at = await track.evaluate(e => +(e as HTMLInputElement).value / 1000), y = b.y + b.height / 2;
+  const x = b.x + 7 + at * (b.width - 14);
+  await app.mouse.move(x, y);
+  await app.mouse.down();
+  return { x, to: async (share: number) => { await app.mouse.move(b.x + share * b.width, y, { steps: 5 }); await settle(app); }, back: async () => { await app.mouse.move(x, y, { steps: 5 }); await settle(app); } };
+}
+const undo = async (app: Page) => { await app.keyboard.press('Control+z'); await settle(app); };
+async function letGo(app: Page) { await app.mouse.up(); await settle(app); }
+async function slideTo(app: Page, share: number) { const s = await take(app); await s.to(share); await letGo(app); }
+
+/** The picture, drawn part by part during the drags, is the one drawn anew as a whole. */
+async function expectWhole(app: Page) {
+  const max = await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.settle();
+    const a = pp.pixels().data.slice();
+    pp.app.doc!.invalidate();
+    const b = pp.pixels().data;
+    let max = 0;
+    for (let i = 0; i < a.length; i++) max = Math.max(max, Math.abs(a[i] - b[i]));
+    return max;
+  });
+  expect(max).toBeLessThanOrEqual(3);
+}
+/** Where the slider is dragged to, one drag after another (shares of its track). */
+const DRAGS = [0.2, 0.55, 0.31, 0.62, 0.13, 0.44, 0.71, 0.26, 0.38, 0.59];
+
+test.describe('the Size slider of the Type tool', () => {
+  // (WebKit: about every second drag was not taken, whenever the size did not fall right on a position of the slider)
+  for (const [what, box] of [['a line of text', undefined], ['a text box', { w: 600, h: 150 }]] as const) {
+    test(`every drag sets the size of the whole layer chosen (${what}), each one Undo step, with the slider still open`, async ({ app }) => {
+      await build(app, [TWO[0], { ...TWO[1], box }]);
+      const n = await steps(app), had: number[] = [30];
+      for (const [i, share] of DRAGS.entries()) {
+        await slideTo(app, share);
+        const size = await shown(app);
+        expect(size, `drag ${i + 1}`).not.toBe(had[had.length - 1]);
+        expect(new Set(await sizes(app)), `drag ${i + 1}`).toEqual(new Set([size]));
+        expect(await steps(app)).toBe(n + i + 1);
+        await expect(field(app).locator('input.range')).toBeVisible();
+        had.push(size);
+      }
+      expect(new Set(await sizes(app, 'First'))).toEqual(new Set([48]));
+      await expectWhole(app);
+      // (the keyboard is the editor's right after a drag) Undo step by step; the field shows the text's size
+      for (const size of had.slice(0, -1).reverse()) {
+        await undo(app);
+        expect((await sizes(app))[0]).toBe(size);
+        expect(await shown(app)).toBe(size);
+      }
+    });
+  }
+
+  test('with a caret in the text and no letters selected it is the whole text too, and the next letter is typed in it', async ({ app }) => {
+    await build(app);
+    const n = await steps(app);
+    await app.keyboard.press('Enter');   // (edits the text layer chosen, the caret at its end)
+    await inText(app);
+    for (const share of DRAGS.slice(0, 6)) {
+      await slideTo(app, share);
+      expect(new Set(await sizes(app))).toEqual(new Set([await shown(app)]));
+      await inText(app);
+    }
+    const size = await shown(app);
+    await app.keyboard.type('!?');
+    await app.keyboard.press('Escape');
+    expect(await app.evaluate(() => window.__photopane.layer().text)).toBe('Second text!?');
+    expect(new Set(await sizes(app))).toEqual(new Set([size]));
+    // the whole edit is one step
+    expect(await steps(app)).toBe(n + 1);
+    await undo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(30));
+  });
+
+  test('with letters selected only they change, drag after drag, and they stay selected as they were', async ({ app }) => {
+    await build(app);
+    await app.keyboard.press('Enter');
+    await inText(app);
+    // «text», from the end back
+    for (let i = 0; i < 4; i++) await app.keyboard.press('Shift+ArrowLeft');
+    for (const share of DRAGS.slice(0, 6)) {
+      await slideTo(app, share);
+      const size = await shown(app);
+      expect(await sizes(app)).toEqual([...Array(7).fill(30), ...Array(4).fill(size)]);
+      await inText(app);
+      expect(await app.evaluate(() => { const ta = document.activeElement as HTMLTextAreaElement; return [ta.selectionStart, ta.selectionEnd, ta.selectionDirection]; })).toEqual([7, 11, 'backward']);
+    }
+    await expectWhole(app);
+  });
+
+  test('the text follows the drag, with no Undo step until it is let go; let go where it was taken there is none', async ({ app }) => {
+    await build(app);
+    const n = await steps(app), height = () => app.evaluate(() => window.__photopane.layer().height), h0 = await height();
+    const s = await take(app);
+    await s.to(0.5);
+    const h1 = await height();
+    expect(h1).toBeGreaterThan(h0 * 1.5);
+    expect(new Set(await sizes(app))).toEqual(new Set([await shown(app)]));
+    await s.to(0.75);
+    expect(await height()).toBeGreaterThan(h1 * 1.2);
+    await s.to(0.5);
+    expect(await height()).toBe(h1);
+    expect(await steps(app)).toBe(n);
+    await expectWhole(app);
+    await s.back();
+    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    await letGo(app);
+    expect(await steps(app)).toBe(n);
+    // the next one counts
+    await slideTo(app, 0.5);
+    expect(await steps(app)).toBe(n + 1);
+    expect(await sizes(app)).toEqual(Array(11).fill(await shown(app)));
+  });
+
+  test('letters of several sizes all take the size of the slider, let go where it was taken too; Undo gives them back', async ({ app }) => {
+    const was = [...Array(6).fill(30), ...Array(5).fill(64)];
+    await build(app, [{ ...TWO[1], sizes: [[6, 30], [5, 64]] }]);
+    const n = await steps(app);
+    expect(await shown(app)).toBe(30);
+    await slideTo(app, 0.5);
+    expect(await sizes(app)).toEqual(Array(11).fill(await shown(app)));
+    await undo(app);
+    expect(await sizes(app)).toEqual(was);
+    const s = await take(app);
+    await s.to(0.5);
+    await s.back();
+    await letGo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    expect(await steps(app)).toBe(n + 1);
+    await undo(app);
+    expect(await sizes(app)).toEqual(was);
+  });
+
+  // (the bar was made anew under the pointer: the rest of the drag was lost, in WebKit all of it)
+  test('a drag goes on when the options have something new to show meanwhile (a font that has loaded)', async ({ app }) => {
+    await build(app);
+    const s = await take(app);
+    await s.to(0.4);
+    await app.evaluate(() => window.__photopane.app.update('options'));
+    await settle(app);
+    await s.to(0.7);
+    const size = await shown(app);
+    // (about 170 px there)
+    expect(size).toBeGreaterThan(140);
+    await letGo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(size));
+    // (and the bar is made anew then: a new one has its slider closed)
+    await expect(field(app).locator('input.range')).toBeHidden();
+    expect(await shown(app)).toBe(size);
+  });
+
+  // (it was the text being edited that changed, not the one chosen)
+  test('another text layer chosen in the Layers panel while a text is edited: the edit is finished, and the slider is for the one chosen', async ({ app }) => {
+    await build(app);
+    const n = await steps(app);
+    await app.keyboard.press('Enter');
+    await inText(app);
+    await app.keyboard.type('!');
+    await app.locator('.lrow-name', { hasText: /^First$/ }).click();
+    await expect(app.locator('.text-input-proxy')).toHaveCount(0);
+    expect(await steps(app)).toBe(n + 1);
+    await expect.poll(() => shown(app)).toBe(48);
+    await slideTo(app, 0.6);
+    expect(await sizes(app, 'First')).toEqual(Array(10).fill(await shown(app)));
+    expect(await sizes(app, 'Second')).toEqual(Array(12).fill(30));
+    expect(await steps(app)).toBe(n + 2);
+  });
+
+  test('another picture brought to the front during a drag: the size stays with the text it was begun on, as its step', async ({ app }) => {
+    await build(app);
+    await build(app);
+    const n = await steps(app);
+    const s = await take(app);
+    await s.to(0.5);
+    const size = await shown(app);
+    await app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); a.update('all'); await window.__photopane.settle(); });
+    await s.to(0.7);
+    await letGo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    await expect.poll(() => shown(app)).toBe(30);
+    await app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[1]); a.update('all'); await window.__photopane.settle(); });
+    expect(await sizes(app)).toEqual(Array(11).fill(size));
+    expect(await steps(app)).toBe(n + 1);
+  });
+});
+
+test.describe('the number fields of the Type tool', () => {
+  // (the field went on showing the size undone, and that size typed again was not taken)
+  test('after Undo and Redo the field shows the size the text has, and the size undone can be typed again', async ({ app }) => {
+    await build(app);
+    const input = field(app).locator('.num-input');
+    const type = async () => { await input.fill('80'); await input.press('Enter'); await expect.poll(() => sizes(app)).toEqual(Array(11).fill(80)); };
+    await type();
+    await undo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    expect(await shown(app)).toBe(30);
+    await app.keyboard.press('Control+Shift+z');
+    await settle(app);
+    expect(await shown(app)).toBe(80);
+    await undo(app);
+    expect(await shown(app)).toBe(30);
+    await type();
+  });
+
+  // (the field lost the keyboard with the first one)
+  test('each arrow key in the field counts, with a text edited too', async ({ app }) => {
+    await build(app);
+    const input = field(app).locator('.num-input');
+    for (const edited of [false, true]) {
+      if (edited) { await input.blur(); await app.keyboard.press('Enter'); await inText(app); }
+      const from = await shown(app);
+      await input.click();
+      for (let i = 1; i <= 3; i++) {
+        await app.keyboard.press('ArrowUp');
+        await expect.poll(() => sizes(app)).toEqual(Array(11).fill(from + i * 0.5));
+        await settle(app);
+      }
+      await expect(input).toBeFocused();
+      if (!edited) continue;
+      // (the slider dragged right after; and the field left with Enter: the text being edited has the keyboard back)
+      await slideTo(app, 0.6);
+      expect(await sizes(app)).toEqual(Array(11).fill(await shown(app)));
+      await inText(app);
+      await input.click();
+      await app.keyboard.press('Enter');
+      await inText(app);
+    }
+  });
+
+  // (each repeat of the key was a step, and a few seconds of it pushed everything else out of History)
+  test('an arrow key held down in the field or on its slider is one Undo step, and the text follows it', async ({ app }) => {
+    await build(app);
+    const f = field(app);
+    await f.locator('.num-arrow').click();
+    for (const [what, key] of [['.num-input', 'ArrowUp'], ['input.range', 'ArrowRight']] as const) {
+      const n = await steps(app), from = await shown(app);
+      await f.locator('.num-input').focus();
+      if (what === 'input.range') await app.keyboard.press('Tab');
+      await expect(f.locator(what)).toBeFocused();
+      let last = from;
+      for (let i = 0; i < 12; i++) {
+        await app.keyboard.down(key);
+        const size = await shown(app);
+        expect(size, `${what}, repeat ${i}`).toBeGreaterThan(last);
+        expect(await sizes(app), `${what}, repeat ${i}`).toEqual(Array(11).fill(size));
+        last = size;
+      }
+      expect(await steps(app), what).toBe(n);
+      await app.keyboard.up(key);
+      expect(await steps(app), what).toBe(n + 1);
+      await expect(f.locator(what)).toBeFocused();
+      // (left with the key still down)
+      await app.keyboard.down(key);
+      await f.locator(what).evaluate(e => (e as HTMLElement).blur());
+      expect(await steps(app), what).toBe(n + 2);
+      await app.keyboard.up(key);
+      expect(await steps(app), what).toBe(n + 2);
+      // (the options drawn anew with the key down, as by a font that has loaded)
+      await f.locator('.num-input').focus();
+      if (what === 'input.range') await app.keyboard.press('Tab');
+      await app.keyboard.down(key);
+      const size = await shown(app);
+      await app.evaluate(() => window.__photopane.app.update('options'));
+      await settle(app);
+      await app.keyboard.up(key);
+      expect(await steps(app), what).toBe(n + 3);
+      expect(await sizes(app), what).toEqual(Array(11).fill(size));
+      await f.locator('.num-arrow').click();
+    }
+    await expectWhole(app);
+  });
+
+  // (the text took the keyboard from whatever Tab had reached, and Space replaced the letters selected)
+  test('while a text is edited, Tab goes on from the Size field to the next control; a value picked from a list gives the text the keyboard back', async ({ app }) => {
+    await build(app);
+    await app.keyboard.press('Enter');
+    await inText(app);
+    const input = field(app).locator('.num-input'), next = app.locator('.optionsbar .opt-swatch');
+    for (const typed of [null, '64']) {
+      await input.click();
+      if (typed) await input.fill(typed);
+      await app.keyboard.press('Tab');
+      await settle(app);
+      await app.waitForTimeout(100);
+      await expect(next).toBeFocused();
+    }
+    expect(await sizes(app)).toEqual(Array(11).fill(64));
+    const leading = field(app, 'Leading');
+    await leading.locator('.num-arrow').click();
+    await leading.locator('.num-preset', { hasText: /^150 / }).click();
+    await inText(app);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.leading)).toBe(1.5);
+  });
+
+  // (a finger's drag that the browser takes to scroll with ends so)
+  test('a drag on a label cut short is one Undo step as far as it came, and the next change counts', async ({ app }) => {
+    await build(app);
+    const n = await steps(app), b = (await field(app).locator('.num-label').boundingBox())!;
+    await app.mouse.move(b.x + 5, b.y + b.height / 2);
+    await app.mouse.down();
+    await app.mouse.move(b.x + 45, b.y + b.height / 2, { steps: 4 });
+    await settle(app);
+    const size = await shown(app);
+    expect(size).toBeGreaterThan(30);
+    await app.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel')));
+    expect(await steps(app)).toBe(n + 1);
+    await letGo(app);
+    expect(await sizes(app)).toEqual(Array(11).fill(size));
+    expect(await steps(app)).toBe(n + 1);
+    await slideTo(app, 0.2);
+    expect(await sizes(app)).toEqual(Array(11).fill(await shown(app)));
+    expect(await steps(app)).toBe(n + 2);
+  });
+
+  test('leading and tracking dragged on their labels show at once, one Undo step each', async ({ app }) => {
+    await build(app, [{ ...TWO[1], text: 'Two\nlines' }]);
+    const n = await steps(app);
+    const text = () => app.evaluate(() => { const l = window.__photopane.app.doc!.active!; return { leading: l.text!.leading, tracking: l.text!.tracking, w: l.content.w, h: l.content.h }; });
+    let done = 0;
+    for (const [label, key, side] of [['Leading', 'leading', 'h'], ['Tracking', 'tracking', 'w']] as const) {
+      const b = (await field(app, label).locator('.num-label').boundingBox())!, was = await text();
+      await app.mouse.move(b.x + 5, b.y + b.height / 2);
+      await app.mouse.down();
+      await app.mouse.move(b.x + 65, b.y + b.height / 2, { steps: 5 });
+      await settle(app);
+      const during = await text();
+      expect(during[key], label).toBeGreaterThan(was[key]);
+      expect(during[side], label).toBeGreaterThan(was[side]);
+      expect(await steps(app)).toBe(n + done);
+      await letGo(app);
+      expect(await text()).toEqual(during);
+      expect(await steps(app)).toBe(n + ++done);
+    }
+    await expectWhole(app);
+  });
+});

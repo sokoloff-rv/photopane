@@ -3,7 +3,8 @@
  * - BiRefNet_lite FP16 (wonfy/BiRefNet_lite-ONNX-webgpu, MIT, 118 MiB): accurate hair & fine edges.
  * - IS-Net FP16 (onnx-community/ISNet-ONNX, AGPL-3.0, 84 MiB): faster and lighter, on CPU/WASM too.
  *
- * Returns a canvas matching `src` whose alpha channel is the foreground matte.
+ * Returns a canvas matching `src` whose alpha channel is the foreground matte: how much of each pixel is the subject's,
+ * however transparent the pixel itself is (see subjectMatte in ui/aidialogs.ts).
  */
 import { ensureModelLoaded, runModel, isAbortError } from './ortclient';
 
@@ -90,10 +91,6 @@ export async function localSubjectAlpha(
     const og = out.getContext('2d')!;
     og.imageSmoothingQuality = 'high';
     og.drawImage(maskSmall, 0, 0, W, H);
-    // Keep already-transparent pixels of the source layer transparent
-    og.globalCompositeOperation = 'destination-in';
-    og.drawImage(src, 0, 0, W, H);
-    og.globalCompositeOperation = 'source-over';
     return out;
   } catch (e) {
     if (isAbortError(e)) return null;

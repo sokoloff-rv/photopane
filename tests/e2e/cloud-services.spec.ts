@@ -186,6 +186,28 @@ for (const s of SERVICES) test.describe(s.name, () => {
     expect(await spent(app, s.id)).toEqual([0, 0]);
   });
 
+  test('Remove Background and Select Subject on something half transparent: its own transparency counts once', async ({ app }) => {
+    for (const [cmd, title] of [['removeBg', 'Remove Background'], ['selectSubject', 'Select Subject']] as const) {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 400, height: 300, background: 'transparent' });
+        await pp.addLayer({ name: 'Glass', x: 0, y: 0, width: 400, height: 300, fill: 'rgba(224,32,32,0.5)' });
+      });
+      await standIn(app);
+      const before = (await steps(app)).length;
+      await ok(await open(app, cmd, title, s.id));
+      await expect.poll(async () => (await steps(app)).length, { timeout: 20_000 }).toBe(before + 1);
+      await idle(app);
+      // (the left half is the subject)
+      const seen = await app.evaluate(cmd => {
+        const pp = window.__photopane, sel = pp.app.doc!.selection?.mask.getContext('2d', { willReadFrequently: true });
+        return [100, 300].map(x => (cmd === 'removeBg' ? pp.pixel(x, 150)[3] : sel!.getImageData(x, 150, 1, 1).data[3]));
+      }, cmd);
+      expect(Math.abs(seen[0] - 128), `${cmd}: ${seen[0]}`).toBeLessThanOrEqual(1);
+      expect(seen[1]).toBe(0);
+    }
+  });
+
   test('without its key: the settings open at its field, and the window waits', async ({ app }) => {
     await picture(app);
     await standIn(app);
@@ -863,6 +885,23 @@ test.describe('batch processing through the services', () => {
     await expect(result).toContainText('Recraft: spent 10 units ($0.01)');
     expect((await requests(app)).length).toBe(3);
     expect(Object.keys(await batchWritten(app))).toEqual(['b.png']);
+  });
+
+  test('a half-transparent file without its background is as transparent as it was', async ({ app }) => {
+    await standIn(app);
+    const win = await batch(app, { 'Remove background': 'recraft' });
+    await batchFolder(app, { 'glass.png': await app.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 300; c.height = 260;
+      const g = c.getContext('2d')!; g.fillStyle = 'rgba(224,32,32,0.5)'; g.fillRect(0, 0, 300, 260);
+      return window.__photopane.base64(new Uint8Array(await (await new Promise<Blob>(res => c.toBlob(b => res(b!), 'image/png'))).arrayBuffer()));
+    }) });
+    await win.getByRole('button', { name: 'Choose folder' }).click();
+    await expect(win.getByText('Folder "Photos": 1 images')).toBeVisible();
+    await win.getByRole('button', { name: 'Process', exact: true }).click();
+    await expect(toasts(app, /^Done/).first()).toBeVisible({ timeout: 20_000 });
+    const { colors } = await decode(app, unb64((await batchWritten(app))['glass.png']), [[60, 130], [240, 130]]);
+    expect(Math.abs(colors[0][3] - 128)).toBeLessThanOrEqual(1);
+    expect(colors[1][3]).toBe(0);
   });
 
   test('a file on which nothing is seen is not sent, but listed; the others are done', async ({ app }) => {

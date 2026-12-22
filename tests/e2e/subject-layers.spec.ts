@@ -138,6 +138,27 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     expectColor(await app.evaluate(() => window.__photopane.pixel(230, 70)), [255, 255, 255, 255], 3, 'right half of the content masked');
   });
 
+  test('Remove Background leaves what is half transparent as it is: its own transparency counts once', async ({ app }) => {
+    await stub(app);
+    for (const engine of ['local', 'localFast'] as const) {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 200, height: 100, background: 'transparent' });
+        // opaque above, half transparent below
+        const px = new Uint8ClampedArray(200 * 100 * 4);
+        for (let i = 0; i < 20_000; i++) px.set([224, 32, 32, i < 10_000 ? 255 : 128], i * 4);
+        await pp.addLayer({ name: 'Glass', x: 0, y: 0, width: 200, height: 100, pixels: px });
+      });
+      await runSubjectCommand(app, 'removeBg', 'Remove Background', { download: true, engine });
+      // (the left half is the subject)
+      const seen = await app.evaluate(() => [[50, 25], [50, 75], [150, 25], [150, 75]].map(([x, y]) => window.__photopane.pixel(x, y)[3]));
+      expect(seen[0]).toBe(255);
+      expect(Math.abs(seen[1] - 128), `${engine}: half transparent, ${seen[1]}`).toBeLessThanOrEqual(1);
+      expect(seen.slice(2)).toEqual([0, 0]);
+      expect(await maskAlphaAt(app, 'Glass', 50, 75)).toBeGreaterThan(252);
+    }
+  });
+
   test('Remove Background works on multiple selected layers in one History step and undoes together', async ({ app }) => {
     await stub(app);
     await app.evaluate(async () => {

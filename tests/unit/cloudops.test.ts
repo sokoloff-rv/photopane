@@ -240,11 +240,11 @@ describe('a background removed, a picture enlarged', () => {
     }
   });
 
-  it('what was transparent in the picture stays so', async () => {
+  it('how transparent the picture is does not count in the subject, a mask over it; enlarged, it is as transparent as it was', async () => {
     const whole = (k: number) => ({ picture: p }: Given) => picture(p.width * k, p.height * k, () => [1, 2, 3, 255]);
     const src = picture(40, 30, x => (x < 10 ? [0, 0, 0, 0] : x < 20 ? [9, 9, 9, 100] : [9, 9, 9, 255]));
     const bg = (await cloudRemoveBg(service(whole(1)).s, calling(), src))!, up = (await cloudUpscale(service(whole(4)).s, calling(), src, 2))!;
-    expect([5, 15, 30].map(x => pixelOf(bg, x, 5)[3])).toEqual([0, 100, 255]);
+    expect([15, 30].map(x => pixelOf(bg, x, 5)[3])).toEqual([255, 255]);
     expect(size(up)).toEqual([80, 60]);
     expect([10, 30, 60].map(x => pixelOf(up, x, 5)[3])).toEqual([0, 100, 255]);
   });

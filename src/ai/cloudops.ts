@@ -4,7 +4,7 @@
  * exactly in its place. What cannot be made to fit is said before anything is sent (cloudProblem).
  *
  * A service is always given an opaque picture, with the colours of its edges carried on into what is transparent: what
- * they make of transparency differs (black, white, a refusal). The transparency of the picture is put back here.
+ * they make of transparency differs (black, white, a refusal). The transparency of an enlarged picture is put back here.
  *
  * Extending a picture and filling a part of it give the new pixels only, transparent elsewhere: laid over the picture,
  * they leave the rest of it exactly as it was, whatever the service has redrawn there.
@@ -238,12 +238,10 @@ export const promptProblem = (s: CloudService, prompt: string) =>
   (s.prompt.englishOnly && /(?!\p{Script=Latin})\p{L}/u.test(prompt) ? t('ai.needEnglish', s.name) : null);
 const words = (s: CloudService, prompt: string) => prompt.replace(/\s+/g, ' ').trim().slice(0, s.prompt.max).trim();
 
-/** The subject: a canvas of the picture's size whose opacity is how much of each pixel belongs to it. */
+/** The subject: a canvas of the picture's size whose opacity is how much of each pixel belongs to it, however transparent the pixel itself is. */
 export const cloudRemoveBg = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement): Result => run(async () => {
-  const { width: w, height: h } = picture, f = fit(w, h, s.limits.removeBg), src = opaque(picture);
-  const out = offSheet(await decoded(s, await s.removeBg(call, onSheet(src.c, f)), f.w, f.h), f, w, h);
-  if (src.clear) within(out, picture);
-  return out;
+  const { width: w, height: h } = picture, f = fit(w, h, s.limits.removeBg);
+  return offSheet(await decoded(s, await s.removeBg(call, onSheet(opaque(picture).c, f)), f.w, f.h), f, w, h);
 }, call);
 
 /**

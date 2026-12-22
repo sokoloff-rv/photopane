@@ -1031,7 +1031,8 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
 /* ---------------- background removal / subject ---------------- */
 /**
  * Alpha of the subject (a canvas of the picture's size whose alpha is the mask): a local model or a cloud service. Null
- * when cancelled; errors are thrown (batch processing lists them with their files).
+ * when cancelled; errors are thrown (batch processing lists them with their files). The picture's own transparency is not
+ * in it: over the picture (a layer's mask, a file's background removed) it would count twice.
  */
 export async function subjectMatte(
   src: HTMLCanvasElement,
@@ -1493,7 +1494,13 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
     dropStale(run, x => x.unit.every(now.shownSame), x => x.unit.some(l => !d.find(l.id)));
     if (!run.done.length && (!rest || !run.left.length)) { sayErrors(run.errors); return; }
     const full = createCanvas(d.width, d.height), fg = ctx2d(full);
-    for (const { item: { b }, res } of run.done) fg.drawImage(res, b.x, b.y);
+    for (const { item: { crop, b }, res } of run.done) {
+      // (selected as much as it is the subject's and as it is opaque)
+      const g = ctx2d(res);
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(crop, 0, 0);
+      fg.drawImage(res, b.x, b.y);
+    }
     if (within) {
       fg.globalCompositeOperation = 'destination-in';
       fg.drawImage(within.mask, 0, 0);

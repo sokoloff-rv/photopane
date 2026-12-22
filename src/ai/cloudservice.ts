@@ -104,9 +104,10 @@ export function pause(seconds: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Waited right before a paid request leaves, its picture made ready, and Cancel looked at after it, in seconds: a click made
- * while the page was busy with that is waiting, and WebKit takes it up some milliseconds after the page is free.
+ * while the page was busy with that is waiting, and WebKit takes it up only some time after the page is free, up to about
+ * 0.2 s on a busy computer. Little beside the seconds the request takes.
  */
-export const LAST_CHANCE = 0.05;
+export const LAST_CHANCE = 0.3;
 
 /** What a request's errors are said by: the service's name, and what its refusals mean where the status alone does not tell. */
 export interface Refusals { name: string; means?(status: number, code: string, detail: string): ErrorKind | null }

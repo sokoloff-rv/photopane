@@ -1091,6 +1091,22 @@ for (const [cmd, title, engine, op] of [['removeBg', 'Remove Background', 'recra
     await app.waitForTimeout(500);
     expect([(await requests(app)).length, await steps(app)]).toEqual([1, before]);
   });
+
+  // (WebKit hands over a click made while the page was busy up to 0.2 s after it is free: here every browser does)
+  test(`${title} through ${engine}: a click on Cancel that comes 0.2 s after the picture is ready is in time, nothing is sent`, async ({ app }) => {
+    await picture(app);
+    await standIn(app, [], { desktop: engine === 'topaz' });
+    const before = await steps(app), win = await open(app, cmd, title, engine);
+    await app.evaluate(() => {
+      const p = HTMLCanvasElement.prototype, real = p.toBlob;
+      p.toBlob = function (done, ...a) { real.call(this, b => { done(b); setTimeout(() => document.querySelector<HTMLElement>('.busy button')?.click(), 200); }, ...a); };
+    });
+    await ok(win);
+    await expect(toasts(app, 'Canceled')).toBeVisible();
+    await idle(app);
+    await app.waitForTimeout(500);
+    expect([await requests(app), await steps(app)]).toEqual([[], before]);
+  });
 }
 
 test('Bria\'s result that the browser may not fetch: said to be paid for, with what to do', async ({ app }) => {

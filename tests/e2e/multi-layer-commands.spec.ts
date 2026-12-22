@@ -22,7 +22,7 @@ const layer = (app: Page, name: string) => app.evaluate(n => window.__photopane.
 /** Everything Undo has to give back: the layers with all their properties, and the picture. */
 const state = (app: Page) => app.evaluate(() => {
   const pp = window.__photopane, p = pp.pixels();
-  return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: Array.from(p.data) } };
+  return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: p.data } };
 });
 async function expectState(app: Page, before: Awaited<ReturnType<typeof state>>) {
   await expect.poll(async () => (await state(app)).layers).toEqual(before.layers);
@@ -277,7 +277,7 @@ test.describe('Merge Layers', () => {
       }, how);
       const merged = () => app.evaluate(() => {
         const pp = window.__photopane, p = pp.pixels(), own = pp.pixels({ layer: pp.layer().id });
-        return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: Array.from(p.data) }, own: { width: own.width, height: own.height, data: Array.from(own.data) } };
+        return { layers: pp.layers(), picture: { width: p.width, height: p.height, data: p.data }, own: { width: own.width, height: own.height, data: own.data } };
       });
       // Merge Down with Upper alone selected (as it is, the last one added)
       expect((await chosen(app)).names).toEqual(['Upper']);

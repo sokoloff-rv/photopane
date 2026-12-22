@@ -574,7 +574,7 @@ test.describe('Duplicate', () => {
     expect(o.profile).toMatch(/P3/);
     expect(o.ppi).toBe(300);
     expect(o.layers.map(l => l.name)).toEqual(['Background', 'Box']);
-    const [po, pc] = [await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: Array.from(p.data) }; }, id), await pixels(app)];
+    const [po, pc] = [await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: p.data }; }, id), await pixels(app)];
     expect(difference(po, pc).max).toBe(0);
     // (the layers are the copy's own)
     const ids = await app.evaluate(([a, b]) => [window.__photopane.layers(a).map(l => l.id), window.__photopane.layers(b).map(l => l.id)], [id, copy] as const);
@@ -613,14 +613,14 @@ test.describe('Duplicate', () => {
     await openMenu(app, 'Photo');
     await item(app, 'Duplicate').click();
     await expect(active(app)).toHaveText('Photo (copy) •');
-    const untouched = await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: Array.from(p.data) }; }, id);
+    const untouched = await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: p.data }; }, id);
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.select(null);
       await pp.fillRect(pp.layers()[0].id, { x: 0, y: 0, w: 64, h: 48 }, '#101010');
     });
     expectColor(await pixel(app, 60, 44), [16, 16, 16, 255]);
-    const after = await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: Array.from(p.data) }; }, id);
+    const after = await app.evaluate(id => { const p = window.__photopane.pixels({ doc: id }); return { width: p.width, height: p.height, data: p.data }; }, id);
     expect(difference(untouched, after).max).toBe(0);
     expect((await docs(app))[0]).toMatchObject({ name: 'Photo', dirty: false });
     // undone in the copy, back to the copied picture and no further

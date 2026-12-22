@@ -1,4 +1,4 @@
-import { test, expect, pixels } from './helpers';
+import { test, expect, pixels, type Pixels } from './helpers';
 import type { Page } from '@playwright/test';
 
 // The Crop tool's frame sticks to where the picture's content ends, when it has transparent margins around it.
@@ -59,7 +59,7 @@ async function release(page: Page) {
 /** Within a picture pixel (the pointer is on a whole screen pixel, which may be half a picture pixel off). */
 const near = (v: number, want: number) => Math.abs(v - want) <= 1;
 /** How many rows of a picture are transparent all along, at its top and at its bottom; and columns, left and right. */
-function margins(p: { width: number; height: number; data: number[] }) {
+function margins(p: Pixels) {
   const rowEmpty = (y: number) => { for (let x = 0; x < p.width; x++) if (p.data[(y * p.width + x) * 4 + 3]) return false; return true; };
   const colEmpty = (x: number) => { for (let y = 0; y < p.height; y++) if (p.data[(y * p.width + x) * 4 + 3]) return false; return true; };
   let top = 0, bottom = 0, left = 0, right = 0;

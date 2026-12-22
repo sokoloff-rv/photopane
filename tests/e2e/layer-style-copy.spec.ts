@@ -14,7 +14,7 @@ const selectedNames = (app: Page) => app.evaluate(() => window.__photopane.app.l
 /** The layers with all their properties (but which one is active), and the picture. */
 const state = (app: Page) => app.evaluate(() => {
   const pp = window.__photopane, p = pp.pixels();
-  return { layers: pp.layers().map(l => ({ ...l, active: false })), picture: { width: p.width, height: p.height, data: Array.from(p.data) } };
+  return { layers: pp.layers().map(l => ({ ...l, active: false })), picture: { width: p.width, height: p.height, data: p.data } };
 });
 async function expectState(app: Page, want: Awaited<ReturnType<typeof state>>) {
   await expect.poll(async () => (await state(app)).layers).toEqual(want.layers);

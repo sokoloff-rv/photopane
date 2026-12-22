@@ -20,7 +20,7 @@ for (const lockAlpha of [false, true]) {
     expectColor(await pixel(app, 44, 32), [224, 128, 64, 255]);
     const after = await pixels(app);
     if (lockAlpha) {
-      const alphas = (data: number[]) => data.filter((_v, i) => i % 4 === 3);
+      const alphas = (data: ArrayLike<number>) => Array.from(data).filter((_v, i) => i % 4 === 3);
       expect(alphas(after.data)).toEqual(alphas(before.data));
     }
   });

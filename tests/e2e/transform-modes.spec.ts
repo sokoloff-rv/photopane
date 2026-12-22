@@ -1,4 +1,4 @@
-import { test, expect, pixel, pixels, difference, layerContent, clickAt, dialog, expectColor } from './helpers';
+import { test, expect, pixel, pixels, difference, layerContent, clickAt, dialog, expectColor, type Pixels } from './helpers';
 import type { Page } from '@playwright/test';
 
 // Free Transform: Shift+Alt on its handles, its right-click menu (flips, Distort, Perspective) and the two mode
@@ -1320,7 +1320,7 @@ test.describe('Free Transform: a layer whose canvas is larger than what is drawn
     const id = await app.evaluate(() => window.__photopane.layer().id);
     await startTransform(app);
     await drag(app, BR, [190, 144], ['Control']);
-    const opaqueOf = (p: { width: number; data: number[] }) => { const o: number[] = []; for (let i = 3; i < p.data.length; i += 4) if (p.data[i] > 110) o.push((i - 3) / 4); return o; };
+    const opaqueOf = (p: Pixels) => { const o: number[] = []; for (let i = 3; i < p.data.length; i += 4) if (p.data[i] > 110) o.push((i - 3) / 4); return o; };
     const shown = opaqueOf(await pixels(app));
     // The indent itself stays empty. The two diagonals run through (190, 144), one to (250, 120)
     // and one to (150, 180), so the picture stops at the larger of their y values in the canvas.

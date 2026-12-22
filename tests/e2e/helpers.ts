@@ -35,12 +35,14 @@ export function expectColor(actual: number[], expected: number[], tol = 2, what 
 export const pixel = (page: Page, x: number, y: number, layer?: number) =>
   page.evaluate(([x, y, layer]) => window.__photopane.pixel(x as number, y as number, { layer }), [x, y, layer] as const) as Promise<Rgba>;
 
-/** The whole picture as shown (or a layer's own pixels), as plain numbers. */
+/** A picture read from the page. A plain array of its numbers takes seconds to come on a busy machine (each is packed by itself), a typed one no time. */
+export type Pixels = { width: number; height: number; data: ArrayLike<number> };
+/** The whole picture as shown (or a layer's own pixels). */
 export const pixels = (page: Page, layer?: number) =>
-  page.evaluate(layer => { const p = window.__photopane.pixels({ layer }); return { width: p.width, height: p.height, data: Array.from(p.data) }; }, layer);
+  page.evaluate(layer => { const p = window.__photopane.pixels({ layer }); return { width: p.width, height: p.height, data: p.data }; }, layer);
 
 /** The largest and the mean difference between two pictures of the same size, over all channels. */
-export function difference(a: { width: number; height: number; data: number[] }, b: { width: number; height: number; data: number[] }) {
+export function difference(a: Pixels, b: Pixels) {
   expect([a.width, a.height]).toEqual([b.width, b.height]);
   let max = 0, sum = 0;
   for (let i = 0; i < a.data.length; i++) { const d = Math.abs(a.data[i] - b.data[i]); if (d > max) max = d; sum += d; }

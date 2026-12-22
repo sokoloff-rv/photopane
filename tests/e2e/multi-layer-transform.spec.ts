@@ -17,7 +17,7 @@ const at = async (app: Page, n: string) => { const l = await layer(app, n); retu
 const picture = (app: Page) => app.evaluate(async () => {
   await window.__photopane.settle();
   const p = window.__photopane.pixels();
-  return { width: p.width, height: p.height, data: Array.from(p.data) };
+  return { width: p.width, height: p.height, data: p.data };
 });
 /** A layer's own pixel. */
 const own = async (app: Page, n: string, x: number, y: number) => pixel(app, x, y, (await layer(app, n)).id);

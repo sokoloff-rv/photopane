@@ -765,6 +765,8 @@ export class StampTool extends Tool<StampOpts> {
 
   brushSize() { return this.o.size; }
 
+  get hintKey() { return this.source ? 'hint.stamp.ready' : 'hint.stamp'; }
+
   cursorAt(e: PointerPosition) { return e.alt && !this.session ? 'crosshair' : 'none'; }
 
   down(e: PEvent) {

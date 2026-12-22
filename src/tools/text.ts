@@ -95,6 +95,8 @@ export class TextTool extends Tool<TextOpts> {
 
   constructor() { super({ font: 'Arial', size: 48, bold: false, italic: false, underline: false, align: 'left', leading: 1.2, tracking: 0, weight: 400, strike: false, caps: false }); }
 
+  get hintKey() { return this.editing ? 'hint.text.edit' : 'hint.text'; }
+
   /** Text layer under a document point. */
   private hitText(x: number, y: number): Layer | null {
     const d = app.doc!;

@@ -238,6 +238,8 @@ export class App {
     onSideDialogsChange(() => {
       reportUnsaved(this.quitNeedsCare());
       this.viewport.updateCursor();
+      // (the canvas is held by it, or free again: so is the tool, and its hint)
+      this.update('status');
     });
     if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); void showMacMenu(); updateCheckAtStart(); }
     // the installed web version: images opened with it from the system
@@ -400,7 +402,7 @@ export class App {
     else if (canvas || p.has('view')) this.tabs.refreshZoom();
     if (all || p.has('options')) { this.optionsbar.render(); this.toolbar.render(); }
     if (all || p.has('colors')) this.toolbar.renderColors();
-    if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render();
+    if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render(); else this.statusbar.renderHint();
     if (all) this.menubar.render();
   }
 

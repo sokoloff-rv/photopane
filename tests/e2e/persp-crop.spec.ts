@@ -182,9 +182,8 @@ test.describe('Perspective Crop: double click', () => {
     expect(w < 160 && h < 120, `${w} × ${h}`).toBe(true);
   });
 
-  test('the hint in the options bar and the status bar says so', async ({ app }) => {
+  test('the hint in the status bar says so', async ({ app }) => {
     await start(app);
-    await expect(app.locator('.optionsbar')).toContainText('press Enter or double-click inside the frame');
     await expect(app.locator('.statusbar')).toContainText('press Enter or double-click inside the frame');
   });
 });

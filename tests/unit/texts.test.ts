@@ -48,6 +48,15 @@ describe('interface texts', () => {
     expect(titles).toContainEqual([`Сравнение (Просмотр → ${ru})`, `Compare (View → ${en})`]);
   });
 
+  it('the Color Profile window and Help → Learn explain assigning and Indexed Colors in the same words', () => {
+    const learn = GUIDE.flatMap(s => s.items).find(i => i.t[1] === 'Color Profile')!.d;
+    for (const [L, texts] of [[0, ['читает их в другом пространстве, поэтому цвета на экране станут другими', 'к палитре, в которой не больше 256 цветов. «Дизеринг» смягчает переходы между ними']],
+      [1, ['the pixel values but reads them in another space, so the colors on screen change', 'to a palette of no more than 256 colors. Dithering softens the transitions between them']]] as const) {
+      expect(both('prof.assignHint')[L]).toContain(texts[0]); expect(both('prof.indexedHint')[L]).toContain(texts[1]);
+      for (const s of texts) expect(learn[L]).toContain(s);
+    }
+  });
+
   it('downloading from Google Fonts: the question, the switch in Settings and Help → Learn say what Google is sent, and name the switch alike', () => {
     const [ru, en] = both('prefs.googleFonts');
     expect([ru, en]).toEqual(['Разрешить скачивание шрифтов Google Fonts', 'Allow downloading Google Fonts']);
@@ -80,12 +89,12 @@ describe('interface texts', () => {
     expect(type[1]).toContain('when you pick a font in the list, click Download all, or agree to download the fonts of a PSD file you\'ve opened');
     expect(type[0]).toContain('в «Настройках», в группе «Шрифты»');
     expect(type[1]).toContain('in Settings, under Fonts');
-    expect(prefs[0]).toContain(`В группе «Шрифты» — «${ru}»`);
+    expect(prefs[0]).toContain(`В группе «Шрифты» флажок «${ru}»`);
     expect(prefs[1]).toContain(`Under Fonts, ${en}`);
   });
 
   it('Transfer Settings: Learn names the group, its buttons and the API key option as the Settings window does, and says keys are never in clear text', () => {
-    const prefs = GUIDE.flatMap(s => s.items ?? []).find(i => i.t[1] === 'Settings')!.d;
+    const prefs = GUIDE.flatMap(s => s.items ?? []).find(i => i.t[1] === 'Transfer Settings')!.d;
     const [group, out, into, keys] = ['xfer.title', 'xfer.exportBtn', 'xfer.importBtn', 'xfer.includeKeys'].map(both);
     expect(group).toEqual(['Перенос настроек', 'Transfer Settings']);
     expect(prefs[0]).toContain(`В группе «${group[0]}» кнопка «${out[0]}»`);

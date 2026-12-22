@@ -138,6 +138,9 @@ export class CropTool extends Tool<CropOpts> {
 
   constructor() { super({ ratio: 'free', portrait: false, deletePixels: true, fill: 'transparent', customKind: 'ratio', customW: 3, customH: 2 }); }
 
+  /** (after a crop or Esc there is no frame: a new one is drawn) */
+  get hintKey() { return this.rect ? 'hint.crop' : 'hint.crop.none'; }
+
   activate() { this.reset(); }
   private reset() {
     const d = app.doc;
@@ -853,6 +856,9 @@ export class PerspCropTool extends Tool {
 
   constructor() { super({}); }
 
+  /** (as in the Crop tool: with no frame, a new one is drawn) */
+  get hintKey() { return this.quad ? 'hint.perspCrop' : 'hint.perspCrop.none'; }
+
   activate() { this.reset(); }
   private reset() {
     const d = app.doc;
@@ -1026,6 +1032,6 @@ export class PerspCropTool extends Tool {
   }
 
   options() {
-    return [span(t('hint.perspCrop')), spacer(), textButton(t('dlg.cancel'), () => this.clear()), textButton(t('opt.apply'), () => this.apply(), true)];
+    return [spacer(), textButton(t('dlg.cancel'), () => this.clear()), textButton(t('opt.apply'), () => this.apply(), true)];
   }
 }

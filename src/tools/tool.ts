@@ -33,10 +33,16 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
   set<K extends keyof O>(k: K, v: O[K]) {
     const ic = this.iconName;
     this.o[k] = v; app.saveSettings();
+    // (the status bar's hint goes by the options too: a square or an ellipse, a lasso's type)
+    app.update('status');
     // a type change (rectangle/ellipse, lasso type) shows on the toolbar at once
     if (this.iconName !== ic) app.toolbar.render();
   }
 
+  /**
+   * The status bar's hint for the tool as it is now: by its kind and by what is under way (a lasso's outline begun, a text
+   * being edited), a text of its own for each. Asked for with every redraw (StatusBar.renderHint).
+   */
   get hintKey() { return 'hint.' + this.id; }
   get nameKey() { return 'tool.' + this.id; }
 

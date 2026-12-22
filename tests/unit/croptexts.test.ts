@@ -11,17 +11,17 @@ const learn = (title: string) => GUIDE.flatMap(s => s.items).find(i => i.t[1] ==
 describe('the texts of the crop tools', () => {
   it('both hints say that a double click applies the crop, in both languages', () => {
     const [cropRu, cropEn] = both('hint.crop');
-    expect(cropRu).toContain('Enter или двойной клик — кадрировать');
+    expect(cropRu).toContain('Enter или двойной клик применит');
     expect(cropEn).toContain('Press Enter or double-click to crop');
     const [perspRu, perspEn] = both('hint.perspCrop');
-    expect(perspRu).toContain('Enter или двойной клик внутри рамки — кадрировать');
+    expect(perspRu).toContain('Enter или двойной клик внутри рамки');
     expect(perspEn).toContain('press Enter or double-click inside the frame');
   });
 
   it('the hint and Help → Learn say that Alt resizes the crop frame about its centre', () => {
     const [ru, en] = both('hint.crop');
-    expect(ru).toContain('Alt меняет размер от центра');
-    expect(en).toContain('Alt to resize from the center');
+    expect(ru).toContain('Alt изменит размер от центра');
+    expect(en).toContain('Alt resizes it from the center');
     const [learnRu, learnEn] = learn('Crop');
     expect(learnRu).toContain('Alt меняет размер относительно центра');
     expect(learnEn).toContain('Alt to resize it from the center');

@@ -40,9 +40,16 @@ export class StatusBar {
     const tip = profile ? t('status.profile', profile) : undefined;
     if (tip !== this.profile.dataset.tip) { if (tip) this.profile.dataset.tip = tip; else delete this.profile.dataset.tip; }
     this.size.textContent = d ? `${d.width} × ${d.height} ${t('dlg.px')}` : '';
-    const hk = app.tool.hintKey;
-    const h = t(hk);
-    this.hint.textContent = h === hk ? '' : h;
+    this.renderHint();
+  }
+
+  /**
+   * What to do with the tool in hand, as it is now (see Tool.hintKey); the page is touched only when that changes. With
+   * no picture open the tool has nothing to work on, nor while a correction or filter window holds the canvas.
+   */
+  renderHint() {
+    const key = !app.doc ? 'app.noDoc' : app.viewport.isLocked ? '' : app.tool.hintKey, text = t(key), shown = text === key ? '' : text;
+    if (shown !== this.hint.textContent) this.hint.textContent = shown;
   }
 
   setCursor(p: { x: number; y: number } | null) {

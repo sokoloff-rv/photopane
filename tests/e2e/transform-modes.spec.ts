@@ -99,9 +99,8 @@ const TL: Pt = [150, 120], TR: Pt = [250, 120], BR: Pt = [250, 180], BL: Pt = [1
 test.describe('Free Transform: Shift+Alt on a handle', () => {
   test('with «Keep proportions» off, a corner and a side scale in proportion about the centre', async ({ app }) => {
     await shapeDoc(app);
-    await expect(hint(app)).not.toContainText('Shift+Alt');
     await startTransform(app);
-    await expect(hint(app)).toContainText('Shift+Alt: in proportion from center, by a side too');
+    await expect(hint(app)).toContainText('Drag a corner to resize, a side to stretch');
     // a corner, pulled out to one and a half of its distance from the centre
     await drag(app, BR, [275, 195], ['Shift', 'Alt']);
     let b = await box(app);
@@ -138,7 +137,7 @@ test.describe('Free Transform: Shift+Alt on a handle', () => {
     await startTransform(app);
     await bar(app).locator('button[data-tip="Keep proportions"]').click();
     await expect(bar(app).locator('button[data-tip="Keep proportions"]')).toHaveClass(/\bon\b/);
-    await expect(hint(app)).toContainText('Shift+Alt: free from center');
+    await expect(hint(app)).toContainText('Drag a corner or a side to resize in proportion, or freely with Shift');
     // a corner: the width grows by half, the height halves
     await drag(app, BR, [275, 165], ['Shift', 'Alt']);
     let b = await box(app);
@@ -419,7 +418,7 @@ test.describe('Free Transform: Distort and Perspective', () => {
     await modeButton(app, 'distort').click();
     await expect(modeButton(app, 'distort')).toHaveClass(/\bon\b/);
     await expect(modeButton(app, 'perspective')).not.toHaveClass(/\bon\b/);
-    await expect(hint(app)).toContainText('Distort: corners and sides of the box move on their own');
+    await expect(hint(app)).toContainText('Drag the corners and sides of the box one by one');
     expect((await box(app)).mode).toBe('distort');
     // the menu shows it checked
     await rightClick(app, [200, 150]);
@@ -447,7 +446,7 @@ test.describe('Free Transform: Distort and Perspective', () => {
     // the button again: back to the ordinary transform, where a corner scales the box as it is
     await modeButton(app, 'distort').click();
     await expect(modeButton(app, 'distort')).not.toHaveClass(/\bon\b/);
-    await expect(hint(app)).toContainText('Drag corners to scale');
+    await expect(hint(app)).toContainText('Drag a corner to resize, a side to stretch');
     const was = b.quad;
     await drag(app, was[2], [was[2][0] + 30, was[2][1] + 25], ['Shift']);
     b = await box(app);
@@ -476,7 +475,7 @@ test.describe('Free Transform: Distort and Perspective', () => {
     await choose(app, 'Perspective');
     await expect(modeButton(app, 'perspective')).toHaveClass(/\bon\b/);
     await expect(modeButton(app, 'distort')).not.toHaveClass(/\bon\b/);
-    await expect(hint(app)).toContainText('Perspective: a corner moves along a side of the box');
+    await expect(hint(app)).toContainText('Drag a corner along a side of the box');
     await drag(app, TL, [170, 123]);
     let b = await box(app);
     expect(b.aff).toBeNull();
@@ -591,9 +590,9 @@ test.describe('Free Transform: Distort and Perspective', () => {
     await expect(modeButton(app, 'distort')).toBeDisabled();
     await expect(modeButton(app, 'perspective')).toBeDisabled();
     // the hint does not offer what a type layer cannot take, and the greyed buttons say why
-    await expect(hint(app)).toContainText('Ctrl+side to skew');
-    await expect(hint(app)).not.toContainText('distort');
-    await expect(hint(app)).not.toContainText('perspective');
+    await expect(hint(app)).toContainText('Drag a corner to resize, a side to stretch');
+    await expect(hint(app)).not.toContainText(/distort/i);
+    await expect(hint(app)).not.toContainText(/perspective/i);
     // (and keep their names for screen readers: the tooltip went to what holds them)
     await expect(modeButton(app, 'distort')).toHaveAccessibleName('Distort (Ctrl+corner)');
     await expect(modeButton(app, 'perspective')).toHaveAccessibleName('Perspective (Ctrl+Alt+Shift+corner)');

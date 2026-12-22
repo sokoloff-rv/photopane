@@ -190,6 +190,9 @@ export class MarqueeTool extends SelectionTool<MarqueeOpts> {
 
   constructor() { super({ shape: 'rect', mode: 'new', feather: 0, antialias: true }); }
 
+  /** With a selection there already, what becomes of it (a new one replaces it only in New Selection mode). */
+  get hintKey() { return 'hint.marquee.' + this.o.shape + (this.o.mode === 'new' && app.doc?.selection ? '.more' : ''); }
+
   busy() { return !!this.start || super.busy(); }
 
   protected beginShape(e: PEvent) {
@@ -376,8 +379,11 @@ export class LassoTool extends SelectionTool<LassoOpts> {
     if (this.closed) { this.closed = null; app.update('status'); }
     app.update('overlay');
   }
-  // after a close the status bar says that Undo opens the outline again
-  get hintKey() { return this.canReopen() ? 'hint.lassoReopen' : 'hint.lasso'; }
+  /** Each type has its own hint, and one more while its outline is open; after a close, that Undo opens it again. */
+  get hintKey() {
+    if (this.canReopen()) return 'hint.lasso.reopen';
+    return 'hint.lasso.' + this.o.type + (this.o.type !== 'free' && this.pts.length ? '.open' : '');
+  }
 
   canUndo() { return (this.o.type !== 'free' && this.pts.length > 0) || this.canReopen(); }
   undo() {

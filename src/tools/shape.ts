@@ -49,6 +49,8 @@ export class ShapeTool extends Tool<ShapeOpts> {
     super({ kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'current' });
   }
 
+  get hintKey() { return 'hint.shape.' + this.o.kind; }
+
   /** (the tool's own fill and stroke colours of earlier versions are dropped: the shape takes the toolbar's two) */
   override loadOptions(saved: any) {
     if (!saved) return;

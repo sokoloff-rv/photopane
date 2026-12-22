@@ -181,6 +181,8 @@ export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | nu
 const HOVER_DELAY = 180;
 /** Grace period (ms) over empty space before resetting the first-boundary delay. */
 const HOVER_GRACE = 250;
+/** Is layer l one of these, or inside one of them (a group)? */
+const amongOrInside = (l: Layer, of: Layer[]) => { for (let p: Layer | null = l; p; p = p.parent) if (of.includes(p)) return true; return false; };
 /** Where document d lies in the view, and the History step it is at. */
 const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY} ${d.history.index}`;
 
@@ -221,9 +223,26 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
 
   constructor() { super({ autoSelect: true }); }
 
+  /**
+   * With a selection a drag moves only the selected piece: of the layers it would take (see down), or of the mask edited.
+   * A type layer moves whole all the same. With no selection and no Auto-Select, it is the layer chosen in the panel that
+   * moves, wherever the pointer is.
+   */
+  get hintKey() {
+    const d = app.doc;
+    if (d?.selection) {
+      const hasPixels = (l: Layer): boolean => (l.isGroup ? l.children.some(hasPixels) : l.kind !== 'text');
+      const sel = app.layersPanel.selected(), hit = this.hoverLayer;
+      if (hit && !amongOrInside(hit, sel) ? hasPixels(hit) : d.maskEdited || sel.some(hasPixels)) return 'hint.move.piece';
+    }
+    return this.o.autoSelect ? 'hint.move' : 'hint.move.selected';
+  }
+
   private clearHover() {
     clearTimeout(this.hoverTimer); this.hoverTimer = 0;
     clearTimeout(this.graceTimer); this.graceTimer = 0;
+    // (with a selection the hint goes by the layer under the pointer, here and in hover)
+    if (this.hoverLayer) app.update('status');
     this.hoverLayer = null;
     this.hoverShown = false;
     this.hoverView = '';
@@ -248,6 +267,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       return;
     }
     const hit = pickLayerAt(e.x, e.y, d);
+    if (hit !== this.hoverLayer) app.update('status');
     this.hoverLayer = hit;
     this.hoverView = viewOf(d);
     if (!hit) {
@@ -284,7 +304,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const hit = this.hoverLayer;
     if (!hit || d.find(hit.id) !== hit || !hit.effectiveVisible) return null;
     const sel = app.layersPanel.selected();
-    const inSel = sel.some(s => { for (let p: Layer | null = hit; p; p = p.parent) if (p === s) return true; return false; });
+    const inSel = amongOrInside(hit, sel);
     const base = inSel ? (sel.length ? sel : [hit]) : [hit];
     return d.selection ? base : withLinked(base, d.layers);
   }
@@ -318,10 +338,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     if ((this.o.autoSelect || e.ctrl) && e.button >= 0) {
       const hit = pickLayerAt(e.x, e.y, d);
       // grabbing one of the layers selected in the panel moves them all
-      const inSel = (x: Layer) => app.layersPanel.selected().some(s => { for (let p: Layer | null = x; p; p = p.parent) if (p === s) return true; return false; });
       // (another layer taken: its pixels move, as after a click on its row, not its mask, though another layer's mask
       // was the one edited)
-      if (hit && hit.id !== d.activeId && !inSel(hit)) { d.setActive(hit); d.editMask = false; app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
+      if (hit && hit.id !== d.activeId && !amongOrInside(hit, app.layersPanel.selected())) { d.setActive(hit); d.editMask = false; app.layersPanel.clearMulti(); d.history.selectionChanged(); app.update('layers'); }
     }
     const l = d.active;
     if (!l) { if (hadHover) app.update('overlay'); return; }
@@ -972,6 +991,8 @@ export class GradientTool extends Tool<GradOpts> {
   private pbuf: HTMLCanvasElement | null = null;
 
   constructor() { super({ type: 'linear', colors: 'fgbg', reverse: false, opacity: 100 }); }
+
+  get hintKey() { return 'hint.gradient.' + this.o.type; }
 
   down(e: PEvent) {
     this.target = app.paintTarget();

@@ -1347,14 +1347,9 @@ export class TransformTool extends Tool {
     g.restore();
   }
 
-  /**
-   * The status bar's hint says what the handles do now: by the mode, and by «Keep proportions» for the keys (a type
-   * layer on its own is not offered what it cannot take).
-   */
+  /** The status bar's hint says what the handles do now: by the mode, and by «Keep proportions» for the ordinary one. */
   get hintKey() {
-    if (this.mode === 'distort') return 'hint.transformDistort';
-    if (this.mode === 'perspective') return 'hint.transformPerspective';
-    return (keepRatio() ? 'hint.transformRatio' : 'hint.transform') + (this.canDistort() ? '' : 'Type');
+    return 'hint.transform' + (this.mode !== 'free' ? '.' + this.mode : keepRatio() ? '.ratio' : '');
   }
 
   /** The transform under way, for the test access (testhooks.ts): its mode, its box, and whether one is dragged. */

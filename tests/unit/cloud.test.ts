@@ -155,6 +155,16 @@ describe('texts', () => {
     expect(readFileSync('README.ru.md', 'utf8')).toMatch(/отправляют видимый слой целиком, вместе с тем, что скрыто его маской или вышло за край холста/);
   });
 
+  it('both READMEs and Learn say that what other layers cover is sent, and promise only that hidden layers are not', () => {
+    const sent = learnAi('What is sent to the cloud'), [en, ru] = ['README.md', 'README.ru.md'].map(f => readFileSync(f, 'utf8'));
+    expect(en).toContain('hidden layers are never sent. If other layers cover part of a selected layer, that part is sent too');
+    expect(ru).toContain('скрытые слои не отправляются никогда. Если часть выбранного слоя закрыта другими слоями, она тоже отправится');
+    expect(sent[0]).toContain('Скрытые слои не отправляются. А то, что закрыто другими слоями, уходит вместе со своим слоем');
+    expect(sent[1]).toContain('Hidden layers are not sent. What other layers cover is sent with its layer');
+    for (const text of [ru, sent[0]]) expect(text).not.toMatch(/[Сс]лои, которых не видно на холсте, не отправляются/);
+    for (const text of [en, sent[1]]) expect(text).not.toMatch(/[Ll]ayers that aren't visible on the canvas are (never|not) sent/);
+  });
+
   it('Learn, both READMEs and the dev server know nothing of a service that is gone', () => {
     const all = [JSON.stringify(GUIDE), ...['README.md', 'README.ru.md', 'src/i18n.ts', 'vite.config.ts', 'src-tauri/capabilities/default.json'].map(f => readFileSync(f, 'utf8'))];
     for (const text of all) expect(text).not.toMatch(/stability/i);

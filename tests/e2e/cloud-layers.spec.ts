@@ -384,9 +384,33 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     expect(await requests(app)).toEqual([]);
   });
 
+  const says = 'This includes parts not visible on the canvas: hidden by a mask, covered by other layers, or beyond its edges.';
+  /** What is done to «One» (at 10…70 × 20…80, «Two» beside it), a selection, and whether each command's window says that parts not seen go. */
+  type Case = [string, (() => Promise<unknown>)[], [number, number, number, number] | null, { removeBg: boolean; enhanceQuality: boolean }];
+  const both = { removeBg: true, enhanceQuality: true }, none = { removeBg: false, enhanceQuality: false };
+  async function check(app: Page, cases: Case[]) {
+    for (const [what, make, rect, want] of cases) {
+      await picture(app, 'One', 'Two');
+      for (const f of make) await f();
+      if (rect) await app.evaluate(rect => window.__photopane.select({ rect }), rect);
+      await cloud(app);
+      for (const [cmd, title, local] of [['removeBg', 'Remove Background', 'IS-Net'], ['enhanceQuality', 'Enhance Quality', 'Real-ESRGAN']] as const) {
+        for (const names of [['One'], ['One', 'Two']]) {
+          await pick(app, ...names);
+          const win = await open(app, cmd, title);
+          await expect(win, what).toContainText(names.length > 1 ? (rect && cmd === 'enhanceQuality' ? '1 layer' : '2 layers') : 'This layer');
+          await (want[cmd] ? expect(win, `${what}, ${cmd}, ${names}`) : expect(win, `${what}, ${cmd}, ${names}`).not).toContainText(says);
+          await win.locator('select').selectOption({ label: local });
+          await expect(win).not.toContainText('not visible on the canvas');
+          await win.getByRole('button', { name: 'Cancel', exact: true }).click();
+          await expect(app.locator('.dlg')).toHaveCount(0);
+        }
+      }
+    }
+  }
+
   test('parts not seen on the canvas that go with a layer are said, only when there are any', async ({ app }) => {
     test.setTimeout(120_000);
-    const says = 'This includes parts not visible on the canvas: hidden by a mask or beyond its edges.';
     /** «One» at 10…70 × 20…80, changed so; the parts of a mask of its own or its group's that hide. */
     const change = (props: Record<string, unknown>) => () => setLayer(app, 'One', props);
     const mask = (name: string, hide: [number, number, number, number], enabled = true) => () => app.evaluate(([name, hide, enabled]) => {
@@ -412,9 +436,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
       one.clipped = true;
       pp.app.commit('h.layerProps');
     });
-    type Case = [string, (() => Promise<unknown>)[], [number, number, number, number] | null, { removeBg: boolean; enhanceQuality: boolean }];
-    const both = { removeBg: true, enhanceQuality: true }, none = { removeBg: false, enhanceQuality: false };
-    const cases: Case[] = [
+    await check(app, [
       ['all of it seen', [], null, none],
       ['half transparent', [change({ opacity: 0.3 })], null, none],
       ['its mask hides a part', [mask('One', [0, 0, 30, 100])], null, both],
@@ -428,25 +450,7 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
       ['the hidden part selected', [mask('One', [0, 0, 40, 100])], [15, 25, 40, 40], both],
       ['the hidden part not selected', [mask('One', [0, 0, 30, 100])], [35, 25, 32, 32], { removeBg: true, enhanceQuality: false }],
       ['a selection, and a part beyond the canvas', [change({ x: -20 })], [2, 25, 35, 35], { removeBg: true, enhanceQuality: false }],
-    ];
-    for (const [what, make, rect, want] of cases) {
-      await picture(app, 'One', 'Two');
-      for (const f of make) await f();
-      if (rect) await app.evaluate(rect => window.__photopane.select({ rect }), rect);
-      await cloud(app);
-      for (const [cmd, title, local] of [['removeBg', 'Remove Background', 'IS-Net'], ['enhanceQuality', 'Enhance Quality', 'Real-ESRGAN']] as const) {
-        for (const names of [['One'], ['One', 'Two']]) {
-          await pick(app, ...names);
-          const win = await open(app, cmd, title);
-          await expect(win, what).toContainText(names.length > 1 ? (rect && cmd === 'enhanceQuality' ? '1 layer' : '2 layers') : 'This layer');
-          await (want[cmd] ? expect(win, `${what}, ${cmd}, ${names}`) : expect(win, `${what}, ${cmd}, ${names}`).not).toContainText(says);
-          await win.locator('select').selectOption({ label: local });
-          await expect(win).not.toContainText('not visible on the canvas');
-          await win.getByRole('button', { name: 'Cancel', exact: true }).click();
-          await expect(app.locator('.dlg')).toHaveCount(0);
-        }
-      }
-    }
+    ]);
 
     // a layer that is not sent has no say in it; and Select Subject sends a layer as it is seen
     await picture(app, 'One', 'Two', 'Private');
@@ -465,6 +469,86 @@ test.describe('what the window says is sent to a cloud service (#12693)', () => 
     await expect(subject).toContainText('This layer will be sent');
     await expect(subject).not.toContainText(says);
     expect(await requests(app)).toEqual([]);
+  });
+
+  test('so are parts that other layers cover: a layer above that is seen there, not one that is hidden or shows elsewhere', async ({ app }) => {
+    test.setTimeout(120_000);
+    const over = (props: Record<string, unknown>) => () => app.evaluate(props => window.__photopane.addLayer({ name: 'Over', x: 10, y: 20, width: 20, height: 60, fill: 'rgb(0,0,0)', ...props }), props);
+    // (as large as the canvas, painted on only here)
+    const painted = (...at: number[]) => () => app.evaluate(async at => {
+      const pp = window.__photopane;
+      await pp.addLayer({ name: 'Over' });
+      for (const x of at) await pp.fillRect(undefined, { x, y: 0, w: 8, h: 100 }, '#000');
+    }, at);
+    await check(app, [
+      ['another layer covers a part', [over({})], null, both],
+      ['a layer clipped to it covers a part', [over({}), () => app.evaluate(() => {
+        const pp = window.__photopane, d = pp.app.doc!, [one, l] = ['One', 'Over'].map(n => d.layers.find(l => l.name === n)!);
+        d.move(l, d.root, d.root.children.indexOf(one) + 1);
+        l.clipped = true;
+        pp.app.commit('h.layerProps');
+      })], null, both],
+      ['a layer beside it', [over({ x: 230 })], null, none],
+      ['a hidden layer over it', [over({ visible: false })], null, none],
+      ['a layer of no opacity over it', [over({ opacity: 0 })], null, none],
+      ['a layer over it in a hidden group', [over({}), () => group(app, 'Folder', 'Over'), () => setLayer(app, 'Folder', { visible: false })], null, none],
+      ['a layer painted on only beside it', [painted(230)], null, none],
+      ['a layer painted on around it', [painted(0, 290)], null, none],
+      ['the covered part selected', [over({})], [15, 25, 40, 40], both],
+      ['the covered part not selected', [over({})], [35, 25, 32, 32], { removeBg: true, enhanceQuality: false }],
+    ]);
+  });
+
+  test('a layer covered by another is sent as it is, which the window says', async ({ app }) => {
+    await picture(app, 'One');
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Black', fill: 'rgb(0,0,0)' }));
+    expect(await app.evaluate(() => Array.from(window.__photopane.pixel(40, 50)))).toEqual([0, 0, 0, 255]);
+    for (const [cmd, title, says] of [
+      ['selectSubject', 'Select Subject', 'This includes parts covered by other layers.'],
+      ['removeBg', 'Remove Background', 'covered by other layers'], ['enhanceQuality', 'Enhance Quality', 'covered by other layers'],
+    ] as const) {
+      await cloud(app);
+      await pick(app, 'One');
+      const win = await open(app, cmd, title);
+      await expect(win).toContainText('This layer will be sent to Recraft');
+      await expect(win).toContainText(says);
+      await ok(win);
+      await expect.poll(async () => (await requests(app)).length).toBe(1);
+      await idle(app);
+      expect(await sent(app)).toEqual(['One']);
+      await app.evaluate(() => window.__photopane.run('deselect'));
+    }
+  });
+
+  test('Select Subject says that covered parts go, not of layers that go as one picture, nor by what lies outside the selection', async ({ app }) => {
+    const COVERED = 'This includes parts covered by other layers.';
+    await picture(app, 'One', 'Two');
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Over', x: 10, y: 20, width: 20, height: 60, fill: 'rgb(0,0,0)' }));
+    await cloud(app);
+    const says = async (covered: boolean, ...names: string[]) => {
+      await pick(app, ...names);
+      const win = await open(app, 'selectSubject', 'Select Subject');
+      await expect(win).toContainText('will be sent to Recraft');
+      await (covered ? expect(win) : expect(win).not).toContainText(COVERED);
+      await win.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    };
+    await says(true, 'One');
+    await says(true, 'One', 'Two');
+    await says(false, 'Two');
+    await says(false, 'Over');
+    await app.evaluate(() => window.__photopane.select({ rect: [40, 25, 25, 40] }));
+    await says(false, 'One');
+    await app.evaluate(() => window.__photopane.select({ rect: [15, 25, 25, 40] }));
+    await says(true, 'One');
+    await app.evaluate(() => window.__photopane.run('deselect'));
+    // a group, and a clipping mask with its base: one picture, with all that covers in it
+    await group(app, 'Folder', 'One', 'Over');
+    await says(false, 'Folder');
+    await says(true, 'One');
+    await setLayer(app, 'Over', { clipped: true });
+    await says(false, 'One', 'Over');
+    await says(true, 'One');
   });
 
   test('Select Subject says what goes: this layer, its selected part, or pictures of several layers together', async ({ app }) => {

@@ -60,11 +60,12 @@ export function partlyDone(key: 'ai.partDone' | 'ai.partSelected' | 'ai.partNotF
 /**
  * What a cloud service (by its name) will be sent and charge for: `n` layers. `one`: the only layer chosen, called «this
  * layer»; `images`: some of the pictures are of several layers together (a group, a clipping mask); `part`: only what is
- * selected in each; `hidden`: something of what is sent is not seen on the canvas; `unseen`: how many of the layers
- * chosen are not sent, as they are not seen there.
+ * selected in each; `hidden`: something of what is sent is not seen on the canvas; `covered`: the same, where only what
+ * other layers cover can be (each goes as it shows by itself); `unseen`: how many of the layers chosen are not sent, as
+ * they are not seen there.
  */
-export function cloudNote(service: string, n: number, o: { one?: boolean; images?: boolean; part?: boolean; hidden?: boolean; unseen?: number }): string {
+export function cloudNote(service: string, n: number, o: { one?: boolean; images?: boolean; part?: boolean; hidden?: boolean; covered?: boolean; unseen?: number }): string {
   const what = o.one ? t('ai.send.this') : tn(o.images ? 'ai.send.images' : 'ai.send.layers', n);
   return t('ai.send', service, what + (o.part ? t(n === 1 ? 'ai.send.part' : 'ai.send.parts') : ''))
-    + (o.hidden ? ' ' + t('ai.send.hidden') : '') + (o.unseen ? ' ' + t('ai.send.unseen', tn('ai.send.layers', o.unseen)) : '');
+    + (o.hidden ? ' ' + t('ai.send.hidden') : o.covered ? ' ' + t('ai.send.covered') : '') + (o.unseen ? ' ' + t('ai.send.unseen', tn('ai.send.layers', o.unseen)) : '');
 }

@@ -11,6 +11,7 @@ import { effectsReach } from '../core/effects';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { convertPixels } from '../core/colorspace';
+import { pixelBounds } from '../core/edges';
 import { flatten } from '../core/ops';
 import { resizeDocument } from './docdialogs';
 import { applySelection } from '../tools/select';
@@ -1355,18 +1356,31 @@ function anyPixel(c: HTMLCanvasElement, r: Rect): boolean {
 
 /**
  * Whether anything of a layer is seen on the canvas, its effects too: by the eyes, opacities and masks, its own, of the
- * groups it is in and of the bases these are clipped to (what lies under other layers counts as seen).
+ * groups it is in and of the bases these are clipped to (what lies under other layers counts as seen, see `covered`).
  */
-function seen(d: Doc, l: Layer): boolean {
-  const u = shownUnit(d, [l], { x: 0, y: 0, w: d.width, h: d.height });
+function seen(d: Doc, l: Layer, within: Rect = { x: 0, y: 0, w: d.width, h: d.height }): boolean {
+  const u = shownUnit(d, [l], within);
   return !!u && anyPixel(u.pic, { x: 0, y: 0, w: u.pic.width, h: u.pic.height });
 }
 
 /**
+ * Whether a layer that is seen lies over the area `r` of the canvas, where the layers `unit`, sent as one picture, have
+ * something: what it covers of them is sent all the same. (By the boxes around the pixels, kept for each layer: only where
+ * two meet is anything drawn.)
+ */
+function covered(d: Doc, unit: Layer[], r: Rect | null): boolean {
+  const all = d.layers, own = new Set(unit.flatMap(l => [l, ...l.descendants()]));
+  return !!r && all.slice(all.indexOf(unit[0]) + 1).some(l => {
+    const b = l.isGroup || own.has(l) || !l.effectiveVisible ? null : pixelBounds(l, d), both = b && rectIntersect(b, r);
+    return !!both && seen(d, l, both);
+  });
+}
+
+/**
  * A raster layer's own pixels, without its effects: `seen`, whether any is seen on the canvas (as in `seen` above);
- * `hidden`, whether a layer that is seen has others that are not, hidden by a mask (its own, a group's, a clipping one)
- * or beyond the canvas; with `sel`, among the selected ones. Its pixels are read only as far as it takes: mostly the
- * first band, and those where a mask hides something.
+ * `hidden`, whether a layer that is seen has others that are not, hidden by a mask (its own, a group's, a clipping one),
+ * under other layers or beyond the canvas; with `sel`, among the selected ones. Its pixels are read only as far as it
+ * takes: mostly the first band, and those where a mask hides something.
  */
 function ownParts(d: Doc, l: Layer, sel: Selection | null): { seen: boolean; hidden: boolean } {
   const out = { seen: false, hidden: false }, own: Rect = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
@@ -1395,6 +1409,10 @@ function ownParts(d: Doc, l: Layer, sel: Selection | null): { seen: boolean; hid
     { x: own.x, y: own.y, w: own.w, h: on.y - own.y }, { x: own.x, y: on.y + on.h, w: own.w, h: own.y + own.h - on.y - on.h },
     { x: own.x, y: on.y, w: on.x - own.x, h: on.h }, { x: on.x + on.w, y: on.y, w: own.x + own.w - on.x - on.w, h: on.h },
   ].some(r => r.w > 0 && r.h > 0 && anyPixel(l.canvas, { ...r, x: r.x - l.x, y: r.y - l.y }));
+  if (!out.hidden) {
+    const b = pixelBounds(l, d), r = b && rectIntersect(b, on);
+    out.hidden = covered(d, [l], r && sel ? rectIntersect(r, sel.bounds) : r);
+  }
   return out;
 }
 
@@ -1456,6 +1474,7 @@ export function selectSubject(rest?: SubjectRest) {
   const area = () => (rest ? rest.within : d.selection);
   const sources = madeOnce(d, () => subjectSources(d, targets, area()));
   const unseen = madeOnce(d, () => unseenOf(d, targets).length);
+  const under = madeOnce(d, () => sources().some(x => covered(d, x.unit, area() ? rectIntersect(x.b, area()!.bounds) : x.b)));
   // (the layers that are not seen are not looked at by any engine)
   if (!sources().length) {
     const hidden = unseen() && !targets.some(l => d.find(l.id) && seen(d, l));
@@ -1469,7 +1488,7 @@ export function selectSubject(rest?: SubjectRest) {
     count: () => sources().length,
     // (a group, or a clipping mask with its base, goes as one picture)
     cloudNote: engine => cloudNote(NAME[engine], sources().length, {
-      one: targets.length === 1 && !targets[0].isGroup, images: sources().some(x => x.unit.length > 1 || x.unit[0].isGroup), part: !!area(), unseen: unseen(),
+      one: targets.length === 1 && !targets[0].isGroup, images: sources().some(x => x.unit.length > 1 || x.unit[0].isGroup), part: !!area(), covered: under(), unseen: unseen(),
     }),
     nothing: () => noSubject(area()),
     run: engine => { void runSelectSubject(d, sources(), area(), engine, rest); },

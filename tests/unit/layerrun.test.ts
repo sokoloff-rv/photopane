@@ -87,11 +87,13 @@ describe('what is said of the layers', () => {
     expect(ru('Bria', 1, { one: true, part: true })).toBe('PhotoPane отправит в Bria этот слой (только выделенную часть)|');
     expect(ru('Bria', 2, { images: true })).toBe('PhotoPane отправит в Bria 2 изображения выбранных слоёв|');
     expect(ru('Bria', 2, { unseen: 3 })).toBe('PhotoPane отправит в Bria 2 слоя| Слои, которых совсем не видно на холсте, не отправятся: 3 слоя.');
-    expect(ru('Bria', 2, { hidden: true })).toBe('PhotoPane отправит в Bria 2 слоя| Отправятся и те части, которых не видно на холсте: скрытые маской или вышедшие за его край.');
+    expect(ru('Bria', 2, { hidden: true })).toBe('PhotoPane отправит в Bria 2 слоя| Отправятся и те части, которых не видно на холсте: скрытые маской, закрытые другими слоями или вышедшие за его край.');
+    expect(ru('Bria', 2, { covered: true })).toBe('PhotoPane отправит в Bria 2 слоя| Отправятся и те части, которые закрыты другими слоями.');
     // (both at once: parts that do not show go, layers that do not show at all stay)
-    expect(ru('Bria', 1, { hidden: true, unseen: 1 })).toBe('PhotoPane отправит в Bria 1 слой| Отправятся и те части, которых не видно на холсте: скрытые маской или вышедшие за его край. Слои, которых совсем не видно на холсте, не отправятся: 1 слой.');
+    expect(ru('Bria', 1, { hidden: true, unseen: 1 })).toBe('PhotoPane отправит в Bria 1 слой| Отправятся и те части, которых не видно на холсте: скрытые маской, закрытые другими слоями или вышедшие за его край. Слои, которых совсем не видно на холсте, не отправятся: 1 слой.');
     setLang('en');
     expect(cloudNote('Bria', 1, {})).toBe('1 layer will be sent to Bria, and the cost will be charged to your account there.');
+    expect(cloudNote('Bria', 1, { covered: true })).toBe('1 layer will be sent to Bria, and the cost will be charged to your account there. This includes parts covered by other layers.');
     expect(cloudNote('Bria', 5, { part: true })).toBe('5 layers (only the selected part of each) will be sent to Bria, and the cost will be charged to your account there.');
   });
 

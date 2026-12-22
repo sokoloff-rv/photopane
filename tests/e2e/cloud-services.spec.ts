@@ -816,6 +816,25 @@ test('a Stability AI chosen before: every window opens with the local model, wit
   await expect(app.locator('.toast')).toHaveCount(0);
 });
 
+test('Enter pressed while OK is off agrees to nothing chosen in the same moment', async ({ app }) => {
+  await standIn(app);
+  await app.evaluate(() => window.__photopane.newDocument({ width: 400, height: 300, background: 'transparent' }));
+  const win = await open(app, 'upscale', 'Upscale (AI)', 'recraft');
+  await expect(win.locator('.dlg-foot .btn.primary')).toBeDisabled();
+  // (both before the page has its next turn, as on a busy machine)
+  await win.locator('select').first().evaluate(e => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+    (e as HTMLSelectElement).value = 'local';
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(win.locator('.dlg-foot .btn.primary')).toBeEnabled();
+  await app.evaluate(() => window.__photopane.settle());
+  // the window alone is there: no question about the model, nothing begun
+  await expect(app.locator('.dlg')).toHaveCount(1);
+  await expect(app.locator('.busy')).toHaveCount(0);
+  await expect(win).toBeVisible();
+});
+
 test('Upscale of a picture on which nothing is seen: nothing is sent to a service, and the window says why', async ({ app }) => {
   await standIn(app);
   for (const hidden of [false, true]) {

@@ -333,7 +333,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     else if (e.key === 'Enter' && (!(e.target instanceof HTMLTextAreaElement) || e.ctrlKey || e.metaKey) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement) && !(e.target as HTMLElement)?.matches?.('input[type=search]')) {
       e.preventDefault(); e.stopImmediatePropagation();
       (document.activeElement as HTMLElement)?.blur?.();
-      setTimeout(doOk, 0);
+      // (pressed while OK is off, it agrees to nothing that is chosen in the moment before it is taken: a paid service)
+      const off = ok?.disabled;
+      setTimeout(() => { if (!off || ok!.disabled) void doOk(); }, 0);
     }
     // (↑ ↓ in a field are its own: they step a number field's value)
     else if (!(inField && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) e.stopPropagation();

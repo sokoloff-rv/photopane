@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas } from '../helpers/fakecanvas';
-import { contentBounds, enhanceCanvas, knownAlpha, opaqueCopy, piecesOf, KNOWN, PIECE_MARGIN, type Enlarge } from '../../src/ai/enhance';
+import { canEnhance, contentBounds, enhanceCanvas, knownAlpha, opaqueCopy, piecesOf, KNOWN, PIECE_MARGIN, type Enlarge } from '../../src/ai/enhance';
 
 /**
  * Enhance Quality (ai/enhance.ts) with the upscaler stood in for: the picture is enlarged 2× by repeating its pixels,
@@ -256,6 +256,20 @@ describe('Enhance Quality: the pieces and the part worked on', () => {
       expect(at).toBe(w);
     }
     expect(piecesOf(300, 200, 0)).toEqual([{ ox: 0, oy: 0, ow: 300, oh: 200, ix: 0, iy: 0, iw: 300, ih: 200 }]);
+  });
+
+  it('says beforehand whether the upscaler will be asked: by the rule the work goes by', async () => {
+    // opaque on the right, too faint to have a colour of its own in the middle, nothing on the left
+    const W = 60, H = 20, src = canvas(W, H, x => (x < 20 ? [0, 0, 0, 0] : x < 40 ? [200, 100, 50, KNOWN - 1] : [200, 100, 50, 255]));
+    const haze = canvas(W, H, () => [200, 100, 50, KNOWN - 1]);
+    const cols = (x0: number, x1: number) => { const s = new Uint8Array(W * H); for (let y = 0; y < H; y++) s.fill(1, y * W + x0, y * W + x1); return s; };
+    for (const [c, sel, want] of [
+      [src, null, true], [src, cols(0, 20), false], [src, cols(20, 40), false], [src, cols(20, 41), true], [haze, cols(20, 40), true], [src, cols(0, 0), false],
+    ] as const) for (const selectedOnly of [true, false]) {
+      const u = upscaler();
+      await enhanceCanvas(c, u.enlarge, { sel, selectedOnly });
+      expect([canEnhance(c, sel), u.seen.length]).toEqual([want, want ? 1 : 0]);
+    }
   });
 
   it('finds the box around the pixels that are there, and around those of them the selection covers', () => {

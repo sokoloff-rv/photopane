@@ -286,6 +286,9 @@ export async function downloadModel(id: ModelId, onProgress?: (p: number) => voi
   await obtain(id, false, onProgress, signal);
 }
 
+/** (whatever else needs the same model would fail the same way, after another attempt to download it) */
+const notDownloaded = () => Object.assign(new Error(t('ai.err.modelDownload')), { everyFile: true });
+
 /**
  * The model's file made available, and its bytes when `want`. While it downloads the bytes are in one buffer of the
  * file's size, written into as they come; the cache storage is given views of that buffer, and the buffer itself is
@@ -309,15 +312,15 @@ async function obtain(id: ModelId, want: boolean, onProgress?: (p: number) => vo
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
     console.error(e);
-    throw new Error(t('ai.err.modelDownload'));
+    throw notDownloaded();
   }
-  if (!r.ok || !r.body) { console.error(`PhotoPane: ${id} download failed: HTTP ${r.status}`); throw new Error(t('ai.err.modelDownload')); }
+  if (!r.ok || !r.body) { console.error(`PhotoPane: ${id} download failed: HTTP ${r.status}`); throw notDownloaded(); }
   // a page in place of the file (a Wi-Fi sign-in page, a proxy's notice) is not kept as the model
   const type = r.headers.get('content-type') ?? '';
   if (/^text\/|html|json|xml/i.test(type)) {
     await r.body.cancel().catch(() => {});
     console.error(`PhotoPane: ${id} download failed: ${type} instead of the model`);
-    throw new Error(t('ai.err.modelDownload'));
+    throw notDownloaded();
   }
 
   const declared = +(r.headers.get('content-length') || 0);
@@ -350,14 +353,14 @@ async function obtain(id: ModelId, want: boolean, onProgress?: (p: number) => vo
     await reader.cancel().catch(() => {});
     if (e?.name === 'AbortError') throw e;
     console.error(e);
-    throw new Error(t('ai.err.modelDownload'));
+    throw notDownloaded();
   }
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   // a download cut short, or a file that is not the model, is not kept either: less than the server said it sent
   // (more is a compressed transfer), or not the size the model has
   if ((declared && got < declared) || !expectedSize(info, got)) {
     console.error(`PhotoPane: ${id} download failed: ${got} bytes received, ${declared || '?'} sent, ${info.bytes} expected`);
-    throw new Error(t('ai.err.modelDownload'));
+    throw notDownloaded();
   }
   // (a buffer larger than the file, when the server did not say its size: cut to it, in place where the browser can)
   if (got < buf.length) {

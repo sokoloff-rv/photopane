@@ -210,10 +210,11 @@ export function installTestHooks(app: App) {
      * The stand-in upscalers enlarge by repeating pixels (4×; RealPLKSR 2x: 2×), each first averaged with its eight
      * neighbours, and move every colour halfway to mid-grey (v → v / 2 + 64 or so), which a test can tell from the
      * picture as it was; the background removers find the subject in the left half of the picture (what they were shown:
-     * `shownToRemover`). `cacheRefuses`: the browser does not keep the files (its storage is full). Returns the counts,
-     * kept up to date: files downloaded and models loaded, by model; runs; workers started and terminated.
+     * `shownToRemover`). `cacheRefuses`: the browser does not keep the files (its storage is full). `failRuns`: these runs
+     * of the models fail (1: the first). Returns the counts, kept up to date: files downloaded and models loaded, by
+     * model; runs; workers started and terminated.
      */
-    stubModels(o: { bytes?: number; cacheRefuses?: boolean } = {}) {
+    stubModels(o: { bytes?: number; cacheRefuses?: boolean; failRuns?: number[] } = {}) {
       const size = o.bytes ?? 3 * 1_048_576 + 17;
       const stats = { downloads: {} as Record<string, number>, loads: [] as string[], runs: 0, workers: 0, terminated: 0 };
       const byUrl = new Map<string, models.ModelId>();
@@ -293,6 +294,7 @@ export function installTestHooks(app: App) {
               else if (loaded !== req.modelId) res = { id: req.id, ok: false, error: `Model ${req.modelId} is not loaded` };
               else {
                 stats.runs++;
+                if (o.failRuns?.includes(stats.runs)) { w.onmessage?.({ data: { id: req.id, ok: false, error: 'stand-in: the run failed' } }); return; }
                 const out = req.modelId === 'birefnet' || req.modelId === 'isnet' ? matte(req.modelId, req.inputs![0]) : upscale(req.modelId!, req.inputs![0]);
                 res = { id: req.id, ok: true, outputs: [out] };
               }

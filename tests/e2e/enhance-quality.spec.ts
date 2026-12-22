@@ -309,7 +309,7 @@ test.describe('Enhance Quality (AI)', () => {
     const before = await layerPixels(app, 'Photo');
     const win = await openWindow(app);
     await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
-    await expect(win).toContainText('This layer (with a selection, only its selected part) will be sent to Stability AI and use credits from your account.');
+    await expect(win).toContainText('This layer will be sent to Stability AI and use credits from your account.');
     await expect(win).toContainText('Cost: 2 credits · 100 credits remaining');
     expect(sent).toEqual([]);
     await win.locator('.btn.primary').click();
@@ -376,7 +376,7 @@ test.describe('Enhance Quality (AI)', () => {
     const before = await layerPixels(app, 'Photo');
     const win = await openWindow(app);
     await win.locator('select').selectOption({ label: 'Stability AI (external API)' });
-    await expect(win).toContainText('only its selected part');
+    await expect(win).toContainText('This layer (only its selected part) will be sent to Stability AI');
     await win.locator('.btn.primary').click();
     await expect.poll(async () => (await history(app)).steps.at(-1)).toBe('cmd.enhanceQuality');
     expect(requests).toBe(1);

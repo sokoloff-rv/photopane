@@ -15,7 +15,7 @@ import { flatten } from '../core/ops';
 import { resizeDocument } from './docdialogs';
 import { applySelection } from '../tools/select';
 import {
-  aiSettings, hasKey, NeedKeyError, canvasBlob, blobCanvas, stabilityRemoveBg, stabilityUpscale,
+  aiSettings, hasKey, NeedKeyError, canvasBlob, stabilityRemoveBg, stabilityUpscale,
   topazUpscale, topazModelFor, stabilityOutpaint, Service, STABILITY, sendableBlob,
   NAME, STABILITY_PRICE, accountBalance, topazEstimate, onSpent, within, Balance, keyOf,
   UpscaleEngine, SubjectEngine, defaultUpscaleEngine, defaultSubjectEngine,
@@ -26,7 +26,8 @@ import {
   modelSizeMb, onModelNotSaved,
 } from '../ai/models';
 import { removeLocalModel, purgeLocalModels, isAbortError } from '../ai/ortclient';
-import { enhanceCanvas, contentBounds, modelInput, selectedPart, PIECE_MARGIN } from '../ai/enhance';
+import { enhanceCanvas, canEnhance, contentBounds, modelInput, selectedPart, PIECE_MARGIN } from '../ai/enhance';
+import { eachLayer, partlyDone, reasons, cloudNote } from '../ai/layerrun';
 import type { RgbProfile } from '../core/colormgmt';
 import { confirmModelDownload } from './modeldownload';
 import { settingsDialog } from './settings';
@@ -111,14 +112,68 @@ export function confirmCloud(title: string, s: Service, price: number): Promise<
   });
 }
 
+/** Why nothing came of it, as a toast; a missing key opens the settings. */
+function sayErrors(errors: unknown[]) {
+  const noKey = errors.find(e => e instanceof NeedKeyError);
+  if (noKey) { toast(t('ai.needKey', NAME[noKey.service]), 'error', 4000); keySettings(noKey.service); }
+  else toast(`${t('app.error')}: ${reasons(errors)}`, 'error', 6000);
+}
+
 /** Run a cloud call; a missing key opens the settings, errors become a toast. */
 async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
   try { return await fn(); }
   catch (e: any) {
-    if (e instanceof NeedKeyError) { toast(t('ai.needKey', e.service === 'stability' ? 'Stability AI' : 'Topaz Labs'), 'error', 4000); keySettings(e.service); }
-    else { console.error(e); toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000); }
+    if (!(e instanceof NeedKeyError)) console.error(e);
+    sayErrors([e]);
     return null;
   }
+}
+
+/* ---------------- several layers ---------------- */
+/** The raster layers selected in the Layers panel, those inside the selected groups too. */
+function rasterTargets(): Layer[] {
+  const add = (l: Layer): Layer[] => (l.isGroup ? l.children.flatMap(add) : l.kind === 'text' ? [] : [l]);
+  return app.layersPanel.selected().flatMap(add);
+}
+
+/**
+ * Which layers each engine is given by a command that works on their own pixels, and what the window says of it: a cloud
+ * service is sent only layers whose pixels are seen on the canvas, a local model gets them all. (Looked at only once a
+ * cloud service is chosen.) `one`: a single layer is chosen, called «this layer»; `part`: only what is selected goes.
+ */
+function sharing(d: Doc, layers: Layer[], one: boolean, part: boolean) {
+  const parts = madeOnce(d, () => new Map(layers.filter(l => d.find(l.id)).map(l => [l, ownParts(d, l, part ? d.selection : null)])));
+  const unseen = madeOnce(d, () => layers.filter(l => parts().get(l)?.seen === false && canvasContentBox(l.canvas)));
+  return {
+    given: (cloud: boolean) => (cloud ? layers.filter(l => !unseen().includes(l)) : layers),
+    /** `sent`: those given to the service that have something to send */
+    note: (s: Service, sent: Layer[]) => cloudNote(NAME[s], sent.length, {
+      one, part: part && !!d.selection, hidden: sent.some(l => parts().get(l)?.hidden), unseen: unseen().length,
+    }),
+    /** why there is nothing to send: the layers are not seen; null when it is not that */
+    problem: (s: Service) => (unseen().length ? t(one ? 'ai.notSeen.one' : 'ai.notSeen.all', NAME[s]) : null),
+  };
+}
+
+/**
+ * The layers a run left undone, for the command's window to offer again: these alone, at their own price, with another
+ * engine if wanted. `message`: what was done, what was not and why.
+ */
+interface Rest { d: Doc; layers: Layer[]; message: string }
+
+/**
+ * The layers left undone stay selected in the Layers panel, alone: the command run again by hand takes only them too,
+ * not those done (and paid for) already. Before the step of the layers done is made.
+ */
+function selectLeft(d: Doc, left: Layer[]) {
+  if (!left.length) return;
+  if (!left.some(l => l.id === d.activeId)) d.setActive(left[left.length - 1]);
+  app.layersPanel.setSelected(d, left);
+}
+
+/** The window for the layers left; just the message when another document has been opened over this one meanwhile. */
+function offerRest(d: Doc, message: string, open: (message: string) => void) {
+  if (app.doc === d) open(message); else toast(message, 'error', 8000);
 }
 
 // a model the browser would not keep (a private window, no room left for the site): said once, when it happens; the
@@ -401,14 +456,14 @@ export async function upscaleCanvas(
     const why = upscaleProblem('stability', src.width, src.height);
     if (why) throw new Error(why);
     ui.note(costText(STABILITY_PRICE.upscale));
-    let out = await blobCanvas(await stabilityUpscale(blob));
+    let out = await stabilityUpscale(blob);
     if (scale === 2) { const half = createCanvas(src.width * 2, src.height * 2); const g = ctx2d(half); g.imageSmoothingQuality = 'high'; g.drawImage(out, 0, 0, half.width, half.height); out = half; }
     return out;
   }
   const model = topazModelFor(src).model;
   // (the estimate the window asked for, kept)
   void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText(c)), () => {});
-  return blobCanvas(await topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model));
+  return topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model);
 }
 
 /**
@@ -456,6 +511,7 @@ interface EngineWindow {
   scales: boolean;
   /** what the command does, said above the choices */
   lead?: string;
+  okLabel?: string;
   /** the size of the picture the engine is given */
   size(engine: UpscaleEngine): { w: number; h: number };
   /** the picture as a cloud engine is sent it (Topaz picks its model by it) */
@@ -501,7 +557,7 @@ function engineWindow(w: EngineWindow) {
   };
   let costSeq = 0;
   const getItems = (e: UpscaleEngine) => w.items?.(e) ?? [{ ...w.size(e), sent: () => w.sent(e) }];
-  // the Topaz request(s) the price was said for: size, scale and model (OK sends only those)
+  // the request(s) the price was said for: size, scale and Topaz's model (OK sends only those)
   const quote = (e: UpscaleEngine, picks: readonly ReturnType<typeof topazModelFor>[]) =>
     getItems(e).map((z, i) => `${z.w}x${z.h}|${scale}|${picks[i]?.model ?? ''}`).join(';');
   let quoted = '';
@@ -524,7 +580,7 @@ function engineWindow(w: EngineWindow) {
       price = ests.every(p => p != null) ? ests.reduce<number>((a, b) => a + b!, 0) : null;
       quoted = asked;
       pricing = false; updateOk();
-    }
+    } else quoted = quote(s, []);
     const priceText = price == null ? t('ai.costUnknown') : costText(price);
     cost.textContent = priceText;
     if (!hasKey(s)) return;
@@ -581,7 +637,7 @@ function engineWindow(w: EngineWindow) {
     size, model, problem, cost, short, note);
   refresh();
   const dlg = openDialog({
-    title: w.title, body, width: 400,
+    title: w.title, body, width: 400, okLabel: w.okLabel,
     onOk: async () => {
       // no key yet: the settings, and this window shows the price once one is given (before OK can send)
       if (!isLocalUpscale(engine) && !hasKey(engine as Service)) {
@@ -599,7 +655,7 @@ function engineWindow(w: EngineWindow) {
       if (engine === 'topaz') {
         const picks = getItems(engine).map(it => topazModelFor(it.sent()));
         if (quoted !== quote(engine, picks)) { topazPicks = picks; refresh(); return false; }
-      }
+      } else if (!isLocalUpscale(engine) && quoted !== quote(engine, [])) { refresh(); return false; }
       // a local model not downloaded yet: its size is said and agreed to first (declined, this window stays; the
       // choice changed meanwhile, behind the question, it is asked anew)
       const asked = engine, askedScale = scale;
@@ -765,6 +821,7 @@ export function enhanceWith(
 
 /** The part of a layer Enhance Quality works on: its place in the layer's own pixels, a copy of it, the selection over it. */
 interface EnhanceSource { x: number; y: number; crop: HTMLCanvasElement; sel: Uint8Array | null }
+interface LayerSource { layer: Layer; src: EnhanceSource }
 
 /**
  * What of the layer can be enhanced: the box around its pixels that are not fully transparent, wherever they lie (on
@@ -801,6 +858,8 @@ function enhanceSource(d: Doc, l: Layer, engine: UpscaleEngine): EnhanceSource |
   if (sel) {
     part = new Uint8Array(w * h);
     for (let row = 0; row < h; row++) part.set(sel.subarray((y + row) * W + x, (y + row) * W + x + w), row * w);
+    // (what is selected of the layer may be too faint to be enhanced)
+    if (!canEnhance(crop, part)) return null;
   }
   return { x, y, crop, sel: part };
 }
@@ -808,34 +867,31 @@ function enhanceSource(d: Doc, l: Layer, engine: UpscaleEngine): EnhanceSource |
 /**
  * Enhance Quality: the active layer's pixels (or every selected raster layer's pixels) enlarged 2× by the chosen engine
  * and scaled back, in place. The picture's size, each layer's place and size, transparency and mask stay as they are;
- * a selection limits the change.
+ * a selection limits the change. `rest`: the layers a run left undone, offered again.
  */
-export function enhanceQualityDialog() {
-  const d = app.doc;
+export function enhanceQualityDialog(rest?: Rest) {
+  const d = rest?.d ?? app.doc;
   if (!d) return;
-  const several = app.layersPanel.several();
   let targets: Layer[];
-  if (!several) {
+  if (rest) targets = rest.layers;
+  else if (!app.layersPanel.several()) {
     // the layer's own pixels, as a filter takes them: a group says why not, a type layer asks to be rasterized first
     const target = app.paintTarget();
     if (!target || target.isMask) return;
     targets = [target.layer];
   } else {
-    targets = [];
-    const add = (x: Layer) => { if (x.isGroup) x.children.forEach(add); else if (x.kind !== 'text' && !targets.includes(x)) targets.push(x); };
-    app.layersPanel.selected().forEach(add);
+    targets = rasterTargets();
     if (!targets.length) return;
   }
-  const nothing = () => t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing');
+  const share = sharing(d, targets, rest ? targets.length === 1 : !app.layersPanel.several(), true), nothing = () => t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing');
   // (looked at anew when the picture or the selection has changed behind the window)
   // (and for each engine: a cloud service may be given a narrower margin, see enhanceSource)
-  type LayerSource = { layer: Layer; src: EnhanceSource };
   let memo: { step: unknown; selection: unknown; engine: UpscaleEngine; list: LayerSource[] } | null = null;
   const sources = (engine: UpscaleEngine): LayerSource[] => {
     const step = d.history.entries[d.history.index];
     if (!memo || memo.step !== step || memo.selection !== d.selection || memo.engine !== engine) {
       const list: LayerSource[] = [];
-      for (const l of targets) {
+      for (const l of share.given(!isLocalUpscale(engine))) {
         if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
         const src = enhanceSource(d, l, engine);
         if (src) list.push({ layer: l, src });
@@ -844,11 +900,13 @@ export function enhanceQualityDialog() {
     }
     return memo.list;
   };
-  if (!sources(defaultEnhanceEngine()).length) { toast(nothing(), 'error'); return; }
+  // (a cloud service may be left with nothing where a local model is not)
+  if (!sources(defaultEnhanceEngine()).length && !sources('local').length) { toast(nothing(), 'error'); return; }
   const sentOf = (s: EnhanceSource) => toSrgb(modelInput(s.sel ? selectedPart(s.crop, s.sel) : s.crop), d.colorProfile);
   engineWindow({
     title: t('cmd.enhanceQuality'), d, engine: defaultEnhanceEngine(), scales: false,
-    lead: t('ai.enhanceLead') + (d.selection ? ' ' + t('ai.enhanceSelection') : ''),
+    lead: (rest?.message ?? t('ai.enhanceLead')) + (d.selection ? ' ' + t('ai.enhanceSelection') : ''),
+    okLabel: rest && t('ai.repeat'),
     size: engine => { const s = sources(engine)[0]?.src; return { w: s?.crop.width ?? 0, h: s?.crop.height ?? 0 }; },
     // (the same pixels as the service gets: only what is selected, opaque, in sRGB)
     sent: engine => { const s = sources(engine)[0]?.src; return s ? sentOf(s) : createCanvas(1, 1); },
@@ -857,10 +915,10 @@ export function enhanceQualityDialog() {
       const cpuHint = engine === 'localPhoto' && !hasWebGpu() ? ' ' + t('ai.realplksrCpuNote') : '';
       return `${t('ai.enhanceDesc.' + engine)} ${mb == null ? t('ai.subjectLocalCached') : t('ai.subjectLocalNote', mb)}${cpuHint}`;
     },
-    cloudNote: engine => t('ai.enhanceSend', NAME[engine]),
+    cloudNote: engine => { const list = sources(engine); return list.length ? share.note(engine, list.map(x => x.layer)) : ''; },
     problem: engine => {
       const list = sources(engine);
-      if (!list.length) return nothing();
+      if (!list.length) return (!isLocalUpscale(engine) && share.problem(engine)) || nothing();
       for (const { src } of list) {
         const why = enhanceProblem(engine, src.crop.width, src.crop.height);
         if (why) return why;
@@ -870,50 +928,35 @@ export function enhanceQualityDialog() {
     run: engine => {
       aiSettings().enhanceEngine = engine;
       app.saveSettings();
-      void runEnhanceQuality(d, targets, engine);
+      void runEnhanceQuality(d, sources(engine), engine, !!rest);
     },
   });
 }
 
-async function runEnhanceQuality(d: Doc, layers: Layer[], engine: UpscaleEngine) {
+async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEngine, repeated: boolean) {
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
   let stop = false;
   const ac = new AbortController();
   const ui = busy(t('ai.preparing'), () => { stop = true; ac.abort(); });
   try {
-    const items: { l: Layer; src: EnhanceSource }[] = [];
-    for (const l of layers) {
-      if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
-      const src = enhanceSource(d, l, engine);
-      if (src) items.push({ l, src });
-    }
-    if (!items.length) { toast(t(d.selection ? 'app.emptyArea' : 'ai.enhanceNothing'), 'error'); return; }
-    for (const { src } of items) {
-      const why = enhanceProblem(engine, src.crop.width, src.crop.height);
-      if (why) { toast(why, 'error', 6000); return; }
-    }
     const local = isLocalUpscale(engine);
     const modelTitle = local ? LOCAL_MODELS[upscaleModelId(engine, 2)].title : '';
     // (the current History step: a change made meanwhile adds one)
     const step0 = d.history.entries[d.history.index];
-    const results: { l: Layer; src: EnhanceSource; res: HTMLCanvasElement }[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const { l, src } = items[i];
+    const run = await eachLayer(items, ({ src }, i) => {
       if (local) ui.note(items.length > 1 ? `${modelTitle} · ${t('ai.layerOf', i + 1, items.length)}` : modelTitle);
       else if (items.length > 1) ui.note(t('ai.layerOf', i + 1, items.length));
-      const res = await guarded(() => enhanceWith(src.crop, engine, ui, () => stop, ac.signal, { sel: src.sel, profile: d.colorProfile }));
-      if (!res || stop) { if (stop) toast(t('ai.cancelled')); return; }
-      results.push({ l, src, res });
-    }
-    // (Cancel pressed after the last tile: a click waiting in the queue is taken first)
-    await new Promise(r => setTimeout(r, 0));
-    if (stop) { toast(t('ai.cancelled')); return; }
+      return enhanceWith(src.crop, engine, ui, () => stop, ac.signal, { sel: src.sel, profile: d.colorProfile });
+    }, () => stop);
+    if (!run) { if (stop) toast(t('ai.cancelled')); return; }
+    const left = run.left.map(x => x.layer);
+    if (!run.done.length && !repeated) { sayErrors(run.errors); return; }
     // (closed, or changed meanwhile: the result, made from the layers as they were, is not put on another)
-    if (!app.docs.includes(d) || results.some(r => !d.find(r.l.id))) return;
+    if (!app.docs.includes(d) || items.some(x => !d.find(x.layer.id))) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     // into each layer's own pixels, where they were taken from: nothing else changes
-    for (const { l, src, res } of results) {
+    for (const { item: { layer: l, src }, res } of run.done) {
       const g = l.content.ctx;
       g.save();
       g.setTransform(1, 0, 0, 1, 0, 0);
@@ -924,7 +967,13 @@ async function runEnhanceQuality(d: Doc, layers: Layer[], engine: UpscaleEngine)
       l.content.markDirty({ x: src.x, y: src.y, w: res.width, h: res.height });
       l.touch();
     }
-    app.commit('cmd.enhanceQuality', d);
+    selectLeft(d, left);
+    if (run.done.length) app.commit('cmd.enhanceQuality', d);
+    if (left.length) {
+      ui.close();
+      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), message => enhanceQualityDialog({ d, layers: left, message }));
+      return;
+    }
     // (no «Done» after a cloud service: the charge is said as it is made, with what is left)
     if (local) toast(t('ai.done'));
   } finally { ui.close(); }
@@ -974,27 +1023,39 @@ export async function subjectMatte(
   const blob = await sendableBlob(c);
   // (cancelled while the file was being made: nothing is sent)
   if (signal?.aborted) return null;
-  const res = await blobCanvas(await stabilityRemoveBg(blob));
+  const res = await stabilityRemoveBg(blob);
   const out = createCanvas(src.width, src.height);
   const g = ctx2d(out); g.imageSmoothingQuality = 'high'; g.drawImage(res, 0, 0, src.width, src.height);
   return out;
 }
 
-/** The same for a document: a missing key opens the settings, errors become a toast (null then). */
-const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: string, ui: ReturnType<typeof busy>, signal?: AbortSignal, note?: string) =>
-  guarded(() => subjectMatte(src, engine, busyLabel, ui, signal, note));
+/** What the window of Remove Background and the one of Select Subject differ in. */
+interface SubjectWindow {
+  title: string;
+  /** what is to be said first */
+  lead?: string;
+  okLabel?: string;
+  /** how many pictures the engine is given: that many requests to a cloud service */
+  count(engine: SubjectEngine): number;
+  /** what the cloud service is sent, or why there is nothing to send it */
+  cloudNote(engine: Service): string;
+  nothing(engine: Service): string;
+  /** a layer the engine is given has a mask, which will be replaced */
+  hasMask?(engine: SubjectEngine): boolean;
+  run(engine: SubjectEngine): void;
+}
 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or
  * Stability AI, showing the one-time download size (or cached status) or the cloud cost and balance
- * before anything starts. Remembers the last choice. `lead`: what is to be said first.
+ * before anything starts. Remembers the last choice.
  */
-function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectEngine) => void, count = 1, lead?: string) {
+function subjectDialog(w: SubjectWindow) {
   let engine: SubjectEngine = defaultSubjectEngine();
   const note = el('div', { class: 'muted sm' });
   const cost = el('div', { class: 'muted sm' });
   const short = el('div', { class: 'warn-text sm' });
-  const maskWarn = hasMask ? el('div', { class: 'warn-text sm' }, t('ai.replaceMaskShort')) : null;
+  const maskWarn = el('div', { class: 'warn-text sm' });
   const balances = new Map<string, Promise<Balance | null>>();
   const balanceOf = () => {
     const id = 'stability|' + keyOf('stability');
@@ -1003,12 +1064,18 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     return p;
   };
   let seq = 0;
+  // how many pictures the window has named (and priced)
+  let count = 0;
   const refresh = () => {
     const my = ++seq;
+    count = w.count(engine);
     short.style.display = 'none';
+    maskWarn.textContent = w.hasMask?.(engine) ? t('ai.replaceMaskShort') : '';
+    maskWarn.style.display = maskWarn.textContent ? '' : 'none';
     if (engine === 'stability') {
-      note.textContent = t('ai.stabilitySendNote');
-      cost.style.display = '';
+      note.textContent = count ? w.cloudNote(engine) : '';
+      cost.style.display = count ? '' : 'none';
+      if (!count) { short.textContent = w.nothing(engine); short.style.display = ''; return; }
       const price = STABILITY_PRICE.removeBg * count;
       const priceText = costText(price);
       cost.textContent = priceText;
@@ -1030,7 +1097,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     });
   };
   const body = el('div', { class: 'form' },
-    lead ? el('p', { class: 'dlg-text' }, lead) : null,
+    w.lead ? el('p', { class: 'dlg-text' }, w.lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<SubjectEngine>([
         { value: 'local', label: 'BiRefNet Lite' },
@@ -1040,8 +1107,11 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     cost, short, note, maskWarn);
   refresh();
   openDialog({
-    title, body, width: 400,
+    title: w.title, body, width: 400, okLabel: w.okLabel,
     onOk: async () => {
+      // (the picture changed since: what is sent and the price are said anew first)
+      if (engine === 'stability' && count !== w.count(engine)) { refresh(); return false; }
+      if (engine === 'stability' && !count) { toast(w.nothing(engine), 'error', 6000); return false; }
       if (engine === 'stability' && !hasKey('stability')) {
         toast(t('ai.needKey', NAME.stability), 'error', 4000);
         keySettings('stability', refresh);
@@ -1054,7 +1124,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
       if (engine !== asked) return false;
       aiSettings().subjectEngine = engine;
       app.saveSettings();
-      onRun(engine);
+      w.run(engine);
     },
   });
 }
@@ -1066,86 +1136,119 @@ function canvasContentBox(c: HTMLCanvasElement): Rect | null {
   return contentBounds(img.data, img.width, img.height);
 }
 
-/** Remove Background: each selected raster layer gets a mask that hides its background (non-destructive). */
-export function removeBackground() {
-  const d = app.doc;
+/**
+ * What `make` makes of the document, made once for a window's price and for the work: anew only when the picture or the
+ * selection has changed behind the window.
+ */
+function madeOnce<T>(d: Doc, make: () => T): () => T {
+  let made: { step: unknown; selection: unknown; it: T } | null = null;
+  return () => {
+    const step = d.history.entries[d.history.index];
+    if (!made || made.step !== step || made.selection !== d.selection) made = { step, selection: d.selection, it: make() };
+    return made.it;
+  };
+}
+
+/** A layer Remove Background works on, and the box around its pixels. */
+interface BgItem { l: Layer; b: Rect }
+
+/**
+ * Remove Background: each selected raster layer gets a mask that hides its background (non-destructive). `rest`: the
+ * layers a run left undone, offered again.
+ */
+export function removeBackground(rest?: Rest) {
+  const d = rest?.d ?? app.doc;
   if (!d) return;
   let targets: Layer[];
-  if (!app.layersPanel.several()) {
+  if (rest) targets = rest.layers;
+  else if (!app.layersPanel.several()) {
     const l = d.active;
     if (!l) return;
     if (l.isGroup || l.kind === 'text') { toast(t('ai.needRaster'), 'error'); return; }
     targets = [l];
   } else {
-    targets = [];
-    const add = (x: Layer) => { if (x.isGroup) x.children.forEach(add); else if (x.kind !== 'text' && !targets.includes(x)) targets.push(x); };
-    app.layersPanel.selected().forEach(add);
+    targets = rasterTargets();
     if (!targets.length) { toast(t('ai.needRaster'), 'error'); return; }
   }
-  const nonEmpty = targets.filter(l => !!canvasContentBox(l.canvas));
-  if (!nonEmpty.length) { toast(t('app.emptyArea'), 'error'); return; }
-  subjectDialog(
-    t('cmd.removeBg'),
-    nonEmpty.some(l => !!l.mask),
-    engine => { void runRemoveBackground(d, targets, engine); },
-    nonEmpty.length,
-  );
+  const all = madeOnce(d, () => {
+    const list: BgItem[] = [];
+    for (const l of targets) {
+      const b = d.find(l.id) && !l.isGroup && l.kind !== 'text' ? canvasContentBox(l.canvas) : null;
+      if (b) list.push({ l, b });
+    }
+    return list;
+  });
+  const share = sharing(d, targets, rest ? targets.length === 1 : !app.layersPanel.several(), false);
+  const items = (engine: SubjectEngine) => { const given = share.given(engine === 'stability'); return all().filter(x => given.includes(x.l)); };
+  if (!all().length) { toast(t('app.emptyArea'), 'error'); return; }
+  subjectDialog({
+    title: t('cmd.removeBg'), lead: rest?.message, okLabel: rest && t('ai.repeat'),
+    count: engine => items(engine).length,
+    cloudNote: engine => share.note(engine, items('stability').map(x => x.l)),
+    nothing: engine => share.problem(engine) ?? t('app.emptyArea'),
+    hasMask: engine => items(engine).some(x => !!x.l.mask),
+    run: engine => { void runRemoveBackground(d, items(engine), engine, !!rest); },
+  });
 }
 
-async function runRemoveBackground(d: Doc, layers: Layer[], engine: SubjectEngine) {
+/** The matte of each picture in turn (see eachLayer), with the model or the price and the layer's number said meanwhile. */
+function eachMatte<T>(items: T[], picture: (item: T) => HTMLCanvasElement, engine: SubjectEngine, label: string, ui: ReturnType<typeof busy>, signal: AbortSignal) {
+  const lead = engine === 'stability' ? costText(STABILITY_PRICE.removeBg * items.length) : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
+  return eachLayer(items, (item, i) => {
+    const note = items.length > 1 ? `${lead} · ${t('ai.layerOf', i + 1, items.length)}` : lead;
+    ui.note(note);
+    return subjectMatte(picture(item), engine, label, ui, signal, note);
+  }, () => signal.aborted);
+}
+
+async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngine, repeated: boolean) {
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
-  const items: { l: Layer; b: Rect }[] = [];
-  for (const l of layers) {
-    if (!d.find(l.id) || l.isGroup || l.kind === 'text') continue;
-    const b = canvasContentBox(l.canvas);
-    if (b) items.push({ l, b });
-  }
   if (!items.length) { toast(t('app.emptyArea'), 'error'); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
   const ui = busy(t('ai.removingBg'), engine === 'stability' ? undefined : () => ac.abort());
-  const modelName = engine === 'stability' ? '' : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
-  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg * items.length));
   try {
-    const results: { l: Layer; b: Rect; alpha: HTMLCanvasElement }[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const { l, b } = items[i];
+    const run = await eachMatte(items, ({ l, b }) => {
       const crop = createCanvas(b.w, b.h);
       ctx2d(crop).drawImage(l.canvas, -b.x, -b.y);
-      const src = toSrgb(crop, d.colorProfile);
-      let note: string | undefined;
-      if (items.length > 1) {
-        const of = t('ai.layerOf', i + 1, items.length);
-        if (engine === 'stability') ui.note(`${costText(STABILITY_PRICE.removeBg * items.length)} · ${of}`);
-        else note = `${modelName} · ${of}`;
-      }
-      const alpha = await subjectAlpha(src, engine, t('ai.removingBg'), ui, ac.signal, note);
-      if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
-      if (!alpha) return;
-      results.push({ l, b, alpha });
-    }
-    if (!app.docs.includes(d) || results.some(r => !d.find(r.l.id))) return;
+      return toSrgb(crop, d.colorProfile);
+    }, engine, t('ai.removingBg'), ui, ac.signal);
+    if (!run) { if (ac.signal.aborted) toast(t('ai.cancelled')); return; }
+    const left = run.left.map(x => x.l);
+    if (!run.done.length && !repeated) { sayErrors(run.errors); return; }
+    if (!app.docs.includes(d) || items.some(x => !d.find(x.l.id))) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    for (const { l, b, alpha } of results) {
+    for (const { item: { l, b }, res } of run.done) {
       l.mask = null;
       const m = l.addMask(d.width, d.height, 0);
       m.ctx.clearRect(0, 0, m.w, m.h);
-      m.ctx.drawImage(alpha, l.x + b.x - m.x, l.y + b.y - m.y);
+      m.ctx.drawImage(res, l.x + b.x - m.x, l.y + b.y - m.y);
       m.markDirty();
       l.touch();
     }
-    app.commit('cmd.removeBg', d);
+    selectLeft(d, left);
+    if (run.done.length) app.commit('cmd.removeBg', d);
+    if (left.length) {
+      ui.close();
+      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), message => removeBackground({ d, layers: left, message }));
+      return;
+    }
     if (engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
-/** The layer a clipped one rests on (the nearest one below it that is not clipped), or null when it is not clipped. */
+/**
+ * The layer a clipped one rests on: the nearest one below it that is not clipped, or the lowest one, whatever it says of
+ * itself (its own base deleted, it has nothing to be clipped to, and the others are drawn within it). Null when it is
+ * not clipped, or is that lowest one.
+ */
 function clipBaseOf(l: Layer): Layer | null {
   if (!l.clipped || !l.parent) return null;
   const ch = l.parent.children;
-  for (let i = ch.indexOf(l) - 1; i >= 0; i--) if (!ch[i].clipped) return ch[i];
-  return null;
+  let i = ch.indexOf(l) - 1;
+  while (i > 0 && ch[i].clipped) i--;
+  return ch[i] ?? null;
 }
 
 /** Group selected targets into independent subject units (keeping layers clipped to a selected base with that base). */
@@ -1161,7 +1264,7 @@ function subjectUnits(targets: Layer[]): Layer[][] {
     }
     const unit = [l];
     units.push(unit);
-    if (!l.clipped) byBase.set(l, unit);
+    if (!base) byBase.set(l, unit);
   }
   return units;
 }
@@ -1186,10 +1289,17 @@ function layerReach(l: Layer): Rect | null {
  * and opacity of the groups they are in. Null when it is hidden, by itself or by one of these.
  */
 function renderUnit(d: Doc, unit: Layer[], r: Rect): HTMLCanvasElement | null {
+  return withinParents(d, unit[0], renderArea(r, g => renderChildren(unit, g, d.width, d.height)), r);
+}
+
+/**
+ * The picture `c` of a layer's area `r` within the bases it and the groups it is in are clipped to, and with the masks and
+ * opacity of these groups. Null when one of them, or the layer itself, is hidden.
+ */
+function withinParents(d: Doc, layer: Layer, c: HTMLCanvasElement, r: Rect): HTMLCanvasElement | null {
   const W = d.width, H = d.height;
-  let c = renderArea(r, g => renderChildren(unit, g, W, H));
-  for (let l = unit[0]; l !== d.root; l = l.parent!) {
-    const base = clipBaseOf(l), group = l !== unit[0];
+  for (let l = layer; l !== d.root; l = l.parent!) {
+    const base = clipBaseOf(l), group = l !== layer;
     if (!l.visible || (base && (!base.visible || base.opacity <= 0))) return null;
     if (!base && !(group && (l.opacity < 1 || l.mask?.enabled))) continue;
     const inner = c;
@@ -1199,11 +1309,81 @@ function renderUnit(d: Doc, unit: Layer[], r: Rect): HTMLCanvasElement | null {
       g.globalAlpha = 1;
       if (group) applyMask(g, l, W, H);
       if (!base) return;
+      // (as transparent as the base makes what is clipped to it: with its opacity, and its fill's, which a group has not)
+      g.globalAlpha = base.opacity * (base.isGroup ? 1 : base.fillOpacity);
       g.globalCompositeOperation = 'destination-in';
       g.drawImage(renderArea(r, s => drawNode(base, s, W, H, true, true)), r.x, r.y);
     });
   }
   return c;
+}
+
+/** A subject unit as it shows within `within` of the canvas (see renderUnit), and where; null when hidden or elsewhere. */
+function shownUnit(d: Doc, unit: Layer[], within: Rect): { pic: HTMLCanvasElement; area: Rect } | null {
+  // (the layers clipped to a base show nothing beyond it)
+  const reach = layerReach(unit[0]), area = reach && rectIntersect(reach, within), pic = area && renderUnit(d, unit, area);
+  return pic && area && { pic, area };
+}
+
+/** An area in bands from top to bottom: what is looked for in a large layer is mostly found in the first of them. */
+function* bandsOf(r: Rect): Generator<Rect> {
+  for (let y = r.y; y < r.y + r.h; y += 256) yield { x: r.x, y, w: r.w, h: Math.min(256, r.y + r.h - y) };
+}
+/** Whether a canvas has any pixel that is not fully transparent in the area. */
+function anyPixel(c: HTMLCanvasElement, r: Rect): boolean {
+  for (const b of bandsOf(r)) if (contentBounds(readPixels(c, b.x, b.y, b.w, b.h).data, b.w, b.h)) return true;
+  return false;
+}
+
+/**
+ * Whether anything of a layer is seen on the canvas, its effects too: by the eyes, opacities and masks, its own, of the
+ * groups it is in and of the bases these are clipped to (what lies under other layers counts as seen).
+ */
+function seen(d: Doc, l: Layer): boolean {
+  const u = shownUnit(d, [l], { x: 0, y: 0, w: d.width, h: d.height });
+  return !!u && anyPixel(u.pic, { x: 0, y: 0, w: u.pic.width, h: u.pic.height });
+}
+
+/**
+ * A raster layer's own pixels, without its effects: `seen`, whether any is seen on the canvas (as in `seen` above);
+ * `hidden`, whether a layer that is seen has others that are not, hidden by a mask (its own, a group's, a clipping one)
+ * or beyond the canvas; with `sel`, among the selected ones. Its pixels are read only as far as it takes: mostly the
+ * first band, and those where a mask hides something.
+ */
+function ownParts(d: Doc, l: Layer, sel: Selection | null): { seen: boolean; hidden: boolean } {
+  const out = { seen: false, hidden: false }, own: Rect = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
+  const on = rectIntersect(own, { x: 0, y: 0, w: d.width, h: d.height });
+  if (!on || l.opacity * l.fillOpacity <= 0) return out;
+  // how much of each of its pixels the masks let through (the same canvas back: nothing above it does anything)
+  const white = renderArea(on, g => { g.fillStyle = '#fff'; g.fillRect(on.x, on.y, on.w, on.h); applyMask(g, l, d.width, d.height); });
+  const cover = withinParents(d, l, white, on), masked = cover !== white || !!l.mask?.enabled;
+  if (!cover) return out;
+  const at = (c: HTMLCanvasElement, r: Rect, x: number, y: number) => readPixels(c, r.x - x, r.y - y, r.w, r.h).data;
+  const open = (a: Uint8ClampedArray) => { for (let i = 3; i < a.length; i += 4) if (!a[i]) return false; return true; };
+  for (const b of bandsOf(on)) {
+    const pass = masked ? at(cover, b, on.x, on.y) : null;
+    // (nothing is hidden here, and that the layer is seen is known)
+    if (out.seen && pass && open(pass)) continue;
+    const px = at(l.canvas, b, l.x, l.y), chosen = masked && sel ? at(sel.mask, b, 0, 0) : null;
+    for (let i = 3; i < px.length; i += 4) {
+      if (!px[i]) continue;
+      if (!pass || pass[i]) out.seen = true; else if (!chosen || chosen[i]) out.hidden = true;
+    }
+    if (out.seen && (out.hidden || !masked)) break;
+  }
+  if (!out.seen) return { seen: false, hidden: false };
+  // (what lies beyond the canvas is never selected)
+  if (!sel && !out.hidden) out.hidden = [
+    { x: own.x, y: own.y, w: own.w, h: on.y - own.y }, { x: own.x, y: on.y + on.h, w: own.w, h: own.y + own.h - on.y - on.h },
+    { x: own.x, y: on.y, w: on.x - own.x, h: on.h }, { x: on.x + on.w, y: on.y, w: own.x + own.w - on.x - on.w, h: on.h },
+  ].some(r => r.w > 0 && r.h > 0 && anyPixel(l.canvas, { ...r, x: r.x - l.x, y: r.y - l.y }));
+  return out;
+}
+
+/** Those of the layers that have something on them, of which nothing is seen on the canvas (their effects too). */
+function unseenOf(d: Doc, layers: Layer[]): Layer[] {
+  const filled = (l: Layer): boolean => (l.isGroup ? l.children.some(filled) : !!canvasContentBox(l.canvas));
+  return layers.filter(l => d.find(l.id) && !seen(d, l) && filled(l));
 }
 
 /** How far each pixel of an area of the document is selected, 0…255. */
@@ -1213,104 +1393,107 @@ function selectedIn(s: Selection, r: Rect): Uint8Array {
   return out;
 }
 
-/** A picture Select Subject looks for a subject on, and its place in the document. */
-interface SubjectSource { crop: HTMLCanvasElement; b: Rect }
+/** A picture Select Subject looks for a subject on, its place in the document and the layers it shows. */
+interface SubjectSource { crop: HTMLCanvasElement; b: Rect; unit: Layer[] }
 
 /**
  * The pictures Select Subject works on, one for each subject unit that shows anything: the box around its pixels; with a
- * selection, around those of them that are selected, and a tenth of the selection's longer side (16 px at least) of what
+ * selection `s`, around those of them that are selected, and a tenth of the selection's longer side (16 px at least) of what
  * is around: an object is told from its background, which a selection drawn close to it leaves little of. (For the same
  * reason the pictures are not cut to the selection's shape and strength: it is applied to the result, once.) Only the
  * area where the unit can show is drawn and read, however large the document is.
  */
-function subjectSources(d: Doc, targets: Layer[]): SubjectSource[] {
-  const s = d.selection, all = { x: 0, y: 0, w: d.width, h: d.height };
+function subjectSources(d: Doc, targets: Layer[], s: Selection | null): SubjectSource[] {
+  const all = { x: 0, y: 0, w: d.width, h: d.height };
   const margin = s ? Math.max(16, Math.round(Math.max(s.bounds.w, s.bounds.h) / 10)) : 0;
   const within = s ? rectIntersect(grown(s.bounds, margin), all)! : all;
   const out: SubjectSource[] = [];
   for (const unit of subjectUnits(targets.filter(l => !!d.find(l.id)))) {
-    // (the layers clipped to a base show nothing beyond it)
-    const reach = layerReach(unit[0]), area = reach && rectIntersect(reach, within);
-    const pic = area && renderUnit(d, unit, area);
-    if (!pic) continue;
+    const u = shownUnit(d, unit, within);
+    if (!u) continue;
+    const { pic, area } = u;
     const px = readPixels(pic, 0, 0, area.w, area.h).data;
     const shown = contentBounds(px, area.w, area.h), chosen = s ? contentBounds(px, area.w, area.h, selectedIn(s, area)) : shown;
     const b = shown && chosen && rectIntersect(grown(chosen, margin), shown);
     if (!b) continue;
     let crop = pic;
     if (b.w < area.w || b.h < area.h) { crop = createCanvas(b.w, b.h); ctx2d(crop).drawImage(pic, -b.x, -b.y); }
-    out.push({ crop, b: { ...b, x: area.x + b.x, y: area.y + b.y } });
+    out.push({ crop, b: { ...b, x: area.x + b.x, y: area.y + b.y }, unit });
   }
   return out;
 }
 
+/**
+ * The layers Select Subject left undone, offered again: `within`, the selection the subject was looked for in (null: none),
+ * which what was found has replaced since; `found`: it has, and what is found now is added to it.
+ */
+interface SubjectRest { d: Doc; layers: Layer[]; message: string; within: Selection | null; found: boolean }
+
 /** Select Subject: selection of the main subject on each selected layer; with a selection, of the one inside it. */
-export function selectSubject() {
-  const d = app.doc;
+export function selectSubject(rest?: SubjectRest) {
+  const d = rest?.d ?? app.doc;
   if (!d) return;
   const sel = app.layersPanel.selected();
-  const targets = sel.length ? sel : (d.active ? [d.active] : []);
-  // (made once, for the price and for the work; anew when the picture or the selection has changed behind the window)
-  let made: { step: unknown; selection: unknown; list: SubjectSource[] } | null = null;
-  const sources = () => {
-    const step = d.history.entries[d.history.index];
-    if (!made || made.step !== step || made.selection !== d.selection) made = { step, selection: d.selection, list: subjectSources(d, targets) };
-    return made.list;
-  };
-  const { length } = sources();
-  if (!length) { toast(noSubject(d)); return; }
-  subjectDialog(
-    t(d.selection ? 'ctx.selectSubject' : 'cmd.selectSubject'),
-    false,
-    engine => { void runSelectSubject(d, sources, engine); },
-    length,
-    d.selection ? t('ai.subjectInArea') : undefined,
-  );
+  const targets = rest?.layers ?? (sel.length ? sel : (d.active ? [d.active] : []));
+  const area = () => (rest ? rest.within : d.selection);
+  const sources = madeOnce(d, () => subjectSources(d, targets, area()));
+  const unseen = madeOnce(d, () => unseenOf(d, targets).length);
+  // (the layers that are not seen are not looked at by any engine)
+  if (!sources().length) {
+    const hidden = unseen() && !targets.some(l => d.find(l.id) && seen(d, l));
+    toast(hidden ? t(targets.length > 1 ? 'ai.notSeen.subjects' : 'ai.notSeen.subject') : noSubject(area()), 'info', 4000);
+    return;
+  }
+  subjectDialog({
+    title: t(area() ? 'ctx.selectSubject' : 'cmd.selectSubject'),
+    lead: [rest?.message, area() && t('ai.subjectInArea')].filter(Boolean).join(' '),
+    okLabel: rest && t('ai.repeat'),
+    count: () => sources().length,
+    // (a group, or a clipping mask with its base, goes as one picture)
+    cloudNote: engine => cloudNote(NAME[engine], sources().length, {
+      one: targets.length === 1 && !targets[0].isGroup, images: sources().some(x => x.unit.length > 1 || x.unit[0].isGroup), part: !!area(), unseen: unseen(),
+    }),
+    nothing: () => noSubject(area()),
+    run: engine => { void runSelectSubject(d, sources(), area(), engine, rest); },
+  });
 }
 
-const noSubject = (d: Doc) => t(d.selection ? 'ai.subjectNotInArea' : 'ai.subjectNotFound');
+const noSubject = (within: Selection | null) => t(within ? 'ai.subjectNotInArea' : 'ai.subjectNotFound');
 
-async function runSelectSubject(d: Doc, sources: () => SubjectSource[], engine: SubjectEngine) {
+async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selection | null, engine: SubjectEngine, rest?: SubjectRest) {
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
-  const items = sources(), within = d.selection;
-  if (!items.length) { toast(noSubject(d)); return; }
+  if (!items.length) { toast(noSubject(within)); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
   const ui = busy(t('ai.selecting'), engine === 'stability' ? undefined : () => ac.abort());
-  const modelName = engine === 'stability' ? '' : t(LOCAL_MODELS[engine === 'local' ? 'birefnet' : 'isnet'].nameKey);
-  if (engine === 'stability') ui.note(costText(STABILITY_PRICE.removeBg * items.length));
   try {
-    const results: { b: Rect; alpha: HTMLCanvasElement }[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const { crop, b } = items[i];
-      // (a cloud service is sent nothing that is not selected; what is, at full strength)
-      const shown = within && engine === 'stability' ? selectedPart(crop, selectedIn(within, b).map(v => (v ? 255 : 0))) : crop;
-      const src = toSrgb(shown, d.colorProfile);
-      let note: string | undefined;
-      if (items.length > 1) {
-        const of = t('ai.layerOf', i + 1, items.length);
-        if (engine === 'stability') ui.note(`${costText(STABILITY_PRICE.removeBg * items.length)} · ${of}`);
-        else note = `${modelName} · ${of}`;
-      }
-      const alpha = await subjectAlpha(src, engine, t('ai.selecting'), ui, ac.signal, note);
-      if (ac.signal.aborted) { toast(t('ai.cancelled')); return; }
-      if (!alpha) return;
-      results.push({ b, alpha });
-    }
+    // (a cloud service is sent nothing that is not selected; what is, at full strength)
+    const run = await eachMatte(items, ({ crop, b }) =>
+      toSrgb(within && engine === 'stability' ? selectedPart(crop, selectedIn(within, b).map(v => (v ? 255 : 0))) : crop, d.colorProfile),
+    engine, t('ai.selecting'), ui, ac.signal);
+    if (!run) { if (ac.signal.aborted) toast(t('ai.cancelled')); return; }
+    if (!run.done.length && !rest) { sayErrors(run.errors); return; }
     if (!app.docs.includes(d)) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     const full = createCanvas(d.width, d.height), fg = ctx2d(full);
-    for (const { b, alpha } of results) fg.drawImage(alpha, b.x, b.y);
+    for (const { item: { b }, res } of run.done) fg.drawImage(res, b.x, b.y);
     if (within) {
       fg.globalCompositeOperation = 'destination-in';
       fg.drawImage(within.mask, 0, 0);
       fg.globalCompositeOperation = 'source-over';
     }
     const sel = Selection.fromMask(full);
-    if (!sel) { toast(noSubject(d)); return; }
-    applySelection(sel, 'new', 0, d);
-    if (engine !== 'stability') toast(t('ai.done'));
+    if (sel) applySelection(sel, rest?.found ? 'add' : 'new', 0, d);
+    else if (!run.left.length) toast(noSubject(within));
+    if (run.left.length) {
+      ui.close();
+      const what = !run.done.length ? 'ai.partDone' : sel ? 'ai.partSelected' : 'ai.partNotFound';
+      offerRest(d, partlyDone(what, run.done.length, run.left.map(x => x.unit[0].name), run.errors), message =>
+        selectSubject({ d, layers: run.left.flatMap(x => x.unit), message, within, found: !!sel || !!rest?.found }));
+      return;
+    }
+    if (sel && engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
@@ -1377,7 +1560,7 @@ export async function outpaintAfterCrop(before: HTMLCanvasElement, r: Frame) {
   // (the crop's History step: a change made meanwhile adds one)
   const step0 = d.history.entries[d.history.index];
   try {
-    const res = await guarded(async () => blobCanvas(await stabilityOutpaint(await sendableBlob(src), ext)));
+    const res = await guarded(async () => stabilityOutpaint(await sendableBlob(src), ext));
     if (!res) return;
     // (closed, or changed meanwhile: the result, made for the picture as it was cropped, is not put on another)
     if (!app.docs.includes(d)) return;

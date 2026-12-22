@@ -159,6 +159,27 @@ export function knownAlpha(src: HTMLCanvasElement): number {
   return 1;
 }
 
+/**
+ * Whether anything of the part of a piece taken from the result would change: a pixel with a colour of its own (`known`,
+ * see knownAlpha) that is selected. `own`: the piece's own pixels; `sel`: the selection over the W px wide picture.
+ */
+function changes(own: Uint8ClampedArray, pc: Piece, known: number, sel: Uint8Array | null, W: number): boolean {
+  for (let y = 0; y < pc.ih; y++) {
+    const row = ((pc.iy - pc.oy + y) * pc.ow + pc.ix - pc.ox) * 4, srow = (pc.iy + y) * W + pc.ix;
+    for (let x = 0; x < pc.iw; x++) if (own[row + x * 4 + 3] >= known && (!sel || sel[srow + x])) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether enhanceCanvas would give the picture to the upscaler at all: what a cloud service is to be paid for is counted
+ * by the same rule as it is sent.
+ */
+export function canEnhance(src: HTMLCanvasElement, sel: Uint8Array | null): boolean {
+  const W = src.width, H = src.height;
+  return changes(reading(src).getImageData(0, 0, W, H).data, piecesOf(W, H, 0)[0], knownAlpha(src), sel, W);
+}
+
 const canvasOf = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 const reading = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!;
 
@@ -225,12 +246,7 @@ export async function enhanceCanvas(src: HTMLCanvasElement, enlarge: Enlarge, o:
     const own = ownRead === sg ? orig : ownRead.getImageData(pc.ox, pc.oy, pc.ow, pc.oh);
     // nothing of this piece would change (all of it transparent or too faint, or outside the selection): not enlarged
     // at all
-    let wanted = false;
-    for (let y = 0; y < pc.ih && !wanted; y++) {
-      const row = ((pc.iy - pc.oy + y) * pc.ow + pc.ix - pc.ox) * 4, srow = (pc.iy + y) * W + pc.ix;
-      for (let x = 0; x < pc.iw; x++) if (own.data[row + x * 4 + 3] >= ownKnown && (!sel || sel[srow + x])) { wanted = true; break; }
-    }
-    if (!wanted) { progress(1); continue; }
+    if (!changes(own.data, pc, ownKnown, sel, W)) { progress(1); continue; }
     const solid = opaqueCopy(orig.data, pc.ow, pc.oh, known);
     tile.width = pc.ow; tile.height = pc.oh;
     tile.getContext('2d')!.putImageData(solid ? new ImageData(solid, pc.ow, pc.oh) : orig, 0, 0);

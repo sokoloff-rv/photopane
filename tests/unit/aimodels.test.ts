@@ -204,7 +204,8 @@ describe('a model\'s download', () => {
     // (given up at twice the size on record, not at the megabyte's end)
     expect(chunksRead).toBeLessThan(2 * SIZE / CHUNK + 2);
     net = { sent: SIZE - 100, declared: SIZE, type: 'application/octet-stream' };
-    await expect(models.fetchModelBytes('lama')).rejects.toThrow(/download the model/);
+    // (a run over several layers stops at it: the next one would only download it again)
+    await expect(models.fetchModelBytes('lama')).rejects.toMatchObject({ message: expect.stringMatching(/download the model/), everyFile: true });
     net = { sent: SIZE, declared: SIZE, type: 'text/html' };
     await expect(models.fetchModelBytes('migan')).rejects.toThrow(/download the model/);
     expect(store.size).toBe(0);

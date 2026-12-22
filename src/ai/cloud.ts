@@ -25,6 +25,8 @@ export const STABILITY = {
 const BASE: Record<Service, string> = { stability: 'https://api.stability.ai', topaz: 'https://api.topazlabs.com' };
 
 export class NeedKeyError extends Error {
+  /** (see everyFile below) */
+  readonly everyFile = true;
   constructor(public service: Service) { super('API key needed: ' + service); }
 }
 
@@ -203,8 +205,19 @@ export async function accountBalance(s: Service, key = keyOf(s)): Promise<Balanc
   return { credits, reserved: s === 'topaz' ? Number(j.reserved_credits) || 0 : 0 };
 }
 
+/**
+ * The picture of an answer that is charged for by now. One that cannot be read (cut short, damaged) is said to have been
+ * paid: asked for again, it is paid for again.
+ */
+async function paidPicture(s: Service, r: Response): Promise<HTMLCanvasElement> {
+  try { return await blobCanvas(await r.blob()); } catch (e) {
+    console.error(e);
+    throw new Error(`${NAME[s]}: ${t('ai.err.paidUnread')}`);
+  }
+}
+
 /* ---------------- Stability AI (v2beta) ---------------- */
-async function stability(path: string, op: keyof typeof STABILITY_PRICE, fields: Record<string, Blob | string | number | undefined>): Promise<Blob> {
+async function stability(path: string, op: keyof typeof STABILITY_PRICE, fields: Record<string, Blob | string | number | undefined>): Promise<HTMLCanvasElement> {
   const key = aiSettings().stabilityKey;
   if (!key) throw new NeedKeyError('stability');
   const fd = new FormData();
@@ -216,7 +229,7 @@ async function stability(path: string, op: keyof typeof STABILITY_PRICE, fields:
   expectImage('stability', r);
   // charged once it has answered with a result, whatever is done with it here
   spent('stability', key, STABILITY_PRICE[op]);
-  return r.blob();
+  return paidPicture('stability', r);
 }
 
 /** Image with the background made transparent. */
@@ -297,7 +310,7 @@ export function topazEstimate(iw: number, ih: number, ow: number, oh: number, mo
   return p;
 }
 
-export async function topazUpscale(image: Blob, iw: number, ih: number, ow: number, oh: number, model: TopazModel): Promise<Blob> {
+export async function topazUpscale(image: Blob, iw: number, ih: number, ow: number, oh: number, model: TopazModel): Promise<HTMLCanvasElement> {
   const key = aiSettings().topazKey;
   if (!key) throw new NeedKeyError('topaz');
   // the price is asked meanwhile (the window has usually asked already), with the key the work is charged to; the
@@ -313,5 +326,5 @@ export async function topazUpscale(image: Blob, iw: number, ih: number, ow: numb
   const r = await send('topaz', '/image/v1/enhance', { method: 'POST', headers: { 'X-API-Key': key, Accept: 'image/png' }, body: fd });
   expectImage('topaz', r);
   spent('topaz', key, price.catch(() => topazEstimate(iw, ih, ow, oh, model, key)));
-  return r.blob();
+  return paidPicture('topaz', r);
 }

@@ -520,7 +520,7 @@ html.layer-drop, html.layer-drop * { cursor: var(--cursor-copy) !important; }
 .dlg-foot { display: flex; gap: 8px; padding: 14px 18px 16px; }
 /* a window without buttons (About, Learn…): its content ends with the margin it has at the sides */
 .dlg.no-foot .dlg-body { padding-bottom: 18px; }
-.dlg-text { margin: 4px 0 8px; color: var(--text2); line-height: 1.5; }
+.dlg-text { margin: 4px 0 8px; color: var(--text2); line-height: 1.5; overflow-wrap: anywhere; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .form-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 /* fields in a dialog row shrink to the dialog instead of pushing past it (long choices end with …) */

@@ -9,7 +9,7 @@ import { numberField, select, iconButton, keysOf } from '../controls';
 import { toast } from '../dialog';
 import { layerStyleDialog } from '../layerstyle';
 import { showContextMenu, CtxItem } from '../contextmenu';
-import { pointerHeld } from '../viewport';
+import { pointerHeld, waitsForPress } from '../viewport';
 import { checkerPattern } from '../checker';
 import { moveLayers } from '../../core/ops';
 import { linkAction, linkGroups, chainRows, ChainMark } from '../../core/links';
@@ -52,6 +52,7 @@ export class LayersPanel extends Panel {
     this.list = el('div', { class: 'layers-list' });
     this.bottom = el('div', { class: 'layers-bottom' });
     this.body.append(this.top, this.list, this.bottom);
+    this.top.addEventListener('focusin', () => { this.topEntered = true; });
     this.list.addEventListener('dragover', e => this.onDragOver(e));
     this.list.addEventListener('drop', e => this.onDrop(e));
     this.list.addEventListener('dragleave', () => this.clearDrop());
@@ -100,8 +101,17 @@ export class LayersPanel extends Panel {
   /** These layers selected together (layers copied in from another document); the active one stays active. */
   setSelected(d: Doc, layers: Layer[]) { d.picked = new Set(layers.map(l => l.id)); }
 
+  /** The picture whose layers are shown. */
+  private shown: Doc | null = null;
+  private redraw = () => app.update('layers');
+
   /** `keepKeys`: the control at its top that has the keyboard goes on having it (see App.keepKeys). */
   render(keepKeys = false) {
+    // (a row or a button pressed stays till it is let go: a size typed in the options, or a name in the list, is taken
+    // as its field is left by that very press, which makes a step, and the click was lost with the row it was on.
+    // Another picture's layers are shown at once)
+    if (this.shown === app.doc && waitsForPress([this.list, this.bottom], this.redraw, 1000)) return;
+    this.shown = app.doc;
     this.renderTitle();
     this.renderTop(keepKeys);
     this.renderBottom();
@@ -138,7 +148,21 @@ export class LayersPanel extends Panel {
     }
   }
 
+  /** The layer and what of it (and of the others selected) the controls at the top were drawn for. */
+  private topLayer: Layer | null | undefined;
+  private topShows = '';
+  /** One of them has got the keyboard since they were last asked to be drawn. */
+  private topEntered = false;
+
   private renderTop(keepKeys: boolean) {
+    // (drawn anew only when they show something else. A size typed in the options, or a layer's name, is taken as its
+    // field is left by a press here, and that press was lost with the control it was on, the drop-down it opened too.
+    // The control gone to keeps the keyboard; one that had it before gives it up, as when it is drawn anew)
+    const { doc, commands } = app, active = doc?.active, cmd = commands.get('lockAlpha');
+    const shows = JSON.stringify([doc?.id, this.chosen().map(x => [x.id, x.isGroup, x.blend, x.opacity]), cmd?.checked?.(), cmd?.enabled?.(), t('layers.opacity')]);
+    const same = active === this.topLayer && shows === this.topShows, entered = this.topEntered;
+    this.topLayer = active; this.topShows = shows; this.topEntered = false;
+    if (same) { if (!keepKeys && !entered) this.top.querySelector<HTMLElement>(':focus')?.blur(); return; }
     // (each change made here draws them anew: the control the keys were going to gets them again, or the next arrow key
     // moved the layer. Not the list after a choice with the mouse)
     const keys = keepKeys ? keysOf(this.top) : null, listKeys = keepKeys && !!this.top.querySelector('.blend-select:focus:not([data-by-mouse])');
@@ -199,6 +223,7 @@ export class LayersPanel extends Panel {
     // one row: blend mode, opacity, lock (its tooltip names it); a narrow panel moves the last ones down
     this.top.append(el('div', { class: 'layers-top-row' }, blend, opacity, lock));
     if (keys) keys(opacity); else if (listKeys) blend.focus({ preventScroll: true });
+    this.topEntered = false;
   }
 
   private renderBottom() {
@@ -597,7 +622,7 @@ export class LayersPanel extends Panel {
    * changing it, not the text chosen). False: l is gone.
    */
   private leaveText(d: Doc, l: Layer): boolean {
-    return app.tool.id !== 'text' || d.activeId === l.id || this.finishTool(l, true);
+    return !!d.find(l.id) && (app.tool.id !== 'text' || d.activeId === l.id || this.finishTool(l, true));
   }
 
   private activate(d: Doc, l: Layer, e: MouseEvent, mask: boolean) {

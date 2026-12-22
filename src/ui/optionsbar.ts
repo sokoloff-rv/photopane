@@ -2,19 +2,19 @@ import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { icon } from './icons';
+import { waitsForPress } from './viewport';
 import { keysOf } from './controls';
 
 export class OptionsBar {
   constructor(public el: HTMLElement) {}
 
+  private redraw = () => app.update('options');
+
   /** `keepKeys`: the number field that has the keyboard goes on having it (see App.keepKeys). */
   render(keepKeys = false) {
     // (a slider, or a field's label, is being dragged: the bar is drawn anew once it is let go. Taken from under the
     // pointer, by a font that has just loaded, it did not get the rest of the drag)
-    if (this.el.querySelector('.range:active, .num-label:active')) {
-      window.addEventListener('pointerup', () => app.update('options'), { once: true });
-      return;
-    }
+    if (waitsForPress(this.el.querySelectorAll('.range, .num-label'), this.redraw)) return;
     const fields = () => [...this.el.querySelectorAll('.num-field')];
     const keys = keepKeys ? fields().map(keysOf) : [];
     this.el.innerHTML = '';

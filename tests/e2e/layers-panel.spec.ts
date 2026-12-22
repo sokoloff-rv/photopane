@@ -200,3 +200,218 @@ test.describe('the Layers panel', () => {
     }
   });
 });
+
+/*
+ * The step made by the press itself (it leaves a field typed in) drew the list anew between the press and the release,
+ * and the click was lost with the row it was on.
+ */
+test.describe('one click in the Layers panel, right after something typed and not entered', () => {
+  /** Two text layers and a plain one, «Second» chosen, the Type tool in hand, nothing edited. */
+  async function build(app: Page) {
+    await app.evaluate(async () => {
+      const pp = window.__photopane, { Layer } = pp.internals;
+      await pp.newDocument({ width: 400, height: 240 });
+      await pp.addLayer({ name: 'Plain', x: 20, y: 160, width: 60, height: 40, fill: '#3366cc' });
+      const d = pp.app.doc!;
+      await pp.setTool('text');
+      for (const [name, ay] of [['First', 20], ['Second', 90]] as const) {
+        const l = new Layer('text', name);
+        l.text = { text: name, font: 'Arial', size: 30, ax: 20, ay, color: { r: 20, g: 30, b: 120 }, bold: false, italic: false, underline: false, align: 'left', leading: 1.2, tracking: 0, box: null };
+        d.add(l);
+        (pp.app.tool as unknown as { edit: (l: unknown) => void }).edit(l);
+        pp.app.tool.cancel();
+      }
+      pp.app.commit('h.text');
+      pp.app.update('all');
+      await pp.settle();
+    });
+  }
+  const settle = (app: Page) => app.evaluate(() => window.__photopane.settle());
+  const size = (app: Page) => app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: /^Size$/ }) }).locator('.num-input');
+  const opacity = (app: Page) => app.locator('.layers-top .num-input');
+  const now = (app: Page) => app.evaluate(() => {
+    const pp = window.__photopane, d = pp.app.doc!;
+    return { chosen: d.active!.name, sizes: Object.fromEntries(d.layers.filter(l => l.text).map(l => [l.name, l.text!.size])), step: pp.history().index, names: d.layers.map(l => l.name) };
+  });
+  /** The mouse pressed there and held for some frames, as a hand does (what the press asked for is drawn meanwhile), and let go. */
+  async function press(app: Page, at: ReturnType<Page['locator']>) {
+    const b = (await at.boundingBox())!;
+    await app.mouse.move(b.x + Math.min(20, b.width / 2), b.y + b.height / 2);
+    await app.mouse.down();
+    await settle(app);
+  }
+  async function click(app: Page, at: ReturnType<Page['locator']>) { await press(app, at); await app.mouse.up(); await settle(app); }
+
+  test('on another row: the size typed is taken by the layer it was typed for, and the row\'s layer is chosen', async ({ app }) => {
+    await build(app);
+    const { step } = await now(app);
+    await size(app).fill('64');
+    await click(app, row(app, 'First').locator('.lrow-name'));
+    expect(await now(app)).toMatchObject({ chosen: 'First', sizes: { First: 30, Second: 64 }, step: step + 1 });
+    await expect(row(app, 'First')).toHaveClass(/\bon\b/);
+    await expect(size(app)).toHaveValue('30.0');
+    // the opacity typed in the panel itself
+    await opacity(app).fill('40');
+    await click(app, row(app, 'Plain').locator('.lthumb').first());
+    expect(await now(app)).toMatchObject({ chosen: 'Plain', step: step + 2 });
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => `${l.name} ${l.opacity}`))).toEqual(['Background 1', 'Plain 1', 'First 0.4', 'Second 1']);
+    await expect(opacity(app)).toHaveValue('100');
+  });
+
+  test('on a button under the list, an eye, or another row while a name is typed: each does what it does, with what was typed taken first', async ({ app }) => {
+    await build(app);
+    const { step } = await now(app);
+    await size(app).fill('64');
+    await click(app, app.locator('.layers-bottom button[data-tip="Duplicate layer"]'));
+    expect(await now(app)).toMatchObject({ chosen: 'Second copy', sizes: { Second: 64, 'Second copy': 64 }, step: step + 2 });
+    await size(app).fill('20');
+    await click(app, row(app, 'Plain').locator('.lrow-eye'));
+    expect(await now(app)).toMatchObject({ chosen: 'Second copy', sizes: { Second: 64, 'Second copy': 20 }, step: step + 4 });
+    expect(await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Plain')!.visible)).toBe(false);
+    await row(app, 'First').locator('.lrow-name').evaluate(e => {
+      const r = e.getBoundingClientRect();
+      for (const detail of [1, 2]) e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.x + 5, clientY: r.y + 5, detail }));
+    });
+    await settle(app);
+    await app.locator('.lrow input.text-input').fill('Title');
+    await click(app, row(app, 'Second').locator('.lrow-name'));
+    expect(await now(app)).toMatchObject({ chosen: 'Second', names: ['Background', 'Plain', 'Title', 'Second', 'Second copy'], step: step + 5 });
+    await expect(row(app, 'Title')).toHaveCount(1);
+  });
+
+  const layer = (app: Page) => app.evaluate(() => { const l = window.__photopane.layer(); return { name: l.name, text: l.text, opacity: l.opacity, locked: l.lockAlpha, busy: window.__photopane.tool().busy }; });
+  /** Another name typed for this layer in its row, and not entered. */
+  async function rename(app: Page, from: string, to: string) {
+    await row(app, from).locator('.lrow-name').evaluate(e => {
+      const r = e.getBoundingClientRect();
+      for (const detail of [1, 2]) e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.x + 5, clientY: r.y + 5, detail }));
+    });
+    await settle(app);
+    await app.locator('.lrow input.text-input').fill(to);
+  }
+
+  // (it went nowhere, or into the text itself)
+  test('in the Opacity field: what is typed next is the opacity', async ({ app }) => {
+    await build(app);
+    const { step } = await now(app);
+    const type = async (n: string) => { await expect(opacity(app)).toBeFocused(); await app.keyboard.press('Control+a'); await app.keyboard.type(n); await app.keyboard.press('Enter'); await settle(app); };
+    await size(app).fill('64');
+    await click(app, opacity(app));
+    await type('50');
+    expect(await layer(app)).toEqual({ name: 'Second', text: 'Second', opacity: 0.5, locked: false, busy: false });
+    expect(await now(app)).toMatchObject({ sizes: { First: 30, Second: 64 }, step: step + 2 });
+    await rename(app, 'Second', 'Title');
+    await click(app, opacity(app));
+    await type('70');
+    expect(await layer(app)).toEqual({ name: 'Title', text: 'Second', opacity: 0.7, locked: false, busy: false });
+    expect((await now(app)).step).toBe(step + 4);
+  });
+
+  test('on the lock, on the arrow of the opacity or on the list of blend modes: it locks, the slider opens, the list stays', async ({ app }) => {
+    await build(app);
+    const { step } = await now(app);
+    const lock = app.locator('.layers-top button.toggle'), slider = app.locator('.layers-top input.range'), blend = app.locator('.layers-top .blend-select');
+    await size(app).fill('40');
+    await click(app, lock);
+    expect((await layer(app)).locked).toBe(true);
+    await expect(lock).toHaveClass(/\bon\b/);
+    expect(await now(app)).toMatchObject({ sizes: { Second: 40 }, step: step + 2 });
+    await rename(app, 'Second', 'Title');
+    await click(app, lock);
+    expect(await layer(app)).toMatchObject({ name: 'Title', locked: false });
+
+    await size(app).fill('44');
+    await click(app, app.locator('.layers-top .num-arrow'));
+    await expect(slider).toBeVisible();
+    await click(app, app.locator('.layers-top .num-arrow'));
+    await expect(slider).toBeHidden();
+
+    // (the drop-down is the browser's: gone with its list, were the list drawn anew)
+    await size(app).fill('48');
+    const list = (await blend.elementHandle())!;
+    await click(app, blend);
+    expect(await list.evaluate(e => e.isConnected && document.activeElement === e)).toBe(true);
+    await app.keyboard.press('Escape');
+    expect(await now(app)).toMatchObject({ sizes: { Title: 48 }, step: step + 6 });
+  });
+
+  test('on a row that is then dragged: the layer is moved in the list, which shows it, and the size typed is taken', async ({ app }) => {
+    await build(app);
+    await size(app).fill('64');
+    const to = (await row(app, 'Second').boundingBox())!;
+    await press(app, row(app, 'Plain').locator('.lrow-name'));
+    await app.mouse.move(to.x + 60, to.y + to.height - 8, { steps: 4 });
+    // (longer than a press is waited for: a row being dragged stays all the same)
+    await app.waitForTimeout(1300);
+    await expect(row(app, 'Plain')).toHaveCount(1);
+    // (onto its upper part, moved a little there: the browser takes a moment to see what the row is over)
+    for (const dx of [40, 60, 64]) { await app.mouse.move(to.x + dx, to.y + to.height * 0.25); await app.waitForTimeout(50); }
+    await app.mouse.up();
+    await expect.poll(async () => (await now(app)).names).toEqual(['Background', 'First', 'Second', 'Plain']);
+    await expect.poll(() => app.locator('.lrow-name').allTextContents()).toEqual(['Plain', 'Second', 'First', 'Background']);
+    expect((await now(app)).sizes).toEqual({ First: 30, Second: 64 });
+    expect(await app.evaluate(() => window.__photopane.app.layersPanel.dragging)).toBe(false);
+    await click(app, row(app, 'First').locator('.lrow-name'));
+    expect((await now(app)).chosen).toBe('First');
+  });
+});
+
+test.describe('a press in the Layers panel whose end does not come', () => {
+  const shown = (app: Page) => app.locator('.lrow-name').allTextContents();
+  /** A press on a row (its end left out), and a layer added meanwhile, which the list does not show yet. */
+  async function pressed(app: Page, name: string, o: { drag?: boolean } = {}) {
+    await app.evaluate(async ([name, drag]) => {
+      const pp = window.__photopane, d = pp.app.doc!;
+      const at = [...document.querySelectorAll('.lrow-name')].find(e => e.textContent === 'One')!;
+      at.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1, isPrimary: true }));
+      d.add(new pp.internals.Layer('raster', name as string));
+      pp.app.update('layers');
+      pp.app.flushPending();
+      if (drag) {
+        at.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: new DataTransfer() }));
+        at.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+      }
+    }, [name, !!o.drag] as const);
+    expect(await shown(app)).not.toContain(name);
+  }
+  /** Whether the list shows it now, with nothing but frames in between. */
+  const now = async (app: Page, name: string) => { await app.evaluate(() => { window.__photopane.app.flushPending(); }); return (await shown(app)).includes(name); };
+
+  test('does not freeze it: it is drawn with the first sign that the press is over, and after a second with none', async ({ app }) => {
+    await threeLayers(app);
+    const signs: [string, () => Promise<unknown>][] = [
+      ['taken to scroll with a finger', () => app.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel')))],
+      ['the window left', () => app.evaluate(() => window.dispatchEvent(new Event('blur')))],
+      ['a move with no button held', () => app.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 })))],
+      ['another press', () => app.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 })))],
+      ['let go elsewhere', () => app.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })))],
+    ];
+    for (const [what, sign] of signs) {
+      await pressed(app, what);
+      await sign();
+      expect(await now(app, what), what).toBe(true);
+    }
+    // nothing at all, and the button still down for the page: not longer than a second
+    await pressed(app, 'nothing');
+    const t = Date.now();
+    await expect.poll(() => shown(app), { timeout: 5000 }).toContain('nothing');
+    test.info().annotations.push({ type: 'waited', description: `${Date.now() - t} ms` });
+    await app.evaluate(() => { const pp = window.__photopane; pp.app.doc!.add(new pp.internals.Layer('raster', 'later')); pp.app.update('layers'); });
+    expect(await now(app, 'later'), 'and what comes after is not waited with').toBe(true);
+
+    // a row dragged by the browser waits for the end of the drag, however long; without one, for the next move
+    await pressed(app, 'dragged', { drag: true });
+    await app.waitForTimeout(1300);
+    expect(await now(app, 'dragged')).toBe(false);
+    await app.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 })));
+    expect(await now(app, 'dragged')).toBe(true);
+    await pressed(app, 'dragged on', { drag: true });
+    await app.evaluate(() => [...document.querySelectorAll('.lrow')].at(-1)!.dispatchEvent(new DragEvent('dragend', { bubbles: true })));
+    expect(await now(app, 'dragged on')).toBe(true);
+
+    // another picture shown during a press: its layers are there at once
+    await pressed(app, 'old picture');
+    await app.evaluate(() => window.__photopane.newDocument({ width: 20, height: 20 }));
+    expect(await shown(app)).toEqual(['Background']);
+  });
+});

@@ -180,3 +180,37 @@ test.describe('undo and redo', () => {
     expect((await app.evaluate(() => window.__photopane.document())).dirty).toBe(false);
   });
 });
+
+// (the step made by leaving the field drew the list anew between the press and the release, and the click was lost)
+test('one click on a step, right after an opacity typed and not entered, goes there; the opacity is a step of its own first', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 60, height: 40 });
+    for (const name of ['One', 'Two', 'Three']) await pp.addLayer({ name, fill: '#cc3333' });
+  });
+  const now = () => app.evaluate(async () => { const pp = window.__photopane; await pp.settle(); return { index: pp.history().index, steps: pp.history().steps.length, layers: pp.layers().length }; });
+  let typed = 50;
+  const typeAndClick = async (row: number) => {
+    await app.locator('.layers-top .num-input').fill(String(typed++));
+    const b = (await app.locator('.hist-row').nth(row).boundingBox())!;
+    await app.mouse.move(b.x + 40, b.y + b.height / 2);
+    await app.mouse.down();
+    await app.evaluate(() => window.__photopane.settle());
+    await app.mouse.up();
+  };
+  const before = await now();
+  await typeAndClick(before.index - 2);
+  expect(await now()).toEqual({ index: before.index - 2, steps: before.steps + 1, layers: 2 });
+  await expect(app.locator('.hist-row.on')).toHaveCount(1);
+  // a step to do again, gone with the one the press makes: nothing to go to, and what was typed stays
+  await typeAndClick(before.index);
+  expect(await now()).toEqual({ index: before.index - 1, steps: before.index, layers: 2 });
+  await expect(app.locator('.hist-row')).toHaveCount(before.index);
+  // in a full History the new step takes the first one away and moves the others up: the one clicked is gone to
+  await app.evaluate(async () => { const pp = window.__photopane; for (let i = 0; i < 100; i++) pp.app.commit(`step ${i}`); await pp.settle(); });
+  const full = await now();
+  await typeAndClick(full.index - 1);
+  await app.evaluate(() => window.__photopane.settle());
+  expect(await now()).toMatchObject({ index: full.index - 2, steps: full.steps });
+  await expect(app.locator('.hist-row.on')).toHaveText('step 98');
+});

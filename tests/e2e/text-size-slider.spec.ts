@@ -205,6 +205,19 @@ test.describe('the Size slider of the Type tool', () => {
     expect(await shown(app)).toBe(size);
   });
 
+  test('the options wait for a slider no longer than it is held: a drag cut short (a finger\'s, taken to scroll with) shows them anew too', async ({ app }) => {
+    await build(app);
+    const s = await take(app);
+    await s.to(0.4);
+    await app.evaluate(() => window.__photopane.app.update('options'));
+    await settle(app);
+    await expect(field(app).locator('input.range')).toBeVisible();
+    await app.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel')));
+    await settle(app);
+    await expect(field(app).locator('input.range')).toBeHidden();
+    await letGo(app);
+  });
+
   // (it was the text being edited that changed, not the one chosen)
   test('another text layer chosen in the Layers panel while a text is edited: the edit is finished, and the slider is for the one chosen', async ({ app }) => {
     await build(app);

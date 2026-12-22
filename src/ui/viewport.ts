@@ -32,17 +32,47 @@ const ZOOM_STEPS = [0.01, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.125, 0.1667,
  * and the Layers panel's thumbnails) waits until it is let go: on a large picture on a laptop each took a good
  * part of the time of every stroke and slider drag.
  */
-let held = false;
-const letGo = () => { held = false; };
-window.addEventListener('pointerdown', () => { held = true; }, true);
-window.addEventListener('pointerup', letGo, true);
+let pressed: Node | null = null, pressedAt = 0;
+/** The browser's own drag and drop has begun (a layer's row): the pointer is told of no more till its `dragend`. */
+let dropping = false;
+/** What waits for the press to be over (see waitsForPress). */
+const waiting = new Set<() => void>();
+const over = () => {
+  pressed = null; dropping = false;
+  const fs = [...waiting];
+  waiting.clear();
+  for (const f of fs) f();
+};
+/** The press is over, unless it has become a drag and drop, which its own end is waited for. */
+const letGo = () => { if (dropping) pressed = null; else over(); };
+window.addEventListener('pointerdown', e => { over(); pressed = e.target as Node; pressedAt = performance.now(); }, true);
+window.addEventListener('pointerup', over, true);
+// (a drag and drop begins with `dragstart`, and `pointercancel` after it; a finger's press taken to scroll with has that alone)
+window.addEventListener('dragstart', e => { if (!e.defaultPrevented) dropping = true; });
+window.addEventListener('dragend', over, true);
 window.addEventListener('pointercancel', letGo, true);
 window.addEventListener('blur', letGo);
-// (a native list chosen in one press-drag-release, the blend mode: its release never reaches the page, its change does)
-window.addEventListener('change', letGo, true);
-// (let go outside the window, where no pointerup comes)
-window.addEventListener('pointermove', e => { if (!e.buttons) held = false; }, true);
-export const pointerHeld = () => held;
+// (a native list chosen in one press-drag-release, the blend mode: its release never reaches the page, its change does;
+// that of a field left by the press says nothing of it)
+window.addEventListener('change', e => { if (e.target instanceof HTMLSelectElement) letGo(); }, true);
+// (let go outside the window, where no pointerup comes; none comes during a drag and drop)
+window.addEventListener('pointermove', e => { if (!e.buttons) over(); }, true);
+export const pointerHeld = () => !!pressed;
+
+/**
+ * Whether something in `parts` is pressed now: they are not to be drawn anew then, as what is pressed, taken out of the
+ * page, would get no click and no more of a drag. `redraw` is called once the press is over, a little before its click.
+ * A press whose end is never told (a drag out of the window, a native window opened by it) is over with the next move
+ * with no button held, the next press, or as the window loses the focus, and for this `most` ms after it began at the
+ * latest (a longer one is no click). A drag and drop is over with its own end, or with the first of those that comes.
+ */
+export function waitsForPress(parts: Iterable<Element>, redraw: () => void, most = Infinity): boolean {
+  const left = pressedAt + most - performance.now();
+  if (!pressed || left <= 0 || ![...parts].some(p => p.contains(pressed))) return false;
+  waiting.add(redraw);
+  if (left < Infinity) setTimeout(() => { if (!dropping && waiting.delete(redraw)) redraw(); }, left);
+  return true;
+}
 
 // a pinch in Safari never zooms the page itself: over the canvas it zooms the picture (Viewport.onPinch); over the
 // panels, a dialog or the start screen it does nothing

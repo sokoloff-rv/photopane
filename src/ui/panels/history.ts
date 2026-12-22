@@ -3,6 +3,8 @@ import { el } from '../../core/util';
 import { t } from '../../i18n';
 import { Panel } from './panel';
 import { iconButton } from '../controls';
+import { waitsForPress } from '../viewport';
+import type { Doc } from '../../core/document';
 
 export class HistoryPanel extends Panel {
   private list: HTMLElement;
@@ -26,7 +28,14 @@ export class HistoryPanel extends Panel {
     this.extra.append(this.count, this.undoBtn, this.redoBtn);
   }
 
+  /** The picture whose steps are shown. */
+  private shown: Doc | null = null;
+  private redraw = () => app.update('history');
+
   render() {
+    // (a row pressed stays till it is let go, as in the Layers panel: a size typed in the options makes a step then)
+    if (this.shown === app.doc && waitsForPress([this.list], this.redraw, 1000)) return;
+    this.shown = app.doc;
     this.renderTitle();
     // the tooltips in the language chosen now (the app's tooltip keeps a title as data-tip and the button's name)
     for (const [b, key] of [[this.undoBtn, 'cmd.undo'], [this.redoBtn, 'cmd.redo']] as const) {
@@ -41,7 +50,8 @@ export class HistoryPanel extends Panel {
     h.entries.forEach((e, i) => {
       const row = el('div', { class: 'hist-row' + (i === h.index ? ' on' : '') + (i > h.index ? ' future' : '') },
         el('span', { class: 'hist-dot' }), el('span', {}, t(e.label)));
-      row.addEventListener('click', () => app.historyGo(() => h.goto(i)));
+      // (its place now: the step made by the press moves them all in a full History, and ends what was undone)
+      row.addEventListener('click', () => app.historyGo(() => h.goto(h.entries.indexOf(e))));
       this.list.append(row);
     });
     const on = this.list.querySelector('.on') as HTMLElement | null;

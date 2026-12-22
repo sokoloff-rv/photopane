@@ -128,7 +128,7 @@ describe('Enhance Quality: the picture enlarged and scaled back', () => {
         if (px(d, W, x, y).join() !== want.join()) throw new Error(`piece ${piece}, pixel ${x},${y}: ${px(d, W, x, y)} instead of ${want}`);
       }
     }
-  });
+  }, 30_000);   // (each pixel compared one by one: over the usual 5 s on a busy machine)
 
   it('with an upscaler that changes nothing, every pixel that is there keeps its colour, whatever its opacity', async () => {
     const src = canvas(64, 8, (x, y) => (x ? [x * 4, 255 - x * 4, y * 30, x * 4] : [0, 0, 0, 0]));

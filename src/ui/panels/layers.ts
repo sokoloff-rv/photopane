@@ -148,7 +148,10 @@ export class LayersPanel extends Panel {
     }
   }
 
-  /** The layer and what of it (and of the others selected) the controls at the top were drawn for. */
+  /**
+   * The layer and what of it (and of the others selected) the controls at the top were drawn for; '' once something is
+   * set in one of them, which shows that then, whatever becomes of the layer (undone at once, a transform not applied).
+   */
   private topLayer: Layer | null | undefined;
   private topShows = '';
   /** One of them has got the keyboard since they were last asked to be drawn. */
@@ -176,7 +179,8 @@ export class LayersPanel extends Panel {
     if (l?.isGroup) modes.unshift({ value: 'pass-through', label: t('blend.pass-through') });
     const blend = select(modes, (l?.blend || 'normal') as BlendMode, v => {
       app.keepKeys = true;
-      if (!l || !this.finishTool(l)) return;
+      this.topShows = '';
+      if (!l || !this.finishTool(l)) { app.update('layers'); return; }
       // (Pass Through is a group's only)
       for (const x of all()) if (v !== 'pass-through' || x.isGroup) { x.blend = v; x.touch(); }
       app.commit('h.layerProps');
@@ -200,7 +204,8 @@ export class LayersPanel extends Panel {
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
       onChange: (v, final) => {
         app.keepKeys = true;
-        if (!l || !this.finishTool(l)) return;
+        this.topShows = '';
+        if (!l || !this.finishTool(l)) { app.update('layers'); return; }
         const opacities = () => all().map(x => x.opacity).join();
         was ??= opacities();
         for (const x of all()) { x.opacity = v / 100; x.touch(); }

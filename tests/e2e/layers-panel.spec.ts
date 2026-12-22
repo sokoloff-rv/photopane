@@ -415,3 +415,64 @@ test.describe('a press in the Layers panel whose end does not come', () => {
     expect(await shown(app)).toEqual(['Background']);
   });
 });
+
+test.describe('the controls at the top of the Layers panel', () => {
+  // (the panel went by what it had been drawn for, not by what was set in the field since)
+  test('the Opacity shows what the layer has, though what was set in it came to nothing: a transform that asks first, an Undo before the next frame', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane, { Layer } = pp.internals;
+      await pp.newDocument({ width: 400, height: 300, background: '#ffffff' });
+      const d = pp.app.doc!, g = new Layer('group', 'G'), l = new Layer('text', 'T');
+      l.text = { text: 'Word', font: 'Arial', size: 60, ax: 100, ay: 100, color: { r: 0, g: 0, b: 0 }, bold: false, italic: false, underline: false, align: 'left', leading: 1.2, tracking: 0, box: null };
+      d.root.children.push(g); g.parent = d.root;
+      g.children.push(l); l.parent = g;
+      // (edited and finished: drawn)
+      await pp.setTool('text');
+      (pp.app.tool as unknown as { edit: (l: unknown) => void }).edit(l);
+      await pp.setTool('move');
+      d.setActive(g);
+      pp.app.commit('h.newLayer');
+      pp.app.update('all');
+      await pp.settle();
+    });
+    const field = app.locator('.layers-top .num-field'), input = field.locator('.num-input');
+    const opacity = () => app.evaluate(async () => { const pp = window.__photopane; await pp.settle(); return Math.round(pp.app.doc!.active!.opacity * 100); });
+    const question = app.locator('.dlg', { hasText: 'rasterize' });
+    for (const [answer, transforming] of [['Cancel', true], ['Rasterize', false]] as const) {
+      if (answer === 'Cancel') {
+        await app.keyboard.press('Control+t');
+        // (a corner pulled with Ctrl: a distortion, which a text takes only as pixels)
+        const c = await app.evaluate(() => { const pp = window.__photopane, q = (pp.app.tool as unknown as { quad: { x: number; y: number }[] }).quad[2]; return pp.toScreen(q.x, q.y); });
+        await app.keyboard.down('Control');
+        await app.mouse.move(c.x, c.y);
+        await app.mouse.down();
+        await app.mouse.move(c.x + 40, c.y + 25, { steps: 4 });
+        await app.mouse.up();
+        await app.keyboard.up('Control');
+      }
+      await input.click();
+      await input.fill('50');
+      await app.keyboard.press('Enter');
+      await expect(question).toBeVisible();
+      await question.getByRole('button', { name: answer, exact: true }).click();
+      await expect(question).toHaveCount(0);
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id === 'transform')).toBe(transforming);
+      expect(await opacity(), answer).toBe(100);
+      await expect(input, answer).toHaveValue('100');
+    }
+
+    // (no frame between the slider let go and Ctrl+Z)
+    await field.locator('.num-arrow').click();
+    const b = (await field.locator('input.range').boundingBox())!, y = b.y + b.height / 2;
+    await app.mouse.move(b.x + b.width - 7, y);
+    await app.mouse.down();
+    await app.mouse.move(b.x + b.width * 0.4, y, { steps: 4 });
+    expect(await opacity()).toBeLessThan(60);
+    await app.evaluate(() => { const w = window as unknown as { __raf: typeof requestAnimationFrame; __held: FrameRequestCallback[] }; w.__held = []; w.__raf = window.requestAnimationFrame; window.requestAnimationFrame = f => w.__held.push(f); });
+    await app.mouse.up();
+    await app.keyboard.press('Control+z');
+    await app.evaluate(() => { const w = window as unknown as { __raf: typeof requestAnimationFrame; __held: FrameRequestCallback[] }; window.requestAnimationFrame = w.__raf; for (const f of w.__held) f(performance.now()); });
+    expect(await opacity()).toBe(100);
+    await expect(input).toHaveValue('100');
+  });
+});

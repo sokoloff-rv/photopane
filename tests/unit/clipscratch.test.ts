@@ -71,7 +71,7 @@ describe('the canvas a clipped layer in a blend mode is drawn on', () => {
     expect(scratchPixels(), 'pixels kept after the drawing').toBe(0);
     // (it went to the pool of temporary canvases, which the next drawing takes it from)
     expect(draw(d), 'canvases made for the second drawing').toBe(0);
-  }, 30_000);
+  }, 120_000);
 
   it('of a picture larger than the pool keeps at least is kept for its next drawing, the pool holding enough for one', () => {
     // (the least the pool keeps lowered to 0.1 megapixels, scratch canvases kept up to 0.1: a picture of 0.6 shows

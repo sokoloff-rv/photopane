@@ -179,23 +179,27 @@ test.describe('Delete and Backspace', () => {
     expect(await layerNames(app)).toEqual(['Background', 'A']);
   });
 
-  test('while typing, Backspace stays with the text after a click in the Layers panel took the keyboard away', async ({ app }) => {
+  test('while typing, Backspace stays with the text after a click in the Layers panel: it has the keyboard again, and no layer goes', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 200, height: 120 });
       await pp.addLayer({ name: 'A', fill: '#ff0000' });
     });
     await typeLayer(app, 30, 80, 'Hello');
-    const typing = () => app.evaluate(() => !!document.activeElement?.classList.contains('text-input-proxy'));
+    const eye = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^A$/ }) }).locator('.lrow-eye');
     // (the eye of the other layer: the type layer stays the active one, its text still being edited)
-    await app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^A$/ }) }).locator('.lrow-eye').click();
-    await expect.poll(typing).toBe(false);
-    await app.keyboard.press('Backspace');
-    await expect.poll(typing).toBe(true);
-    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
-    expect(await app.evaluate(() => window.__photopane.layers().length)).toBe(3);
+    await eye.click();
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
     await app.keyboard.press('Backspace');
     await expect.poll(() => app.evaluate(() => window.__photopane.layer().text)).toBe('Hell');
+    // (a button reached with Tab has the keyboard: the key gives it back to the text, and no layer goes either)
+    await eye.focus();
+    await app.keyboard.press('Tab');
+    await expect(app.locator('.text-input-proxy')).not.toBeFocused();
+    await app.keyboard.press('Backspace');
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.layers().length)).toBe(3);
     await endTyping(app);
     expect(await layerNames(app)).toEqual(['Background', 'A', 'Hell']);
   });

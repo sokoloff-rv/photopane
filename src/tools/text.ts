@@ -17,7 +17,7 @@ import { changeReach } from '../core/effects';
 import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
-import { toast } from '../ui/dialog';
+import { toast, dialogOpen } from '../ui/dialog';
 import { pickTarget } from '../ui/colorpicker';
 import { loadLocalFontList, localFamilies, registerFamily, localFontsSupported } from '../core/fonts';
 import { clearFontCaches } from '../core/text';
@@ -43,13 +43,14 @@ onFontNotDownloaded(family => toast(t('gf.standIn', family), 'info', 7000));
 let systemFonts: string[] | null = null;
 
 /**
- * Nothing else has the keyboard: the focus is on the page, on a button, or in a window going away (not in a field, nor
- * in a window that is open).
+ * Nothing else has the keyboard: the focus is on the page, on a button that was clicked, or in a window going away (not
+ * in a field, nor on a button reached with Tab, nor is a window open that takes the keys or has the focus in it).
  */
 function keyboardFree() {
   const a = document.activeElement as HTMLElement | null;
+  if (dialogOpen()) return false;
   if (!a || a === document.body || a.closest('.dlg-overlay.closing')) return true;
-  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable;
+  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select, :focus-visible') && !a.isContentEditable;
 }
 /** All that the options change letter by letter in a text, to tell whether they did. */
 const stylesOf = (l: Layer | null) => (l?.text ? JSON.stringify([getRuns(l.text), !!l.text.psdPixels]) : '');
@@ -284,8 +285,14 @@ export class TextTool extends Tool<TextOpts> {
     const ta = el('textarea', { class: 'text-input-proxy', spellcheck: false, autocomplete: 'off' }) as HTMLTextAreaElement;
     ta.value = l.text!.text;
     ta.addEventListener('input', () => this.onInput());
+    // the keys pressed since the text has the keyboard: one held down from before (Enter that pressed a button, which gave
+    // the keyboard back) types nothing by its repeats
+    const pressed = new Set<string>();
+    ta.addEventListener('blur', () => pressed.clear());
     ta.addEventListener('keydown', e => {
       e.stopPropagation();
+      if (!e.repeat) pressed.add(e.code);
+      else if (!pressed.has(e.code)) { e.preventDefault(); return; }
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); this.commit(); return; }
       requestAnimationFrame(() => { this.restartBlink(); app.update('overlay', 'options'); });
     });
@@ -354,9 +361,10 @@ export class TextTool extends Tool<TextOpts> {
     return this.editing ? { doc: app.doc, layer: this.editing, ta: this.ta } : null;
   }
   /**
-   * (the colour picker, a menu or the font list took the keyboard from the text: it gets it back with nothing picked
-   * too, so that the next key is typed, X and D among them, not taken for a shortcut. Not when the user has put it
-   * somewhere else meanwhile: a field clicked into, a window)
+   * (as long as a text is edited the keys are typed in it, X and D among them, not taken for shortcuts, whatever was
+   * pressed meanwhile: a slider's arrow, a layer's eye, a ruler; after the colour picker, a menu or the font list too,
+   * with nothing picked. The text has the keyboard again before the next key, not with it: an input method composes the
+   * very first letter. Not when the user has put it somewhere else: a field, a control reached with Tab, a window)
    */
   override keyboardBack() {
     if (!this.editing) return;
@@ -476,10 +484,14 @@ export class TextTool extends Tool<TextOpts> {
 
   keydown(e: KeyboardEvent) {
     this.ctrlChanged(e);
-    // the text being edited keeps Backspace and Delete when its box has lost the keyboard (a click in the Layers
-    // panel): the box gets the keyboard back, and no layer is deleted
-    if (this.editing && (e.key === 'Backspace' || e.key === 'Delete')) {
+    // (a control reached with Tab has the keyboard while a text is edited, and takes Enter, or the text of Learn or
+    // Metadata, clicked: a letter or a space is still the text's, not a tool's key, and Esc finishes it; Backspace and
+    // Delete only take the keyboard back, and delete no layer. A space in those windows is the Hand's, as with no text)
+    if (this.editing && e.key === 'Escape') { this.commit(); return true; }
+    const letter = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.key === ' ' && (e.target as Element).closest?.('.dlg'));
+    if (this.editing && (letter || e.key === 'Backspace' || e.key === 'Delete')) {
       this.ta?.focus({ preventScroll: true });
+      if (letter) document.execCommand('insertText', false, e.key);
       this.restartBlink();
       app.update('overlay');
       return true;
@@ -602,16 +614,7 @@ export class TextTool extends Tool<TextOpts> {
     if (!final) return;
     this.sliding = null;
     if (!taken) app.update('options');
-    if (s.editing) this.numberLeft();
-    else if (s.layer && s.doc!.layers.includes(s.layer) && stylesOf(s.layer) !== s.was) app.commit('h.text', s.doc, true);
-  }
-
-  /**
-   * A number of the options has been given, or its field left (with Enter): the text being edited gets the keyboard
-   * back, unless the user has gone on to another control with Tab.
-   */
-  private numberLeft() {
-    setTimeout(() => { if (!document.activeElement?.matches(':focus-visible')) this.keyboardBack(); }, 0);
+    if (!s.editing && s.layer && s.doc!.layers.includes(s.layer) && stylesOf(s.layer) !== s.was) app.commit('h.text', s.doc, true);
   }
 
   options() {
@@ -646,11 +649,6 @@ export class TextTool extends Tool<TextOpts> {
       });
       return b;
     };
-    const number = (o: Parameters<typeof numberField>[0]) => {
-      const f = numberField(o);
-      f.addEventListener('focusout', () => this.numberLeft());
-      return f;
-    };
     // weight: the whole range instead of a bold on/off button
     const w = fontWeight(td as CharStyle);
     const weights = [100, 200, 300, 400, 500, 600, 700, 800, 900];
@@ -663,7 +661,7 @@ export class TextTool extends Tool<TextOpts> {
     return [
       fontSel,
       weightSel,
-      number({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => this.slide({ size: v }, fin) }),
+      numberField({ label: t('opt.size'), value: Math.round(td.size * 10) / 10, min: 1, max: MAX_BRUSH_SIZE, step: 0.5, unit: 'px', log: true, onChange: (v, fin) => this.slide({ size: v }, fin) }),
       // the colour is the foreground colour: picked here, it is that too, and recolours the text only while it is
       // edited (the letters selected, or all of it); with no text edited it is the colour of the next text, and a text
       // layer merely chosen keeps its colour (its letters are recoloured by clicking into it)
@@ -679,8 +677,8 @@ export class TextTool extends Tool<TextOpts> {
         { value: 'center', icon: 'alignC', title: t('opt.alignCenter') },
         { value: 'right', icon: 'alignR', title: t('opt.alignRight') },
       ], td.align, v => this.setAlign(v)),
-      number({ label: t('opt.leading'), value: Math.round(td.leading * 100), min: 50, max: 2000, unit: '%', presets: [80, 100, 115, 125, 150, 175, 200, 250, 300], onChange: (v, fin) => this.slide({ leading: v / 100 }, fin) }),
-      number({ label: t('opt.tracking'), title: t('opt.trackingTip'), value: td.tracking, min: -200, max: 1000, presets: [-100, -75, -50, -25, -10, 0, 10, 25, 50, 75, 100, 200], onChange: (v, fin) => this.slide({ tracking: v }, fin) }),
+      numberField({ label: t('opt.leading'), value: Math.round(td.leading * 100), min: 50, max: 2000, unit: '%', presets: [80, 100, 115, 125, 150, 175, 200, 250, 300], onChange: (v, fin) => this.slide({ leading: v / 100 }, fin) }),
+      numberField({ label: t('opt.tracking'), title: t('opt.trackingTip'), value: td.tracking, min: -200, max: 1000, presets: [-100, -75, -50, -25, -10, 0, 10, 25, 50, 75, 100, 200], onChange: (v, fin) => this.slide({ tracking: v }, fin) }),
       ...(this.editing ? [spacer(), textButton(t('opt.apply'), () => this.commit(), true)] : []),
     ];
   }

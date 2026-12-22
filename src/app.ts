@@ -213,6 +213,9 @@ export class App {
       const tgt = e.target as HTMLElement;
       this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') && !!tgt.closest('.layers-list') ? tgt : null;
     });
+    // while a text is edited the keys are its own: what took them from it (a button, a ruler or a row that was pressed, a
+    // field left since) gives them back at once, unless a field or a window has them now
+    window.addEventListener('focusout', () => this.tool.keyboardBack());
     // back on the pointer (a press anywhere, the pointer moved over the canvas), the user has left that button, though
     // it keeps the focus: Enter and Space are the editor's again (Space pans, Enter applies a transform)
     const pointerBack = () => { this.keyFocused = null; };
@@ -418,6 +421,8 @@ export class App {
     if (all || p.has('colors')) this.toolbar.renderColors();
     if (all || p.has('status') || canvas || p.has('view')) this.statusbar.render(); else this.statusbar.renderHint();
     if (all) this.menubar.render();
+    // (a list chosen from in a panel, and drawn anew with it, had the keyboard: WebKit does not tell that it lost it)
+    this.tool.keyboardBack();
   }
 
   /** Re-render everything after a language change. */
@@ -986,6 +991,8 @@ export class App {
     if (this.viewport.draggingGuide) { e.preventDefault(); return; }
     if (e.code === 'Space') {
       e.preventDefault();
+      // (typed in a text being edited, see TextTool.keydown)
+      if (this.tool.keydown(e)) return;
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }
       return;
     }

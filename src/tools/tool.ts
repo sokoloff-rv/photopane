@@ -74,8 +74,9 @@ export abstract class Tool<O extends Record<string, any> = Record<string, any>> 
    */
   colorTarget(): unknown { return null; }
   /**
-   * What had taken the keyboard from the tool has closed with nothing picked: the colour picker (Cancel, Esc, its ×),
-   * a popup or a menu (ui/contextmenu.ts: the font menu, a tool button's menu, the hidden tools' list…).
+   * What had the keyboard has lost it (app.ts), or what had taken it from the tool has closed with nothing picked: the
+   * colour picker (Cancel, Esc, its ×), a popup or a menu (ui/contextmenu.ts: the font menu, a tool button's menu, the
+   * hidden tools' list…). The tool may take it, if nothing else has it now.
    */
   keyboardBack() {}
   /** Called after the view was panned/zoomed. */

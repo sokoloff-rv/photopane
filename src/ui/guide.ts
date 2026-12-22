@@ -34,7 +34,8 @@ export async function openGuide(at?: string) {
   if (open) return;
   let L = getLang() === 'en' ? 1 : 0;
   const nav = el('div', { class: 'guide-nav' });
-  const content = el('div', { class: 'guide-body' });
+  // (clicked, it has the keyboard, for scrolling: see the floating windows in dialog.ts)
+  const content = el('div', { class: 'guide-body', tabIndex: -1 });
   const search = el('input', { class: 'text-input guide-search', type: 'search', placeholder: t('guide.search'), spellcheck: 'false' }) as HTMLInputElement;
   // the window's keys stay in the field (the editor's shortcuts must not fire while typing)
   search.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); });

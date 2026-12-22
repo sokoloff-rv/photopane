@@ -558,7 +558,7 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .guide-link { text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 6px 9px; color: var(--text2); }
 .guide-link:hover { background: var(--fill); color: var(--text); }
 .guide-link.on { background: var(--fill-hover); color: var(--text); }
-.guide-body { position: relative; overflow-y: auto; padding-right: 8px; min-height: 0; }
+.guide-body { position: relative; overflow-y: auto; padding-right: 8px; min-height: 0; outline: none; }
 .guide-body h3 { margin: 0 0 6px; font-size: calc(15px + var(--text-d)); }
 .guide-intro { margin: 0 0 6px; color: var(--text2); line-height: 1.5; }
 .guide-item { padding: 9px 0; border-bottom: 1px solid var(--sep); }
@@ -895,7 +895,7 @@ body.busy-cursor, body.busy-cursor * { cursor: var(--cursor-progress) !important
 @keyframes computing { from { background-position: -40% 0; } to { background-position: 140% 0; } }
 
 /* Image → Show Metadata */
-.meta-table { display: grid; gap: 7px; }
+.meta-table { display: grid; gap: 7px; outline: none; }
 .meta-row { display: grid; grid-template-columns: calc(150px * var(--text-k)) 1fr; gap: 12px; align-items: baseline; }
 .meta-val { color: var(--text); user-select: text; -webkit-user-select: text; cursor: var(--cursor-text); overflow-wrap: anywhere; }
 

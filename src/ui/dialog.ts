@@ -313,7 +313,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     if (r !== false) close();
   };
   const onKey = (e: KeyboardEvent) => {
-    if (o.floating) { if (!card.contains(document.activeElement)) return; }
+    // (a floating window's text clicked, to scroll it or select words, has the focus, so that a text being edited does not
+    // take it; its keys are the editor's all the same, where the browser has no use for them)
+    if (o.floating) { const a = document.activeElement as HTMLElement; if (!card.contains(a) || a.tabIndex < 0) return; }
     else if (stack[stack.length - 1] !== card) return;   // another dialog is on top
     if (document.body.dataset.popup) return;          // a popup menu of the dialog handles its own keys
     const inField = (e.target as HTMLElement)?.matches?.('input, select, textarea');

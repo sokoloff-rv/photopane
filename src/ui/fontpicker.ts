@@ -84,10 +84,15 @@ export function fontPicker(current: string, sys: SystemFonts, onPick: () => (fam
     const list = el('div', { class: 'font-list' });
     const foot = el('div', { class: 'font-foot' });
     panel.append(tabs, el('div', { class: 'font-search' }, search, cat), list, foot);
+    // the menu keeps its keys while it is open: a click beside its fields leaves them where they are, in the search
+    // mostly, and none goes to the text being edited
+    panel.addEventListener('mousedown', e => { if (!(e.target as Element).closest('input, select')) e.preventDefault(); });
+    panel.addEventListener('keydown', e => e.stopPropagation());
 
     const tabBtn = (v: Tab, label: string) => {
       const b = el('button', { class: 'seg-btn' }, label);
-      b.addEventListener('click', () => { tab = v; render(); });
+      // (clicked: a name can be typed at once)
+      b.addEventListener('click', e => { tab = v; render(); if (e.detail) search.focus(); });
       return b;
     };
     tabs.append(tabBtn('google', t('gf.google')), tabBtn('system', t('gf.system')));

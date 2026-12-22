@@ -361,6 +361,21 @@ describe('snapPointTo, sideTargets', () => {
     const row = scene([A, box(230, 100, 100, 100)]);
     expect(sideTargets(box(365, 100, 100, 100), 'x', 'min', row, { tol: T, gaps: true, own: false })).toContain(360);
   });
+
+  it('scaled around a point off its other side, an edge is offered the place where both sides\' gaps come out equal', () => {
+    // what shows is 179.25…417 wide, scaled around 100 (its part from 100 on is hidden): the size changed 1.6 ÷ 1.585
+    // times takes its sides to 180 and 420, 180 from either edge of a picture 600 wide
+    const s = scene([], { width: 600 }), m = box(179.25, 100, 237.75, 100);
+    const near = (list: number[], v: number) => list.some(x => Math.abs(x - v) < 1e-9);
+    expect(near(sideTargets(m, 'x', 'max', s, { tol: T, gaps: true, anchor: 100 }), 420)).toBe(true);
+    expect(near(sideTargets(m, 'x', 'max', s, { tol: T, gaps: true }), 420.75)).toBe(true);
+    // the same from the other side, and between two objects
+    expect(near(sideTargets(box(183, 100, 237.75, 100), 'x', 'min', s, { tol: T, gaps: true, anchor: 500 }), 180)).toBe(true);
+    const between = scene([box(0, 100, 40, 100), box(560, 100, 40, 100)], { width: 600 });
+    expect(near(sideTargets(m, 'x', 'max', between, { tol: T, gaps: true, anchor: 100 }), 420)).toBe(true);
+    // its other side on the point: that side stays
+    expect(sideTargets(box(180, 100, 237, 100), 'x', 'max', s, { tol: T, gaps: true, anchor: 180 })).toContain(420);
+  });
 });
 
 describe('fuzz: what the box does is what the hints say', () => {

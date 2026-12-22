@@ -1,11 +1,12 @@
 import { app } from '../app';
 import { t } from '../i18n';
 import { Tool, PEvent, type PointerPosition } from './tool';
-import { Layer, LayerMask, Surface } from '../core/layer';
+import { Layer, LayerMask, Surface, hasEffects } from '../core/layer';
 import { maskCanvas, maskContentBounds, maskDetail, maskPieceHasDetail, transformMask, warpMask } from '../core/maskpixels';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, Rect, alphaBounds, rectUnion, rectIntersect, readPixels, el } from '../core/util';
 import { maskPreviews, previews } from '../core/render';
+import { effectsReach } from '../core/effects';
 import { layerBounds } from '../core/ops';
 import { reachOfLayers } from '../core/layerdoc';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, H } from '../core/geom';
@@ -429,7 +430,9 @@ export class TransformTool extends Tool {
     // (the whole picture at its full size; a layer with effects may have room around it there: see render.ts, heldArea)
     const full = T.a === 1 && T.b === 0 && T.c === 0 && T.d === 1 && T.e >= 0 && T.f >= 0 && T.e + d.width <= cw && T.f + d.height <= ch;
     if (s >= 0.999 && shown) {
-      const seen = viewRect(v, d), coarse = Math.max(fine, 1), iv = inView = deviceBox(T, seen);
+      // (what lies out of view but casts a shadow or a glow into it is drawn as finely)
+      const seen = viewRect(v, d), e = styleReach(it.layer), coarse = Math.max(fine, 1);
+      const iv = inView = deviceBox(T, { x: seen.x - e, y: seen.y - e, w: seen.w + 2 * e, h: seen.h + 2 * e });
       tolOf = t => (rectIntersect(t, iv) ? fine : coarse);
       if (full) this.fine = { z, seen };
     }
@@ -1224,7 +1227,7 @@ export class TransformTool extends Tool {
       for (const side of list) {
         const v = ax === 'x' ? (side === 'min' ? b0.x : b0.x + b0.w) : (side === 'min' ? b0.y : b0.y + b0.h);
         if (Math.abs(v - a) <= 1e-6) continue;
-        for (const tt of sideTargets(b0, ax, side, scene, { tol: T, gaps: true, own: !fromCenter })) {
+        for (const tt of sideTargets(b0, ax, side, scene, { tol: T, gaps: true, own: !fromCenter, anchor: a })) {
           const d = tt - v, m = (tt - a) / (v - a);
           if (Math.abs(d) <= T && m > 0 && (!b || Math.abs(d) < Math.abs(b.d))) b = { d, m };
         }
@@ -1541,6 +1544,11 @@ function partsWhere(a: Uint8ClampedArray, W: number, Hh: number, ox: number, oy:
 function viewRect(v: Viewport, d: Doc): Rect {
   const a = v.toDoc(0, 0), b = v.toDoc(v.w, v.h);
   return rectIntersect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }, { x: 0, y: 0, w: d.width, h: d.height }) ?? { x: 0, y: 0, w: 0, h: 0 };
+}
+
+/** How far the pixels of a layer reach by its style and those of the groups it is in (see reachOfLayers). */
+function styleReach(l: Layer | null): number {
+  return l ? (hasEffects(l.effects) ? effectsReach(l.effects) : 0) + styleReach(l.parent) : 0;
 }
 
 /** Is a wholly within b? */

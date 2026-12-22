@@ -573,14 +573,20 @@ export function keepExtent(rawA: Pt, rawB: Pt, a: Pt, b: Pt, whole = false): { a
  * Where one side of box m may be put as it is dragged on its own (a handle of a frame), along `ax`: the lines an edge
  * may lie on, and with `gaps` the places where the side's gap to the neighbour it faces equals a gap its neighbours
  * have, the gap on the box's other side (`own`: that side stays where it is), or (where no line or gap is within
- * `tol` of it) a neighbour's margin to the canvas edge.
+ * `tol` of it) a neighbour's margin to the canvas edge. `anchor`: the point the box is scaled around; where its other
+ * side lies off it (a layer whose mask hides its part there), that side moves too, by as much less as it is nearer to it.
  */
-export function sideTargets(m: Rect, ax: Axis, side: 'min' | 'max', scene: Scene, o: { tol: number; gaps?: boolean; own?: boolean }): number[] {
+export function sideTargets(m: Rect, ax: Axis, side: 'min' | 'max', scene: Scene, o: { tol: number; gaps?: boolean; own?: boolean; anchor?: number }): number[] {
   const p = prep(scene), M = iv(m, ax);
   const out = p[ax].lines.filter(t => fits(t, false)).map(t => t.v);
   if (o.gaps) {
     const now = side === 'min' ? M.a0 : M.a1;
     const rels = gapRelations(m, p, ax, o.tol, { min: side === 'min', max: side === 'max' }).filter(r => r.ref || o.own !== false);
+    // (equal to the gap on the other side: the two sides' places then add up to a given sum, both moving)
+    if (o.anchor !== undefined) {
+      const part = (now - o.anchor) / (M.a0 + M.a1 - 2 * o.anchor);
+      for (const r of rels) if (!r.ref && part > 0) r.d *= part;
+    }
     for (const r of rels) if (r.cls === GAP) out.push(now + r.d);
     for (const r of lastResort(rels, out.map(v => v - now), o.tol)) out.push(now + r.d);
   }

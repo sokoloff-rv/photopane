@@ -174,6 +174,15 @@ for (const hide of [true, false]) {
   });
 }
 
+/** Where a point of a box (u, v: 0…1 across and down it) is taken when its corners go to those of a quad. */
+function within(q: [number, number][], u: number, v: number): [number, number] {
+  const [a, b, c, d] = q, sx = a[0] - b[0] + c[0] - d[0], sy = a[1] - b[1] + c[1] - d[1];
+  const x1 = b[0] - c[0], y1 = b[1] - c[1], x2 = d[0] - c[0], y2 = d[1] - c[1], det = x1 * y2 - y1 * x2;
+  const g = (sx * y2 - sy * x2) / det, h = (x1 * sy - y1 * sx) / det, w = g * u + h * v + 1;
+  const at = (i: 0 | 1) => ((b[i] - a[i] + g * b[i]) * u + (d[i] - a[i] + h * d[i]) * v + a[i]) / w;
+  return [at(0), at(1)];
+}
+
 for (const mode of ['distort', 'rotate'] as const) {
   test(`convex ${mode} leaves no faint seam along a partial white mask's stored border`, async ({ app }) => {
     const layer = await app.evaluate(async () => {
@@ -182,12 +191,12 @@ for (const mode of ['distort', 'rotate'] as const) {
       const added = await pp.addLayer({ name: 'Photo', x: 0, y: 0, width: 240, height: 240, fill: '#e02020' });
       await pp.run('maskReveal');
       const l = pp.app.doc!.find(added.id)!;
-      // A small white mask whose stored canvas ends inside the layer, with a hole near its centre.
+      // A small white mask whose stored canvas ends inside the layer, with a hole near one of its corners.
       const small = document.createElement('canvas');
       small.width = small.height = 80;
       const g = small.getContext('2d')!;
       g.fillStyle = '#fff'; g.fillRect(0, 0, 80, 80);
-      g.clearRect(35, 35, 10, 10);
+      g.clearRect(56, 12, 12, 12);
       l.mask!.replace(small, 80, 80);
       l.touch();
       pp.app.doc!.editMask = false;
@@ -198,27 +207,29 @@ for (const mode of ['distort', 'rotate'] as const) {
     await app.keyboard.press('Control+t');
     if (mode === 'distort') {
       await app.locator('.optionsbar button[data-mode="distort"]').click();
-      await drag(app, [240, 0], [210, 35]);
+      await drag(app, [240, 0], [170, 60]);
     } else {
       await drag(app, [270, 120], [250, 200]);
     }
+    // (where the middle of the hole, at 142, 98 of the 240 × 240 box, is taken)
+    const to = within((await app.evaluate(() => window.__photopane.transform()!)).quad, 142 / 240, 98 / 240);
+    expect(Math.hypot(to[0] - 142, to[1] - 98), 'the hole goes away from where it was').toBeGreaterThan(10);
     await app.keyboard.press('Enter');
     await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).not.toBe('transform');
-    const result = await app.evaluate(async id => {
+    const result = await app.evaluate(async ({ id, to }) => {
       const pp = window.__photopane;
       await pp.settle();
       const l = pp.app.doc!.find(id)!;
-      // Check a ring around the transformed stored border (well away from the small centred hole).
-      let minAlpha = 255, minCenter = 255;
-      for (let y = 70; y < 170; y++) for (let x = 70; x < 170; x++) {
-        const v = pp.maskValue(x, y, { layer: id })!;
-        if (Math.hypot(x - 120, y - 120) < 16) minCenter = Math.min(minCenter, v);
-        else if (Math.hypot(x - 120, y - 120) > 22) minAlpha = Math.min(minAlpha, v);
+      // The hole is taken along (its middle was at 142, 98), and everywhere else, the transformed stored border
+      // included and the place the hole was in, the mask is white.
+      let around = 255, hole = 255;
+      const values = pp.maskValues({ x: 40, y: 40, w: 160, h: 160, layer: id })!.data;
+      for (let y = 40; y < 200; y++) for (let x = 40; x < 200; x++) {
+        const v = values[(y - 40) * 160 + x - 40], off = Math.hypot(x + 0.5 - to[0], y + 0.5 - to[1]);
+        if (off < 2) hole = Math.min(hole, 255 - v); else if (off > 12) around = Math.min(around, v);
       }
-      return { minAlpha, minCenter, fill: l.mask!.fill };
-    }, layer);
-    expect(result.fill).toBe(255);
-    expect(result.minCenter).toBe(0);
-    expect(result.minAlpha).toBe(255);
+      return { around, hole, fill: l.mask!.fill };
+    }, { id: layer, to });
+    expect(result).toEqual({ around: 255, hole: 255, fill: 255 });
   });
 }

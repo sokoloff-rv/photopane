@@ -1734,6 +1734,36 @@ test.describe('Symmetric canvas margins when creating frames and scaling in Free
     await expect.poll(() => toolId(app)).not.toBe('transform');
   });
 
+  test('a layer whose mask hides its part at the side that stays: scaled, what shows of it snaps to equal margins', async ({ app }) => {
+    // the layer spans 100…300, its mask hides 100…150: scaled around 100, what shows begins farther right the wider it is
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 600, height: 400, background: '#ffffff' });
+      pp.app.settings.snap = true;
+      pp.app.settings.transformKeepRatio = false;
+      await pp.addLayer({ name: 'Box', x: 100, y: 120, width: 200, height: 100, fill: '#cc4444' });
+      await pp.select({ rect: [100, 0, 50, 400] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      pp.app.doc!.editMask = false;
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+      await pp.settle();
+    });
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await press(app, 300, 170);
+    await dragTo(app, 417, 170);
+    expect((await app.evaluate(() => window.__photopane.transform()))!.quad[1][0]).toBeCloseTo(420, 3);
+    const shown = await gaps(app);
+    expect(shown.map(g => [g.axis, Math.round(g.from), Math.round(g.to)])).toEqual([['x', 0, 180], ['x', 420, 600]]);
+    await release(app);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+    const row = await app.evaluate(() => { const d = window.__photopane.pixels({ y: 170, h: 1 }).data; const on = Array.from({ length: 600 }, (_, x) => d[x * 4 + 1] < 160); return [on.indexOf(true), on.lastIndexOf(true) + 1]; });
+    expect(row, 'what shows of it').toEqual([180, 420]);
+  });
+
   test('marquee selection snaps symmetrically to canvas edges even over a full-width partial-height backdrop layer', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;

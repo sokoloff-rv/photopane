@@ -375,21 +375,26 @@ test.describe('Free Transform: the preview once a Perspective handle is let go',
       await app.keyboard.press('Enter');
       await expect.poll(() => toolId(app)).not.toBe('transform');
       await screenNow(app);
-      // pixels red in the one and blue in the other, away (8 px) from where red meets blue after Enter: none
-      const wrong = await app.evaluate(() => {
+      // pixels red in the one and blue in the other, away (8 px) from where red meets blue after Enter: none; nor any that
+      // show nothing while held, though both colours are there after Enter
+      const { wrong, missing, red, blue } = await app.evaluate(() => {
         const p = window.__photopane.screenPixels(), a = (window as unknown as { held: Uint8ClampedArray }).held, b = p.data, w = p.width, h = p.height;
         const kind = (d: Uint8ClampedArray, o: number) => (d[o + 3] < 200 ? 0 : d[o] > d[o + 2] + 100 ? 1 : d[o + 2] > d[o] + 100 ? 2 : 0);
-        let n = 0;
+        let wrong = 0, missing = 0;
+        const all = [0, 0, 0];
         for (let y = 12; y < h - 12; y++) for (let x = 12; x < w - 12; x++) {
           const o = (y * w + x) * 4, kb = kind(b, o), ka = kind(a, o);
-          if (!kb || !ka || ka === kb) continue;
+          all[kb]++;
+          if (!kb || ka === kb) continue;
           let edge = false;
           for (const [dx, dy] of [[-8, 0], [8, 0], [0, -8], [0, 8], [-8, -8], [8, 8], [-8, 8], [8, -8]]) if (kind(b, ((y + dy) * w + x + dx) * 4) !== kb) edge = true;
-          if (!edge) n++;
+          if (!edge) { if (ka) wrong++; else missing++; }
         }
-        return n;
+        return { wrong, missing, red: all[1], blue: all[2] };
       });
+      expect(Math.min(red, blue), 'pixels of each colour after Enter').toBeGreaterThan(100_000);
       expect(wrong, 'pixels of the other colour in the preview held').toBe(0);
+      expect(missing, 'pixels of the picture not there in the preview held').toBe(0);
     });
   });
 
@@ -433,6 +438,50 @@ test.describe('Free Transform: the preview once a Perspective handle is let go',
     expect(boxes, 'the boxes around them').toBeGreaterThan(20_000);
     expect(t.warped, 'pixels worked out exactly').toBeLessThanOrEqual(20_000);
     expect(t.warped).toBeGreaterThan(0);
+  });
+
+  // (a frame crossed so that its fold runs along the layer's right side, just out of view: what is drawn there exactly was
+  // left out until it came into view, and the shadow it casts into view was cut)
+  test('a shadow cast into view by the fold of a crossed frame out of view: the preview shows all of it, as after Enter', async ({ app }) => {
+    const id = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 2048, height: 1280, background: null });
+      const l = await pp.addLayer({ name: 'Square', x: 128, y: 128, width: 1024, height: 1024, fill: 'rgb(40,90,200)' });
+      await pp.setLayer(l.id, { effects: { dropShadow: [{ enabled: true, color: { r: 0, g: 0, b: 0 }, angle: 180, distance: 128, size: 0, spread: 0, opacity: 1 }] } });
+      await pp.run('snap');
+      await pp.setTool('move');
+      pp.app.viewport.setZoom(0.5);
+      await pp.settle();
+      return l.id;
+    });
+    await app.keyboard.press('Control+t');
+    await expect.poll(() => toolId(app)).toBe('transform');
+    await app.locator('.optionsbar button[data-mode="perspective"]').click();
+    const [a, b] = await app.evaluate(() => [window.__photopane.toScreen(128, 128), window.__photopane.toScreen(128, 1152)]);
+    await app.mouse.move(a.x, a.y);
+    await app.mouse.down();
+    await app.mouse.move(b.x, b.y, { steps: 8 });
+    await app.mouse.up();
+    expect((await app.evaluate(() => window.__photopane.transform()!)).quad).toEqual([[128, 1152], [1152, 128], [1152, 1152], [128, 128]]);
+    // zoomed in, the view beginning past the layer (its right side is at 1152, the shadow's at 1280); one step down
+    await app.evaluate(async () => {
+      const pp = window.__photopane, v = pp.app.viewport, d = pp.app.doc!;
+      v.setZoom(2); d.panX = -1180 * d.zoom; d.panY = v.h / 2 - 640 * d.zoom;
+      pp.app.update('view');
+      await pp.settle();
+    });
+    await app.keyboard.press('ArrowDown');
+    await screenNow(app);
+    /** How much of the strip of the shadow in view is solid, of 100 × 200 pixels. */
+    const strip = (layer?: number) => app.evaluate(layer => { const d = window.__photopane.pixels({ x: 1180, y: 541, w: 100, h: 200, layer }).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 200) n++; return n; }, layer);
+    const shown = await strip();
+    await app.keyboard.press('Enter');
+    await expect.poll(() => toolId(app)).not.toBe('transform');
+    await screenNow(app);
+    const made = await strip();
+    expect(await strip(id), 'the layer itself is out of view').toBe(0);
+    expect(made, 'the shadow after Enter').toBeGreaterThan(5000);
+    expect(Math.abs(shown - made), `solid pixels of the shadow: ${shown} in the preview, ${made} after Enter`).toBeLessThanOrEqual(made / 100);
   });
 
   // (the screen's preview of the part in view started at document row 64, on the line where the perspective turns

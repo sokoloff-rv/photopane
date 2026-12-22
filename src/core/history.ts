@@ -58,6 +58,8 @@ const MAX_BYTES = 1.5 * 1024 * 1024 * 1024;
 export class History {
   entries: HistoryEntry[] = [];
   index = -1;
+  /** How many steps were ever made. With as many kept as the settings allow, a new one has the number (`index`) of the one before it. */
+  made = 0;
   private cache = new WeakMap<Surface, SurfSnap>();
   /** The version of its layer each surface had when its tiles in `cache` were taken or put back (see kept). */
   private vers = new WeakMap<Surface, number>();
@@ -99,6 +101,7 @@ export class History {
     this.entries.splice(this.index + 1);
     this.entries.push(e);
     this.index = this.entries.length - 1;
+    this.made++;
     // keep live selection objects only for recent steps (they hold document-sized canvases)
     for (let i = 0; i < this.entries.length - 3; i++) this.entries[i].snap.selObj = null;
     // and the floating pieces of moves (each one's pixels and what they cover) for a few more

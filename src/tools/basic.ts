@@ -184,7 +184,7 @@ const HOVER_GRACE = 250;
 /** Is layer l one of these, or inside one of them (a group)? */
 const amongOrInside = (l: Layer, of: Layer[]) => { for (let p: Layer | null = l; p; p = p.parent) if (of.includes(p)) return true; return false; };
 /** Where document d lies in the view, and the History step it is at. */
-const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY} ${d.history.index}`;
+const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY} ${d.history.index} ${d.history.made}`;
 
 export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';

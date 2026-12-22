@@ -360,6 +360,27 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
     expect(await layerPos(app, 'B')).toEqual([170, 80]);
   });
 
+  test('a step made under a still pointer with History full (its number stays the same): the frame is around the layer now on top', async ({ app }) => {
+    await twoBoxes(app, '#ffffff');
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      // C, larger than B and under it; then as many steps as History keeps
+      const c = await pp.addLayer({ name: 'C', x: 150, y: 60, width: 110, height: 100, fill: '#3355aa' });
+      await pp.setActiveLayer(c.id);
+      for (let last = -1; pp.history().index !== last;) { last = pp.history().index; pp.app.commit('h.layerProps'); }
+      await pp.settle();
+    });
+    const names = () => app.evaluate(() => window.__photopane.layers().map(l => l.name)), index = () => app.evaluate(() => window.__photopane.history().index);
+    expect(await names()).toEqual(['Background', 'A', 'C', 'B']);
+    await moveTo(app, 200, 110);
+    await expect.poll(() => edges(app)).toEqual([{ x: 170, y: 80, w: 70, h: 60, hover: true }]);
+    const full = await index();
+    await app.keyboard.press('Control+]');
+    await expect.poll(names).toEqual(['Background', 'A', 'B', 'C']);
+    expect(await index()).toBe(full);
+    await expect.poll(() => edges(app)).toEqual([{ x: 150, y: 60, w: 110, h: 100, hover: true }]);
+  });
+
   test('Auto-Select off disables hover highlight; holding Ctrl temporarily enables it under a stationary pointer', async ({ app }) => {
     await twoBoxes(app);
     await app.locator('.optionsbar .check').first().click();

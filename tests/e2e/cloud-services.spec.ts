@@ -835,6 +835,55 @@ test.describe('the picture changed while the services worked', () => {
   });
 });
 
+test.describe('paid for, and the memory runs out for the result', () => {
+  for (const cmd of ['Extend with AI', 'Upscale (AI)'] as const) for (const where of ['as it is made ready', 'as its History step is made'] as const) {
+    test(`${cmd}, ${where}: it is said that it was charged for, the picture is as it was, and another try goes through`, async ({ app }) => {
+      const price = cmd === 'Upscale (AI)' ? 4 : 40;
+      await picture(app);
+      await app.evaluate(() => window.__photopane.addLayer({ name: 'Glass', x: 100, y: 100, width: 100, height: 100, fill: 'rgba(0,255,0,0.5)' }));
+      await standIn(app, ['wait']);
+      /** The picture, its layers and steps. */
+      const now = () => app.evaluate(async () => { const pp = window.__photopane; await pp.settle(); const p = pp.pixels(); return { size: [p.width, p.height], px: pp.base64(new Uint8Array(p.data.buffer)), layers: pp.layers().map(l => l.name), at: pp.history().index }; });
+      const begin = async () => {
+        if (cmd === 'Upscale (AI)') { await ok(await open(app, 'upscale', cmd, 'recraft')); return; }
+        await app.evaluate(async () => {
+          const pp = window.__photopane;
+          await pp.setTool('crop', { ratio: 'free', portrait: false, deletePixels: true, fill: 'ai' });
+          (pp.app.tool as unknown as { rect: unknown }).rect = { x: -100, y: 0, w: 500, h: 300 };
+          pp.app.update('overlay', 'options');
+        });
+        await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+        await ok(dialog(app, cmd));
+      };
+      await begin();
+      await expect.poll(async () => (await requests(app)).length).toBe(1);
+      const before = await now();
+      await app.evaluate(where => {
+        const fail = () => { throw new RangeError('Array buffer allocation failed'); };
+        const h = window.__photopane.app.doc!.history, make = document.createElement;
+        if (where === 'as its History step is made') { h.push = () => { delete (h as { push?: unknown }).push; fail(); }; return; }
+        // (the second canvas made once the answer is there: the first has the answer itself)
+        let canvases = 0;
+        document.createElement = function (this: Document, tag: string, o?: ElementCreationOptions) {
+          if (tag === 'canvas' && ++canvases === 2) { document.createElement = make; fail(); }
+          return make.call(this, tag, o);
+        } as typeof make;
+      }, where);
+      await go(app);
+      await expect(toasts(app, 'Error: Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again')).toBeVisible();
+      await idle(app);
+      expect(await now()).toEqual(before);
+      expect(await spent(app, 'recraft')).toEqual([price, 1]);
+      if (cmd !== 'Upscale (AI)') await app.evaluate(() => window.__photopane.undo());
+      await begin();
+      await expect.poll(async () => (await steps(app)).at(-1), { timeout: 20_000 }).toBe(cmd === 'Upscale (AI)' ? 'cmd.upscale' : 'cmd.outpaint');
+      await idle(app);
+      expect((await now()).size).toEqual(cmd === 'Upscale (AI)' ? [800, 600] : [500, 300]);
+      expect(await spent(app, 'recraft')).toEqual([2 * price, 2]);
+    });
+  }
+});
+
 test('a Stability AI chosen before: every window opens with the local model, without an error, and its key is not asked for', async ({ app }) => {
   await app.evaluate(() => {
     const a = window.__photopane.app;

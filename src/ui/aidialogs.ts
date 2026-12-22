@@ -146,6 +146,20 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/**
+ * The result a service was paid for put into the document by `place`. Should that fail, as when memory runs out, the document
+ * is as it was before, and the user is told that the operation was charged.
+ */
+function placePaid(d: Doc, s: Service, place: () => void) {
+  try { place(); } catch (e) {
+    console.error(e);
+    sayErrors([new CloudError(NAME[s], 'paidFailed')]);
+    d.history.putBack();
+    d.invalidate();
+    app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
+  }
+}
+
 /* ---------------- several layers ---------------- */
 /** The raster layers selected in the Layers panel, those inside the selected groups too. */
 function rasterTargets(): Layer[] {
@@ -772,19 +786,21 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
       // made without it)
       if (!app.docs.includes(d)) return;
       if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-      if (d.colorProfile) {
-        const g = ctx2d(c), data = g.getImageData(0, 0, c.width, c.height);
-        convertPixels(data.data, null, d.colorProfile);
-        g.putImageData(data, 0, 0);
-      }
-      // one History step: undone, the layers come back as they were (not a flattened copy on white)
-      if (cloudFlattens(d)) flatten(d, t('layers.background'));
-      resizeDocument(d, d.width * scale, d.height * scale, 'bicubic');
-      const l = d.layers.find(x => !x.isGroup)!;
-      l.content.replace(c, 0, 0); l.touch();
-      app.commit('cmd.upscale', d);
-      // the zoom stays (a picture at 100 % is still at 100 %, now larger)
-      app.viewport.keepView(scale, scale, d);
+      placePaid(d, engine, () => {
+        if (d.colorProfile) {
+          const g = ctx2d(c), data = g.getImageData(0, 0, c.width, c.height);
+          convertPixels(data.data, null, d.colorProfile);
+          g.putImageData(data, 0, 0);
+        }
+        // one History step: undone, the layers come back as they were (not a flattened copy on white)
+        if (cloudFlattens(d)) flatten(d, t('layers.background'));
+        resizeDocument(d, d.width * scale, d.height * scale, 'bicubic');
+        const l = d.layers.find(x => !x.isGroup)!;
+        l.content.replace(c, 0, 0); l.touch();
+        app.commit('cmd.upscale', d);
+        // the zoom stays (a picture at 100 % is still at 100 %, now larger)
+        app.viewport.keepView(scale, scale, d);
+      });
       // (no «Done»: the charge is said as it is made, with what is left)
       return;
     }
@@ -1740,42 +1756,44 @@ export async function outpaintAfterCrop(old: Rect, { service, prompt }: Outpaint
     if (!res || !app.docs.includes(d)) return;
     // (the crop undone, or the canvas changed again meanwhile: the area is not there any more)
     if (d.width !== w || d.height !== h || !d.history.entries.slice(0, d.history.index + 1).includes(crop)) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    if (d.colorProfile || shown) {
-      const g = ctx2d(res), data = g.getImageData(0, 0, w, h);
-      if (d.colorProfile) convertPixels(data.data, null, d.colorProfile);
-      const px = data.data;
-      if (shown) for (let i = 0; i < px.length; i += 4) {
-        const a = shown[i + 3];
-        if (a === 255) px[i + 3] = 0;
-        else if (a) for (let c = i; c < i + 3; c++) px[c] += (shown[c] - px[c]) * a / 255;
+    placePaid(d, service, () => {
+      if (d.colorProfile || shown) {
+        const g = ctx2d(res), data = g.getImageData(0, 0, w, h);
+        if (d.colorProfile) convertPixels(data.data, null, d.colorProfile);
+        const px = data.data;
+        if (shown) for (let i = 0; i < px.length; i += 4) {
+          const a = shown[i + 3];
+          if (a === 255) px[i + 3] = 0;
+          else if (a) for (let c = i; c < i + 3; c++) px[c] += (shown[c] - px[c]) * a / 255;
+        }
+        if (shown) {
+          const on = new Uint8Array(w * h);
+          for (let i = 0; i < on.length; i++) on[i] = px[i * 4 + 3] ? 1 : 0;
+          goOnOver(on, shown, w, h);
+          for (let i = 0; i < on.length; i++) if (on[i] === 2) for (let c = i * 4; c < i * 4 + 4; c++) px[c] = shown[c];
+        }
+        g.putImageData(data, 0, 0);
       }
-      if (shown) {
-        const on = new Uint8Array(w * h);
-        for (let i = 0; i < on.length; i++) on[i] = px[i * 4 + 3] ? 1 : 0;
-        goOnOver(on, shown, w, h);
-        for (let i = 0; i < on.length; i++) if (on[i] === 2) for (let c = i * 4; c < i * 4 + 4; c++) px[c] = shown[c];
+      const l = new Layer('raster', t('ai.outpaintLayer'), w, h), g = l.content.ctx;
+      g.drawImage(res, 0, 0);
+      // (nothing seen beyond the canvas: the same as goOnOver, along the sides extended alone, without reading the whole picture)
+      if (!shown) {
+        const by = sidesOf(part, w, h), nx = Math.min(OVERLAP, part.w), ny = Math.min(OVERLAP, part.h);
+        const over = (x: number, y: number, bw: number, bh: number) => {
+          const strip = ctx2d(src).getImageData(x, y, bw, bh), px = strip.data;
+          for (let i = 3; i < px.length; i += 4) if (px[i] < 255) px[i] = 0;
+          g.putImageData(strip, part.x + x, part.y + y);
+        };
+        if (by.left) over(0, 0, nx, part.h);
+        if (by.right) over(part.w - nx, 0, nx, part.h);
+        if (by.up) over(0, 0, part.w, ny);
+        if (by.down) over(0, part.h - ny, part.w, ny);
       }
-      g.putImageData(data, 0, 0);
-    }
-    const l = new Layer('raster', t('ai.outpaintLayer'), w, h), g = l.content.ctx;
-    g.drawImage(res, 0, 0);
-    // (nothing seen beyond the canvas: the same as goOnOver, along the sides extended alone, without reading the whole picture)
-    if (!shown) {
-      const by = sidesOf(part, w, h), nx = Math.min(OVERLAP, part.w), ny = Math.min(OVERLAP, part.h);
-      const over = (x: number, y: number, bw: number, bh: number) => {
-        const strip = ctx2d(src).getImageData(x, y, bw, bh), px = strip.data;
-        for (let i = 3; i < px.length; i += 4) if (px[i] < 255) px[i] = 0;
-        g.putImageData(strip, part.x + x, part.y + y);
-      };
-      if (by.left) over(0, 0, nx, part.h);
-      if (by.right) over(part.w - nx, 0, nx, part.h);
-      if (by.up) over(0, 0, part.w, ny);
-      if (by.down) over(0, part.h - ny, part.w, ny);
-    }
-    layAbove(d, l, top);
-    app.commit('cmd.outpaint', d);
-    // (drawn: the next crop's area is another place)
-    described.delete(d);
+      layAbove(d, l, top);
+      app.commit('cmd.outpaint', d);
+      // (drawn: the next crop's area is another place)
+      described.delete(d);
+    });
   } finally { ui.close(); }
 }
 
@@ -1821,9 +1839,9 @@ async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, 
     const { box, alpha } = fillMask(sel.alpha(), w, h, sel.bounds), mask = createCanvas(area.w, area.h), px = new ImageData(box.w, box.h);
     for (let i = 0; i < alpha.length; i++) px.data[i * 4 + 3] = alpha[i];
     ctx2d(mask).putImageData(px, box.x - area.x, box.y - area.y);
-    const call = cloudCall(service, ac.signal);
-    const res = await cloudInpaint(CLOUD[service], { ...call, charged: n => { paid = true; call.charged(n); } }, toSrgb(src, d.colorProfile), mask, prompt);
+    const res = await cloudInpaint(CLOUD[service], cloudCall(service, ac.signal), toSrgb(src, d.colorProfile), mask, prompt);
     if (!res) { toast(t('ai.cancelled')); return; }
+    paid = true;
     // (what has changed in the layers meanwhile does not matter: the result only adds to them)
     if (!app.docs.includes(d)) { toast(t('ai.closedMeanwhile'), 'error', 6000); return; }
     if (d.width !== w || d.height !== h) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
@@ -1841,6 +1859,6 @@ async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, 
   } finally { ui.close(); }
   if (!failed) return;
   // (the service says itself what was charged for; what failed here, as when memory runs out, does not)
-  if (!(failed instanceof CloudError || failed instanceof NeedKeyError)) failed = new Error(paid ? t('ai.fill.paidFailed', NAME[service]) : t('ai.fill.failed', reasons([failed])));
+  if (!(failed instanceof CloudError || failed instanceof NeedKeyError)) failed = paid ? new CloudError(NAME[service], 'paidFailed') : new Error(t('ai.fill.failed', reasons([failed])));
   if (app.doc === d && d.selection) generativeFill(reasons([failed]) + '.'); else sayErrors([failed]);
 }

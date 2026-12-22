@@ -161,7 +161,7 @@ describe('texts', () => {
   });
 
   it('a result paid for and lost: another try is said to be charged again', () => {
-    for (const key of ['ai.err.paidUnread', 'ai.err.download', 'ai.err.downloadApp', 'ai.fill.paidFailed']) {
+    for (const key of ['ai.err.paidUnread', 'ai.err.download', 'ai.err.downloadApp', 'ai.err.paidFailed']) {
       const all = tAll(key);
       expect(all, key).toEqual([expect.stringMatching(/Если повторить, деньги спишутся ещё раз$/), expect.stringMatching(/If you try again, you'll be charged again$/)]);
     }

@@ -77,6 +77,19 @@ describe('History', () => {
     expect(pixelOf(l.canvas, 35, 35)).toEqual(NONE);
   });
 
+  it('puts the document back as its step has it after a change that got no step of its own: pixels, size, layers', () => {
+    const { d, l } = setup();
+    paint(l, 10, 10, 20, 20, '#f00'); d.history.push('red');
+    paint(l, 10, 10, 20, 20, '#00f');
+    d.root.children = [newRasterLayer('Other', 2 * SIDE, SIDE)];
+    d.width = 2 * SIDE;
+    d.history.putBack();
+    expect([d.width, d.layers.map(x => x.name), d.history.index, d.history.entries.length]).toEqual([SIDE, ['Layer 1'], 1, 2]);
+    expect(pixelOf(d.layers[0].canvas, 15, 15)).toEqual(RED);
+    d.history.undo();
+    expect(pixelOf(d.layers[0].canvas, 15, 15)).toEqual(NONE);
+  });
+
   it('drops the undone steps when a new one is made', () => {
     const { d, l } = setup();
     paint(l, 0, 0, 5, 5, '#f00'); d.history.push('a');

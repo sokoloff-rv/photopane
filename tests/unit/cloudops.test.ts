@@ -323,6 +323,12 @@ describe('answers and cancelling', () => {
     await expect(cloudRemoveBg(service(() => picture(30, 30)).s, calling(), picture(40, 30))).rejects.toMatchObject({ kind: 'paidAnswer', everyFile: true, message: 'Service: ai.err.paidUnread|' });
   });
 
+  it('what fails here after the service has charged is said to be paid for; before that, it is said as it is', async () => {
+    const failing = (paid: boolean) => { const { s } = service(({ picture: p }) => p); s.outpaint = async c => { if (paid) c.charged(40); throw new RangeError('Array buffer allocation failed'); }; return s; };
+    await expect(cloudOutpaint(failing(true), calling(), picture(40, 30), { ...NONE, left: 8 })).rejects.toMatchObject({ kind: 'paidFailed', everyFile: false, message: 'Service: ai.err.paidFailed|' });
+    await expect(cloudOutpaint(failing(false), calling(), picture(40, 30), { ...NONE, left: 8 })).rejects.toThrow('Array buffer allocation failed');
+  });
+
   it('cancelled: null at once, whatever the service is doing; its end is still told, its error is not', async () => {
     for (const end of ['done', 'failed']) {
       const ac = new AbortController(), call = calling(ac.signal), { s } = service(({ picture: p }) => p);

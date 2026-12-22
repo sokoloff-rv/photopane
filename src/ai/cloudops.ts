@@ -261,15 +261,22 @@ function evenPart(out: HTMLCanvasElement, picture: HTMLCanvasElement, mask: HTML
 type Result = Promise<HTMLCanvasElement | null>;
 /**
  * The work, or null as soon as it is cancelled. A request sent by then is not stopped: it goes on unseen, only for what
- * it costs to be told (CloudCall.charged), and how it ends does not matter any more.
+ * it costs to be told (CloudCall.charged), and how it ends does not matter any more. What fails here once the service has
+ * charged for its part is said to have been paid.
  */
-function run(work: () => Promise<HTMLCanvasElement>, { signal }: CloudCall): Result {
-  if (!signal) return work();
+function run(s: CloudService, { signal, charged, key }: CloudCall, work: (call: CloudCall) => Promise<HTMLCanvasElement>): Result {
+  let paid = false;
+  const begin = () => work({ signal, key, charged: n => { paid = true; charged(n); } }).catch(e => {
+    if (!paid || e instanceof CloudError) throw e;
+    console.error(e);
+    throw new CloudError(s.name, 'paidFailed');
+  });
+  if (!signal) return begin();
   if (signal.aborted) return Promise.resolve(null);
   return new Promise((res, rej) => {
     const stop = () => res(null);
     signal.addEventListener('abort', stop, { once: true });
-    work().then(res, rej).finally(() => signal.removeEventListener('abort', stop));
+    begin().then(res, rej).finally(() => signal.removeEventListener('abort', stop));
   });
 }
 /** A description as it is sent: in one line. */
@@ -282,16 +289,16 @@ export function promptProblem(s: CloudService, prompt: string, needed = false): 
 }
 
 /** The subject: a canvas of the picture's size whose opacity is how much of each pixel belongs to it, however transparent the pixel itself is. */
-export const cloudRemoveBg = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement): Result => run(async () => {
+export const cloudRemoveBg = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement): Result => run(s, call, async call => {
   const { width: w, height: h } = picture, f = fit(w, h, s.limits.removeBg);
   return offSheet(await decoded(s, await s.removeBg(call, onSheet(opaque(picture).c, f)), f.w, f.h), f, w, h);
-}, call);
+});
 
 /**
  * The picture `scale` times larger, exactly; with `asIs`, as large as the service made it (at least that much), for what
  * reduces it once more anyway. Check cloudProblem first.
  */
-export const cloudUpscale = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, scale: 2 | 4, asIs = false): Result => run(async () => {
+export const cloudUpscale = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, scale: 2 | 4, asIs = false): Result => run(s, call, async call => {
   const { width: w, height: h } = picture, why = cloudProblem(s, 'upscale', w, h, { scale });
   if (why) throw new Error(why);
   const f = fit(w, h, s.limits.upscale, false), src = opaque(picture);
@@ -299,13 +306,13 @@ export const cloudUpscale = (s: CloudService, call: CloudCall, picture: HTMLCanv
   const out = offSheet(a, f, Math.round(w * k), Math.round(h * k));
   if (src.clear) within(out, picture);
   return out;
-}, call);
+});
 
 /**
  * The picture extended: a canvas of the whole new size with the new area only, transparent where the picture is. An empty
  * `prompt`: the scene simply goes on. Check cloudProblem first.
  */
-export const cloudOutpaint = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, by: Sides, prompt = ''): Result => run(async () => {
+export const cloudOutpaint = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, by: Sides, prompt = ''): Result => run(s, call, async call => {
   const { width: w, height: h } = picture, why = promptProblem(s, prompt) ?? cloudProblem(s, 'outpaint', w, h, { by });
   if (why) throw new Error(why);
   const p = outpaintPlan(w, h, by, s.limits.outpaint)!, src = opaque(picture).c;
@@ -318,13 +325,13 @@ export const cloudOutpaint = (s: CloudService, call: CloudCall, picture: HTMLCan
   evenJoin(out, src, by.left, by.up);
   g.clearRect(by.left, by.up, w, h);
   return out;
-}, call);
+});
 
 /**
  * A part of the picture drawn anew: a canvas of its size with that part only. `mask`: a canvas of the picture's size, as
  * opaque as each pixel is to be replaced (a selection's mask); where it is half opaque, so is the result.
  */
-export const cloudInpaint = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, mask: HTMLCanvasElement, prompt: string): Result => run(async () => {
+export const cloudInpaint = (s: CloudService, call: CloudCall, picture: HTMLCanvasElement, mask: HTMLCanvasElement, prompt: string): Result => run(s, call, async call => {
   const { width: w, height: h } = picture, f = fit(w, h, s.limits.inpaint), why = promptProblem(s, prompt, true);
   if (why) throw new Error(why);
   const src = opaque(picture).c, sent = onSheet(src, f), where = blackAndWhite(onSheet(mask, f, false));
@@ -332,4 +339,4 @@ export const cloudInpaint = (s: CloudService, call: CloudCall, picture: HTMLCanv
   evenPart(out, src, mask);
   within(out, mask);
   return out;
-}, call);
+});

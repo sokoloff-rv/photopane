@@ -69,6 +69,8 @@ export type ErrorKind =
   | 'paidUnread'
   /** charged for by now, and the answer holds no picture, or one of other proportions: said in the same words, but every other answer would be such */
   | 'paidAnswer'
+  /** charged for by now, and the program could not do its own part with the result, as when memory runs out */
+  | 'paidFailed'
   /** the result is made and paid for, but could not be fetched: by the web version, by the desktop app */
   | 'download' | 'downloadApp';
 

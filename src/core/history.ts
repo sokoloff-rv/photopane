@@ -193,6 +193,9 @@ export class History {
     e.snap.picked = [...d.picked];
   }
 
+  /** The document as the current step has it: a change that failed halfway, before a step of its own was made, is gone. */
+  putBack() { const e = this.entries[this.index]; if (e) this.restore(e.snap); }
+
   undo() { if (this.canUndo) this.goto(this.index - 1); }
   redo() { if (this.canRedo) this.goto(this.index + 1); }
 

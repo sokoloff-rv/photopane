@@ -135,6 +135,36 @@ for (const s of SERVICES) test(`${s.name}: from the menu of the selection to the
   expect(await app.evaluate(() => window.__photopane.document().selection)).toEqual(BOX);
 });
 
+test('a text clicked with the Type tool after a fill is the only layer selected: Move and Delete leave what was drawn', async ({ app }) => {
+  await picture(app);
+  await standIn(app);
+  await app.evaluate(() => window.__photopane.setTool('text', { size: 60, font: 'Arial' }));
+  await clickAt(app, 60, 120);
+  await expect(app.locator('.text-input-proxy')).toBeFocused();
+  await app.keyboard.type('Words');
+  await app.keyboard.press('ControlOrMeta+Enter');
+  await select(app, BOX);
+  await fill(app, 'a wooden bench');
+  await okButton(app).click();
+  await done(app);
+  await app.evaluate(() => window.__photopane.run('deselect'));
+  const chosen = () => app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name));
+  expect(await chosen()).toEqual(['Generative Fill']);
+
+  await app.evaluate(() => window.__photopane.setTool('text'));
+  await clickAt(app, 90, 100);
+  await expect(app.locator('.text-input-proxy')).toBeFocused();
+  await app.keyboard.press('ControlOrMeta+Enter');
+  expect(await chosen()).toEqual(['Words']);
+  const were = await layers(app), text = were.find(l => l.name === 'Words')!, green = were.find(l => l.name === 'Generative Fill')!;
+  await app.evaluate(() => window.__photopane.setTool('move'));
+  await drag(app, [90, 100], [90, 180]);
+  await expect.poll(async () => (await layers(app)).find(l => l.name === 'Words')!.y).toBeGreaterThan(text.y + 60);
+  expect((await layers(app)).find(l => l.name === 'Generative Fill')).toEqual(green);
+  await app.keyboard.press('Delete');
+  await expect.poll(async () => (await layers(app)).map(l => l.name)).toEqual(were.map(l => l.name).filter(n => n !== 'Words'));
+});
+
 test('by the keyboard: Enter begins a line, Ctrl+Enter sends; an empty description is not sent, and the window says what is needed', async ({ app }) => {
   await picture(app);
   await standIn(app);

@@ -477,6 +477,44 @@ test.describe('Delete with a group\'s mask chosen and a layer in the group selec
   });
 });
 
+test.describe('a text clicked with the Type tool while other layers are selected', () => {
+  const words = (app: Page) => app.evaluate(() => window.__photopane.toScreen(20, 25));
+  for (const [what, others] of [['the copy Ctrl+J has just made', ['A copy']], ['layers chosen with the text among them', ['A', 'Words']]] as const) {
+    test(`${what}: the text alone is selected then, moved and deleted by itself`, async ({ app }) => {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        await pp.newDocument({ width: 200, height: 80 });
+        await pp.setTool('text', { size: 24, font: 'Arial' });
+      });
+      const p = await words(app);
+      await app.mouse.click(p.x, p.y);
+      await expect(app.locator('.text-input-proxy')).toBeFocused();
+      await app.keyboard.type('Words');
+      await app.keyboard.press('ControlOrMeta+Enter');
+      await app.evaluate(() => window.__photopane.addLayer({ name: 'A', x: 120, y: 20, width: 40, height: 40, fill: 'rgb(220,40,40)' }));
+      if (others[0] === 'A copy') await app.keyboard.press('ControlOrMeta+j'); else await choose(app, ...others);
+      await expect.poll(async () => (await chosen(app)).names.sort()).toEqual([...others].sort());
+
+      const at = await app.evaluate(() => window.__photopane.toScreen(30, 18));
+      await app.mouse.click(at.x, at.y);
+      await expect(app.locator('.text-input-proxy')).toBeFocused();
+      expect(await chosen(app)).toEqual({ names: ['Words'], active: 'Words' });
+      await app.keyboard.press('ControlOrMeta+Enter');
+      expect(await chosen(app)).toEqual({ names: ['Words'], active: 'Words' });
+
+      // Move, by an arrow key, and Delete take the text only
+      const where = async () => Object.fromEntries(await app.evaluate(() => window.__photopane.layers().map(l => [l.name, l.x])));
+      const were = await where();
+      await app.evaluate(() => window.__photopane.setTool('move'));
+      await app.keyboard.press('Shift+ArrowRight');
+      await expect.poll(where).toEqual({ ...were, Words: were.Words + 10 });
+      await app.keyboard.press('Delete');
+      delete were.Words;
+      await expect.poll(where).toEqual(were);
+    });
+  }
+});
+
 test.describe('the top of the panel with several layers selected', () => {
   test('the opacity typed is set on every selected layer, as one step; where they differ it shows «—», and the active one\'s value typed applies too', async ({ app }) => {
     await squares(app);

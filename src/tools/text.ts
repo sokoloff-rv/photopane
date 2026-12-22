@@ -255,6 +255,8 @@ export class TextTool extends Tool<TextOpts> {
   edit(l: Layer) {
     const d = app.doc!;
     d.setActive(l);
+    // (it alone is selected, as after a click with Move: Delete or Move after the edit takes no other layer with it)
+    app.layersPanel.clearMulti();
     if (l.text) { l.text.psdPixels = false; l.text.mixedStyles = false; }
     this.isNew = false;
     this.startEditor(l);

@@ -22,6 +22,7 @@ import { installLayerEdges } from './ui/layeredges';
 import { installEffects } from './core/effects';
 import { registerCommands } from './commands';
 import { initDesktop, reportUnsaved } from './io/desktop';
+import { showMacMenu } from './io/macmenu';
 import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
@@ -237,7 +238,7 @@ export class App {
       reportUnsaved(this.quitNeedsCare());
       this.viewport.updateCursor();
     });
-    if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); updateCheckAtStart(); }
+    if ((window as any).__TAURI_INTERNALS__) { void this.guardWindowClose(); void initDesktop(); void showMacMenu(); updateCheckAtStart(); }
     // the installed web version: images opened with it from the system
     else initLaunchQueue();
     // a model file nothing uses any more (IS-Net's old 8-bit one) leaves the cache a while after start
@@ -401,6 +402,7 @@ export class App {
   /** Re-render everything after a language change. */
   relocalize() {
     this.menubar.render();
+    void showMacMenu();
     showPageMeta();
     showBuildInTitle();
     this.update('all');

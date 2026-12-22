@@ -472,6 +472,19 @@ const D: Record<string, [string, string]> = {
   'menu.view': ['Просмотр', 'View'],
   'menu.help': ['Справка', 'Help'],
 
+  // the macOS app's menu at the top of the screen (io/macmenu.ts), named as in other Mac apps
+  'macMenu.about': ['О программе PhotoPane', 'About PhotoPane'],
+  'macMenu.settings': ['Настройки…', 'Settings…'],
+  'macMenu.services': ['Службы', 'Services'],
+  'macMenu.hide': ['Скрыть PhotoPane', 'Hide PhotoPane'],
+  'macMenu.hideOthers': ['Скрыть остальные', 'Hide Others'],
+  'macMenu.showAll': ['Показать все', 'Show All'],
+  'macMenu.quit': ['Завершить PhotoPane', 'Quit PhotoPane'],
+  'macMenu.window': ['Окно', 'Window'],
+  'macMenu.minimize': ['Убрать в Dock', 'Minimize'],
+  'macMenu.zoom': ['Изменить масштаб окна', 'Zoom'],
+  'macMenu.fullScreen': ['Полноэкранный режим', 'Full Screen'],
+
   'cmd.new': ['Создать', 'New'],
   'cmd.newFromClipboard': ['Создать из буфера обмена', 'New from Clipboard'],
   'cmd.open': ['Открыть', 'Open'],

@@ -1,12 +1,13 @@
 import { app } from '../app';
-import { el, createCanvas, ctx2d, cloneCanvas, readPixels, Rect } from '../core/util';
+import { el, createCanvas, ctx2d, cloneCanvas, readPixels, rectIntersect, rectUnion, Rect } from '../core/util';
 import { t, tn, fmtNum } from '../i18n';
 import { openDialog, toast, busy } from './dialog';
 export { busy };
 import { select, iconButton } from './controls';
 import { icon } from './icons';
-import { Layer, hasEffects, compositeOp } from '../core/layer';
-import { drawNode, applyMask } from '../core/render';
+import { Layer, hasEffects } from '../core/layer';
+import { drawNode, applyMask, renderArea, renderChildren } from '../core/render';
+import { effectsReach } from '../core/effects';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { convertPixels } from '../core/colorspace';
@@ -1138,69 +1139,17 @@ async function runRemoveBackground(d: Doc, layers: Layer[], engine: SubjectEngin
   } finally { ui.close(); }
 }
 
-/**
- * Render only the selected layers into a document-sized canvas, preserving stack order, visibility,
- * masks, ancestor group masks/opacity, and clipping mask bases.
- */
-function renderSelectedLayers(d: Doc, targets: Layer[]): HTMLCanvasElement {
-  const W = d.width, H = d.height;
-  const out = createCanvas(W, H), og = ctx2d(out);
-  const picked = new Set(targets);
-  const hasPicked = (l: Layer): boolean => picked.has(l) || (l.isGroup && l.children.some(hasPicked));
-  const drawSelNode = (l: Layer, g: CanvasRenderingContext2D) => {
-    if (!l.visible) return;
-    if (picked.has(l)) { drawNode(l, g, W, H, false); return; }
-    const t = createCanvas(W, H), tg = ctx2d(t);
-    drawSelChildren(l.children, tg);
-    if (l.mask?.enabled) applyMask(tg, l, W, H);
-    g.save();
-    g.globalAlpha = l.opacity;
-    g.globalCompositeOperation = l.blend === 'pass-through' ? 'source-over' : compositeOp(l.blend);
-    g.drawImage(t, 0, 0);
-    g.restore();
-  };
-  const drawSelChildren = (children: Layer[], g: CanvasRenderingContext2D) => {
-    for (let i = 0; i < children.length; i++) {
-      const base = children[i];
-      let j = i + 1;
-      while (j < children.length && children[j].clipped) j++;
-      const clips = children.slice(i + 1, j).filter(c => c.visible);
-      i = j - 1;
-      if (!base.visible || base.opacity <= 0) continue;
-      const basePicked = picked.has(base);
-      const baseHas = !basePicked && hasPicked(base);
-      const selClips = clips.filter(hasPicked);
-      if (!basePicked && !baseHas && !selClips.length) continue;
-      if (!selClips.length) { drawSelNode(base, g); continue; }
-      const shape = createCanvas(W, H);
-      drawNode(base, ctx2d(shape), W, H, true, true);
-      const t = createCanvas(W, H), tg = ctx2d(t);
-      if (basePicked || baseHas) drawSelNode(base, tg);
-      for (const c of selClips) {
-        const ct = createCanvas(W, H);
-        drawSelNode(c, ctx2d(ct));
-        tg.globalCompositeOperation = (basePicked || baseHas) ? 'source-atop' : 'source-over';
-        tg.drawImage(ct, 0, 0);
-      }
-      tg.globalCompositeOperation = 'destination-in';
-      tg.drawImage(shape, 0, 0);
-      tg.globalCompositeOperation = 'source-over';
-      g.drawImage(t, 0, 0);
-    }
-  };
-  drawSelChildren(d.root.children, og);
-  return out;
+/** The layer a clipped one rests on (the nearest one below it that is not clipped), or null when it is not clipped. */
+function clipBaseOf(l: Layer): Layer | null {
+  if (!l.clipped || !l.parent) return null;
+  const ch = l.parent.children;
+  for (let i = ch.indexOf(l) - 1; i >= 0; i--) if (!ch[i].clipped) return ch[i];
+  return null;
 }
 
 /** Group selected targets into independent subject units (keeping layers clipped to a selected base with that base). */
 function subjectUnits(targets: Layer[]): Layer[][] {
   const picked = new Set(targets);
-  const clipBaseOf = (l: Layer): Layer | null => {
-    if (!l.clipped || !l.parent) return null;
-    const ch = l.parent.children;
-    for (let i = ch.indexOf(l) - 1; i >= 0; i--) if (!ch[i].clipped) return ch[i];
-    return null;
-  };
   const units: Layer[][] = [];
   const byBase = new Map<Layer, Layer[]>();
   for (const l of targets) {
@@ -1216,27 +1165,75 @@ function subjectUnits(targets: Layer[]): Layer[][] {
   return units;
 }
 
-/** Per-unit cropped pictures Select Subject works on, limited by any existing canvas selection. */
-function selectSubjectItems(d: Doc, targets: Layer[]): { items: { crop: HTMLCanvasElement; b: Rect }[]; selMask: HTMLCanvasElement | null } {
-  const live = targets.filter(l => !!d.find(l.id));
-  if (!live.length) return { items: [], selMask: null };
-  const selMask = d.selection ? cloneCanvas(d.selection.mask) : null;
-  const items: { crop: HTMLCanvasElement; b: Rect }[] = [];
-  for (const unit of subjectUnits(live)) {
-    const comp = renderSelectedLayers(d, unit);
-    if (selMask) {
-      const cg = ctx2d(comp);
-      cg.globalCompositeOperation = 'destination-in';
-      cg.drawImage(selMask, 0, 0);
-      cg.globalCompositeOperation = 'source-over';
-    }
-    const b = canvasContentBox(comp);
-    if (!b) continue;
-    const crop = createCanvas(b.w, b.h);
-    ctx2d(crop).drawImage(comp, -b.x, -b.y);
-    items.push({ crop, b });
+/**
+ * Where a layer can show anything, in document pixels: its pixels and as far around them as its effects reach; for a
+ * group, what it holds. Null: nowhere.
+ */
+function layerReach(l: Layer): Rect | null {
+  const r = l.isGroup
+    ? l.children.reduce<Rect | null>((a, c) => (c.visible ? rectUnion(a, layerReach(c)) : a), null)
+    : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
+  const e = hasEffects(l.effects) ? Math.ceil(effectsReach(l.effects)) : 0;
+  return r && { x: r.x - e, y: r.y - e, w: r.w + 2 * e, h: r.h + 2 * e };
+}
+
+/**
+ * A subject unit (see subjectUnits) as it shows by itself within the area `r` of the document: its layers with their
+ * masks, styles, opacity and blend modes, within the base they are clipped to when that is left out, and with the masks
+ * and opacity of the groups they are in. Null when it is hidden, by itself or by one of these.
+ */
+function renderUnit(d: Doc, unit: Layer[], r: Rect): HTMLCanvasElement | null {
+  const W = d.width, H = d.height;
+  let c = renderArea(r, g => renderChildren(unit, g, W, H));
+  for (let l = unit[0]; l !== d.root; l = l.parent!) {
+    const base = clipBaseOf(l), group = l !== unit[0];
+    if (!l.visible || (base && (!base.visible || base.opacity <= 0))) return null;
+    if (!base && !(group && (l.opacity < 1 || l.mask?.enabled))) continue;
+    const inner = c;
+    c = renderArea(r, g => {
+      if (group) g.globalAlpha = l.opacity;
+      g.drawImage(inner, r.x, r.y);
+      g.globalAlpha = 1;
+      if (group) applyMask(g, l, W, H);
+      if (!base) return;
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(renderArea(r, s => drawNode(base, s, W, H, true, true)), r.x, r.y);
+    });
   }
-  return { items, selMask };
+  return c;
+}
+
+/** How far each pixel of an area of the document is selected, 0…255. */
+function selectedIn(s: Selection, r: Rect): Uint8Array {
+  const a = readPixels(s.mask, r.x, r.y, r.w, r.h).data, out = new Uint8Array(r.w * r.h);
+  for (let i = 0; i < out.length; i++) out[i] = a[i * 4 + 3];
+  return out;
+}
+
+/** A picture Select Subject looks for a subject on, and its place in the document. */
+interface SubjectSource { crop: HTMLCanvasElement; b: Rect }
+
+/**
+ * The pictures Select Subject works on, one for each subject unit that shows anything: the box around its pixels; with a
+ * selection, around those of them that are selected. (The pictures are not cut to the selection's shape and strength:
+ * it is applied to the result, once.) Only the area where the unit can show is drawn and read, however large the
+ * document is.
+ */
+function subjectSources(d: Doc, targets: Layer[]): SubjectSource[] {
+  const s = d.selection, within = s?.bounds ?? { x: 0, y: 0, w: d.width, h: d.height };
+  const out: SubjectSource[] = [];
+  for (const unit of subjectUnits(targets.filter(l => !!d.find(l.id)))) {
+    // (the layers clipped to a base show nothing beyond it)
+    const reach = layerReach(unit[0]), area = reach && rectIntersect(reach, within);
+    const pic = area && renderUnit(d, unit, area);
+    if (!pic) continue;
+    const b = contentBounds(readPixels(pic, 0, 0, area.w, area.h).data, area.w, area.h, s && selectedIn(s, area));
+    if (!b) continue;
+    let crop = pic;
+    if (b.w < area.w || b.h < area.h) { crop = createCanvas(b.w, b.h); ctx2d(crop).drawImage(pic, -b.x, -b.y); }
+    out.push({ crop, b: { ...b, x: area.x + b.x, y: area.y + b.y } });
+  }
+  return out;
 }
 
 /** Select Subject: selection of the main subject on each selected layer (and within any existing selection). */
@@ -1245,15 +1242,22 @@ export function selectSubject() {
   if (!d) return;
   const sel = app.layersPanel.selected();
   const targets = sel.length ? sel : (d.active ? [d.active] : []);
-  const { items } = selectSubjectItems(d, targets);
-  if (!items.length) { toast(t('ai.subjectNotFound')); return; }
-  subjectDialog(t('cmd.selectSubject'), false, engine => { void runSelectSubject(d, targets, engine); }, items.length);
+  // (made once, for the price and for the work; anew when the picture or the selection has changed behind the window)
+  let made: { step: unknown; selection: unknown; list: SubjectSource[] } | null = null;
+  const sources = () => {
+    const step = d.history.entries[d.history.index];
+    if (!made || made.step !== step || made.selection !== d.selection) made = { step, selection: d.selection, list: subjectSources(d, targets) };
+    return made.list;
+  };
+  const { length } = sources();
+  if (!length) { toast(t('ai.subjectNotFound')); return; }
+  subjectDialog(t('cmd.selectSubject'), false, engine => { void runSelectSubject(d, sources, engine); }, length);
 }
 
-async function runSelectSubject(d: Doc, targets: Layer[], engine: SubjectEngine) {
+async function runSelectSubject(d: Doc, sources: () => SubjectSource[], engine: SubjectEngine) {
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
-  const { items, selMask } = selectSubjectItems(d, targets);
+  const items = sources(), within = d.selection;
   if (!items.length) { toast(t('ai.subjectNotFound')); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
@@ -1264,7 +1268,9 @@ async function runSelectSubject(d: Doc, targets: Layer[], engine: SubjectEngine)
     const results: { b: Rect; alpha: HTMLCanvasElement }[] = [];
     for (let i = 0; i < items.length; i++) {
       const { crop, b } = items[i];
-      const src = toSrgb(crop, d.colorProfile);
+      // (a cloud service is sent nothing that is not selected; what is, at full strength)
+      const shown = within && engine === 'stability' ? selectedPart(crop, selectedIn(within, b).map(v => (v ? 255 : 0))) : crop;
+      const src = toSrgb(shown, d.colorProfile);
       let note: string | undefined;
       if (items.length > 1) {
         const of = t('ai.layerOf', i + 1, items.length);
@@ -1280,9 +1286,9 @@ async function runSelectSubject(d: Doc, targets: Layer[], engine: SubjectEngine)
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
     const full = createCanvas(d.width, d.height), fg = ctx2d(full);
     for (const { b, alpha } of results) fg.drawImage(alpha, b.x, b.y);
-    if (selMask) {
+    if (within) {
       fg.globalCompositeOperation = 'destination-in';
-      fg.drawImage(selMask, 0, 0);
+      fg.drawImage(within.mask, 0, 0);
       fg.globalCompositeOperation = 'source-over';
     }
     const sel = Selection.fromMask(full);

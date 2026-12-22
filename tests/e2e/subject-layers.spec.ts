@@ -62,6 +62,17 @@ const selInfo = (page: Page, pts: [number, number][]) =>
     };
   }, pts);
 
+/** A selection drawn with rectangles, each at its own strength (0…1). */
+const selectParts = (page: Page, ...parts: { rect: [number, number, number, number]; strength: number }[]) =>
+  page.evaluate(async parts => {
+    const pp = window.__photopane, d = pp.app.doc!;
+    d.selection = pp.internals.Selection.fromDraw(d.width, d.height, g => {
+      for (const p of parts) { g.fillStyle = `rgba(255,255,255,${p.strength})`; g.fillRect(...p.rect); }
+    });
+    pp.app.update('overlay');
+    await pp.settle();
+  }, parts);
+
 test.describe('Remove Background and Select Subject on selected layers', () => {
   test('Remove Background crops to the active layer bounds instead of the whole canvas', async ({ app }) => {
     await stub(app);
@@ -103,6 +114,27 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     });
     expectColor(await app.evaluate(() => window.__photopane.pixel(40, 60)), [32, 96, 224, 255], 3, 'moved off-canvas left half visible');
     expectColor(await app.evaluate(() => window.__photopane.pixel(95, 60)), [255, 255, 255, 255], 3, 'moved right half masked');
+  });
+
+  test('Remove Background goes by what is on a layer, not by its transparent margins', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 150, background: '#ffffff' });
+      // 160 × 100 at (100, 20), opaque only in 80 × 60 at (180, 40): the left half of the layer is empty
+      const w = 160, h = 100, px = new Uint8ClampedArray(w * h * 4);
+      for (let y = 20; y < 80; y++) for (let x = 80; x < 160; x++) px.set([224, 32, 32, 255], (y * w + x) * 4);
+      await pp.addLayer({ name: 'Padded', x: 100, y: 20, width: w, height: h, pixels: px });
+    });
+
+    await runSubjectCommand(app, 'removeBg', 'Remove Background', { download: true });
+
+    // the left half of what is on the layer (180..220) is kept, the right half (220..260) masked
+    expect(await maskAlphaAt(app, 'Padded', 190, 70)).toBeGreaterThan(240);
+    expect(await maskAlphaAt(app, 'Padded', 210, 70)).toBeGreaterThan(240);
+    expect(await maskAlphaAt(app, 'Padded', 230, 70)).toBeLessThan(10);
+    expectColor(await app.evaluate(() => window.__photopane.pixel(210, 70)), [224, 32, 32, 255], 3, 'left half of the content kept');
+    expectColor(await app.evaluate(() => window.__photopane.pixel(230, 70)), [255, 255, 255, 255], 3, 'right half of the content masked');
   });
 
   test('Remove Background works on multiple selected layers in one History step and undoes together', async ({ app }) => {
@@ -227,5 +259,168 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     expect(info!.alphas[0]).toBe(0);
     expect(info!.alphas[1]).toBeGreaterThan(240);
     expect(info!.alphas[2]).toBe(0);
+  });
+
+  test('Select Subject takes a layer as it shows in its group: style, opacity, mask, what the group is clipped to', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 200, background: '#ffffff' });
+      await pp.addLayer({ name: 'Stencil', width: 280, height: 200, fill: 'rgb(200,200,200)' });
+      const inside = await pp.addLayer({
+        name: 'Inside', x: 200, y: 40, width: 100, height: 100, fill: 'rgb(32,96,224)',
+        effects: { stroke: [{ enabled: true, size: 10, position: 'outside' }] },
+      });
+      await pp.run('groupLayers');
+      // the group: half transparent, its mask hiding what is below y = 90, clipped to Stencil (x < 280)
+      const d = pp.app.doc!, group = d.layers.find(l => l.isGroup)!;
+      const m = group.addMask(d.width, d.height);
+      m.ctx.clearRect(0, 90, 400, 110);
+      m.markDirty();
+      await pp.setLayer(group.id, { opacity: 0.5, clipped: true });
+      await pp.setActiveLayer(inside.id);
+    });
+
+    await runSubjectCommand(app, 'selectSubject', 'Select Subject', { download: true });
+
+    // shown at 190..280 × 30..90, the stroke included: its left half, by half
+    const info = (await selInfo(app, [[194, 60], [225, 60], [245, 60], [225, 100], [185, 60]]))!;
+    const near = (v: number, want: number) => expect(Math.abs(v - want), `${v}, not ${want}`).toBeLessThanOrEqual(2);
+    near(info.bounds.x, 190); near(info.bounds.y, 30); near(info.bounds.w, 45); near(info.bounds.h, 60);
+    near(info.alphas[0], 128); near(info.alphas[1], 128);
+    expect(info.alphas.slice(2)).toEqual([0, 0, 0]);
+  });
+
+  test('Select Subject on a clipping mask keeps the soft edge of its base, and shows the model the layers as they blend', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 150, background: '#ffffff' });
+      // a half-transparent red base, and white clipped to it in Multiply, which leaves it red
+      const px = new Uint8ClampedArray(60 * 60 * 4);
+      for (let i = 0; i < 3600; i++) px.set([224, 32, 32, 128], i * 4);
+      await pp.addLayer({ name: 'Base', x: 180, y: 40, width: 60, height: 60, pixels: px });
+      await pp.addLayer({ name: 'Clip', fill: '#ffffff', blend: 'multiply', clipped: true });
+    });
+
+    await choose(app, 'Base', 'Clip');
+    await runSubjectCommand(app, 'selectSubject', 'Select Subject', { download: true });
+
+    // the left half of the base, exactly as opaque as the base is
+    const info = (await selInfo(app, [[195, 70], [225, 70]]))!;
+    expect(Math.abs(info.alphas[0] - 128)).toBeLessThanOrEqual(3);
+    expect(info.alphas[1]).toBe(0);
+    // red, over the mid-grey a transparent picture is given to the model on
+    expectColor(await app.evaluate(() => window.__photopane.shownToRemover(0.5, 0.5)), [176, 80, 80], 4, 'what the model was shown');
+  });
+
+  test('Select Subject takes the strength of a feathered selection once', async ({ app }) => {
+    await stub(app);
+    for (const engine of ['local', 'localFast'] as const) {
+      await app.evaluate(() => window.__photopane.newDocument({ width: 300, height: 150, background: '#c08040' }));
+      // selected in full above, by half below
+      await selectParts(app, { rect: [40, 20, 200, 50], strength: 1 }, { rect: [40, 70, 200, 50], strength: 0.5 });
+      await runSubjectCommand(app, 'selectSubject', 'Select Subject', { download: true, engine });
+
+      const info = (await selInfo(app, [[90, 40], [90, 95], [190, 40], [190, 95], [20, 95]]))!;
+      expect(info.alphas[0]).toBeGreaterThan(252);
+      expect(Math.abs(info.alphas[1] - 128), `${engine}: selected by half, ${info.alphas[1]}`).toBeLessThanOrEqual(3);
+      expect(info.alphas.slice(2)).toEqual([0, 0, 0]);
+    }
+  });
+
+  test('Select Subject reads only the area of each layer, once for the window and the work', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1500, height: 1000, background: '#ffffff' });
+      for (let i = 0; i < 3; i++) await pp.addLayer({ name: `Box ${i}`, x: 100 + i * 400, y: 300, width: 100, height: 80, fill: 'rgb(224,32,32)' });
+      // every read of pixels from now on, in its order: how many of them
+      const w = window as unknown as { reads: number[] }, proto = CanvasRenderingContext2D.prototype, real = proto.getImageData;
+      w.reads = [];
+      proto.getImageData = function (this: CanvasRenderingContext2D, x: number, y: number, rw: number, rh: number, o?: ImageDataSettings) {
+        w.reads.push(Math.abs(rw * rh));
+        return real.call(this, x, y, rw, rh, o);
+      };
+    });
+    await choose(app, 'Box 0', 'Box 1', 'Box 2');
+    await app.evaluate(() => { (window as unknown as { reads: number[] }).reads.length = 0; });
+
+    await runSubjectCommand(app, 'selectSubject', 'Select Subject', { download: true });
+
+    const info = (await selInfo(app, [[120, 340], [170, 340], [520, 340], [920, 340]]))!;
+    expect(info.alphas.map(a => a > 240)).toEqual([true, false, true, true]);
+    // up to the model's first picture (1024 × 1024): the three layers read once, and no more than their own area
+    const reads = await app.evaluate(() => (window as unknown as { reads: number[] }).reads);
+    const before = reads.slice(0, reads.indexOf(1024 * 1024)).reduce((a, n) => a + n, 0);
+    expect(reads).toContain(1024 * 1024);
+    expect(before).toBeGreaterThanOrEqual(3 * 100 * 80);
+    expect(before).toBeLessThan(1.5 * 3 * 100 * 80);
+  });
+
+  test('Select Subject goes by the selection as it is when the work starts', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 150, background: '#c08040' });
+      await pp.select({ rect: [20, 20, 80, 60] });
+      await pp.run('selectSubject');
+      // changed behind the window
+      await pp.select({ rect: [180, 40, 80, 60] });
+    });
+    const win = dialog(app, 'Select Subject');
+    await win.locator('.btn.primary').click();
+    await dialog(app, 'Model download').locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.length).toBe(2);
+    const info = (await selInfo(app, [[40, 50], [195, 70], [240, 70]]))!;
+    expect(info.alphas).toEqual([0, 255, 0]);
+  });
+
+  test('a cloud service is sent nothing outside the selection, and its strength counts once', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 150, background: '#e02020' });
+      // blue between the two parts of the selection: within the box around it, but not selected
+      await pp.fillRect(undefined, { x: 125, y: 20, w: 30, h: 100 }, '#1428e6');
+      (pp.app.settings as { ai?: Record<string, unknown> }).ai = { stabilityKey: 'sk-test-key' };
+      // the service stood in for: the picture comes back as it was sent, all of it the subject
+      const w = window as unknown as { uploads: Blob[] }, real = window.fetch.bind(window);
+      w.uploads = [];
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.startsWith('https://api.stability.ai/')) return real(input, init);
+        if (url.endsWith('/v1/user/balance')) return Response.json({ credits: 100 });
+        const image = (init!.body as FormData).get('image') as Blob;
+        w.uploads.push(image);
+        return new Response(image, { headers: { 'content-type': 'image/png' } });
+      };
+    });
+    await selectParts(app, { rect: [40, 20, 80, 100], strength: 1 }, { rect: [160, 20, 80, 100], strength: 0.5 });
+    await app.evaluate(() => window.__photopane.run('selectSubject'));
+    const win = dialog(app, 'Select Subject');
+    await win.locator('select').selectOption('stability');
+    await expect(win).toContainText('Cost: 5 credits');
+    await win.locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.length).toBe(3);
+    await expect(app.locator('.busy')).toHaveCount(0);
+
+    const info = (await selInfo(app, [[80, 70], [140, 70], [200, 70], [270, 70]]))!;
+    expect(info.alphas[0]).toBeGreaterThan(252);
+    expect(info.alphas[1]).toBe(0);
+    expect(Math.abs(info.alphas[2] - 128), `selected by half: ${info.alphas[2]}`).toBeLessThanOrEqual(3);
+    expect(info.alphas[3]).toBe(0);
+    const sent = await app.evaluate(async () => {
+      const uploads = (window as unknown as { uploads: Blob[] }).uploads, bmp = await createImageBitmap(uploads[0]);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      const g = c.getContext('2d', { willReadFrequently: true })!;
+      g.drawImage(bmp, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let blue = 0, red = 0;
+      for (let p = 0; p < d.length; p += 4) { if (d[p + 2] > 80) blue++; else if (d[p] > 200 && d[p + 3] > 250) red++; }
+      return { count: uploads.length, blue, red };
+    });
+    // (what is selected is sent as it is, the part selected by half too)
+    expect(sent).toEqual({ count: 1, blue: 0, red: 2 * 80 * 100 });
   });
 });

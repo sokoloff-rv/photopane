@@ -595,6 +595,20 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
   } finally { space = outer; }
 }
 
+/**
+ * What `draw` draws of the document's layers within its area `r`, at full size, on a canvas of that area's size: the
+ * temporary canvases are no larger either, so a small layer of a large photo costs as much as it is large. `draw` gets
+ * a context in document coordinates, for renderChildren, drawNode and applyMask.
+ */
+export function renderArea(r: Box, draw: (g: CanvasRenderingContext2D) => void): HTMLCanvasElement {
+  const c = createCanvas(r.w, r.h), g = ctx2d(c), outer = space;
+  space = { w: c.width, h: c.height, sx: 1, sy: 1, ox: -r.x, oy: -r.y };
+  g.setTransform(1, 0, 0, 1, -r.x, -r.y);
+  try { draw(g); } finally { space = outer; }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  return c;
+}
+
 /** Render a single layer (with mask/effects) into a document-sized canvas. */
 export function renderLayerAlone(l: Layer, W: number, H: number): HTMLCanvasElement {
   const c = createCanvas(W, H);

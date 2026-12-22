@@ -102,6 +102,8 @@ const toBase64 = (b: Uint8Array): string => {
 export function installTestHooks(app: App) {
   const memory = new Map<string, MemoryFile>();
   const downloads: { name: string; bytes: Uint8Array }[] = [];
+  /** the picture the stand-in background remover was given last, as the model takes it (see stubModels) */
+  let shownLast: { id: string; w: number; h: number; data: Float32Array } | null = null;
 
   /**
    * Everything the app has left to draw is drawn: its redraw for the next frame is done at once (App.flushPending), so
@@ -207,10 +209,9 @@ export function installTestHooks(app: App) {
      * replaced by one that answers at once, and a model's file by `bytes` zero bytes "downloaded" without the network.
      * The stand-in upscalers enlarge by repeating pixels (4×; RealPLKSR 2x: 2×), each first averaged with its eight
      * neighbours, and move every colour halfway to mid-grey (v → v / 2 + 64 or so), which a test can tell from the
-     * picture as it was; the background removers find
-     * the subject in the left half of the picture. `cacheRefuses`: the browser does not keep the files (its storage
-     * is full). Returns the counts, kept up to date: files downloaded and models loaded, by model; runs; workers
-     * started and terminated.
+     * picture as it was; the background removers find the subject in the left half of the picture (what they were shown:
+     * `shownToRemover`). `cacheRefuses`: the browser does not keep the files (its storage is full). Returns the counts,
+     * kept up to date: files downloaded and models loaded, by model; runs; workers started and terminated.
      */
     stubModels(o: { bytes?: number; cacheRefuses?: boolean } = {}) {
       const size = o.bytes ?? 3 * 1_048_576 + 17;
@@ -269,8 +270,9 @@ export function installTestHooks(app: App) {
         }
         return { name: 'output', type: 'float32', dims: [1, 3, H, W], data: out.buffer };
       };
-      const matte = (id: string, inp: { dims: number[] }) => {
+      const matte = (id: string, inp: { dims: number[]; data: ArrayBuffer }) => {
         const [, , h, w] = inp.dims, out = new Float32Array(w * h);
+        shownLast = { id, w, h, data: new Float32Array(inp.data) };
         // (BiRefNet answers in logits, IS-Net in 0…1)
         const yes = id === 'birefnet' ? 12 : 1, no = id === 'birefnet' ? -12 : 0;
         for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = x < w / 2 ? yes : no;
@@ -302,6 +304,16 @@ export function installTestHooks(app: App) {
         return w as unknown as Worker;
       });
       return stats;
+    },
+    /**
+     * The colour the stand-in background remover was last shown at a point of its picture (0…1 across and down); where
+     * the picture is transparent it lies on mid-grey (see ai/matting.ts).
+     */
+    shownToRemover(x: number, y: number): [number, number, number] {
+      if (!shownLast) throw new Error('no background remover has run');
+      const { id, w, h, data } = shownLast, p = Math.floor(y * h) * w + Math.floor(x * w);
+      const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+      return [0, 1, 2].map(c => { const v = data[c * w * h + p]; return Math.round(id === 'birefnet' ? (v * std[c] + mean[c]) * 255 : v * 256 + 128); }) as [number, number, number];
     },
 
     /** Resolves once pending changes are on the screen. */

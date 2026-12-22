@@ -185,11 +185,11 @@ function roomFor(r: Rect, fx: LayerEffects, held: Rect): Rect | null {
 }
 
 /** The area a layer's effects are made over at full size, and the key of the result there. `held`: see heldArea. */
-function fullArea(l: Layer, held: Rect, o: ComposeOpts): { R: Rect; key: string } | null {
+function fullArea(l: Layer, held: Rect, W: number, H: number, o: ComposeOpts): { R: Rect; key: string } | null {
   const fx = l.effects;
   const R = roomFor(l.isGroup ? held : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height }, fx, held);
   if (!R) return null;
-  return { R, key: `${l.version}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${l.mask ? l.mask.enabled : ''}` };
+  return { R, key: `${l.version}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${W}x${H}|${l.mask ? l.mask.enabled : ''}` };
 }
 
 function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
@@ -220,7 +220,7 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D, g: CanvasR
     if (!ab) return;
     R = roomFor({ x: ab.x - ox, y: ab.y - oy, w: ab.w, h: ab.h }, fx, held);
   } else {
-    const a = fullArea(l, held, o);
+    const a = fullArea(l, held, W, H, o);
     R = a && a.R;
     if (a && !l.isGroup) key = a.key;
   }
@@ -240,7 +240,7 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D, g: CanvasR
  * around them as the effects reach (a layer's canvas is often much larger than what is on it). `doc`: the document, and
  * bounds: see effectsOf, both in c's pixels.
  */
-function make(c: HTMLCanvasElement, R: Rect, fx: LayerEffects, doc: Rect, bounds: Rect | null, fill: number, o: ComposeOpts): { made: Made; x: number; y: number } {
+function make(c: HTMLCanvasElement, R: Rect, fx: LayerEffects, doc: DocArea, bounds: Rect | null, fill: number, o: ComposeOpts): { made: Made; x: number; y: number } {
   let src = crop(c, R);
   const b = alphaBounds(src);
   if (!b) return { made: { w: 0, h: 0, src: null, steps: [] }, x: R.x, y: R.y };
@@ -250,7 +250,7 @@ function make(c: HTMLCanvasElement, R: Rect, fx: LayerEffects, doc: Rect, bounds
     src = crop(src, T);
     R = { x: R.x + T.x, y: R.y + T.y, w: T.w, h: T.h };
   }
-  const at = (r: Rect) => ({ ...r, x: r.x - R.x, y: r.y - R.y });
+  const at = <T extends Rect>(r: T) => ({ ...r, x: r.x - R.x, y: r.y - R.y });
   return { made: effectsOf(src, fx, at(doc), bounds && at(bounds), fill, o.op, !!o.shape), x: R.x, y: R.y };
 }
 
@@ -260,7 +260,7 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   const CW = shape.canvas.width, CH = shape.canvas.height;
   // the full-size result still holds (another layer is the one changing): shown reduced, as it is
   const live = previews.has(l.id);
-  const fa = !live && !l.isGroup ? fullArea(l, heldArea(l, W, H, null), o) : null;
+  const fa = !live && !l.isGroup ? fullArea(l, heldArea(l, W, H, null), W, H, o) : null;
   const hit = fa ? cache.get(l) : undefined;
   if (fa && hit && hit.key === fa.key) {
     compose(g, hit.made, { x: hit.x * sp.sx + sp.ox + o.x, y: hit.y * sp.sy + sp.oy + o.y, sx: sp.sx, sy: sp.sy }, o.opacity, content);
@@ -292,7 +292,7 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
       if (b) bounds = { x: b.x * sp.sx + sp.ox, y: b.y * sp.sy + sp.oy, w: b.w * sp.sx, h: b.h * sp.sy };
     }
     const dx = Math.floor(sp.ox), dy = Math.floor(sp.oy);
-    const doc = { x: dx, y: dy, w: Math.ceil(W * sp.sx + sp.ox) - dx, h: Math.ceil(H * sp.sy + sp.oy) - dy };
+    const doc = { x: dx, y: dy, w: Math.ceil(W * sp.sx + sp.ox - 0.01) - dx, h: Math.ceil(H * sp.sy + sp.oy - 0.01) - dy, mixed: k < 1 ? 1 : 0 };
     kept = { key, ...make(shape.canvas, R, fx, doc, bounds, fillOf(l), o) };
     if (key) previewCache.set(l, kept);
   }
@@ -371,18 +371,64 @@ function contentBounds(l: Layer, W: number, H: number): Rect | null {
 /* ---------- the effects ---------- */
 
 /**
+ * The document's area in the pixels effects are made from. `mixed`: how many of its pixels at each edge hold some of
+ * what lies past it too (a layer reduced into the preview).
+ */
+interface DocArea extends Rect { mixed?: number }
+
+/**
+ * The shape effects are made from: src (its alpha A, changed here with it) with what lies past the document's edge
+ * (`doc`: its area in src) counted only where the layer crosses that edge, a pixel out there no more opaque than the
+ * document's pixel nearest to it. So a shadow goes on to the edge without a gap, and no inner stroke runs along it;
+ * while a part erased or hidden up to the edge has no shadow, glow or stroke there: its pixels past the edge are still
+ * kept, where no tool reaches them. Returns a canvas with that alpha (out there of no colour), src itself when nothing
+ * changes.
+ */
+function crossing(src: HTMLCanvasElement, A: Uint8Array, doc: DocArea): HTMLCanvasElement {
+  const w = src.width, h = src.height, r = doc.x + doc.w, b = doc.y + doc.h, e = doc.mixed ?? 0;
+  const past = [{ x: 0, y: 0, w, h: doc.y }, { x: 0, y: b, w, h: h - b }, { x: 0, y: doc.y, w: doc.x, h: doc.h }, { x: r, y: doc.y, w: w - r, h: doc.h }]
+    .map(p => p.w > 0 && p.h > 0 && rectIntersect(p, { x: 0, y: 0, w, h })).filter(p => !!p);
+  // (the nearest column of each; one that src does not hold has nothing of the layer)
+  const near = Int32Array.from({ length: past.length ? w : 0 }, (_, x) => { const n = Math.max(doc.x + e, Math.min(r - 1 - e, x)); return n >= 0 && n < w ? n : -1; });
+  let g: CanvasRenderingContext2D | null = null;
+  for (const p of past) {
+    let x0 = w, x1 = -1, y0 = h, y1 = -1;
+    for (let y = p.y; y < p.y + p.h; y++) {
+      const ny = Math.max(doc.y + e, Math.min(b - 1 - e, y)), row = ny >= 0 && ny < h ? ny * w : -1;
+      for (let x = p.x, i = y * w + x; x < p.x + p.w; x++, i++) {
+        const most = row >= 0 && near[x] >= 0 ? A[row + near[x]] : 0;
+        if (A[i] <= most) continue;
+        A[i] = most;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        y1 = y;
+      }
+    }
+    if (x1 < 0) continue;
+    g ??= ctx2d(crop(src, { x: 0, y: 0, w, h }));
+    const img = g.createImageData(x1 - x0 + 1, y1 - y0 + 1), d = img.data;
+    for (let y = y0, j = 3; y <= y1; y++) for (let x = x0, i = y * w + x; x <= x1; x++, i++, j += 4) d[j] = A[i];
+    g.putImageData(img, x0, y0);
+  }
+  return g ? g.canvas : src;
+}
+
+/**
  * Make the effects of the layer's pixels `src`, in the order they are drawn: drop shadows (the bottom one first), the
  * outer glow, the outer bevel and the strokes' outer parts below the pixels; the pixels at the fill's opacity in the
  * layer's mode `op` with the effects inside them (gradient and color overlays, satin, inner glow, inner shadows, inner
  * bevel); the strokes' inner parts on top. `bounds`: those of the content in src, which gradients follow (found in
  * src when null: within `doc`, the document's area there, as src may hold a part of what lies past it). `clip`: src is
- * the shape of a clipping mask's base, its pixels given when drawing.
+ * the shape of a clipping mask's base, its pixels given when drawing. All are made from the shape crossing gives; the
+ * pixels are drawn as they are.
  */
-function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, doc: Rect, bounds: Rect | null, fill: number, op: GlobalCompositeOperation, clip: boolean): Made {
+function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, doc: DocArea, bounds: Rect | null, fill: number, op: GlobalCompositeOperation, clip: boolean): Made {
   const w = src.width, h = src.height;
   const data = ctx2d(src).getImageData(0, 0, w, h);
   const A = new Uint8Array(w * h);
   for (let i = 0; i < A.length; i++) A[i] = data.data[i * 4 + 3];
+  const from = crossing(src, A, doc);
   const steps: Step[] = [];
 
   // 1. below the pixels
@@ -390,10 +436,10 @@ function effectsOf(src: HTMLCanvasElement, fx: LayerEffects, doc: Rect, bounds: 
   const cover = op === 'source-over' ? fill : 0;
   let kept: Float32Array | null | undefined;
   const keep = () => (kept === undefined ? (kept = underShape(A, w, h, cover)) : kept);
-  for (const s of on(fx.dropShadow).reverse()) addPart(steps, dropShadow(src, A, s, s.knockout ? keep() : null), modeOf(s.blend, s.color), s.opacity);
+  for (const s of on(fx.dropShadow).reverse()) addPart(steps, dropShadow(from, A, s, s.knockout ? keep() : null), modeOf(s.blend, s.color), s.opacity);
   const ow = fx.outerGlow;
-  if (ow.enabled) addPart(steps, coverageCanvas(outerGlow(src, A, ow, cover < 1 ? keep() : null), w, h, ow.color), modeOf(ow.blend, ow.color), ow.opacity);
-  const bevel = fx.bevel.enabled ? bevelMaps(src, A, w, h, fx.bevel) : null;
+  if (ow.enabled) addPart(steps, coverageCanvas(outerGlow(from, A, ow, cover < 1 ? keep() : null), w, h, ow.color), modeOf(ow.blend, ow.color), ow.opacity);
+  const bevel = fx.bevel.enabled ? bevelMaps(from, A, w, h, fx.bevel) : null;
   if (bevel && fx.bevel.style !== 'inner') bevelParts(steps, bevel.outerHL, bevel.outerSH, fx.bevel, w, h);
   if (usesBounds(fx)) bounds ??= boundsIn(A, w, h, doc) ?? { x: 0, y: 0, w, h };
   const dist = distances(A, w, h);

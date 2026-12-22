@@ -69,16 +69,21 @@ describe('the area a layer with effects is drawn on', () => {
   });
 });
 
+/** What the row y = 20 of a picture shows from the left: r the stroke, b the layer, a dot nothing. */
+function rowOf(d: Doc) {
+  const c = d.composite();
+  let s = '';
+  for (let x = 0; x < d.width; x++) { const [r, , b, a] = pixelOf(c, x, 20); s += !a ? '.' : r > 200 && b < 60 ? 'r' : b > 200 && r < 60 ? 'b' : '?'; }
+  return s;
+}
+function docOf(...ls: Layer[]) {
+  const d = new Doc('Test', 60, 40);
+  for (const l of ls) { d.root.children.push(l); l.parent = d.root; }
+  return d;
+}
+const row = (...ls: Layer[]) => rowOf(docOf(...ls));
+
 describe('an inner stroke of 6 px next to the picture\'s edge', () => {
-  /** What the row y = 20 of a 60 × 40 picture shows from the left: r the stroke, b the layer, a dot nothing. */
-  const row = (...ls: Layer[]) => {
-    const d = new Doc('Test', 60, 40);
-    for (const l of ls) { d.root.children.push(l); l.parent = d.root; }
-    const c = d.composite();
-    let s = '';
-    for (let x = 0; x < 60; x++) { const [r, , b, a] = pixelOf(c, x, 20); s += !a ? '.' : r > 200 && b < 60 ? 'r' : b > 200 && r < 60 ? 'b' : '?'; }
-    return s;
-  };
   // (its last pixel is half covered)
   it('runs along the edge a layer ends at', () => {
     expect(row(box(0, 0, 30, 40))).toBe('rrrrr?' + 'b'.repeat(18) + '?rrrrr' + '.'.repeat(30));
@@ -93,6 +98,44 @@ describe('an inner stroke of 6 px next to the picture\'s edge', () => {
     const g = inGroup(plain(-3, 20), plain(17, 20));
     g.effects = box(0, 0, 1, 1).effects;
     expect(row(g)).toBe('rr?' + 'b'.repeat(28) + '?rrrrr' + '.'.repeat(23));
+  });
+});
+
+describe('an outer stroke of 6 px next to the picture\'s edge', () => {
+  const outer = (x: number, y: number, w: number, h: number, position: StrokeFx['position'] = 'outside') => {
+    const l = box(x, y, w, h);
+    l.effects.stroke[0].position = position;
+    return l;
+  };
+  /** A layer far past every edge, emptied from x0 to x1 (in the picture) over the picture's height. */
+  const emptied = (x0: number, x1: number, position?: StrokeFx['position']) => {
+    const l = outer(-30, -30, 120, 100, position);
+    l.content.ctx.clearRect(x0 + 30, 30, x1 - x0, 40);
+    return l;
+  };
+  // (its last pixel is half covered: seen as red here, over nothing)
+  it('does not come in from what lies past an edge the layer is emptied up to', () => {
+    expect(row(emptied(0, 30))).toBe('.'.repeat(24) + 'r'.repeat(6) + 'b'.repeat(30));
+    expect(row(emptied(30, 60))).toBe('b'.repeat(30) + 'r'.repeat(6) + '.'.repeat(24));
+    // (a center stroke: 3 px outside, 3 within, both along the edge of what is left alone)
+    expect(row(emptied(0, 30, 'center'))).toMatch(/^\.{26,27}r{5,6}\??b{27,28}$/);
+    // (upwards and downwards too: emptied over the whole picture, nothing is left in it)
+    expect(row(emptied(0, 60))).toBe('.'.repeat(60));
+  });
+  it('comes in along with the layer where it crosses the edge, and not from a layer wholly past it', () => {
+    expect(row(outer(-20, 5, 40, 13))).toBe('r'.repeat(25) + '.'.repeat(35));
+    expect(row(outer(-20, 0, 18, 40))).toBe('.'.repeat(60));
+  });
+  it('is made anew when the picture\'s edge moves and the layer does not', () => {
+    // (emptied up to the right edge; the picture then made 3 px wider, the layer 6 px past its first edge)
+    const l = outer(-30, -30, 96, 100), d = docOf(l);
+    l.content.ctx.clearRect(40 + 30, 30, 20, 40);
+    const was = rowOf(d);
+    expect(was).toBe('b'.repeat(40) + 'r'.repeat(6) + '.'.repeat(14));
+    d.width = 63; d.invalidate();
+    expect(rowOf(d)).toBe('b'.repeat(40) + 'r'.repeat(6) + '.'.repeat(8) + 'r'.repeat(6) + 'bbb');
+    d.width = 60; d.invalidate();
+    expect(rowOf(d)).toBe(was);
   });
 });
 

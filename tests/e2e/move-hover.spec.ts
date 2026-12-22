@@ -83,7 +83,7 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
     expect(await edges(app)).toEqual([]);
   });
 
-  test('hit-testing respects layer masks, clipping masks, group masks and opacity', async ({ app }) => {
+  test('hit-testing respects layer masks, clipping masks and opacity', async ({ app }) => {
     await app.evaluate(async () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 320, height: 220, background: null });
@@ -131,6 +131,205 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
     await app.mouse.down();
     await app.mouse.up();
     expect(await activeName(app)).toBe('Photo');
+  });
+
+  /**
+   * The layer Auto-Select takes with a click at a point (Back, active before each, covers the picture). The mouse
+   * moves off between, so that a click is never taken for a double one.
+   */
+  async function taken(app: Page, x: number, y: number) {
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'Back')!.id); });
+    const p = await moveTo(app, x, y);
+    await app.mouse.down();
+    await app.mouse.up();
+    await app.mouse.move(p.x + 3, p.y + 3);
+    return activeName(app);
+  }
+
+  /**
+   * On Back, which covers a picture of 400 × 220: a group G of Left (20…100), Middle (140…220) and Right (260…380), all
+   * 60…120 high, and Wide (20…380, 150…200) with Photo (150…210) clipped to it. The group's mask hides 120…300, so
+   * Middle and Photo, and the left third of Right, while it shows something on both sides of them.
+   */
+  async function maskedGroup(app: Page) {
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app;
+      await pp.newDocument({ width: 400, height: 220, background: null });
+      a.settings.snap = false;
+      await pp.addLayer({ name: 'Back', x: 0, y: 0, width: 400, height: 220, fill: '#2244aa' });
+      const kids = [
+        await pp.addLayer({ name: 'Left', x: 20, y: 60, width: 80, height: 60, fill: '#cc3333' }),
+        await pp.addLayer({ name: 'Middle', x: 140, y: 60, width: 80, height: 60, fill: '#33aa55' }),
+        await pp.addLayer({ name: 'Right', x: 260, y: 60, width: 120, height: 60, fill: '#ddaa33' }),
+        await pp.addLayer({ name: 'Wide', x: 20, y: 150, width: 360, height: 50, fill: '#888888' }),
+        await pp.addLayer({ name: 'Photo', x: 150, y: 150, width: 60, height: 50, fill: '#ffffff', clipped: true }),
+      ];
+      a.layersPanel.setSelected(a.doc!, kids.map(k => a.doc!.find(k.id)!));
+      await pp.run('groupLayers');
+      await pp.select({ rect: [120, 0, 180, 220] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      a.doc!.editMask = false;
+      a.viewport.setZoom(1);
+      await pp.setTool('move');
+      await pp.settle();
+    });
+  }
+
+  test('a layer the mask of its group hides is not taken: what is seen there is, though the mask shows layers on both sides of it', async ({ app }) => {
+    await maskedGroup(app);
+    expect(await taken(app, 60, 90)).toBe('Left');
+    expect(await taken(app, 180, 90), 'where Middle is hidden').toBe('Back');
+    expect(await taken(app, 280, 90), 'the hidden part of Right').toBe('Back');
+    expect(await taken(app, 340, 90), 'the part of Right that shows').toBe('Right');
+    expect(await taken(app, 60, 175)).toBe('Wide');
+    expect(await taken(app, 180, 175), 'where Photo is hidden: the box around what shows of Wide').toBe('Wide');
+
+    // hovered, the frame says so too, and a drag there moves Back, not the hidden layer
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'Left')!.id); });
+    const p = await moveTo(app, 180, 90);
+    await expect.poll(() => edges(app)).toEqual([{ x: 0, y: 0, w: 400, h: 220, hover: true }]);
+    await app.mouse.down();
+    await app.mouse.move(p.x + 30, p.y + 10, { steps: 4 });
+    await app.mouse.up();
+    expect(await activeName(app)).toBe('Back');
+    expect(await layerPos(app, 'Back')).toEqual([30, 10]);
+    expect(await layerPos(app, 'Middle')).toEqual([140, 60]);
+
+    // the mask turned off: the layers are seen, and taken
+    await app.evaluate(async () => {
+      const pp = window.__photopane, g = pp.app.doc!.layers.find(l => l.isGroup)!;
+      g.mask!.enabled = false; g.touch();
+      pp.app.commit('h.layerProps');
+      await pp.settle();
+    });
+    expect(await taken(app, 180, 90)).toBe('Middle');
+    expect(await taken(app, 180, 175)).toBe('Photo');
+  });
+
+  test('a layer hidden by the mask of an outer group is not taken either; the mask changed, it is', async ({ app }) => {
+    await maskedGroup(app);
+    // (the layers in a group of their own within the masked one)
+    await app.evaluate(async () => {
+      const pp = window.__photopane, a = pp.app, d = a.doc!;
+      const g = d.layers.find(l => l.isGroup)!;
+      const kids = ['Left', 'Middle', 'Right'].map(n => d.layers.find(l => l.name === n)!);
+      d.setActive(kids[0]);
+      a.layersPanel.setSelected(d, kids);
+      await pp.run('groupLayers');
+      if (d.active!.parent !== g) throw new Error('the inner group is not in the masked one');
+      await pp.settle();
+    });
+    expect(await taken(app, 60, 90)).toBe('Left');
+    expect(await taken(app, 180, 90)).toBe('Back');
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, g = d.layers.find(l => l.isGroup && l.mask)!, m = g.mask!;
+      m.ctx.fillStyle = '#fff'; m.ctx.fillRect(120 - m.x, 0 - m.y, 180, 130);
+      m.markDirty(); g.touch();
+      pp.app.commit('h.layerProps');
+      await pp.settle();
+    });
+    expect(await taken(app, 180, 90), 'the mask painted over there').toBe('Middle');
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.layers.find(l => l.isGroup && l.mask)!.mask!.ctx.getImageData(180, 90, 1, 1).data[3])).toBe(0);
+    expect(await taken(app, 180, 90), 'undone').toBe('Back');
+  });
+
+  test('moving over a large masked group reads its mask once, not at every move of the pointer', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1600, height: 1200, background: '#ffffff' });
+      pp.app.settings.snap = false;
+      await pp.addLayer({ name: 'Photo', x: 0, y: 0, width: 1600, height: 1200, fill: '#33aa55' });
+      await pp.run('groupLayers');
+      await pp.select({ ellipse: [40, 40, 1520, 1120] });
+      await pp.run('maskFromSel');
+      await pp.select(null);
+      pp.app.doc!.editMask = false;
+      await pp.setTool('move');
+      await pp.settle();
+      // how many pixels are read back from now on
+      const proto = CanvasRenderingContext2D.prototype, get = proto.getImageData;
+      (window as any).read = 0;
+      proto.getImageData = function (this: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ...o: any[]) {
+        (window as any).read += Math.abs(w * h);
+        return (get as any).call(this, x, y, w, h, ...o);
+      } as typeof get;
+    });
+    const read = () => app.evaluate(() => (window as any).read as number);
+    await moveTo(app, 700, 600);
+    await expect.poll(() => edges(app)).toMatchObject([{ hover: true }]);
+    const first = await read();
+    for (let i = 1; i <= 10; i++) await moveTo(app, 700 + 20 * i, 600 + 10 * i);
+    expect(await edges(app)).toMatchObject([{ hover: true }]);
+    expect(await read() - first, 'pixels read by ten more moves').toBeLessThan(1000);
+  });
+
+  test('the picture scrolled or zoomed under a still pointer: the frame is around the layer a drag then moves', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 3000, background: null });
+      pp.app.settings.snap = false;
+      for (let i = 0; i < 6; i++) await pp.addLayer({ name: `L${i}`, x: 40, y: 100 + 480 * i, width: 320, height: 300, fill: '#33aa55' });
+      pp.app.viewport.setZoom(1);
+      await pp.setTool('move');
+      await pp.settle();
+    });
+    const box = (i: number) => [{ x: 40, y: 100 + 480 * i, w: 320, h: 300, hover: true }];
+    /** What lies under the pointer now: the layer's number, or -1. */
+    let p = { x: 0, y: 0 };
+    const under = () => app.evaluate(([x, y]) => {
+      const v = window.__photopane.app.viewport, r = v.el.getBoundingClientRect(), q = v.toDoc(x - r.left, y - r.top), i = Math.floor((q.y - 100) / 480);
+      return q.x >= 40 && q.x < 360 && i >= 0 && i < 6 && q.y - 100 - 480 * i < 300 ? i : -1;
+    }, [p.x, p.y] as const);
+    const wheel = async (dy: number) => { await app.mouse.wheel(0, dy); await app.evaluate(() => window.__photopane.settle()); };
+    const view = await app.evaluate(() => window.__photopane.toScreen(200, 0).x);
+    const mid = await app.evaluate(() => { const r = window.__photopane.app.viewport.el.getBoundingClientRect(); return r.top + r.height / 2; });
+    p = { x: view, y: mid };
+    await app.mouse.move(p.x, p.y);
+    // (brought onto a layer, whichever the picture's middle is)
+    for (let i = 0; i < 12 && (await under()) < 0; i++) await wheel(60);
+    const a = await under();
+    expect(a).toBeGreaterThanOrEqual(0);
+    await app.mouse.move(p.x + 1, p.y);
+    p.x += 1;
+    await expect.poll(() => edges(app)).toEqual(box(a));
+
+    // scrolled onto the gap below it: no frame; and on to the next layer: its frame
+    for (let i = 0; i < 12 && (await under()) === a; i++) await wheel(60);
+    expect(await under()).toBe(-1);
+    await expect.poll(() => edges(app)).toEqual([]);
+    for (let i = 0; i < 12 && (await under()) < 0; i++) await wheel(60);
+    const b = await under();
+    expect(b).toBe(a + 1);
+    await expect.poll(() => edges(app)).toEqual(box(b));
+
+    // zoomed out from the keyboard, around the middle of the view: the layer under the pointer then, if any
+    for (let i = 0; i < 3; i++) {
+      await app.keyboard.press('Control+-');
+      await app.evaluate(() => window.__photopane.settle());
+      const n = await under();
+      await expect.poll(() => edges(app)).toEqual(n < 0 ? [] : box(n));
+    }
+    for (let i = 0; i < 12 && (await under()) < 0; i++) await wheel(30);
+    const c = await under();
+    await expect.poll(() => edges(app)).toEqual(box(c));
+    await app.mouse.down();
+    await app.mouse.move(p.x + 20, p.y, { steps: 4 });
+    await app.mouse.up();
+    expect(await activeName(app)).toBe(`L${c}`);
+  });
+
+  test('scrolled after a drag, before the pointer moves again, the picture shows no frame', async ({ app }) => {
+    await twoBoxes(app);
+    const p = await moveTo(app, 200, 110);
+    await expect.poll(() => edges(app)).toHaveLength(1);
+    await app.mouse.down();
+    await app.mouse.move(p.x + 10, p.y, { steps: 3 });
+    await app.mouse.up();
+    await app.mouse.wheel(0, 20);
+    await app.waitForTimeout(400);
+    expect(await edges(app)).toEqual([]);
   });
 
   test('Auto-Select off disables hover highlight; holding Ctrl temporarily enables it under a stationary pointer', async ({ app }) => {
@@ -211,6 +410,21 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
       { x: 30, y: 30, w: 60, h: 50, hover: true },
       { x: 170, y: 80, w: 70, h: 60, hover: true },
     ]);
+
+    // linked, with only B selected: the one hovered brings the other along
+    await app.evaluate(() => window.__photopane.run('linkLayers'));
+    await row(app, 'B').click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['B']);
+    const both = [{ x: 30, y: 30, w: 60, h: 50, hover: true }, { x: 170, y: 80, w: 70, h: 60, hover: true }];
+    const sorted = async () => (await edges(app)).sort((a, b) => a.x - b.x);
+    await moveTo(app, 60, 55);
+    await expect.poll(sorted, { message: 'A hovered' }).toEqual(both);
+    await moveTo(app, 200, 110);
+    await expect.poll(sorted, { message: 'B hovered' }).toEqual(both);
+    // the link taken off: each alone
+    await app.evaluate(() => window.__photopane.run('linkLayers'));
+    await moveTo(app, 60, 55);
+    await expect.poll(sorted).toEqual([both[0]]);
   });
 
   test('hover uses layer bounds (transparent interior and text gaps) and delays only the first boundary', async ({ app }) => {

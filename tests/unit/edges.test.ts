@@ -209,6 +209,35 @@ describe('a group\'s mask, with one of its layers reaching past the mask\'s canv
     expect(edgesOf(g, d)).toEqual({ x: 350, y: 80, w: 60, h: 40 });
   });
 
+  it('what the mask reveals within a box is read from its pixels once, and again only after the mask changes or moves', () => {
+    const { d, g, a } = masked();
+    const m = g.mask!, box = pixelBounds(a, d)!, wide = { x: 100, y: 80, w: 290, h: 40 };
+    const seen = (u: Rect) => groupReveal(g, u, d, 'normal', true);
+    expect([seen(box), seen(wide)]).toEqual([null, { x: 350, y: 80, w: 40, h: 40 }]);
+    // asked again (the pointer moving over the group), with another layer in the group changed meanwhile
+    let was = reads;
+    for (let i = 0; i < 5; i++) expect([seen(box), seen(wide)]).toEqual([null, { x: 350, y: 80, w: 40, h: 40 }]);
+    a.touch();
+    seen(box);
+    expect(reads - was, 'reads while the mask stays as it is').toBe(0);
+    // a part of the mask painted where A lies: read again, once
+    m.ctx.fillStyle = '#fff'; m.ctx.fillRect(110, 90, 20, 10); g.touch(); d.invalidate();
+    was = reads;
+    expect(seen(box)).toEqual({ x: 110, y: 90, w: 20, h: 10 });
+    expect(reads - was).toBeGreaterThan(0);
+    was = reads;
+    expect(seen(box)).toEqual({ x: 110, y: 90, w: 20, h: 10 });
+    expect(reads - was).toBe(0);
+    // moved, with the group
+    m.x += 5; g.touch(); d.invalidate();
+    expect(seen(box)).toEqual({ x: 115, y: 90, w: 20, h: 10 });
+    // turned off, and on again
+    m.enabled = false; g.touch();
+    expect(seen(box)).toBeUndefined();
+    m.enabled = true; g.touch();
+    expect(seen(box)).toEqual({ x: 115, y: 90, w: 20, h: 10 });
+  });
+
   it('a layer past the canvas\'s bottom edge leaves a hidden one higher up hidden (they are not cut as one box)', () => {
     const { d, g, b } = masked();
     paint(d, b, { x: 370, y: 80, w: 40, h: 40 }, 'erase');

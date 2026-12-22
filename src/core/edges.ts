@@ -313,8 +313,31 @@ export function groupReveal(l: Layer, u: Rect, doc: Changes, mode: EdgeMode = 'n
   const r = revealedBounds(l, m, doc, mode);
   if (!exact) return m.fill === 255 ? rectUnion(r && rectIntersect(u, r), beyond(u, m.bounds())) : r;
   const part = r && rectIntersect(u, r);
-  const shown = part && scanBounds((x, y, w, h) => readPixels(m.canvas, x - m.x, y - m.y, w, h).data, part);
+  const shown = part && revealedIn(l, m, part);
   return m.fill === 255 ? rectUnion(shown, beyond(u, m.bounds())) : shown;
+}
+
+/**
+ * What each group's mask reveals within the boxes asked about (by their place and size), as read from its pixels: kept
+ * while the mask stays as it is (its canvas and place, and the group's version, which every change to the mask raises).
+ * A large mask takes tens of milliseconds to read, and Auto-Select asks at every move of the pointer.
+ */
+const revealed = new WeakMap<Surface, { canvas: HTMLCanvasElement; x: number; y: number; ver: number; parts: Map<string, Rect | null> }>();
+
+/** The box around what mask m of group l reveals within `part` (which lies within its canvas), or null. */
+function revealedIn(l: Layer, m: MaskLike, part: Rect): Rect | null {
+  let e = revealed.get(m);
+  if (!e || e.canvas !== m.canvas || e.x !== m.x || e.y !== m.y || e.ver !== l.version) {
+    e = { canvas: m.canvas, x: m.x, y: m.y, ver: l.version, parts: new Map() };
+    revealed.set(m, e);
+  }
+  const k = `${part.x},${part.y},${part.w},${part.h}`;
+  let b = e.parts.get(k);
+  if (b === undefined) {
+    b = scanBounds((x, y, w, h) => readPixels(m.canvas, x - m.x, y - m.y, w, h).data, part);
+    e.parts.set(k, b);
+  }
+  return b;
 }
 
 /** The box around the part of `u` that is not within `c`; null when all of it is. */

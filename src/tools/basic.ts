@@ -132,93 +132,57 @@ function inRect(r: Rect | null | undefined, x: number, y: number): boolean {
   return !!r && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 
+/** What is seen of a layer's box from outside the groups it is in and the layer it is clipped to; null: nothing. */
+type Seen = (r: Rect) => Rect | null;
+
 /**
  * Topmost visible leaf layer whose visible bounding box covers document point (x, y), respecting masks, group masks,
  * clipping masks and opacity. Uses the same cached bounding boxes as Show Layer Edges so transparent holes or gaps
- * between text glyphs do not drop the layer under the pointer.
+ * between text glyphs do not drop the layer under the pointer. A group's mask cuts each layer in it by itself, as it
+ * does the objects things stick to (see visibleBoxes): one it hides is not taken, though it shows others around it.
  */
-function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, clip: Rect | null): Layer | null {
-  const stacks: { base: Layer; clips: Layer[] }[] = [];
-  for (let i = 0; i < children.length; i++) {
-    const base = children[i];
-    let j = i + 1;
-    while (j < children.length && children[j].clipped) j++;
-    stacks.push({ base, clips: children.slice(i + 1, j) });
-    i = j - 1;
-  }
-  const clipByGroup = (g: Layer, outer: Rect | null): Rect | null => {
-    const gb = edgesOf(g, d);
-    if (!gb) return null;
-    const vis = outer ? rectIntersect(gb, outer) : gb;
-    if (!vis) return null;
-    const rev = groupReveal(g, vis, d, 'normal', true);
-    return rev === undefined ? vis : rev && rectIntersect(vis, rev);
+function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, seen: Seen): Layer | null {
+  /** Within group g: cut by its mask first, then as g itself is. */
+  const within = (g: Layer, out: Seen): Seen => r => {
+    const rev = groupReveal(g, r, d, 'normal', true), vis = rev === undefined ? r : rev && rectIntersect(r, rev);
+    return vis && out(vis);
   };
-  for (let s = stacks.length - 1; s >= 0; s--) {
-    const { base, clips } = stacks[s];
-    if (!base.visible || base.opacity <= 0) continue;
-    if (!clips.length) {
-      if (base.isGroup) {
-        const gvis = clipByGroup(base, clip);
-        if (!inRect(gvis, x, y)) continue;
-        const hit = pickIn(base.children, x, y, d, gvis);
-        if (hit) return hit;
-      } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
-        const b = pixelBounds(base, d);
-        const vis = b && (clip ? rectIntersect(b, clip) : b);
-        if (inRect(vis, x, y)) return base;
-      }
-      continue;
+  const pick = (l: Layer, out: Seen): Layer | null => {
+    if (!l.visible || l.opacity <= 0) return null;
+    if (l.isGroup) return pickIn(l.children, x, y, d, within(l, out));
+    if (l.fillOpacity <= 0 && !hasEffects(l.effects)) return null;
+    // (its own box first: the masks are read only for a layer that lies there)
+    const b = pixelBounds(l, d);
+    return b && inRect(b, x, y) && inRect(out(b), x, y) ? l : null;
+  };
+  for (let i = children.length - 1; i >= 0; i--) {
+    // a layer with those clipped to it (the first one has nothing to be clipped to)
+    let j = i;
+    while (j > 0 && children[j].clipped) j--;
+    const base = children[j], hit = pick(base, seen);
+    // (a transparent fill hides what is clipped to the layer, though its effects show)
+    if (hit && i > j && (base.isGroup || base.fillOpacity > 0)) {
+      const frame = edgesOf(base, d), inner = base.isGroup ? within(base, seen) : seen;
+      const over: Seen = r => { const v = frame && rectIntersect(r, frame); return v && inner(v); };
+      for (let k = i; k > j; k--) { const c = pick(children[k], over); if (c) return c; }
     }
-    let baseHit: Layer | null = null;
-    let baseVis: Rect | null = null;
-    let clipsAllowed = false;
-    if (base.isGroup) {
-      const gvis = clipByGroup(base, clip);
-      if (inRect(gvis, x, y)) {
-        baseHit = pickIn(base.children, x, y, d, gvis);
-        if (baseHit) { baseVis = gvis; clipsAllowed = true; }
-      }
-    } else if (base.fillOpacity > 0 || hasEffects(base.effects)) {
-      const b = pixelBounds(base, d);
-      const vis = b && (clip ? rectIntersect(b, clip) : b);
-      if (inRect(vis, x, y)) {
-        baseHit = base;
-        baseVis = vis;
-        clipsAllowed = base.fillOpacity > 0;
-      }
-    }
-    if (!baseHit || !baseVis) continue;
-    if (clipsAllowed) {
-      for (let k = clips.length - 1; k >= 0; k--) {
-        const c = clips[k];
-        if (!c.visible || c.opacity <= 0) continue;
-        if (c.isGroup) {
-          const gvis = clipByGroup(c, baseVis);
-          if (!inRect(gvis, x, y)) continue;
-          const hit = pickIn(c.children, x, y, d, gvis);
-          if (hit) return hit;
-        } else if (c.fillOpacity > 0 || hasEffects(c.effects)) {
-          const b = pixelBounds(c, d);
-          const vis = b && rectIntersect(b, baseVis);
-          if (inRect(vis, x, y)) return c;
-        }
-      }
-    }
-    return baseHit;
+    if (hit) return hit;
+    i = j;
   }
   return null;
 }
 
 export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | null {
   if (!d || x < 0 || y < 0 || x >= d.width || y >= d.height) return null;
-  return pickIn(d.root.children, x, y, d, null);
+  return pickIn(d.root.children, x, y, d, r => r);
 }
 
 /** Delay (ms) before the first hover boundary appears so sweeping across the canvas does not flicker. */
 const HOVER_DELAY = 180;
 /** Grace period (ms) over empty space before resetting the first-boundary delay. */
 const HOVER_GRACE = 250;
+/** Where document d lies in the view. */
+const viewOf = (d: Doc) => `${d.id} ${d.zoom} ${d.panX} ${d.panY}`;
 
 export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   readonly id = 'move';
@@ -252,6 +216,8 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
   private hoverShown = false;
   private hoverTimer = 0;
   private graceTimer = 0;
+  /** the view it was looked for in (the document, its zoom and place), '' while none is looked for (see viewChanged) */
+  private hoverView = '';
 
   constructor() { super({ autoSelect: true }); }
 
@@ -260,11 +226,19 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     clearTimeout(this.graceTimer); this.graceTimer = 0;
     this.hoverLayer = null;
     this.hoverShown = false;
+    this.hoverView = '';
   }
 
   hoverLeave() { this.clearHover(); }
 
-  hover(e: PEvent) {
+  /** Scrolled or zoomed under a still pointer, the picture has another layer there: that one is what a drag would move. */
+  viewChanged() {
+    const d = app.doc, v = app.viewport;
+    if (!d || !this.hoverView || this.hoverView === viewOf(d) || !v.pointer.inside) return;
+    this.hover({ ...v.toDoc(v.pointer.sx, v.pointer.sy), ctrl: v.ctrlHeld });
+  }
+
+  hover(e: Pick<PEvent, 'x' | 'y' | 'ctrl'>) {
     const d = app.doc;
     if (!d || this.start || !(this.o.autoSelect || e.ctrl) || app.viewport.overGuideOrRuler()) {
       this.clearHover();
@@ -272,6 +246,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     }
     const hit = pickLayerAt(e.x, e.y, d);
     this.hoverLayer = hit;
+    this.hoverView = viewOf(d);
     if (!hit) {
       clearTimeout(this.hoverTimer); this.hoverTimer = 0;
       if (this.hoverShown && !this.graceTimer) {
@@ -325,6 +300,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const next = pickLayerAt(p.x, p.y, d);
     const changed = next !== this.hoverLayer || !this.hoverShown;
     this.hoverLayer = next;
+    this.hoverView = viewOf(d);
     this.hoverShown = !!next;
     if (changed) app.update('overlay');
   }

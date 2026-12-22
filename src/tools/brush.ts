@@ -79,7 +79,7 @@ export class BrushTool extends Tool<BrushOpts> {
   busy() { return !!this.session; }
 
   private pick(e: PEvent) {
-    const c = sampleColor(e.x, e.y, 1, true);
+    const p = app.viewport.pixelAt(e.sx, e.sy), c = sampleColor(p.x, p.y, 1, true);
     if (c) app.setColor('fg', c);
   }
 

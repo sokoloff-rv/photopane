@@ -786,7 +786,7 @@ export class WandTool extends SelectionTool<WandOpts> {
       img = d.compositeRead().getImageData(0, 0, d.width, d.height);
     } else img = d.layerImageData(l);
     const box = { x0: 0, y0: 0, x1: 0, y1: 0 };
-    const cov = floodMask(img, e.x, e.y, this.o.tolerance, this.o.contiguous, this.o.antialias, box);
+    const p = app.viewport.pixelAt(e.sx, e.sy), cov = floodMask(img, p.x, p.y, this.o.tolerance, this.o.contiguous, this.o.antialias, box);
     applySelection(Selection.fromAlphaArray(cov, d.width, d.height, box), mode);
   }
 

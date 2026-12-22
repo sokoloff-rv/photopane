@@ -15,7 +15,7 @@ import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
 import { panLimits } from './panlimits';
-import { pictureBounds, type PictureBounds } from './picturebounds';
+import { devicePixel, pictureBounds, pixelAt, type PictureBounds } from './picturebounds';
 import { drawLayerEdges } from './layeredges';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
@@ -199,6 +199,15 @@ export class Viewport {
   toScreen(x: number, y: number) {
     const d = this.doc!;
     return { x: x * d.zoom + d.panX, y: y * d.zoom + d.panY };
+  }
+  /**
+   * The picture's pixel seen under the pointer: a colour is picked from it, a fill and the Magic Wand begin from it.
+   * toDoc gives a place for drawing, from the corner of the pointer's device pixel at the nominal zoom: near the edge
+   * between two pixels it may be in the one next to it.
+   */
+  pixelAt(sx: number, sy: number) {
+    const r = this.overlay.getBoundingClientRect(), k = this.dpr;
+    return pixelAt(pictureBounds(this.doc!, k), devicePixel(sx, r.left, k), devicePixel(sy, r.top, k));
   }
 
   fit(onlyShrink: boolean) {
@@ -650,7 +659,7 @@ export class Viewport {
   }
 
   pickAt(pe: PEvent) {
-    const c = sampleColor(pe.x, pe.y, 1, true);
+    const p = this.pixelAt(pe.sx, pe.sy), c = sampleColor(p.x, p.y, 1, true);
     if (c && app.colorPick) app.colorPick(c);
   }
 
@@ -943,7 +952,7 @@ export class Viewport {
     const pe = this.ev(e);
     this.trackPointer(pe);
     if (!this.doc || !this.active) return;
-    app.statusbar.setCursor({ x: pe.x, y: pe.y });
+    app.statusbar.setCursor(this.pixelAt(pe.sx, pe.sy));
     if (this.dragging === 'pan') {
       const d = this.doc;
       const px = d.panX, py = d.panY;

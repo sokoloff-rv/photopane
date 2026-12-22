@@ -878,7 +878,7 @@ export class EyedropperTool extends Tool<EyeOpts> {
   up() { this.active = false; this.preview = null; app.update('overlay'); }
 
   private pick(e: PEvent) {
-    const c = sampleColor(e.x, e.y, this.o.sample, this.o.allLayers);
+    const p = app.viewport.pixelAt(e.sx, e.sy), c = sampleColor(p.x, p.y, this.o.sample, this.o.allLayers);
     if (c) { app.setColor(this.which, c); this.preview = c; }
   }
 
@@ -921,7 +921,8 @@ export class BucketTool extends Tool<BucketOpts> {
     const d = app.doc!;
     const target = app.paintTarget();
     if (!target) return;
-    if (e.x < 0 || e.y < 0 || e.x >= d.width || e.y >= d.height) return;
+    const p = app.viewport.pixelAt(e.sx, e.sy);
+    if (p.x < 0 || p.y < 0 || p.x >= d.width || p.y >= d.height) return;
     // (without All Layers, what it fills is read: the layer's pixels, or the mask's greys)
     let img: ImageData | GrayImage;
     if (this.o.allLayers) img = d.compositeRead().getImageData(0, 0, d.width, d.height);
@@ -929,7 +930,7 @@ export class BucketTool extends Tool<BucketOpts> {
     else img = d.layerImageData(target.layer);
     // only the filled area: the paint, and what history keeps
     const b = { x0: 0, y0: 0, x1: 0, y1: 0 };
-    const cov = floodMask(img, e.x, e.y, this.o.tolerance, this.o.contiguous, this.o.antialias, b);
+    const cov = floodMask(img, p.x, p.y, this.o.tolerance, this.o.contiguous, this.o.antialias, b);
     const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
     if (bw <= 0 || bh <= 0) return;
     const part = new Uint8Array(bw * bh);

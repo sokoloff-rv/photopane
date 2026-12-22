@@ -172,6 +172,42 @@ test.describe('Ctrl+S with the keyboard in the editor\'s own fields', () => {
     await expect.poll(() => steps(app)).toEqual(['h.open', 'h.text', 'cmd.deleteLayer']);
   });
 
+  test('a text box with nothing typed yet that a layer\'s eye has made a step with: not in the file, and the typing goes on', async ({ app }) => {
+    await open(app);
+    await type(app, '');
+    await app.locator('.lrow', { hasText: 'Background' }).locator('.lrow-eye').click();
+    await expect.poll(() => steps(app)).toEqual(['h.open', 'h.visibility']);
+    await app.keyboard.press('Control+s');
+    await savedOnce(app);
+    expect((await inFile(app)).map(l => [l.name, !!l.hidden])).toEqual([['Background', true], ['Blue', false]]);
+    await goesOn(app, 'Hi', 'Hi');
+  });
+
+  for (const [what, field] of [['a brush\'s size', '.optionsbar .num-field:has-text("Size") input.num-input'], ['an opacity in the Layers panel', '.layers-top input.num-input']]) {
+    test(`Ctrl+Shift+S from ${what}: the save window closed, saved or cancelled, the field has the keyboard again`, async ({ app }) => {
+      await app.evaluate(() => window.__photopane.savePicker('memory'));
+      await open(app);
+      await app.evaluate(() => window.__photopane.setTool('brush', { size: 40 }));
+      await app.locator(field).fill('16');
+      await app.keyboard.press('Control+Shift+s');
+      await expect(dialog(app, 'Save As').locator('input.text-input')).toBeFocused();
+      await app.evaluate(() => window.__photopane.settle());
+      await app.keyboard.press('Escape');
+      await expect(app.locator('.dlg')).toHaveCount(0);
+      await expect(app.locator(field)).toBeFocused();
+      await expect(app.locator(field)).toHaveValue('16');
+      await app.keyboard.press('Control+a');
+      await app.keyboard.type('12');
+      await app.keyboard.press('Control+Shift+s');
+      await dialog(app, 'Save As').locator('input.text-input').fill('other');
+      await app.keyboard.press('Enter');
+      await waitForWrites(app, 'other.psd');
+      await expect(app.locator('.dlg')).toHaveCount(0);
+      await expect(app.locator(field)).toBeFocused();
+      await expect(app.locator(field)).toHaveValue('12');
+    });
+  }
+
   test('a click in the Layers panel has taken the keyboard from the text: Ctrl+S gives it back, and the typing goes on', async ({ app }) => {
     await open(app);
     await type(app, 'Hello');

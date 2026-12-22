@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc, cloneDoc, docAtStep } from '../../src/core/document';
-import { Layer, newRasterLayer, TILE } from '../../src/core/layer';
+import { Layer, newRasterLayer, TILE, defaultText, type TextData } from '../../src/core/layer';
 import { HISTORY_STEPS, setHistoryLimit } from '../../src/core/history';
 import { Selection } from '../../src/core/selection';
 
@@ -485,6 +485,15 @@ describe('History', () => {
     // (one gone since: as it was)
     d.remove(inner); d.history.push('removed');
     expect(names(docAtStep(d, d.history.entries[1]))).toEqual([['Outer', false], ['Inner', true]]);
+  });
+
+  it('the picture at a step leaves out a text with nothing typed yet, not one a PSD came with', () => {
+    const { d } = setup();
+    const text = (name: string, o: Partial<TextData>) => { const l = new Layer('text', name); l.text = { ...defaultText(), ...o }; return d.add(l); };
+    text('Begun', {}); text('Spaces', { text: ' \n' }); text('Typed', { text: 'Hi' }); text('From a file', { psdPixels: true });
+    d.history.push('h.visibility');
+    expect(docAtStep(d, d.history.entries[1]).layers.map(l => l.name)).toEqual(['Layer 1', 'Typed', 'From a file']);
+    expect(d.layers).toHaveLength(5);
   });
 
   it('the layers of the current step are those of the document but one only begun', () => {

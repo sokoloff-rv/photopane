@@ -464,7 +464,8 @@ export function duplicateDoc(src: Doc, name: string): Doc {
 /**
  * The picture as a step of its History left it, in a document apart: without what was done since, and without what is
  * under way in it and may still be cancelled (the preview of a correction, a transform, a stroke, a text being typed).
- * For writing it into a file. Its groups are open or closed as they are now: that is done by hand and is no step.
+ * For writing it into a file. Its groups are open or closed as they are now: that is done by hand and is no step. A text
+ * with nothing typed yet, which a step of something else made meanwhile has taken in, is left out: finished so, it goes.
  */
 export function docAtStep(src: Doc, step: HistoryEntry): Doc {
   const d = new Doc(src.name, src.width, src.height);
@@ -475,6 +476,8 @@ export function docAtStep(src: Doc, step: HistoryEntry): Doc {
     fold(l.children, was[i].children);
   });
   fold(d.root.children, step.snap.layers);
+  // (not one a PSD came with, which shows the file's own pixels)
+  for (const l of d.layers) if (l.text && !l.text.text.trim() && !l.text.psdPixels) d.remove(l);
   d.exif = src.exif;
   d.psdGuides = src.psdGuides;
   return d;

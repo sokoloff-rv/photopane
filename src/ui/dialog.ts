@@ -199,6 +199,11 @@ export function onDialogClose(card: Element, fn: () => void): () => void {
   return () => { hooks.delete(fn); };
 }
 
+/** Run `fn` once no window is open: at once, or when the one on top now has closed, and any that opened in its place. */
+export function onceNoneOpen(fn: () => void) {
+  if (stack.length) onDialogClose(stack[stack.length - 1], () => setTimeout(() => onceNoneOpen(fn), 0)); else fn();
+}
+
 /**
  * Briefly shake a side window to show it is already open or has to be finished first: the one opened by
  * `key`, else the topmost. Returns false if there is none, or if another window or the busy screen is above the side

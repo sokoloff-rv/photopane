@@ -689,8 +689,6 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
       if (a === 'cancel') return false;
       if (a === 'saveAs') return fileDialog(true, d);
       flattenAgreed.add(d);
-      // (a text being typed goes on while the file is written)
-      app.tool.keyboardBack();
     }
     const handle = d.fileHandle, name = d.fileName!;
     // (all there is in the picture now: a command finishes the tool's work first, a text that goes on has had its step

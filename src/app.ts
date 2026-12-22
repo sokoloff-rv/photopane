@@ -27,7 +27,7 @@ import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dropOldKeys } from './io/settingsfile';
-import { dialogOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
+import { dialogOpen, onceNoneOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
 import { handlePaste, saveDoc, savingInOneRun } from './io/files';
 import { keptInPsd } from './io/saverules';
 import { closeContextMenu } from './ui/contextmenu';
@@ -897,7 +897,7 @@ export class App {
     return !(App.CHAIN_COMMANDS.has(id) && open.every(d => d.chain));
   }
 
-  /** `goesOn`: the tool's work under way is not finished, and has the keyboard again once the command is done (see saveKeys). */
+  /** `goesOn`: the tool's work under way is not finished (see saveKeys). */
   run(id: string, goesOn = false) {
     const c = this.commands.get(id);
     if (!c) { toast(t('app.soon')); return; }
@@ -920,8 +920,7 @@ export class App {
     try { res = c.run(); }
     catch (err: any) { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); }
     finally { this.startingCmd = null; }
-    void Promise.resolve(res).catch(err => { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); })
-      .then(() => { if (goesOn) this.tool.keyboardBack(); });
+    Promise.resolve(res).catch(err => { console.error(err); toast(`${t('app.error')}: ${err?.message || err}`, 'error', 5000); });
   }
 
   static comboFromEvent(e: KeyboardEvent): string {
@@ -942,9 +941,10 @@ export class App {
    * Ctrl+S and Ctrl+Shift+S, seen before anything on the page. In the text being typed, the fields of the options bar
    * and the panels, and Learn, which all keep their keys to themselves, they save as File → Save and Save As do. The
    * field is left for a moment, which applies what was typed in it, and has the keyboard again after. A text being typed
-   * becomes a step as it is so far and goes on, its caret where it was, also once a window the save opened has closed;
-   * what else the tool has under way is finished by the command. (Elsewhere the keys come to onKeyDown.) With a window
-   * open that holds the editor nothing is saved. The browser's own window for saving the page opens nowhere.
+   * becomes a step as it is so far and goes on, its caret where it was; what else the tool has under way is finished by
+   * the command. A window the save opens has the keyboard while it is open, then the field or the text again. (Elsewhere
+   * the keys come to onKeyDown.) With a window open that holds the editor nothing is saved. The browser's own window for
+   * saving the page opens nowhere.
    */
   private saveKeys(e: KeyboardEvent) {
     const combo = App.comboFromEvent(e), id = combo === 'Ctrl+S' ? 'save' : combo === 'Ctrl+Shift+S' ? 'saveAs' : null;
@@ -957,8 +957,15 @@ export class App {
     if (!field && !goesOn) return;
     e.stopPropagation();
     closeContextMenu();
+    // (a panel drawn anew for what was typed gives the keyboard to the field in the place of this one)
+    if (field) { tgt.focus({ preventScroll: true }); this.flushPending(); }
+    const at = field ? document.activeElement as HTMLElement | null : null;
     this.run(id, goesOn);
-    if (field && !dialogOpen()) tgt.focus({ preventScroll: true });
+    onceNoneOpen(() => {
+      const now = document.activeElement, free = !now || now === document.body || !!now.closest('.dlg-overlay.closing');
+      if (!at?.isConnected || at === document.body) { if (goesOn) this.tool.keyboardBack(); }
+      else if (free) at.focus({ preventScroll: true });
+    });
   }
 
   private onKeyDown(e: KeyboardEvent) {

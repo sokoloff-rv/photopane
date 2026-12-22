@@ -987,9 +987,9 @@ const subjectAlpha = (src: HTMLCanvasElement, engine: SubjectEngine, busyLabel: 
 /**
  * Window for Remove Background and Select Subject: lets you pick a local model (BiRefNet / IS-Net) or
  * Stability AI, showing the one-time download size (or cached status) or the cloud cost and balance
- * before anything starts. Remembers the last choice.
+ * before anything starts. Remembers the last choice. `lead`: what is to be said first.
  */
-function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectEngine) => void, count = 1) {
+function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectEngine) => void, count = 1, lead?: string) {
   let engine: SubjectEngine = defaultSubjectEngine();
   const note = el('div', { class: 'muted sm' });
   const cost = el('div', { class: 'muted sm' });
@@ -1030,6 +1030,7 @@ function subjectDialog(title: string, hasMask: boolean, onRun: (engine: SubjectE
     });
   };
   const body = el('div', { class: 'form' },
+    lead ? el('p', { class: 'dlg-text' }, lead) : null,
     el('div', { class: 'form-row' }, el('label', {}, t('ai.engine')),
       select<SubjectEngine>([
         { value: 'local', label: 'BiRefNet Lite' },
@@ -1165,6 +1166,9 @@ function subjectUnits(targets: Layer[]): Layer[][] {
   return units;
 }
 
+/** An area with `m` pixels more on each side. */
+const grown = (r: Rect, m: number): Rect => ({ x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m });
+
 /**
  * Where a layer can show anything, in document pixels: its pixels and as far around them as its effects reach; for a
  * group, what it holds. Null: nowhere.
@@ -1173,8 +1177,7 @@ function layerReach(l: Layer): Rect | null {
   const r = l.isGroup
     ? l.children.reduce<Rect | null>((a, c) => (c.visible ? rectUnion(a, layerReach(c)) : a), null)
     : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
-  const e = hasEffects(l.effects) ? Math.ceil(effectsReach(l.effects)) : 0;
-  return r && { x: r.x - e, y: r.y - e, w: r.w + 2 * e, h: r.h + 2 * e };
+  return r && (hasEffects(l.effects) ? grown(r, Math.ceil(effectsReach(l.effects))) : r);
 }
 
 /**
@@ -1215,19 +1218,24 @@ interface SubjectSource { crop: HTMLCanvasElement; b: Rect }
 
 /**
  * The pictures Select Subject works on, one for each subject unit that shows anything: the box around its pixels; with a
- * selection, around those of them that are selected. (The pictures are not cut to the selection's shape and strength:
- * it is applied to the result, once.) Only the area where the unit can show is drawn and read, however large the
- * document is.
+ * selection, around those of them that are selected, and a tenth of the selection's longer side (16 px at least) of what
+ * is around: an object is told from its background, which a selection drawn close to it leaves little of. (For the same
+ * reason the pictures are not cut to the selection's shape and strength: it is applied to the result, once.) Only the
+ * area where the unit can show is drawn and read, however large the document is.
  */
 function subjectSources(d: Doc, targets: Layer[]): SubjectSource[] {
-  const s = d.selection, within = s?.bounds ?? { x: 0, y: 0, w: d.width, h: d.height };
+  const s = d.selection, all = { x: 0, y: 0, w: d.width, h: d.height };
+  const margin = s ? Math.max(16, Math.round(Math.max(s.bounds.w, s.bounds.h) / 10)) : 0;
+  const within = s ? rectIntersect(grown(s.bounds, margin), all)! : all;
   const out: SubjectSource[] = [];
   for (const unit of subjectUnits(targets.filter(l => !!d.find(l.id)))) {
     // (the layers clipped to a base show nothing beyond it)
     const reach = layerReach(unit[0]), area = reach && rectIntersect(reach, within);
     const pic = area && renderUnit(d, unit, area);
     if (!pic) continue;
-    const b = contentBounds(readPixels(pic, 0, 0, area.w, area.h).data, area.w, area.h, s && selectedIn(s, area));
+    const px = readPixels(pic, 0, 0, area.w, area.h).data;
+    const shown = contentBounds(px, area.w, area.h), chosen = s ? contentBounds(px, area.w, area.h, selectedIn(s, area)) : shown;
+    const b = shown && chosen && rectIntersect(grown(chosen, margin), shown);
     if (!b) continue;
     let crop = pic;
     if (b.w < area.w || b.h < area.h) { crop = createCanvas(b.w, b.h); ctx2d(crop).drawImage(pic, -b.x, -b.y); }
@@ -1236,7 +1244,7 @@ function subjectSources(d: Doc, targets: Layer[]): SubjectSource[] {
   return out;
 }
 
-/** Select Subject: selection of the main subject on each selected layer (and within any existing selection). */
+/** Select Subject: selection of the main subject on each selected layer; with a selection, of the one inside it. */
 export function selectSubject() {
   const d = app.doc;
   if (!d) return;
@@ -1250,15 +1258,23 @@ export function selectSubject() {
     return made.list;
   };
   const { length } = sources();
-  if (!length) { toast(t('ai.subjectNotFound')); return; }
-  subjectDialog(t('cmd.selectSubject'), false, engine => { void runSelectSubject(d, sources, engine); }, length);
+  if (!length) { toast(noSubject(d)); return; }
+  subjectDialog(
+    t(d.selection ? 'ctx.selectSubject' : 'cmd.selectSubject'),
+    false,
+    engine => { void runSelectSubject(d, sources, engine); },
+    length,
+    d.selection ? t('ai.subjectInArea') : undefined,
+  );
 }
+
+const noSubject = (d: Doc) => t(d.selection ? 'ai.subjectNotInArea' : 'ai.subjectNotFound');
 
 async function runSelectSubject(d: Doc, sources: () => SubjectSource[], engine: SubjectEngine) {
   if (!app.docs.includes(d)) return;
   if (app.doc === d) app.tool.cancel();
   const items = sources(), within = d.selection;
-  if (!items.length) { toast(t('ai.subjectNotFound')); return; }
+  if (!items.length) { toast(noSubject(d)); return; }
   const step0 = d.history.entries[d.history.index];
   const ac = new AbortController();
   const ui = busy(t('ai.selecting'), engine === 'stability' ? undefined : () => ac.abort());
@@ -1292,7 +1308,7 @@ async function runSelectSubject(d: Doc, sources: () => SubjectSource[], engine: 
       fg.globalCompositeOperation = 'source-over';
     }
     const sel = Selection.fromMask(full);
-    if (!sel) { toast(t('ai.subjectNotFound')); return; }
+    if (!sel) { toast(noSubject(d)); return; }
     applySelection(sel, 'new', 0, d);
     if (engine !== 'stability') toast(t('ai.done'));
   } finally { ui.close(); }

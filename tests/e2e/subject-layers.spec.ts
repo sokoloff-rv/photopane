@@ -424,3 +424,81 @@ test.describe('Remove Background and Select Subject on selected layers', () => {
     expect(sent).toEqual({ count: 1, blue: 0, red: 2 * 80 * 100 });
   });
 });
+
+test.describe('Select Subject inside a selected area', () => {
+  const menuLabels = (page: Page) => page.locator('.ctx-menu > .menu-item .mi-label').allTextContents();
+  /** A right click on the picture at a document point. */
+  const rightClick = async (page: Page, x: number, y: number) => {
+    const p = await page.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const);
+    await page.mouse.click(p.x, p.y, { button: 'right' });
+    await expect(page.locator('.ctx-menu')).toBeVisible();
+  };
+
+  test('from the menu of the selection: the model is shown the area with what is around it, the result stays inside', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 200, background: '#c08040' });
+      await pp.fillRect(undefined, { x: 0, y: 0, w: 100, h: 200 }, '#2040e0');
+      await pp.select({ ellipse: [100, 60, 100, 60] });
+      await pp.setTool('marquee');
+    });
+    await rightClick(app, 150, 90);
+    await app.locator('.ctx-menu > .menu-item', { hasText: 'Select Subject in This Area (AI)' }).click();
+    const win = dialog(app, 'Select Subject in This Area (AI)');
+    await expect(win).toContainText('Looks for the subject inside the selected area only.');
+    await win.locator('.btn.primary').click();
+    await dialog(app, 'Model download').locator('.btn.primary').click();
+    await expect.poll(async () => (await history(app)).steps.length).toBe(3);
+    await expect(app.locator('.busy')).toHaveCount(0);
+
+    // the box around the ellipse with 16 px more on each side (84..216 × 44..136), nothing erased in it: blue on the left
+    expectColor(await app.evaluate(() => window.__photopane.shownToRemover(0.05, 0.5)), [32, 64, 224], 3, 'left of the area');
+    expectColor(await app.evaluate(() => window.__photopane.shownToRemover(0.16, 0.2)), [192, 128, 64], 3, 'in the corner, outside the ellipse');
+    expectColor(await app.evaluate(() => window.__photopane.shownToRemover(0.5, 0.5)), [192, 128, 64], 3, 'in the area');
+    // found in its left half (up to 150); of that only what lies in the ellipse is selected
+    const info = (await selInfo(app, [[120, 90], [90, 90], [103, 63], [170, 90]]))!;
+    expect(info.alphas).toEqual([255, 0, 0, 0]);
+    expect(info.bounds.x).toBe(100);
+    expect(info.bounds.y).toBe(60);
+    expect(info.bounds.h).toBe(60);
+    expect(Math.abs(info.bounds.w - 50)).toBeLessThanOrEqual(1);
+  });
+
+  test('without a selection the menu and the window say nothing of an area', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 200, background: '#c08040' });
+      await pp.setTool('marquee');
+    });
+    await rightClick(app, 150, 90);
+    const labels = await menuLabels(app);
+    expect(labels).toContain('Select Subject (AI)');
+    expect(labels).not.toContain('Select Subject in This Area (AI)');
+    await app.locator('.ctx-menu > .menu-item', { hasText: 'Select Subject (AI)' }).click();
+    const win = dialog(app, 'Select Subject (AI)');
+    await expect(win).toBeVisible();
+    await expect(win).not.toContainText('selected area');
+    await app.keyboard.press('Escape');
+
+    // with one, the Move tool's menu has the command too
+    await app.evaluate(async () => { await window.__photopane.select({ rect: [100, 60, 100, 60] }); await window.__photopane.setTool('move'); });
+    await rightClick(app, 150, 90);
+    expect(await menuLabels(app)).toContain('Select Subject in This Area (AI)');
+  });
+
+  test('a layer with nothing in the area is not looked at, however near its pixels are', async ({ app }) => {
+    await stub(app);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 400, height: 200, background: '#ffffff' });
+      await pp.addLayer({ name: 'Box', x: 20, y: 60, width: 60, height: 60, fill: 'rgb(224,32,32)' });
+      await pp.select({ rect: [85, 60, 100, 60] });
+      await pp.run('selectSubject');
+    });
+    await expect(app.locator('.toast', { hasText: 'No subject could be detected in the selected area' })).toBeVisible();
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    expect(await app.evaluate(() => window.__photopane.document().selection)).toEqual({ x: 85, y: 60, w: 100, h: 60 });
+  });
+});

@@ -253,6 +253,7 @@ export function selectionMenu(): CtxItem[] {
   return [
     { cmd: 'deselect', label: 'ctx.deselect' },
     { cmd: 'inverse', label: 'ctx.inverse' },
+    { cmd: 'selectSubject', label: 'ctx.selectSubject' },
     '-',
     { cmd: 'feather' }, { cmd: 'expand' }, { cmd: 'contract' }, { cmd: 'smooth' },
     '-',

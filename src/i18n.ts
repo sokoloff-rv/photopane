@@ -164,6 +164,7 @@ const D: Record<string, [string, string]> = {
   // context menu & fill/stroke
   'ctx.deselect': ['Отменить выделение', 'Deselect'],
   'ctx.inverse': ['Инверсия выделенной области', 'Select Inverse'],
+  'ctx.selectSubject': ['Выделить объект в этой области (ИИ)', 'Select Subject in This Area (AI)'],
   'ctx.layerViaCopy': ['Скопировать на новый слой', 'Layer via Copy'],
   'ctx.layerViaCut': ['Вырезать на новый слой', 'Layer via Cut'],
   'ctx.selectAll': ['Выделить всё', 'Select All'],
@@ -843,6 +844,8 @@ const D: Record<string, [string, string]> = {
   'ai.stabilitySendNote': ['Изображение отправится в Stability AI и спишет кредиты вашего аккаунта.', 'Your image will be sent to Stability AI and use credits from your account.'],
   'ai.replaceMaskShort': ['Текущая маска слоя будет заменена.', 'The layer\'s current mask will be replaced.'],
   'ai.subjectNotFound': ['Не удалось выделить объект на изображении', 'No subject could be detected in the image'],
+  'ai.subjectInArea': ['Объект ищется только внутри выделенной области.', 'Looks for the subject inside the selected area only.'],
+  'ai.subjectNotInArea': ['Не удалось найти объект в выделенной области', 'No subject could be detected in the selected area'],
   'ai.err.modelNotAgreed': ['Модель не скачана — запустите действие ещё раз, чтобы скачать её', 'The model is not downloaded — run the action again to download it'],
   'ai.err.modelDownload': ['Не удалось загрузить модель — проверьте подключение к интернету', 'Couldn\'t download the model — check your internet connection'],
   'ai.err.modelBroken': ['Файл модели был повреждён и удалён — запустите действие ещё раз, чтобы скачать модель заново', 'The model file was damaged and has been removed — run the action once more to download it again'],

@@ -281,8 +281,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Выделить объект (ИИ)', 'Select Subject (AI)'],
         d: [
-          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Работает локально или через облачный Stability AI.',
-          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Runs locally or with cloud Stability AI.',
+          'Автоматически находит главный объект на снимке — человека, животное или вещь — и выделяет его. Работает локально или через облачный Stability AI.\n\nЕсли нужен не главный объект, грубо обведите нужный любым инструментом выделения, нажмите внутри правой кнопкой мыши и выберите «Выделить объект в этой области»: поиск пойдёт только внутри выделения.',
+          'Automatically detects the main subject of a photo — a person, animal, or object — and creates a selection around it. Runs locally or with cloud Stability AI.\n\nTo pick out a different object, draw a rough selection around it with any selection tool, right-click inside, and choose Select Subject in This Area: only the selected area is searched.',
         ],
       },
     ],
@@ -658,8 +658,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Выделить объект (ИИ)', 'Select Subject (AI)'],
         d: [
-          'Находит главный объект на снимке и сразу создаёт вокруг него выделение. Использует те же локальные модели (BiRefNet Lite или IS-Net) либо облачный Stability AI.',
-          'Finds the main subject in the image and turns it into an active selection. Uses the same local models (BiRefNet Lite or IS-Net) or cloud Stability AI.',
+          'Находит главный объект на снимке и сразу создаёт вокруг него выделение. Использует те же локальные модели (BiRefNet Lite или IS-Net) либо облачный Stability AI.\n\nЕсли на снимке уже есть выделение, объект ищется только внутри него, а в облачный сервис отправляется только выделенная часть. Ту же команду можно вызвать правым кликом по выделению: «Выделить объект в этой области».',
+          'Finds the main subject in the image and turns it into an active selection. Uses the same local models (BiRefNet Lite or IS-Net) or cloud Stability AI.\n\nWith a selection on the canvas, only the selected area is searched, and only that part is sent to a cloud service. You can also right-click the selection and choose Select Subject in This Area.',
         ],
       },
       {

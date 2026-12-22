@@ -26,7 +26,8 @@ const state = (app: Page) => app.evaluate(() => {
 });
 async function expectState(app: Page, before: Awaited<ReturnType<typeof state>>) {
   await expect.poll(async () => (await state(app)).layers).toEqual(before.layers);
-  expect(difference((await state(app)).picture, before.picture).max).toBe(0);
+  // (drawn anew in the next frame)
+  await expect.poll(async () => difference((await state(app)).picture, before.picture).max).toBe(0);
 }
 /**
  * The state `before`, with this layer the active one: what Undo gives back of a step made from that layer's

@@ -42,15 +42,19 @@ const steps = (app: Page) => app.evaluate(() => window.__photopane.history().ind
 const settle = (app: Page) => app.evaluate(() => window.__photopane.settle());
 const inText = (app: Page) => expect(app.locator('.text-input-proxy')).toBeFocused();
 
-/** The thumb of the Size slider (opened if it is not) taken with the mouse; `to`: moved on to this share of the track. */
-async function take(app: Page) {
+/**
+ * The thumb of the Size slider (opened if it is not) taken with the mouse; `to`: moved on to this share of the track.
+ * `share`: taken where a drag to this share of the track left it. The mouse goes to whole pixels there (WebKit on Linux
+ * tells no parts of one), so that `back` comes to the very same place, and the same size.
+ */
+async function take(app: Page, share?: number) {
   const f = field(app), track = f.locator('input.range');
   if (!(await track.isVisible())) await f.locator('.num-arrow').click();
   const b = (await track.boundingBox())!, at = await track.evaluate(e => +(e as HTMLInputElement).value / 1000), y = b.y + b.height / 2;
-  const x = b.x + 7 + at * (b.width - 14);
+  const place = (share: number) => Math.round(b.x + share * b.width), x = share === undefined ? b.x + 7 + at * (b.width - 14) : place(share);
   await app.mouse.move(x, y);
   await app.mouse.down();
-  return { x, to: async (share: number) => { await app.mouse.move(b.x + share * b.width, y, { steps: 5 }); await settle(app); }, back: async () => { await app.mouse.move(x, y, { steps: 5 }); await settle(app); } };
+  return { x, to: async (share: number) => { await app.mouse.move(place(share), y, { steps: 5 }); await settle(app); }, back: async () => { await app.mouse.move(x, y, { steps: 5 }); await settle(app); } };
 }
 const undo = async (app: Page) => { await app.keyboard.press('Control+z'); await settle(app); };
 async function letGo(app: Page) { await app.mouse.up(); await settle(app); }
@@ -138,8 +142,9 @@ test.describe('the Size slider of the Type tool', () => {
 
   test('the text follows the drag, with no Undo step until it is let go; let go where it was taken there is none', async ({ app }) => {
     await build(app);
-    const n = await steps(app), height = () => app.evaluate(() => window.__photopane.layer().height), h0 = await height();
-    const s = await take(app);
+    await slideTo(app, 0.2);
+    const size = await shown(app), n = await steps(app), height = () => app.evaluate(() => window.__photopane.layer().height), h0 = await height();
+    const s = await take(app, 0.2);
     await s.to(0.5);
     const h1 = await height();
     expect(h1).toBeGreaterThan(h0 * 1.5);
@@ -151,7 +156,7 @@ test.describe('the Size slider of the Type tool', () => {
     expect(await steps(app)).toBe(n);
     await expectWhole(app);
     await s.back();
-    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    expect(await sizes(app)).toEqual(Array(11).fill(size));
     await letGo(app);
     expect(await steps(app)).toBe(n);
     // the next one counts
@@ -161,19 +166,22 @@ test.describe('the Size slider of the Type tool', () => {
   });
 
   test('letters of several sizes all take the size of the slider, let go where it was taken too; Undo gives them back', async ({ app }) => {
-    const was = [...Array(6).fill(30), ...Array(5).fill(64)];
-    await build(app, [{ ...TWO[1], sizes: [[6, 30], [5, 64]] }]);
+    // (the first letters of the size the slider has at a whole pixel: see take)
+    await build(app);
+    await slideTo(app, 0.2);
+    const first = await shown(app), was = [...Array(6).fill(first), ...Array(5).fill(64)];
+    await build(app, [{ ...TWO[1], size: first, sizes: [[6, first], [5, 64]] }]);
     const n = await steps(app);
-    expect(await shown(app)).toBe(30);
+    expect(await shown(app)).toBe(first);
     await slideTo(app, 0.5);
     expect(await sizes(app)).toEqual(Array(11).fill(await shown(app)));
     await undo(app);
     expect(await sizes(app)).toEqual(was);
-    const s = await take(app);
+    const s = await take(app, 0.2);
     await s.to(0.5);
     await s.back();
     await letGo(app);
-    expect(await sizes(app)).toEqual(Array(11).fill(30));
+    expect(await sizes(app)).toEqual(Array(11).fill(first));
     expect(await steps(app)).toBe(n + 1);
     await undo(app);
     expect(await sizes(app)).toEqual(was);

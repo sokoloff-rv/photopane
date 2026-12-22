@@ -22,7 +22,7 @@ function extent(fx: LayerEffects): number {
   for (const s of on(fx.dropShadow)) e = Math.max(e, s.distance + s.size * 1.5 + s.spread);
   if (fx.outerGlow.enabled) e = Math.max(e, fx.outerGlow.size * 1.5);
   for (const s of on(fx.stroke)) if (s.position !== 'inside') e = Math.max(e, s.size);
-  if (fx.bevel.enabled && fx.bevel.style !== 'inner') e = Math.max(e, fx.bevel.size * 1.5);
+  if (fx.bevel.enabled && fx.bevel.style !== 'inner') e = Math.max(e, fx.bevel.size * 1.5 + fx.bevel.soften);
   return Math.ceil(e) + 4;
 }
 
@@ -326,6 +326,22 @@ export function effectsReach(fx: LayerEffects): number {
   if (fx.innerGlow.enabled) e = Math.max(e, Math.ceil(fx.innerGlow.size * 1.5) + 4);
   if (fx.satin.enabled) e = Math.max(e, Math.ceil(fx.satin.distance + fx.satin.size * 1.5) + 4);
   return e;
+}
+
+/**
+ * How far (document pixels) around a layer a change of its pixels shows: as far as its style reaches and, around that,
+ * those of the groups it is in; 0 with none on. Null when it may show anywhere in the picture: a gradient in a group's
+ * style follows the bounds of all the group holds, and changes away from the layer too.
+ */
+export function changeReach(l: Layer): number | null {
+  let r = 0;
+  for (let x: Layer | null = l; x; x = x.parent) {
+    const fx = x.effects;
+    if (!hasEffects(fx)) continue;
+    if (x !== l && usesBounds(fx)) return null;
+    r += effectsReach(fx);
+  }
+  return Math.ceil(r);
 }
 
 /** Bounds of a layer's visible pixels (mask applied) within the document, found on a reduced copy; kept per version. */

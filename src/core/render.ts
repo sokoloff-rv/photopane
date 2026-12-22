@@ -568,6 +568,9 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
     } finally { space = outer; }
     return;
   }
+  // (a layer that shows nothing in the part being composited again, its style included: one with a style was drawn whole
+  // on a canvas of the picture's size for every brush move or letter typed elsewhere)
+  if (partial && !pixelArea(W, H, [reachOf(l, pixels), partial])) return;
   const preview = previews.get(l.id);
   // (without effects the fill's opacity is the layer's own: with them it is applied by the effects)
   const fill = fx || pixels ? 1 : l.fillOpacity;

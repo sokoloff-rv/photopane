@@ -1,7 +1,7 @@
 import { app } from '../app';
 import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
-import { Layer, TextData, defaultText, CharStyle, numberedName } from '../core/layer';
+import { Layer, TextData, defaultText, CharStyle, numberedName, hasEffects } from '../core/layer';
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
   caretPos, hitIndex, selectionRects, baseStyle, toLocalPoint, toDocPoint, textQuad, textMatrix, fontWeight,
@@ -12,7 +12,8 @@ import { fontPicker } from '../ui/fontpicker';
 import { onGoogleFontLoaded } from '../core/gfonts';
 import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
-import { el, normRect, Rect } from '../core/util';
+import { el, normRect, Rect, rectUnion } from '../core/util';
+import { changeReach } from '../core/effects';
 import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
@@ -247,8 +248,23 @@ export class TextTool extends Tool<TextOpts> {
     if (l.text) { l.text.psdPixels = false; l.text.mixedStyles = false; }
     this.isNew = false;
     this.startEditor(l);
-    if (l.text) renderTextLayer(l);
-    app.update('layers', 'options', 'canvas');
+    if (l.text) this.redraw(l);
+    app.update('layers', 'options');
+  }
+
+  /**
+   * The text being edited drawn anew, and in the picture only what that changed: where its pixels were and where they
+   * are now, with as much around as the styles they show in reach (the whole picture took a moment on every letter on a
+   * large canvas or with many layers). The layer's canvas holds all of its ink, what sticks out of the lines too.
+   */
+  private redraw(l: Layer) {
+    const was = l.content.bounds();
+    renderTextLayer(l);
+    const r = rectUnion(was, l.content.bounds())!, e = changeReach(l);
+    // (the style of a group is made anew with any part of the picture, wherever the group is: it counts as slow too)
+    const styled = !!e || app.doc!.layers.some(g => g.isGroup && hasEffects(g.effects) && g.effectiveVisible);
+    if (e === null) app.update('canvas', 'overlay');
+    else { app.paintDirty({ x: r.x - e, y: r.y - e, w: r.w + 2 * e, h: r.h + 2 * e }, styled); app.update('overlay'); }
   }
 
   private startEditor(l: Layer) {
@@ -371,9 +387,8 @@ export class TextTool extends Tool<TextOpts> {
     l.text.text = ta.value;
     textEdited(l.text, this.lastText);
     this.lastText = ta.value;
-    renderTextLayer(l);
+    this.redraw(l);
     this.restartBlink();
-    app.update('canvas', 'overlay');
   }
 
   viewChanged() { this.placeProxy(); }
@@ -537,8 +552,7 @@ export class TextTool extends Tool<TextOpts> {
     const r = this.range();
     if (r) applyStyle(l.text, r[0], r[1], patch);
     else applyStyleAll(l.text, patch);
-    renderTextLayer(l);
-    if (!this.editing) app.commit('h.text'); else app.update('canvas', 'overlay');
+    if (this.editing) this.redraw(l); else { renderTextLayer(l); app.commit('h.text'); }
     // (the selection put back as it was, its direction too: a Shift-click extends it from where it was begun)
     if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd, dir = ta.selectionDirection; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b, dir), 0); }
     app.update('options');
@@ -621,7 +635,6 @@ export class TextTool extends Tool<TextOpts> {
       l.text.ax = v === 'left' ? f.x : v === 'center' ? f.x + f.w / 2 : f.x + f.w;
     }
     l.text.align = v;
-    renderTextLayer(l);
-    if (!this.editing) app.commit('h.text'); else { app.update('canvas', 'overlay'); this.focusSoon(); }
+    if (this.editing) { this.redraw(l); this.focusSoon(); } else { renderTextLayer(l); app.commit('h.text'); }
   }
 }

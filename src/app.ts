@@ -355,12 +355,15 @@ export class App {
 
   /** Document area changed by paint strokes since the last frame (redrawn on its own, see paintDirty). */
   private paintRect: { x: number; y: number; w: number; h: number } | null = null;
+  private paintStyled = false;
 
   /**
    * A brush dab changed this document rectangle: only it is composited again and redrawn on screen, so
-   * painting stays smooth on large pictures (a whole 11 MP picture used to be redrawn on every move).
+   * painting stays smooth on large pictures (a whole 11 MP picture used to be redrawn on every move). `styled`: layer
+   * styles are drawn anew in it, which takes a moment at full size (see Viewport.renderPaint).
    */
-  paintDirty(r: { x: number; y: number; w: number; h: number }) {
+  paintDirty(r: { x: number; y: number; w: number; h: number }, styled = false) {
+    this.paintStyled ||= styled;
     this.doc?.invalidateRect(r);
     const p = this.paintRect;
     this.paintRect = !p ? { ...r } : {
@@ -382,10 +385,11 @@ export class App {
     if (canvas) this.layersPanel.refreshThumbs();
     const paintOnly = !full && !p.has('view') && this.paintRect;
     if (canvas || p.has('view')) {
-      if (paintOnly) this.viewport.renderPaint(this.paintRect!); else this.viewport.render();
+      if (paintOnly) this.viewport.renderPaint(this.paintRect!, this.paintStyled); else this.viewport.render();
       this.navigator.render();
     }
     this.paintRect = null;
+    this.paintStyled = false;
     // (another layer chosen in the Layers panel: View → Show Layer Edges frames it)
     if (canvas || p.has('view') || p.has('overlay') || (p.has('layers') && this.settings.layerEdges === true)) this.viewport.renderOverlay();
     if (this.split && (canvas || p.has('view'))) this.syncPartner();

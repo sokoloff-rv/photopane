@@ -384,17 +384,24 @@ export class Viewport {
   /**
    * Redraw only the part of the picture a brush changed (document rect `r`), on top of what is on screen.
    * Falls back to a full render when the view itself changed or when zoomed in (then little is visible anyway).
+   * `styled` (see App.paintDirty): while such changes follow each other (letters typed in a text with a shadow) the
+   * quick preview is shown, and the part is composited at full size once they rest (see livePicture).
    */
-  renderPaint(r: { x: number; y: number; w: number; h: number }) {
+  renderPaint(r: { x: number; y: number; w: number; h: number }, styled = false) {
+    // (once it is on the screen, however long that takes: what comes soon after that still follows it, and the wait for
+    // the exact picture begins then. Counted from the start of a slow frame, both were over before the next letter)
+    if (styled) setTimeout(() => { this.lastStale = performance.now(); if (this.previewing) this.sharpLater(); }, 0);
     const d = this.doc, s = this.drawn;
     // (above 100 % only the changed part is drawn as well, as drawPicture draws it; from 1200 % on, where the
     // pixel grid is drawn over the picture, the whole view is)
-    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr >= 12) {
-      this.render();
+    if (!d || !s || s.doc !== d.id || s.zoom !== d.zoom || s.panX !== d.panX || s.panY !== d.panY || s.w !== this.w || s.h !== this.h || s.dpr !== this.dpr || d.zoom * this.dpr >= 12 || (styled && this.changing())) {
+      this.render(styled);
       return;
     }
     if (this.active) app.tool.viewChanged();
     const comp = d.displayComposite();
+    // (from when it is made: where that takes long, the next change is still one that follows at once)
+    if (styled) this.lastStale = performance.now();
     const k = this.dpr, dz = d.zoom * k;
     const { x: dx, y: dy, w: dw, h: dh, sx: sc, sy: sv } = pictureBounds(d, k);
     const up = dz > 1 + 1e-6;
@@ -441,7 +448,8 @@ export class Viewport {
     this.sharpTimer = window.setTimeout(() => { if (pointerHeld()) this.sharpLater(); else this.render(); }, 260);
   }
 
-  render() {
+  /** `styled`: only parts changed since the last time, with layer styles in them (see renderPaint). */
+  render(styled = false) {
     this.renderWelcome();
     if (this.active) app.tool.viewChanged();
     const g = this.main.getContext('2d')!;
@@ -451,7 +459,7 @@ export class Viewport {
     if (!d) { this.previewing = false; return; }
     this.relayout(d);
     const bounds = pictureBounds(d, this.dpr);
-    const live = this.livePicture(d, bounds);
+    const live = this.livePicture(d, bounds, styled);
     this.previewing = !!live;
     const comp = live ? null : d.displayComposite();
     // (a brush's part is drawn over the exact picture only)
@@ -484,8 +492,10 @@ export class Viewport {
     g.restore();
   }
 
-  /** When the picture last had to be composited again as a whole (see livePicture). */
+  /** When the picture last had to be composited again as a whole, or styles in a part of it (see livePicture). */
   private lastStale = 0;
+  /** Such a change came just before, or a button is held: more are likely to follow. */
+  private changing() { return pointerHeld() || performance.now() - this.lastStale < 250; }
   /** The view shows the preview of livePicture (the navigator waits for the full picture). */
   previewing = false;
 
@@ -496,11 +506,10 @@ export class Viewport {
    * mouse move made all of these lag. The full composite follows once the changes rest and no button is held
    * (sharpLater). Returns the preview and where it goes on the canvas (physical pixels), or null for the full picture.
    */
-  private livePicture(d: Doc, bounds: PictureBounds): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
-    if (!d.compositeStale) return null;
-    const now = performance.now();
-    const busy = pointerHeld() || now - this.lastStale < 250 || !!d.holdPreview?.();
-    this.lastStale = now;
+  private livePicture(d: Doc, bounds: PictureBounds, styled = false): { c: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+    if (!d.compositeStale && !styled) return null;
+    const busy = this.changing() || !!d.holdPreview?.();
+    this.lastStale = performance.now();
     if (!busy) return null;
     const dz = d.zoom * this.dpr;
     const { x: dx, y: dy, w: dw, h: dh, sx, sy } = bounds;

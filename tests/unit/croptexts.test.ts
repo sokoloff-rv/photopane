@@ -18,6 +18,15 @@ describe('the texts of the crop tools', () => {
     expect(perspEn).toContain('press Enter or double-click inside the frame');
   });
 
+  it('the hint and Help → Learn say that Alt resizes the crop frame about its centre', () => {
+    const [ru, en] = both('hint.crop');
+    expect(ru).toContain('Alt меняет размер от центра');
+    expect(en).toContain('Alt to resize from the center');
+    const [learnRu, learnEn] = learn('Crop');
+    expect(learnRu).toContain('Alt меняет размер относительно центра');
+    expect(learnEn).toContain('Alt to resize it from the center');
+  });
+
   it('Help → Learn says what the crop frame sticks to, and names the double click for both tools', () => {
     const [cropRu, cropEn] = learn('Crop');
     expect(cropRu).toContain('к крайним непрозрачным пикселям с каждой стороны');

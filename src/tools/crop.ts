@@ -123,7 +123,8 @@ export class CropTool extends Tool<CropOpts> {
   cursor = arrowBadgeCursor('crop');
   private rect: Rect | null = null;
   private docId = -1;
-  private drag: { mode: 'new' | 'move' | 'handle'; h?: [number, number]; start: P; r: Rect } | null = null;
+  /** `last`: the drag's latest pointer event, which Shift and Alt pressed or let go apply to at once. */
+  private drag: { mode: 'new' | 'move' | 'handle'; h?: [number, number]; start: P; r: Rect; last?: PEvent } | null = null;
   /** Last free-mode orientation swap, so turning back before editing restores the exact frame without drift. */
   private swapped: { doc: number; from: Rect; to: Rect } | null = null;
 
@@ -293,6 +294,7 @@ export class CropTool extends Tool<CropOpts> {
   move(e: PEvent) {
     const dr = this.drag;
     if (!dr || !app.doc) return;
+    dr.last = e;
     const tg = this.targets();
     const p = snapPointTo(e.x, e.y, tg);
     const ratio = this.ratio() || (e.shift ? (dr.mode === 'new' ? 1 : dr.r.w / dr.r.h) : 0);
@@ -337,13 +339,25 @@ export class CropTool extends Tool<CropOpts> {
           }
         }
       }
-      this.rect = roundRect(normRect(dr.start.x, dr.start.y, dr.start.x + w, dr.start.y + h));
+      // (Alt: drawn from the centre, where the press was)
+      const [ox, oy] = e.alt ? [w, h] : [0, 0];
+      this.rect = roundRect(normRect(dr.start.x - ox, dr.start.y - oy, dr.start.x + w, dr.start.y + h));
       this.keepTrueLines();
     } else {
       const [hx, hy] = dr.h!;
       let x0 = dr.r.x, y0 = dr.r.y, x1 = dr.r.x + dr.r.w, y1 = dr.r.y + dr.r.h;
+      const cx = dr.r.x + dr.r.w / 2, cy = dr.r.y + dr.r.h / 2;
+      // Alt: about the frame's centre, the opposite edge goes the other way by as much (the pointer's edge on a whole
+      // pixel, so that the opposite one is on one too and the centre stays exactly where it is)
+      if (e.alt) { p.x = Math.round(p.x); p.y = Math.round(p.y); }
       if (hx < 0) x0 = p.x; if (hx > 0) x1 = p.x;
       if (hy < 0) y0 = p.y; if (hy > 0) y1 = p.y;
+      if (e.alt) {
+        if (hx < 0) x1 = 2 * cx - x0; if (hx > 0) x0 = 2 * cx - x1;
+        if (hy < 0) y1 = 2 * cy - y0; if (hy > 0) y0 = 2 * cy - y1;
+      }
+      /** the ways the frame keeps its middle: across the handle's own way, and with Alt both */
+      const midX = !hx || e.alt, midY = !hy || e.alt;
       /** the edges the ratio moves have stuck to something (their lines are shown) */
       let derived = false;
       if (ratio) {
@@ -352,11 +366,9 @@ export class CropTool extends Tool<CropOpts> {
         const byW = !hy || (!!hx && Math.abs(w) / ratio > Math.abs(h));
         // (a corner exactly on the fixed corner's line keeps the frame on its side: the other way's sign was taken as +)
         if (!hy) h = w / ratio; else if (!hx) w = h * ratio; else if (byW) h = Math.abs(w) / ratio * (Math.sign(h) || 1); else w = Math.abs(h) * ratio * (Math.sign(w) || 1);
-        const cx = dr.r.x + dr.r.w / 2, cy = dr.r.y + dr.r.h / 2;
         const place = () => {
-          if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
-          if (hy < 0) y0 = y1 - h; else if (hy > 0) y1 = y0 + h; else { y0 = cy - h / 2; y1 = cy + h / 2; }
-          if (!hx) { x0 = cx - w / 2; x1 = cx + w / 2; }
+          if (midX) { x0 = cx - w / 2; x1 = cx + w / 2; } else if (hx < 0) x0 = x1 - w; else x1 = x0 + w;
+          if (midY) { y0 = cy - h / 2; y1 = cy + h / 2; } else if (hy < 0) y0 = y1 - h; else y1 = y0 + h;
         };
         place();
         // The edges the ratio moves stick to the picture's edges, middle and guides too (dragging the top, the
@@ -371,12 +383,13 @@ export class CropTool extends Tool<CropOpts> {
               const dd = Math.abs(t - edge), size = toSize(t);
               // the dragged edge moves with it, the more the wider the ratio: no further than ordinary snapping
               // would move an edge, about (at 16:9 the frame jumped some 25 screen pixels past the pointer)
-              const moves = axis === 'x' ? Math.abs(size - cur) / ratio : Math.abs(size - cur) * ratio;
+              // (with Alt it takes half of that, the opposite edge the other half)
+              const moves = (axis === 'x' ? Math.abs(size - cur) / ratio : Math.abs(size - cur) * ratio) / (e.alt ? 2 : 1);
               if (dd <= T && moves <= 2 * T && size * cur > 0 && (!best || dd < best.d)) best = { d: dd, size, line: axis === 'x' ? { x: t } : { y: t } };
             }
           };
-          if (!hx) { tryEdge(x0, tg.xs, t => 2 * (cx - t), 'x', w); tryEdge(x1, tg.xs, t => 2 * (t - cx), 'x', w); }
-          else if (!hy) { tryEdge(y0, tg.ys, t => 2 * (cy - t), 'y', h); tryEdge(y1, tg.ys, t => 2 * (t - cy), 'y', h); }
+          if (!byW && midX) { tryEdge(x0, tg.xs, t => 2 * (cx - t), 'x', w); tryEdge(x1, tg.xs, t => 2 * (t - cx), 'x', w); }
+          else if (byW && midY) { tryEdge(y0, tg.ys, t => 2 * (cy - t), 'y', h); tryEdge(y1, tg.ys, t => 2 * (t - cy), 'y', h); }
           else if (byW) tryEdge(hy < 0 ? y0 : y1, tg.ys, t => (hy < 0 ? y1 - t : t - y0), 'y', h);
           else tryEdge(hx < 0 ? x0 : x1, tg.xs, t => (hx < 0 ? x1 - t : t - x0), 'x', w);
           const b = best as { d: number; size: number; line: { x?: number; y?: number } } | null;
@@ -425,7 +438,18 @@ export class CropTool extends Tool<CropOpts> {
 
   dblclick() { this.apply(); }
 
+  /**
+   * Shift (the proportions) or Alt (about the centre) pressed or let go while the frame is dragged: worked out again
+   * where the pointer is, without waiting for the mouse to move.
+   */
+  private keyChanged(e: KeyboardEvent) {
+    const last = this.drag?.last;
+    if (last && !e.repeat && (e.key === 'Shift' || e.key === 'Alt')) this.move({ ...last, shift: e.shiftKey, alt: e.altKey });
+  }
+  keyup(e: KeyboardEvent) { this.keyChanged(e); }
+
   keydown(e: KeyboardEvent) {
+    this.keyChanged(e);
     if (e.key === 'Enter') { this.apply(); return true; }
     if (e.key === 'Escape') { if (this.rect) { this.clear(); return true; } return false; }
     // (with a frame on the picture Delete and Backspace delete nothing, neither the frame nor the layer under it;

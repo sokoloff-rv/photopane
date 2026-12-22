@@ -76,7 +76,7 @@ const D: Record<string, [string, string]> = {
   'opt.angle': ['Угол', 'Angle'],
   'opt.keepRatio': ['Сохранять пропорции', 'Keep proportions'],
   'opt.apply': ['Применить', 'Apply'],
-  'hint.crop': ['Тяните края рамки (Shift сохраняет пропорции). Enter или двойной клик — кадрировать, Esc — сбросить рамку', 'Drag the frame edges (hold Shift to keep proportions). Press Enter or double-click to crop, Esc to clear the frame'],
+  'hint.crop': ['Тяните края рамки (Shift сохраняет пропорции, Alt меняет размер от центра). Enter или двойной клик — кадрировать, Esc — сбросить рамку', 'Drag the frame edges (hold Shift to keep proportions, Alt to resize from the center). Press Enter or double-click to crop, Esc to clear the frame'],
   'hint.perspCrop': ['Перетащите углы рамки на края объекта. Enter или двойной клик внутри рамки — кадрировать', 'Drag the four corners onto the object\'s edges, then press Enter or double-click inside the frame'],
   'opt.ratioFree': ['Свободно', 'Free'],
   'opt.ratioOrig': ['Исходные пропорции', 'Original ratio'],

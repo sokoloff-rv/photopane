@@ -8,7 +8,10 @@ import { ShapeTool } from './shape';
 import { HealTool } from './heal';
 import { BlurTool, SharpenTool, SmudgeTool, DodgeTool, BurnTool, ReplaceTool, StampTool } from './retouch';
 
-/** All tools in toolbar order. */
+/**
+ * All tools in toolbar order. In two columns the toolbar goes row by row, so tools that belong together (Blur and Sharpen,
+ * Dodge and Burn, Type and Shape) are two in a row here: Smudge, which has no pair, comes after them.
+ */
 export function createTools(): Tool[] {
   return [
     new MoveTool(),
@@ -27,11 +30,11 @@ export function createTools(): Tool[] {
     new BucketTool(),
     new BlurTool(),
     new SharpenTool(),
-    new SmudgeTool(),
     new DodgeTool(),
     new BurnTool(),
     new TextTool(),
     new ShapeTool(),
+    new SmudgeTool(),
     new HandTool(),
   ];
 }

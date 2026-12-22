@@ -5,7 +5,7 @@
  */
 
 /** The tools that start a group of the toolbar (a separator goes before each one but the first). */
-export const TOOL_GROUP_STARTS = ['move', 'marquee', 'crop', 'eyedropper', 'gradient', 'blur', 'dodge', 'text', 'hand'];
+export const TOOL_GROUP_STARTS = ['move', 'marquee', 'crop', 'eyedropper', 'gradient', 'blur', 'dodge', 'text', 'smudge', 'hand'];
 
 /** The tool that cannot be hidden: the toolbar always keeps at least this one. */
 export const ALWAYS_SHOWN = 'move';

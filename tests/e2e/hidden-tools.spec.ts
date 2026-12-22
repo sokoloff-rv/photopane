@@ -150,8 +150,8 @@ test.describe('hiding tools from the toolbar', () => {
     await expect(popup(app).locator('.ht-item.on .mi-label')).toHaveText('Eraser');
     await app.keyboard.press('Enter');
     await expect(popup(app)).toHaveCount(0);
-    for (const name of ['Hand', 'Type', 'Shape', 'Marquee']) await hide(app, name);
-    // the last group gone: no separator after Burn, ••• right after it (and the Eraser that is on after •••)
+    for (const name of ['Hand', 'Smudge', 'Type', 'Shape', 'Marquee']) await hide(app, name);
+    // the last groups gone: no separator after Burn, ••• right after it (and the Eraser that is on after •••)
     expect((await toolbar(app)).slice(-4)).toEqual(['Dodge', 'Burn', '•••', '[Eraser]']);
     expect((await toolbar(app)).slice(0, 3)).toEqual(['Move', '-', 'Lasso']);
     await more(app).click();
@@ -304,13 +304,13 @@ test.describe('hiding tools from the toolbar', () => {
     for (const name of names) await hide(app, name);
     await expect.poll(columns).toBeLessThan(before);
     expect(await fits()).toBe(true);
-    // every button inside the toolbar, none on the colours, ••• the last of them (lowest of the last column)
+    // every button inside the toolbar, none on the colours, ••• the last of them (the last of the lowest row)
     const boxes = await app.locator('.tools > .tool-btn').evaluateAll(bs => bs.map(b => { const r = b.getBoundingClientRect(); return { x: r.left, y: r.top, b: r.bottom, more: b.classList.contains('tool-more') }; }));
     const tb = (await app.locator('.toolbar').boundingBox())!, sw = (await app.locator('.toolbar .swatches').boundingBox())!;
     for (const r of boxes) { expect(r.x).toBeGreaterThanOrEqual(tb.x); expect(r.b).toBeLessThanOrEqual(sw.y); }
     const last = boxes[boxes.length - 1];
     expect(last.more).toBe(true);
-    expect(boxes.every(r => r.x < last.x || (r.x === last.x && r.y <= last.y))).toBe(true);
+    expect(boxes.every(r => r.y < last.y || (r.y === last.y && r.x <= last.x))).toBe(true);
     // the list opens beside it, inside the window
     await more(app).click();
     const p = (await popup(app).boundingBox())!;
@@ -342,13 +342,13 @@ test.describe('hiding tools from the toolbar', () => {
     // a column more, the toolbar as wide as the columns, no empty one
     await expect.poll(columns).toBe(before.columns + 1);
     expect(await fits()).toBe(true);
-    // every button inside the toolbar, none on the colours or on another; the new one the last (lowest of the last column)
+    // every button inside the toolbar, none on the colours or on another; the new one the last (the last of the lowest row)
     const all = await boxes();
     for (const r of all) { expect(r.x).toBeGreaterThanOrEqual(tb.x); expect(r.x + 30).toBeLessThanOrEqual(tb.x + tb.width); expect(r.b).toBeLessThanOrEqual(sw.y); }
     expect(new Set(all.map(r => `${r.x},${r.y}`)).size).toBe(all.length);
     const last = all[all.length - 1], prev = all[all.length - 2];
     expect([prev.kind, last.kind]).toEqual(['more', 'temp']);
-    expect(all.every(r => r.x < last.x || (r.x === last.x && r.y <= last.y))).toBe(true);
+    expect(all.every(r => r.y < last.y || (r.y === last.y && r.x <= last.x))).toBe(true);
     // another tool chosen: it goes, and the columns are as before
     await button(app, 'Brush').click();
     await expect(temp(app)).toHaveCount(0);

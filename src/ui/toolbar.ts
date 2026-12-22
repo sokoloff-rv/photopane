@@ -33,15 +33,18 @@ export class Toolbar {
     new ResizeObserver(() => this.layout()).observe(el.parentElement ?? el);
   }
 
-  /** One column when there is room, otherwise wrap into more columns. */
+  /**
+   * One column when there is room, otherwise as many as it takes, filled row by row: in two columns the tools go in
+   * pairs side by side (Move and Marquee, Lasso and Magic Wand…; the order is that of tools/index.ts).
+   */
   private layout() {
     const avail = this.el.clientHeight - this.colors.offsetHeight - 20;
     // (the buttons shown: the hidden tools' are not in the list, «•••» is, and the button of a hidden one that is on)
     const n = this.list.querySelectorAll('.tool-btn').length;
     const rows = Math.max(1, Math.floor((avail + 2) / 32));
     const cols = Math.ceil(n / rows);
-    const rowsCss = `repeat(${Math.ceil(n / cols)}, 30px)`, wCss = cols * 30 + (cols - 1) * 3 + 'px';
-    if (this.list.style.gridTemplateRows !== rowsCss) this.list.style.gridTemplateRows = rowsCss;
+    const colsCss = `repeat(${cols}, 30px)`, wCss = cols * 30 + (cols - 1) * 3 + 'px';
+    if (this.list.style.gridTemplateColumns !== colsCss) this.list.style.gridTemplateColumns = colsCss;
     if (this.list.style.width !== wCss) this.list.style.width = wCss;
   }
 

@@ -1,16 +1,22 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
+import { createTools } from '../../src/tools/index';
 import { parseHiddenTools, toolbarItems, TOOL_GROUP_STARTS, ALWAYS_SHOWN } from '../../src/ui/hiddentools';
 
 /** The toolbar's tools in their order (as tools/index.ts makes them). */
 const IDS = ['move', 'marquee', 'lasso', 'wand', 'crop', 'perspCrop', 'eyedropper', 'heal', 'brush', 'replace', 'stamp', 'eraser',
-  'gradient', 'bucket', 'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'text', 'shape', 'hand'];
+  'gradient', 'bucket', 'blur', 'sharpen', 'dodge', 'burn', 'text', 'shape', 'smudge', 'hand'];
 
 describe('the toolbar with hidden tools', () => {
+  it('the tools are made in this order', () => {
+    expect(createTools().map(tl => tl.id)).toEqual(IDS);
+  });
+
   it('with nothing hidden: every tool, a separator before each group but the first', () => {
     const items = toolbarItems(IDS, []);
     expect(items.filter(x => x !== '-')).toEqual(IDS);
     expect(items.filter(x => x === '-').length).toBe(TOOL_GROUP_STARTS.length - 1);
-    expect(items.join(' ')).toBe('move - marquee lasso wand - crop perspCrop - eyedropper heal brush replace stamp eraser - gradient bucket - blur sharpen smudge - dodge burn - text shape - hand');
+    expect(items.join(' ')).toBe('move - marquee lasso wand - crop perspCrop - eyedropper heal brush replace stamp eraser - gradient bucket - blur sharpen - dodge burn - text shape - smudge - hand');
   });
 
   it('a hidden tool leaves no gap; a group start hidden keeps the separator before the rest of its group', () => {
@@ -28,9 +34,9 @@ describe('the toolbar with hidden tools', () => {
       return items;
     };
     expect(check(['crop', 'perspCrop']).join(' ')).toContain('wand - eyedropper');
-    // the last group (Hand) hidden: no separator after Shape
-    expect(check(['hand']).slice(-2)).toEqual(['text', 'shape']);
-    expect(check(['text', 'shape', 'hand']).slice(-3)).toEqual(['-', 'dodge', 'burn']);
+    // the last group (Hand) hidden: no separator after Smudge
+    expect(check(['hand']).slice(-2)).toEqual(['-', 'smudge']);
+    expect(check(['text', 'shape', 'smudge', 'hand']).slice(-3)).toEqual(['-', 'dodge', 'burn']);
     // everything but Move: Move alone
     expect(check(IDS.filter(id => id !== 'move'))).toEqual(['move']);
     // even Move hidden (the toolbar never asks for it): no separator first

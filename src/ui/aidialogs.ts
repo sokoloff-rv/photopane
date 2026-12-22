@@ -12,6 +12,7 @@ import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { convertPixels } from '../core/colorspace';
 import { pixelBounds } from '../core/edges';
+import { OVERLAP, goOnOver } from '../core/join';
 import { flatten } from '../core/ops';
 import { resizeDocument } from './docdialogs';
 import { applySelection } from '../tools/select';
@@ -1718,6 +1719,7 @@ function layAbove(d: Doc, l: Layer, top: Layer) {
  * as a History step of its own. The layer is transparent wherever the picture is opaque, and all over `old`, where the
  * canvas was: that stays exactly as the crop alone makes it. What shows half transparent beyond that (a shadow, a soft edge)
  * is blended over the new area on the layer itself: it looks the same there, and the new area is opaque throughout.
+ * Next to the new area the layer has the picture's own opaque pixels too: no line comes between the two at another size (core/join.ts).
  */
 export async function outpaintAfterCrop(old: Rect, { service, prompt }: OutpaintChoice) {
   const d = app.doc!, w = d.width, h = d.height, picture = d.composite(), top = d.root.children[d.root.children.length - 1];
@@ -1745,10 +1747,29 @@ export async function outpaintAfterCrop(old: Rect, { service, prompt }: Outpaint
         if (a === 255) px[i + 3] = 0;
         else if (a) for (let c = i; c < i + 3; c++) px[c] += (shown[c] - px[c]) * a / 255;
       }
+      if (shown) {
+        const on = new Uint8Array(w * h);
+        for (let i = 0; i < on.length; i++) on[i] = px[i * 4 + 3] ? 1 : 0;
+        goOnOver(on, shown, w, h);
+        for (let i = 0; i < on.length; i++) if (on[i] === 2) for (let c = i * 4; c < i * 4 + 4; c++) px[c] = shown[c];
+      }
       g.putImageData(data, 0, 0);
     }
-    const l = new Layer('raster', t('ai.outpaintLayer'), w, h);
-    l.content.ctx.drawImage(res, 0, 0);
+    const l = new Layer('raster', t('ai.outpaintLayer'), w, h), g = l.content.ctx;
+    g.drawImage(res, 0, 0);
+    // (nothing seen beyond the canvas: the same as goOnOver, along the sides extended alone, without reading the whole picture)
+    if (!shown) {
+      const by = sidesOf(part, w, h), nx = Math.min(OVERLAP, part.w), ny = Math.min(OVERLAP, part.h);
+      const over = (x: number, y: number, bw: number, bh: number) => {
+        const strip = ctx2d(src).getImageData(x, y, bw, bh), px = strip.data;
+        for (let i = 3; i < px.length; i += 4) if (px[i] < 255) px[i] = 0;
+        g.putImageData(strip, part.x + x, part.y + y);
+      };
+      if (by.left) over(0, 0, nx, part.h);
+      if (by.right) over(part.w - nx, 0, nx, part.h);
+      if (by.up) over(0, 0, part.w, ny);
+      if (by.down) over(0, part.h - ny, part.w, ny);
+    }
     layAbove(d, l, top);
     app.commit('cmd.outpaint', d);
     // (drawn: the next crop's area is another place)

@@ -8,6 +8,7 @@ import { app } from '../app';
 import { t } from '../i18n';
 import { createCanvas, ctx2d, Rect } from '../core/util';
 import { Layer } from '../core/layer';
+import { goOnOver } from '../core/join';
 import type { Doc } from '../core/document';
 import { busy, toast } from './dialog';
 import type { FillMethod } from '../ai/cloud';
@@ -250,12 +251,28 @@ export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod)
   // a side with nothing to take from (only transparency next to it) stays transparent; the others are kept
   if (!res.ok) toast(t('fill.nothingToTake'), 'error');
   if (res.left === n) return;
-  // the layer holds only what was filled: the picture itself stays on its layers
+  // the layer holds only what was filled, and goes on a little under the picture (core/join.ts): that stays on its layers
   const out = res.img;
-  for (let i = 0; i < W * H; i++) if (wanted[i] !== 1 || res.hole[i] === 1) out[i * 4 + 3] = 0;
+  for (let i = 0; i < W * H; i++) wanted[i] = +(wanted[i] === 1 && res.hole[i] !== 1);
+  goOnOver(wanted, out, W, H);
+  for (let i = 0; i < W * H; i++) if (!wanted[i]) out[i * 4 + 3] = 0;
   const l = new Layer('raster', t('layers.contentFill'), W, H);
-  l.content.ctx.putImageData(new ImageData(out as Uint8ClampedArray<ArrayBuffer>, W, H), 0, 0);
+  const filled = new ImageData(out as Uint8ClampedArray<ArrayBuffer>, W, H);
+  l.content.ctx.putImageData(filled, 0, 0);
   d.root.children.unshift(l); l.parent = d.root;
   if (d.root.children[1]) d.root.children[1].clipped = false;
   l.touch();
+  // (under a layer blended with what is below it, in Multiply say, it would show: taken back wherever the picture has changed by it)
+  d.invalidate();
+  const now = readRegion(d.composite(), 0, 0, W, H);
+  let shows = false;
+  for (let i = 0; i < W * H; i++) {
+    if (wanted[i] !== 2) continue;
+    const p = i * 4;
+    if (now[p] !== out[p] || now[p + 1] !== out[p + 1] || now[p + 2] !== out[p + 2] || now[p + 3] !== 255) { out[p + 3] = 0; shows = true; }
+  }
+  if (!shows) return;
+  l.content.ctx.putImageData(filled, 0, 0);
+  l.touch();
+  d.invalidate();
 }

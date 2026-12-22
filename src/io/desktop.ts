@@ -1,7 +1,8 @@
 /**
  * Desktop app (Tauri) only: files opened from the system (double click on a .psd, "Open with", a second
  * launch while PhotoPane is open), the Windows window frame drawn by the app, making PhotoPane the
- * program for .psd files, and where a document's file is on disk (shown in the file manager, its path copied).
+ * program for .psd files, where files dropped into the window are, and where a document's file is on disk (shown in
+ * the file manager, its path copied).
  */
 import { openFiles } from './files';
 import { dialogOpen, nudgeSideDialog, busy } from '../ui/dialog';
@@ -53,7 +54,7 @@ async function openQueued() {
     const hold = busy(t(paths.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 });
     try {
       const fs = await import('@tauri-apps/plugin-fs');
-      const items: { file: File; handle: { tauriPath: string; name: string } }[] = [];
+      const items: { file: File; handle: PathHandle }[] = [];
       for (const p of paths) {
         try {
           const bytes = await fs.readFile(p);
@@ -64,6 +65,58 @@ async function openQueued() {
       if (items.length) await openFiles(items, 'open');
     } finally { hold.close(); }
   }
+}
+
+/** What a document keeps for its file in the desktop app (see PickedFile in files.ts). */
+type PathHandle = { tauriPath: string; name: string };
+
+/** The number of the last drop WebView2 was asked about: an answer to one before it, come late, is not taken. */
+let dropAsked = 0;
+/**
+ * The app's answer about dropped files, waited for no longer than this (the files then open untied): it looks for each
+ * on its disk, and one asleep or across a slow network takes seconds. The editor is held meanwhile (filedrop.ts).
+ */
+const inTime = <T>(answer: Promise<T>) => Promise.race([answer, new Promise<undefined>(r => setTimeout(r, 8000))]);
+
+/**
+ * Windows: the paths of files dropped on the page. WebView2 tells them to the app, not to the page: the files are
+ * handed to it with a message, and the app answers with an event (answer_dropped_files in main.rs). (The message is a
+ * text: any other kind fails in Tauri's own handler, called first, and WebView2 then calls no other.)
+ */
+async function webView2Paths(files: File[]): Promise<unknown> {
+  const view = (window as any).chrome?.webview;
+  // (a WebView2 too old for it)
+  if (typeof view?.postMessageWithAdditionalObjects !== 'function') return [];
+  const { listen } = await import('@tauri-apps/api/event');
+  const n = ++dropAsked;
+  let answer!: (paths: unknown) => void;
+  const answered = new Promise<unknown>(r => { answer = r; });
+  const stop = await listen<[number, unknown]>('dropped-files', e => { if (e.payload[0] === n) answer(e.payload[1]); });
+  try {
+    view.postMessageWithAdditionalObjects('dropped-files:' + n, files);
+    return await inTime(answered);
+  } finally { stop(); }
+}
+
+/**
+ * The files dropped into the window, as documents opened from them keep them, in their order, so that Ctrl+S writes
+ * back into them as into files opened by File → Open. None for one that is not the user's own file on the disk: a
+ * picture dragged out of a web page, a message or an archive (a temporary copy, main.rs tells it by where it is), a
+ * folder; and on Linux, whose web view tells no paths.
+ */
+export async function droppedHandles(files: File[]): Promise<(PathHandle | undefined)[]> {
+  let paths: unknown;
+  try {
+    // (macOS: the app reads them from the drag itself)
+    paths = windowsDesktop() ? await webView2Paths(files) : await inTime((await import('@tauri-apps/api/core')).invoke('dragged_files'));
+  } catch (e) { console.warn('PhotoPane: dropped files', e); }
+  if (!Array.isArray(paths)) return [];
+  const nfc = (s: string) => s.normalize('NFC');
+  return files.map(({ name }, i) => {
+    const p = (paths as unknown[])[i];
+    // (a path of another file, should the two lists ever differ, would have Ctrl+S write over that one)
+    return typeof p === 'string' && /[\\/]/.test(p) && nfc(p.split(/[\\/]/).pop()!) === nfc(name) ? { tauriPath: p, name } : undefined;
+  });
 }
 
 /** Settled once the title bar's maximize button shows the window's state (the window is shown after that). */

@@ -586,6 +586,117 @@ fn allow_clipboard_read(
     Ok(())
 }
 
+/// Windows: tells the page where files dropped on it are (droppedHandles in desktop.ts), so that Ctrl+S writes back into
+/// them. The page gets the files by the web view's own drag and drop, without their paths; Tauri's file drop, which has
+/// them, would turn that off, and with it dragging layers within the page. WebView2 tells the path of a file handed
+/// back to the app with a message (ICoreWebView2File): the page sends "dropped-files:3" with the files of its third
+/// drop, and the "dropped-files" event answers it with 3 and own_files of their paths. Any other message is Tauri's.
+///
+/// Once, at setup (with_webview runs it on the main thread, where the web view lives).
+#[cfg(windows)]
+fn answer_dropped_files(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    app: AppHandle,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2File, ICoreWebView2WebMessageReceivedEventArgs,
+        ICoreWebView2WebMessageReceivedEventArgs2,
+    };
+    use windows_core::{Interface, PWSTR};
+    let handler = webview2_com::WebMessageReceivedEventHandler::create(Box::new(
+        move |_: Option<ICoreWebView2>, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| -> windows_core::Result<()> {
+            let Some(args) = args else { return Ok(()) };
+            let mut paths: Vec<String> = Vec::new();
+            // SAFETY: COM calls on the web view's own interfaces, on its thread (WebView2 raises the event there), each
+            // interface holding its own reference while it is used. The strings come back allocated for the caller
+            // (CoTaskMemAlloc); take_pwstr copies each and frees it.
+            let asked = unsafe {
+                let mut message = PWSTR::null();
+                args.TryGetWebMessageAsString(&mut message)?;
+                let Some(asked) = drop_asked(&webview2_com::take_pwstr(message)) else { return Ok(()) };
+                let files = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?.AdditionalObjects()?;
+                let mut count = 0u32;
+                files.Count(&mut count)?;
+                for i in 0..count {
+                    let mut path = PWSTR::null();
+                    files.GetValueAtIndex(i)?.cast::<ICoreWebView2File>()?.Path(&mut path)?;
+                    paths.push(webview2_com::take_pwstr(path));
+                }
+                asked
+            };
+            // (off the main thread: the disk they are on may be slow to answer)
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let _ = app.emit("dropped-files", (asked, own_files(paths, &apps_folders())));
+            });
+            Ok(())
+        },
+    ));
+    let mut token = 0i64;
+    // SAFETY: as in allow_clipboard_read: WebView2 holds the handler for as long as the web view lives.
+    unsafe { controller.CoreWebView2()?.add_WebMessageReceived(&handler, &mut token) }
+}
+
+/// The number of the drop whose files the page asks about with this message; none for any other message.
+#[cfg(any(windows, test))]
+fn drop_asked(message: &str) -> Option<u32> {
+    message.strip_prefix("dropped-files:")?.parse().ok()
+}
+
+/// Of files dropped on the window, the paths of the user's own, each in its place in the list: files that are there, by
+/// their whole path, and in none of `apps`, the folders where programs keep their copies (apps_folders). A picture
+/// dragged out of a web page, a message or an archive comes as a copy made there, removed soon after: a document saved
+/// into it would be lost. (Nor is a folder a file.) Asks the disks the files are on, which may take long.
+#[cfg(any(windows, target_os = "macos", test))]
+fn own_files(paths: Vec<String>, apps: &[std::path::PathBuf]) -> Vec<Option<String>> {
+    // (as the system finds both: a folder may be given by a short name, Windows, or through a link, macOS)
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let apps: Vec<_> = apps.iter().map(|dir| real(dir)).collect();
+    paths
+        .into_iter()
+        .map(|p| {
+            let path = std::path::Path::new(&p);
+            let own = path.is_absolute() && path.is_file() && {
+                let path = real(path);
+                !apps.iter().any(|dir| path.starts_with(dir))
+            };
+            own.then_some(p)
+        })
+        .collect()
+}
+
+/// The folders where programs keep the copies they hand over: the system's for temporary files, and the one with the
+/// private folders of apps that have their own (from the Microsoft Store; sandboxed ones on a Mac).
+#[cfg(any(windows, target_os = "macos", test))]
+fn apps_folders() -> Vec<std::path::PathBuf> {
+    let (home, private) = if cfg!(windows) { ("LOCALAPPDATA", "Packages") } else { ("HOME", "Library/Containers") };
+    let private = std::env::var_os(home).map(|dir| std::path::Path::new(&dir).join(private));
+    std::iter::once(std::env::temp_dir()).chain(private).collect()
+}
+
+/// macOS: the paths of the files just dropped on the page, in its order (see own_files, and droppedHandles in
+/// desktop.ts). Windows tells them by a message (answer_dropped_files); on Linux none are told.
+///
+/// Async, off the main thread: the drag is read on it, but not the disks the files are on, which may be slow to answer.
+#[tauri::command]
+async fn dragged_files(app: AppHandle) -> Vec<Option<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = app.run_on_main_thread(move || {
+            let _ = tx.send(mac_drag::files());
+        });
+        // (not run, it lets go of `tx`: no files)
+        let own = tauri::async_runtime::spawn_blocking(move || own_files(rx.recv().unwrap_or_default(), &apps_folders()));
+        own.await.unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
 /// PhotoPane's own web origin on Windows, where its page comes from: `tauri dev`'s server (`dev_url`, given only in
 /// development), otherwise the app's own protocol, `http://tauri.localhost` (`https://tauri.localhost` where the window
 /// is set to use https, `https_scheme`). None for a development address that is no web page's.
@@ -812,8 +923,8 @@ mod mac_quit {
     use std::sync::OnceLock;
     use tauri::{AppHandle, Manager};
 
-    type Id = *mut c_void;
-    type Sel = *const c_void;
+    pub type Id = *mut c_void;
+    pub type Sel = *const c_void;
 
     /// NSApplicationTerminateReply: stay, quit now
     const NS_TERMINATE_CANCEL: usize = 0;
@@ -821,11 +932,11 @@ mod mac_quit {
 
     #[link(name = "objc")]
     extern "C" {
-        fn objc_getClass(name: *const c_char) -> Id;
+        pub fn objc_getClass(name: *const c_char) -> Id;
         fn object_getClass(object: Id) -> Id;
-        fn sel_registerName(name: *const c_char) -> Sel;
+        pub fn sel_registerName(name: *const c_char) -> Sel;
         fn class_addMethod(class: Id, name: Sel, imp: *const c_void, types: *const c_char) -> u8;
-        fn objc_msgSend();
+        pub fn objc_msgSend();
     }
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -900,6 +1011,54 @@ mod mac_quit {
             }
         });
         true
+    }
+}
+
+/// macOS: the files of the last drag, from its pasteboard, which keeps them until the next drag begins. The web view
+/// makes the page's list of dropped files from the same names in the same order (and, as here, not from a drag that
+/// only promises files: a picture out of Photos or a web page, which it has written into a temporary folder).
+#[cfg(target_os = "macos")]
+mod mac_drag {
+    use super::mac_quit::{objc_getClass, objc_msgSend, sel_registerName, Id, Sel};
+    use std::ffi::{c_char, CStr};
+
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {
+        static NSPasteboardNameDrag: Id;
+        static NSFilenamesPboardType: Id;
+        static NSFilesPromisePboardType: Id;
+    }
+
+    /// `[receiver selector: argument]`, a method that returns an object (or nil), a number or a BOOL. Main thread only.
+    unsafe fn send<A, R>(receiver: Id, selector: &CStr, argument: A) -> R {
+        let f: unsafe extern "C" fn(Id, Sel, A) -> R = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        f(receiver, sel_registerName(selector.as_ptr()), argument)
+    }
+
+    /// Their paths; none when what was dragged is no files. Main thread only.
+    pub fn files() -> Vec<String> {
+        // SAFETY: plain Objective-C calls with each method's own arguments and results; a message to nil gives nil (or
+        // 0), and the objects are used at once, before the run loop's pool lets them go.
+        unsafe {
+            let array = objc_getClass(c"NSArray".as_ptr());
+            let board: Id = send(objc_getClass(c"NSPasteboard".as_ptr()), c"pasteboardWithName:", NSPasteboardNameDrag);
+            let promises: Id = send(array, c"arrayWithObject:", NSFilesPromisePboardType);
+            let promised: Id = send(board, c"availableTypeFromArray:", promises);
+            let names: Id = send(board, c"propertyListForType:", NSFilenamesPboardType);
+            // (nil where there are none; whatever else a program has put there is not counted as an array)
+            let listed: u8 = send(names, c"isKindOfClass:", array);
+            if !promised.is_null() || listed == 0 {
+                return Vec::new();
+            }
+            let count: unsafe extern "C" fn(Id, Sel) -> usize = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let text: unsafe extern "C" fn(Id, Sel) -> *const c_char = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            (0..count(names, sel_registerName(c"count".as_ptr())))
+                .map(|i| {
+                    let path = text(send(names, c"objectAtIndex:", i), sel_registerName(c"UTF8String".as_ptr()));
+                    if path.is_null() { String::new() } else { CStr::from_ptr(path).to_string_lossy().into_owned() }
+                })
+                .collect()
+        }
     }
 }
 
@@ -980,12 +1139,20 @@ fn main() {
                     });
                 }
             }
+            // the page asks where the files dropped on it are (see answer_dropped_files)
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                let _ = w.with_webview(move |webview| {
+                    let _ = answer_dropped_files(&webview.controller(), handle);
+                });
+            }
             // quitting asks about unsaved work, as closing the window does
             #[cfg(target_os = "macos")]
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file, dragged_files])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -1199,6 +1366,45 @@ mod tests {
         assert_eq!(reveal_file(gone), Err(REVEAL_GONE.to_string()));
         assert_eq!(reveal_file("photo.png".into()), Err(REVEAL_GONE.to_string()));
         assert_eq!(reveal_file(exe.parent().unwrap().to_str().unwrap().into()), Err(REVEAL_GONE.to_string()));
+    }
+
+    #[test]
+    fn the_page_asks_about_a_drops_files_by_its_number() {
+        assert_eq!(drop_asked("dropped-files:3"), Some(3));
+        for other in ["", "dropped-files", "dropped-files:", "dropped-files:x", "dropped-files:-1", "files:3", r#"{"cmd":"dropped-files:3"}"#] {
+            assert_eq!(drop_asked(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn of_dropped_files_only_the_users_own_are_told_each_in_its_place() {
+        let dir = std::env::temp_dir().join(format!("photopane-drop-{}", std::process::id()));
+        let (temp, private) = (dir.join("local").join("temp"), dir.join("local").join("packages"));
+        // (the user's own folders are not told by their names: one called as the temporary one, one whose name starts so)
+        let own = [dir.join("Мой файл, 1.psd"), dir.join("photos").join("temp").join("b.png"), dir.join("local").join("temperature").join("c.png")];
+        let copies = [temp.join("d.png"), temp.join("7zE1").join("e.png"), private.join("a.store.app").join("TempState").join("f.png")];
+        for f in own.iter().chain(&copies) {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let up = text(&dir.join("photos").join("..").join("local").join("temp").join("d.png"));
+        let mut dropped: Vec<String> = own.iter().zip(&copies).flat_map(|(o, c)| [text(o), text(c)]).collect();
+        dropped.extend([text(&dir), text(&dir.join("gone.png")), String::new(), "photo.png".into(), up]);
+        // (a folder that is not there takes nothing away)
+        let told = own_files(dropped, &[temp, private, dir.join("no such")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = own.each_ref().map(|f| Some(text(f)));
+        assert_eq!(told[..6], [own[0].clone(), None, own[1].clone(), None, own[2].clone(), None]);
+        assert_eq!(told[6..], [None, None, None, None, None]);
+    }
+
+    #[test]
+    fn programs_keep_their_copies_in_the_temporary_folder_and_their_private_ones() {
+        let folders = apps_folders();
+        assert_eq!(folders[0], std::env::temp_dir());
+        let private = if cfg!(windows) { r"\AppData\Local\Packages" } else { "/Library/Containers" };
+        assert!(folders[1].is_absolute() && folders[1].to_string_lossy().ends_with(private), "{folders:?}");
     }
 
     #[test]

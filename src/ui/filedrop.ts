@@ -5,15 +5,16 @@
  * While dragging, the zone the files will go to is tinted, with a short hint in it as plain text.
  *
  * (The desktop app gets the same HTML5 drag events: Tauri's own file drop is switched off, dragDropEnabled in
- * tauri.conf.json.)
+ * tauri.conf.json, for it would take the page's own drags too, a layer's in the Layers panel. Such an event has no
+ * path: the app is asked for it, see droppedHandles.)
  */
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
 import { openFiles, type PickedFile } from '../io/files';
 import { recentSupported } from '../io/recent';
-import { inTauri } from '../io/desktop';
-import { sideDialogOpen, nudgeSideDialog, editorBlocked } from './dialog';
+import { inTauri, droppedHandles } from '../io/desktop';
+import { sideDialogOpen, nudgeSideDialog, editorBlocked, busy } from './dialog';
 import { RULER_BAND, type Viewport } from './viewport';
 
 /** Where dropped files go: opened as documents, or added as layers to the picture of a pane. */
@@ -114,13 +115,20 @@ export function installFileDrop(root: HTMLElement) {
     if (z.kind === 'layer') app.activatePane(z.pane);
     // a transform under way is applied first, as for a command (the layers go over it)
     if (app.tool.busy()) { app.tool.finish(); if (app.tool.busy()) return; }
-    void handles.then(hs => openFiles(files.map((file, i): PickedFile => ({ file, recent: hs[i] })), z.kind === 'layer' ? 'place' : 'open'));
+    // (files added as layers have no document of their own to keep them)
+    const tied = inTauri() && z.kind === 'open';
+    // while the app is asked where they are, and until they are open, the editor takes nothing (as in openPaths): a
+    // command run meanwhile would go to the picture shown before, or its window be left over the new one
+    const hold = tied ? busy(t(files.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 }) : null;
+    void Promise.all([handles, tied ? droppedHandles(files) : []]).then(([hs, os]) =>
+      openFiles(files.map((file, i): PickedFile => ({ file, handle: os[i], recent: hs[i] })), z.kind === 'layer' ? 'place' : 'open'))
+      .finally(() => hold?.close());
   });
 }
 
 /**
  * The dropped files' handles in a Chromium browser, for File → Open Recent (asked for during the drop: the items
- * are gone after it); none in other browsers and in the desktop app, which gets no paths from a drop.
+ * are gone after it); none in other browsers and in the desktop app, which keeps paths (droppedHandles).
  */
 function dropHandles(dt: DataTransfer, count: number): Promise<any[]> {
   const items = [...dt.items].filter(i => i.kind === 'file');

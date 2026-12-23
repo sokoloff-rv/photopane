@@ -148,6 +148,27 @@ test.describe('Perspective Crop: double click', () => {
     expect(await corners(app)).toBeNull();
   });
 
+  test('once the crop is made, and once the picture was resized or turned with no frame, a click puts none and a double click does not crop', async ({ app }) => {
+    await start(app);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([128, 96]);
+    const nothing = async (was: string[], w: number, h: number) => {
+      const p = await at(app, w / 2, h / 2);
+      await app.mouse.click(p.x, p.y);
+      await app.evaluate(() => window.__photopane.settle());
+      expect(await corners(app), 'after a click').toBeNull();
+      await app.waitForTimeout(600);   // (not the first half of the double click)
+      await doubleClick(app, w / 2, h / 2);
+      expect(await corners(app), 'after a double click').toBeNull();
+      expect(await steps(app)).toEqual(was);
+      expect(await size(app)).toEqual([w, h]);
+    };
+    await nothing(await steps(app), 128, 96);
+    await app.evaluate(() => window.__photopane.run('rotCW'));
+    await expect.poll(() => size(app)).toEqual([96, 128]);
+    await nothing(await steps(app), 96, 128);
+  });
+
   test('right after a drag (a frame dragged out, moved, a corner moved) the click that follows does not apply it', async ({ app }) => {
     await start(app);
     // a new frame dragged out, and a click inside it at once

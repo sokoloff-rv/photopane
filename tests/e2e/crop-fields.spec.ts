@@ -198,3 +198,90 @@ test.describe('the width and height fields of the Crop tool', () => {
     await both(200, 460);
   });
 });
+
+test.describe('the picture brought to another size by something else while the Crop tool has its frame on it (Solo #13061)', () => {
+  const at = (app: Page) => app.evaluate(() => { const r = window.__photopane.cropFrame(); return r && [r.x, r.y, r.w, r.h]; });
+  /** The size typed in Image Size or Canvas Size, as a width (Image Size keeps the proportions). */
+  async function resize(app: Page, command: 'imageSize' | 'canvasSize', w: number) {
+    await app.evaluate(command => window.__photopane.run(command), command);
+    await app.locator('.dlg .form-row', { has: app.locator('label', { hasText: /^Width$/ }) }).locator('.num-input').fill(String(w));
+    await app.keyboard.press('Tab');
+    await app.locator('.dlg .btn.primary').click();
+    await expect(app.locator('.dlg')).toHaveCount(0);
+  }
+
+  test('the frame stands along the picture\'s edges again: Image Size, Canvas Size, a turn, Undo and Redo; Enter then leaves no empty margins', async ({ app }) => {
+    await crop(app);
+    const whole = async (w: number, h: number) => {
+      await expect.poll(() => size(app)).toEqual([w, h]);
+      await expect.poll(() => at(app)).toEqual([0, 0, w, h]);
+      await settle(app);
+      expect(await shown(app)).toEqual([String(w), String(h)]);
+    };
+    await whole(700, 460);
+    await resize(app, 'imageSize', 350);
+    await whole(350, 230);
+    await resize(app, 'canvasSize', 400);
+    await whole(400, 230);
+    await app.evaluate(() => window.__photopane.run('rotCW'));
+    await whole(230, 400);
+    await app.keyboard.press('Control+z');
+    await whole(400, 230);
+    // (from a field of the bar, which goes on having the keyboard)
+    await input(app, 0).click();
+    await app.keyboard.press('Control+z');
+    await whole(350, 230);
+    await app.keyboard.press('Control+z');
+    await whole(700, 460);
+    await expect(input(app, 0)).toBeFocused();
+    await app.keyboard.press('Control+Shift+z');
+    await whole(350, 230);
+    await app.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await app.keyboard.press('Enter');
+    await expect.poll(() => at(app)).toBeNull();
+    expect(await size(app)).toEqual([350, 230]);
+    // with no frame none comes
+    await resize(app, 'imageSize', 700);
+    await expect.poll(() => size(app)).toEqual([700, 460]);
+    await settle(app);
+    expect(await at(app)).toBeNull();
+  });
+
+  test('the frame of Perspective Crop is made anew for the new size; with no frame none comes', async ({ app }) => {
+    await crop(app);
+    await app.evaluate(() => window.__photopane.setTool('perspCrop'));
+    const corners = () => app.evaluate(() => window.__photopane.perspCropCorners()?.map(p => [Math.round(p.x), Math.round(p.y)]) ?? null);
+    await expect.poll(corners).toEqual([[70, 46], [630, 46], [630, 414], [70, 414]]);
+    await resize(app, 'imageSize', 350);
+    await expect.poll(corners).toEqual([[35, 23], [315, 23], [315, 207], [35, 207]]);
+    await app.keyboard.press('Control+z');
+    await expect.poll(corners).toEqual([[70, 46], [630, 46], [630, 414], [70, 414]]);
+    await app.keyboard.press('Escape');
+    await expect.poll(corners).toBeNull();
+    await resize(app, 'imageSize', 350);
+    await expect.poll(() => size(app)).toEqual([350, 230]);
+    await settle(app);
+    expect(await corners()).toBeNull();
+  });
+
+  test('the preset chosen and the numbers typed stay: the largest frame of them, and the crop has the size typed', async ({ app }) => {
+    await crop(app, { ratio: '1:1', portrait: false });
+    await resize(app, 'imageSize', 350);
+    await expect.poll(() => at(app)).toEqual([60, 0, 230, 230]);
+    await expect(presets(app)).toHaveValue('1:1');
+    await input(app, 0).click();
+    await type(app, '3');
+    await app.keyboard.press('Tab');
+    await type(app, '2');
+    await app.keyboard.press('Enter');
+    await resize(app, 'imageSize', 700);
+    await expect.poll(() => at(app)).toEqual([5, 0, 690, 460]);
+    expect(await shown(app)).toEqual(['3', '2']);
+    await app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'custom', customKind: 'px', customW: 300, customH: 100 }));
+    await resize(app, 'imageSize', 350);
+    await expect.poll(() => at(app)).toEqual([0, 57, 350, 116]);
+    expect(await shown(app)).toEqual(['300', '100']);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => size(app)).toEqual([300, 100]);
+  });
+});

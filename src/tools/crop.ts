@@ -131,6 +131,8 @@ export class CropTool extends Tool<CropOpts> {
   cursor = arrowBadgeCursor('crop');
   private rect: Rect | null = null;
   private docId = -1;
+  /** The size the picture had when the frame was looked at last. */
+  private docSize = '';
   /** `last`: the drag's latest pointer event, which Shift and Alt pressed or let go apply to at once. */
   private drag: { mode: 'new' | 'move' | 'handle'; h?: [number, number]; start: P; r: Rect; last?: PEvent } | null = null;
   /** Last free-mode orientation swap, so turning back before editing restores the exact frame without drift. */
@@ -151,8 +153,20 @@ export class CropTool extends Tool<CropOpts> {
     if (d && this.ratio()) this.fitRatio();
     app.update('overlay', 'options');
   }
-  /** Is there a document; resets the frame when the document changed. `rect` may be null after Esc. */
-  private ensure() { if (!app.doc) return false; if (this.docId !== app.doc.id) this.reset(); return true; }
+  /**
+   * Is there a document; resets the frame when the document changed. When its size did by something else (Image Size, a
+   * turn, Undo), the frame there is stands along the picture's edges again. `rect` may be null after Esc.
+   */
+  private ensure() {
+    const d = app.doc;
+    if (!d) return false;
+    const size = `${d.width}×${d.height}`;
+    if (this.docId !== d.id) this.reset();
+    // (without asking for a redraw: one is under way, and a field of the bar would lose the keyboard with another)
+    else if (this.rect && this.docSize !== size) { this.rect = { x: 0, y: 0, w: d.width, h: d.height }; this.swapped = null; this.fitFrame(); }
+    this.docSize = size;
+    return true;
+  }
 
   /** The frame as it is now (document pixels), or null when there is none. */
   frame(): Rect | null { return this.rect ? { ...this.rect } : null; }
@@ -864,6 +878,8 @@ export class PerspCropTool extends Tool {
   cursor = arrowBadgeCursor('perspCrop');
   private quad: Quad | null = null;
   private docId = -1;
+  /** The size the picture had when the frame was looked at last. */
+  private docSize = '';
   /** The corner dragged (0 to 3), 4 for the whole frame, −1 for a new rectangle. */
   private drag: { i: number; start: P; quad: Quad } | null = null;
   /** Esc / Cancel removed the frame: no frame until a new one is dragged out (like the crop tool). */
@@ -887,9 +903,13 @@ export class PerspCropTool extends Tool {
     app.update('overlay');
   }
   private ensure() {
-    if (!app.doc) return false;
-    if (this.docId !== app.doc.id) this.reset();
+    const d = app.doc;
+    if (!d) return false;
+    const size = `${d.width}×${d.height}`;
+    // (brought to another size by something else, Image Size say: a frame there is made anew, as with the Crop tool)
+    if (this.docId !== d.id || (this.quad && this.docSize !== size)) this.reset();
     else if (!this.quad && !this.cleared) this.reset();
+    this.docSize = size;
     return !!this.quad;
   }
   /** The frame's four corners as they are now (document pixels, clockwise from the top left), or null when there is none. */

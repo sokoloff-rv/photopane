@@ -192,6 +192,31 @@ test.describe('the keyboard while a text is edited', () => {
     expect(await state(app)).toMatchObject({ text: 'Hello', edited: true, tool: 'text' });
   });
 
+  // (the edit was begun anew over the one under way: its caret at the end, and what was typed before made no step)
+  for (const begun of [true, false]) test(`a double click on the thumbnail of the ${begun ? 'new text' : 'text'} being edited leaves the typing as it is, and it is one step in the end`, async ({ app }) => {
+    await typing(app);
+    if (!begun) {
+      await app.keyboard.press('Escape');
+      await app.keyboard.press('Enter');
+      await inText(app);
+      await app.keyboard.type('!');
+    }
+    const { index } = await app.evaluate(() => window.__photopane.history()), text = begun ? 'Hello' : 'Hello!';
+    await app.keyboard.press('ArrowLeft');
+    await app.locator('.layers-list .lrow.on canvas.lthumb').dblclick();
+    await settle(app);
+    await inText(app);
+    await app.keyboard.type('?');
+    expect(await state(app)).toMatchObject({ text: text.slice(0, -1) + '?' + text.slice(-1), edited: true, tool: 'text' });
+    await expect(app.locator('.text-input-proxy')).toHaveCount(1);
+    await app.keyboard.press('Escape');
+    expect(await state(app)).toMatchObject({ edited: false });
+    expect(await app.evaluate(() => window.__photopane.history())).toMatchObject({ index: index + 1 });
+    await app.keyboard.press('Control+z');
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.layers.filter(l => l.text).map(l => l.text!.text))).toEqual(begun ? [] : ['Hello']);
+  });
+
   // (Chromium took the button for one reached with Tab then, and the text did not get the keyboard back)
   test('a key pressed on a button that was clicked, before the text has the keyboard back, does not keep it from the text', async ({ app }) => {
     await typing(app);

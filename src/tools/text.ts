@@ -253,6 +253,8 @@ export class TextTool extends Tool<TextOpts> {
 
   /** Start editing an existing text layer. */
   edit(l: Layer) {
+    // (it is being edited: a double click on its thumbnail)
+    if (l === this.editing) return;
     const d = app.doc!;
     d.setActive(l);
     // (it alone is selected, as after a click with Move: Delete or Move after the edit takes no other layer with it)

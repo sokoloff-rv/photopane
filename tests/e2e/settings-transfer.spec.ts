@@ -37,7 +37,7 @@ async function pickForImport(page: Page, text: string, name = FILE) {
   await chooser.setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(text) });
 }
 /** The import's question (its window, the last one open). */
-const importAsk = (page: Page) => page.locator('.dlg', { has: page.locator('.xfer') }).last();
+const importAsk = (page: Page) => dialog(page, /^(Import Settings|Импорт настроек)$/);
 
 const appSettings = (page: Page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__photopane.app.settings)));
 const keys = (page: Page) => page.evaluate(() => { const ai = window.__photopane.app.settings.ai || {}; return [ai.recraftKey, ai.topazKey]; });

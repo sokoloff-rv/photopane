@@ -542,6 +542,8 @@ test.describe('Type: the text colour is the foreground colour', () => {
       await app.locator(swatch).first().click();
       const picker = app.locator('.dlg', { has: app.locator('.cp') });
       await expect(picker).toHaveCount(1);
+      // (the picker takes the keyboard a moment after it opens: on a busy machine that came after the next click)
+      await expect.poll(() => picker.evaluate(p => p.contains(document.activeElement))).toBe(true);
       // the text given the keyboard back through the options (the picker stays open), «CD» selected instead
       await app.locator('.optionsbar [title="Align left"], .optionsbar [data-tip="Align left"]').first().click();
       await textBack(app);

@@ -1,5 +1,6 @@
-import { test, expect, clickAt } from './helpers';
+import { test, expect, clickAt, memoryFile, waitForWrites, b64 } from './helpers';
 import type { Page } from '@playwright/test';
+import { textPsdFile } from '../helpers/psd';
 
 /*
  * Typing redraws only the part of the picture the text is in: the picture must stay exactly what it is
@@ -333,5 +334,87 @@ test.describe('a new text left with nothing typed', () => {
     await row('B').locator('.lrow-name').click();
     await expect.poll(() => chosen(app)).toEqual({ active: 'B', mask: false, picked: [] });
     expect(await app.evaluate(() => ({ index: window.__photopane.history().index, dirty: window.__photopane.document().dirty }))).toEqual({ index, dirty: false });
+  });
+});
+
+// (it was drawn anew as it was entered, and stayed so: no step to undo, and Ctrl+S wrote it)
+test.describe('a text of a PSD, which shows the pixels of the file', () => {
+  /** The PSD opened, another layer chosen, the Type tool taken. The text's pixels are a blue box, as no letters are. */
+  const open = async (app: Page) => {
+    await app.evaluate(async b => { const pp = window.__photopane; await pp.closeAll(); await pp.openFile(b, 'words.psd'); pp.app.doc!.setActive(pp.app.doc!.layers.find(l => l.name === 'Plain')!); await pp.setTool('text'); }, b64(textPsdFile()));
+    return state(app);
+  };
+  const state = (app: Page) => app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.settle();
+    const l = pp.app.doc!.layers.find(l => l.text)!, sum = (p: { data: Uint8ClampedArray }) => p.data.reduce((h, v) => (h * 31 + v) | 0, 7);
+    return { text: l.text!.text, fromFile: !!l.text!.psdPixels, layer: sum(pp.pixels({ layer: l.id })), picture: sum(pp.pixels()), step: pp.history().index, dirty: pp.document().dirty };
+  });
+  const enter = async (app: Page) => { await clickAt(app, 10, 4); await expect(app.locator('.text-input-proxy')).toBeFocused(); };
+  /** The pixels the text has in the file saved (their sum, see state): it is opened as another picture, and closed. */
+  const inFile = async (app: Page) => {
+    const file = b64((await memoryFile(app, 'words.psd'))!.bytes);
+    return app.evaluate(async file => {
+      const pp = window.__photopane, d = await pp.openFile(file, 'saved.psd');
+      const layer = pp.pixels({ layer: pp.app.doc!.layers.find(l => l.text)!.id }).data.reduce((h, v) => (h * 31 + v) | 0, 7);
+      await pp.closeDocument(d.id);
+      return layer;
+    }, file);
+  };
+
+  test('entered and left with nothing changed, it keeps them: no step, nothing to save', async ({ app }) => {
+    const was = await open(app);
+    expect(was).toMatchObject({ text: 'Hi', fromFile: true, dirty: false });
+    for (const [how, end] of [
+      ['Esc', () => app.keyboard.press('Escape')],
+      ['a click elsewhere', () => clickAt(app, -80, 60)],
+      ['another tool', () => app.locator('.tool-btn[aria-label="Brush"]').click()],
+      ['a letter typed and taken back', async () => { await app.keyboard.press('End'); await app.keyboard.type('x'); await app.keyboard.press('Backspace'); await app.keyboard.press('Escape'); }],
+      ['a guide pulled out meanwhile', async () => { await app.evaluate(() => { const a = window.__photopane.app; a.doc!.guides.v.push(3); a.guidesEdited(a.doc!); }); await app.keyboard.press('Escape'); }],
+    ] as const) {
+      await app.evaluate(() => window.__photopane.setTool('text'));
+      await enter(app);
+      await end();
+      await expect(app.locator('.text-input-proxy')).toHaveCount(0);
+      const guide = how.includes('guide');
+      expect(await state(app), how).toEqual(guide ? { ...was, step: was.step + 1, dirty: true } : was);
+    }
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'words.psd');
+    expect(await inFile(app)).toBe(was.layer);
+  });
+
+  test('Ctrl+S while it is edited with nothing changed writes them, and it has them when it is left; a letter typed draws it anew, as one step', async ({ app }) => {
+    const was = await open(app);
+    await app.evaluate(() => { window.__photopane.app.doc!.dirty = true; });
+    await enter(app);
+    await app.keyboard.press('Control+s');
+    await waitForWrites(app, 'words.psd');
+    await expect.poll(async () => (await state(app)).dirty).toBe(false);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.press('Escape');
+    expect(await state(app)).toEqual(was);
+    expect(await inFile(app)).toBe(was.layer);
+
+    await enter(app);
+    await app.keyboard.press('End');
+    await app.keyboard.type('!');
+    await app.keyboard.press('Escape');
+    const now = await state(app);
+    expect(now).toMatchObject({ text: 'Hi!', fromFile: false, step: was.step + 1, dirty: true });
+    expect(now.layer).not.toBe(was.layer);
+    await app.keyboard.press('Control+z');
+    expect(await state(app)).toEqual({ ...was, dirty: true });
+    // (a change of the layer while it is edited is a step with the text as it is drawn then: it stays so, as the step has it)
+    await enter(app);
+    await app.locator('.layers-top .num-input').fill('50');
+    await app.keyboard.press('Enter');
+    await app.keyboard.press('Escape');
+    const drawn = await state(app);
+    expect(drawn).toMatchObject({ text: 'Hi', fromFile: false, step: was.step + 1 });
+    await app.keyboard.press('Control+z');
+    expect((await state(app)).layer).toBe(was.layer);
+    await app.keyboard.press('Control+Shift+z');
+    expect((await state(app)).layer).toBe(drawn.layer);
   });
 });

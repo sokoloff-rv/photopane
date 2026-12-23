@@ -2,6 +2,7 @@ import { app } from '../app';
 import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
 import type { Doc } from '../core/document';
+import type { HistoryEntry } from '../core/history';
 import { Layer, TextData, defaultText, CharStyle, numberedName, hasEffects } from '../core/layer';
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
@@ -265,12 +266,20 @@ export class TextTool extends Tool<TextOpts> {
     d.setActive(l);
     // (it alone is selected, as after a click with Move: Delete or Move after the edit takes no other layer with it)
     app.layersPanel.clearMulti();
+    const { canvas, x, y } = l.content;
+    this.asInPsd = l.text?.psdPixels ? { text: { ...l.text }, canvas, x, y, step: d.history.entries[d.history.index] } : null;
     if (l.text) { l.text.psdPixels = false; l.text.mixedStyles = false; }
     this.isNew = false;
     this.startEditor(l);
     if (l.text) this.redraw(l);
     app.update('layers', 'options');
   }
+
+  /**
+   * The text being edited as the PSD has it, with its pixels, and the History step it was so at: drawn anew to be edited,
+   * it is that again if it is left with nothing changed.
+   */
+  private asInPsd: { text: TextData; canvas: HTMLCanvasElement; x: number; y: number; step: HistoryEntry } | null = null;
 
   /**
    * The text being edited drawn anew, and in the picture only what that changed: where its pixels were and where they
@@ -440,7 +449,16 @@ export class TextTool extends Tool<TextOpts> {
     const l = this.editing;
     if (!l) return;
     this.closeEditor();
-    const d = app.doc!;
+    const d = app.doc!, psd = this.asInPsd;
+    this.asInPsd = null;
+    // (a step made meanwhile, of the layer's opacity, has it as it is drawn now: so it stays)
+    if (psd && JSON.stringify(l.text) === this.before && d.history.samePicture(psd.step, d.history.entries[d.history.index])) {
+      l.text = psd.text;
+      l.content.replace(psd.canvas, psd.x, psd.y);
+      l.touch();
+      app.update('canvas', 'layers');
+      return;
+    }
     if (!l.text || !l.text.text.trim()) {
       const was = this.isNew && d.activeId === l.id ? this.chosen : null;
       d.remove(l);

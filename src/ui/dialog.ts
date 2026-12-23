@@ -332,6 +332,9 @@ export function openDialog(o: DialogOptions): { close: () => void; root: HTMLEle
     // typing in a field outside the window (the zoom value in the navigator or status bar) is that field's own
     const tgt = e.target as HTMLElement | null;
     if (tgt && tgt !== document.body && !card.contains(tgt) && tgt.matches?.('input, select, textarea, [contenteditable]')) return;
+    // (Enter or Escape that ends a word composed in a field, as Chinese is typed, is that word's: it was an OK, to a paid
+    // service too. WebKit ends the word first, and only its key code, 229, tells)
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
     // stopImmediatePropagation: the window below, now on top, must not take the same key and close too
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); void doCancel(); }
     // (an Enter held down from before the window opened, repeating, is not an OK: a crop applied with Enter

@@ -313,6 +313,31 @@ test.describe('Crop beyond the canvas with «Extend with AI» (#12800)', () => {
     }
   });
 
+  // (the word's Enter was the window's OK, and the request was sent and charged)
+  test('Enter and Escape that end a word being composed, as Chinese is typed, neither send the description nor close the window', async ({ app }) => {
+    await picture(app);
+    await standIn(app);
+    await frame(app, { right: 50 });
+    await apply(app);
+    const win = dialog(app, 'Extend with AI'), input = win.locator('input[type=text]');
+    await win.locator('select').selectOption('recraft');
+    await input.fill('沙滩');
+    await input.focus();
+    // (while the word is composed; and as WebKit tells of it, once it has ended the word)
+    for (const key of ['Enter', 'Escape']) for (const as of [{ isComposing: true }, { keyCode: 229 }]) await input.evaluate((e, [key, as]) => {
+      const ev = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
+      for (const [k, v] of Object.entries(as)) Object.defineProperty(ev, k, { value: v });
+      e.dispatchEvent(ev);
+    }, [key, as] as const);
+    await app.evaluate(() => window.__photopane.settle());
+    await expect(win).toBeVisible();
+    await expect(input).toBeFocused();
+    expect(await requests(app)).toEqual([]);
+    await app.keyboard.press('Enter');
+    await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.outpaint');
+    expect((await requests(app))[0].fields.prompt).toBe('沙滩');
+  });
+
   test('a Russian description: Recraft takes it, Bria is not sent it, said in the window', async ({ app }) => {
     await picture(app);
     await standIn(app);

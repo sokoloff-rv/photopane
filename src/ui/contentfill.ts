@@ -229,8 +229,15 @@ export async function contentAwareFillSelection(opacity: number, method: FillMet
 export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod) {
   const W = d.width, H = d.height;
   const img = readRegion(d.composite(), 0, 0, W, H);
-  // the new area: what is transparent outside the old picture (pixels kept there from an earlier crop with
-  // «Delete cropped pixels» off are picture, not area); transparent parts of the picture are never taken from
+  // half transparent pixels (a shadow or a glow that falls past the edge, a soft edge) are no picture to go on from: the
+  // area came out as transparent as they are. Unless most of the picture is so (a photo at 90 % opacity). (A picture
+  // resized can have 254 here and there)
+  let solid = 0, soft = 0;
+  for (let i = 3; i < img.length; i += 4) if (img[i] >= 250) solid++; else if (img[i]) soft++;
+  const least = solid > soft ? 250 : 1;
+  // the new area: what is not opaque outside the old picture (pixels kept there from an earlier crop with
+  // «Delete cropped pixels» off are picture, not area; a shadow there falls on what is filled under it); transparent
+  // parts of the picture are never taken from
   const hole = new Uint8Array(W * H);
   const x1 = inner.x + inner.w, y1 = inner.y + inner.h;
   let n = 0;
@@ -238,21 +245,34 @@ export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod)
     const inY = y >= inner.y && y < y1;
     for (let x = 0; x < W; x++) {
       const i = y * W + x;
-      if (img[i * 4 + 3]) continue;
+      if (img[i * 4 + 3] >= least) continue;
       if (!inY || x < inner.x || x >= x1) { hole[i] = 1; n++; } else hole[i] = 2;
     }
   }
   if (!n) return;
   const wanted = hole.slice();
+  // (a soft edge of the picture next to the area is filled along with it, to get to the opaque picture behind, and stays as it was)
+  const through: number[] = [];
+  const next = (i: number) => { if (hole[i] === 2 && img[i * 4 + 3]) { hole[i] = 1; through.push(i); } };
+  const around = (i: number) => {
+    const x = i % W;
+    if (x) next(i - 1);
+    if (x < W - 1) next(i + 1);
+    if (i >= W) next(i - W);
+    if (i < W * (H - 1)) next(i + W);
+  };
+  for (let i = 0; i < W * H; i++) if (wanted[i] === 1) around(i);
+  for (const i of through) around(i);
   // (how far the area reaches out from the picture along each edge: the size of a model's tiles, and how its
   // windows reach past the edges)
   const res = await runFill(img, W, H, hole, method, { kind: 'border', inner });
   if (!res) return;
   // a side with nothing to take from (only transparency next to it) stays transparent; the others are kept
   if (!res.ok) toast(t('fill.nothingToTake'), 'error');
-  if (res.left === n) return;
+  if (res.left === n + through.length) return;
   // the layer holds only what was filled, and goes on a little under the picture (core/join.ts): that stays on its layers
   const out = res.img;
+  for (const i of through) out[i * 4 + 3] = 0;
   for (let i = 0; i < W * H; i++) wanted[i] = +(wanted[i] === 1 && res.hole[i] !== 1);
   goOnOver(wanted, out, W, H);
   for (let i = 0; i < W * H; i++) if (!wanted[i]) out[i * 4 + 3] = 0;

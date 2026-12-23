@@ -194,3 +194,56 @@ test('Content-Aware: a photo in Multiply does not show what goes on under it', a
   await crop(app, rect, 'content');
   expect(await against(app)).toEqual(NONE);
 });
+
+test.describe('Content-Aware goes on from the opaque picture, not from what is half transparent (Solo #13143)', () => {
+  /** After the crop: the least opaque pixel of the new area, and how many pixels of the old picture are not to the last byte what the plain crop makes them. */
+  const area = (page: Page, inner: Rect) => page.evaluate(r => {
+    const now = window.__photopane.pixels(), was = (window as unknown as { plain: typeof now }).plain, w = now.width;
+    let least = 255, changed = 0;
+    for (let i = 0; i < now.data.length; i += 4) {
+      const x = i / 4 % w, y = Math.floor(i / 4 / w);
+      if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) least = Math.min(least, now.data[i + 3]);
+      else if ([0, 1, 2, 3].some(c => now.data[i + c] !== was.data[i + c])) changed++;
+    }
+    return { least, changed };
+  }, inner);
+  const WHERE = [['one side', { x: 0, y: 0, w: 260, h: 150 }], ['two sides', { x: 0, y: -40, w: 260, h: 190 }]] as const;
+  /** Extended by one side and by two: the new area is opaque, the picture stays as it was. */
+  async function opaqueArea(page: Page) {
+    for (const [sides, rect] of WHERE) {
+      await plain(page, rect);
+      await crop(page, rect, 'content');
+      expect(await area(page, { x: 0, y: -rect.y, w: 200, h: 150 }), sides).toEqual({ least: 255, changed: 0 });
+      await undo(page);
+    }
+  }
+
+  for (const [where, at] of [['in the middle of the edge', [50, 40]], ['along all of the edge', [0, 150]], ['in the corner', [0, 40]]] as const) {
+    test(`a sticker ${where}, its shadow falling past it`, async ({ app }) => {
+      await picture(app, 200, 150);
+      await app.evaluate(([y, height]) => window.__photopane.addLayer({ name: 'Sticker', x: 160, y, width: 40, height, fill: '#d02020', effects: { dropShadow: [{ enabled: true, angle: 180, distance: 8, size: 20 }] } }), at);
+      await opaqueArea(app);
+    });
+  }
+
+  for (const [edge, width] of [['a soft edge all round', 12], ['a half transparent line along its edge', 1]] as const) {
+    test(`a photo with ${edge}`, async ({ app }) => {
+      await picture(app, 200, 150);
+      await app.evaluate(async n => {
+        const pp = window.__photopane, l = pp.app.doc!.layers[0], g = l.content.ctx, px = g.getImageData(0, 0, 200, 150);
+        for (let i = 0; i < px.data.length; i += 4) { const x = i / 4 % 200, y = Math.floor(i / 800); px.data[i + 3] = Math.min(255, 255 * (Math.min(x, y, 199 - x, 149 - y) + 0.5) / n); }
+        g.putImageData(px, 0, 0);
+        l.content.markDirty({ x: 0, y: 0, w: 200, h: 150 }); l.touch(); pp.app.commit('h.layerProps');
+        await pp.settle();
+      }, width);
+      await opaqueArea(app);
+    });
+  }
+
+  test('a photo at 90 % opacity, with nothing opaque in it, is still gone on from as it is', async ({ app }) => {
+    await picture(app, 200, 150);
+    await app.evaluate(() => { const pp = window.__photopane; pp.app.doc!.layers[0].opacity = 0.9; pp.app.doc!.layers[0].touch(); pp.app.commit('h.layerProps'); });
+    await crop(app, WHERE[0][1], 'content');
+    expect(Math.abs(await least(app) - 230)).toBeLessThanOrEqual(1);
+  });
+});

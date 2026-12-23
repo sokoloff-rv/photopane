@@ -7,7 +7,7 @@ const menu = (page: Page) => page.evaluate(() => (window as any).__tauri.menu() 
 const texts = async (page: Page) => (await menu(page))?.map(m => [m.text, ...m.items.filter(i => i.item !== 'Separator').map(i => i.text)]);
 const choose = (page: Page, text: string) => page.evaluate(text => { (window as any).__tauri.choose(text); }, text);
 /** Whether the page takes a key itself; one it does not take goes on to the menu. */
-const takes = (page: Page, code: string, o: { key?: string; shiftKey?: boolean } = {}, target = 'body') => page.locator(target).first().evaluate((el, [code, o]) => {
+const takes = (page: Page, code: string, o: { key?: string; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean } = {}, target = 'body') => page.locator(target).first().evaluate((el, [code, o]) => {
   const e = new KeyboardEvent('keydown', { code, key: code.replace('Key', '').toLowerCase(), metaKey: true, bubbles: true, cancelable: true, ...o });
   el.dispatchEvent(e);
   return e.defaultPrevented;
@@ -57,7 +57,7 @@ test('the system carries out quitting, hiding, the text actions and the window\'
   await expect(dialog(app, 'Settings')).toBeVisible();
 });
 
-test('on the canvas the editor keeps ⌘Z, ⌘C, ⌘A and ⌘M; ⌘V, ⌘Q, ⌘H and ⌘, go on to the menu, and in a text field all do', async ({ app }) => {
+test('on the canvas the editor keeps ⌘Z, ⌘C, ⌘A and ⌘M; ⌘V, ⌘Q, ⌘H, ⌥⌘H and ⌘, go on to the menu, and in a text field all do', async ({ app }) => {
   await startInDesktopApp(app, 'macOS');
   await app.evaluate(async () => {
     const pp = window.__photopane;
@@ -73,6 +73,13 @@ test('on the canvas the editor keeps ⌘Z, ⌘C, ⌘A and ⌘M; ⌘V, ⌘Q, ⌘H
   expect(await undone()).toBe(false);
   for (const code of ['KeyC', 'KeyA']) expect(await takes(app, code), code).toBe(true);
   for (const [code, key] of [['KeyV', 'v'], ['KeyQ', 'q'], ['KeyH', 'h'], ['Comma', ',']]) expect(await takes(app, code, { key }), code).toBe(false);
+  // (Hide Others; a key with ⌥ alone types a character, which the editor keeps from going anywhere, and ⌥⌘I is Image Size)
+  expect(await takes(app, 'KeyH', { key: '˙', altKey: true })).toBe(false);
+  expect(await takes(app, 'KeyH', { key: '˙', altKey: true, metaKey: false })).toBe(true);
+  expect(await takes(app, 'KeyI', { key: 'ˆ', altKey: true })).toBe(true);
+  await expect(dialog(app, 'Image Size')).toBeVisible();
+  await app.keyboard.press('Escape');
+  await expect(app.locator('.dlg')).toHaveCount(0);
   // Curves, not Minimize
   expect(await takes(app, 'KeyM')).toBe(true);
   await expect(dialog(app, 'Curves')).toBeVisible();

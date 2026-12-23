@@ -7,6 +7,7 @@ import { stampOffset } from './stampgeometry';
 import { rgbToHsl, hslToRgb, WHITE } from '../core/color';
 import { numberField, checkbox, select, sep } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
+import { SQUARE_FROM } from '../ui/picturebounds';
 import { toast } from '../ui/dialog';
 import { Layer, hasEffects } from '../core/layer';
 import { GpuRetouch, RetouchKind, PresentParams } from '../core/gpuretouch';
@@ -921,7 +922,7 @@ export class StampTool extends Tool<StampOpts> {
       g.save();
       g.beginPath(); g.rect(o.x, o.y, d.width * z, d.height * z); g.clip();
       g.globalAlpha = (this.o.opacity / 100) * (this.o.flow / 100);
-      g.imageSmoothingEnabled = v.deviceZoom() < 2 || k < 1;
+      g.imageSmoothingEnabled = v.deviceZoom() < SQUARE_FROM || k < 1;
       // (a good filter only to shrink it: enlarging with it is slow for a big brush)
       g.imageSmoothingQuality = w < c.width ? 'high' : 'low';
       g.drawImage(c, p.x, p.y, w, (c.height / k) * z);

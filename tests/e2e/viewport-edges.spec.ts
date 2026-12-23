@@ -69,3 +69,68 @@ test('a brush update and a live preview cover the same last pixel as the full pi
     expect(sample[3]).toBe(255);
   }
 });
+
+test('the window on a screen of another scale, its size the same: the canvas has that screen\'s own pixels at once, and again on the way back', async ({ app }) => {
+  // (no browser here changes the scale of its screen as it runs: the page is told so. As in Safari, the canvas's size in
+  // the screen's own pixels is not known to it)
+  await app.addInitScript(() => {
+    const real = window.matchMedia.bind(window), asked: EventTarget[] = [];
+    delete (ResizeObserverEntry.prototype as { devicePixelContentBoxSize?: unknown }).devicePixelContentBoxSize;
+    window.matchMedia = q => {
+      if (!q.startsWith('(-webkit-device-pixel-ratio:')) return real(q);
+      const m = new EventTarget();
+      asked.push(m);
+      return m as MediaQueryList;
+    };
+    (window as unknown as { scale: (k: number) => void }).scale = k => {
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: k });
+      for (const m of asked.splice(0)) m.dispatchEvent(new Event('change'));
+    };
+  });
+  await app.goto('/');
+  await app.waitForFunction(() => !!window.__photopane);
+  await app.evaluate(() => window.__photopane.newDocument({ width: 300, height: 200, background: '#080808' }));
+  for (const k of [1, 2, 1, 2]) {
+    const got = await app.evaluate(k => {
+      (window as unknown as { scale: (k: number) => void }).scale(k);
+      const v = window.__photopane.app.viewport;
+      return [v.main.width - Math.round(v.w * k), v.main.height - Math.round(v.h * k), v.overlay.width - Math.round(v.w * k)];
+    }, k);
+    expect(got, `at ${k * 100} %`).toEqual([0, 0, 0]);
+  }
+});
+
+test.describe('the browser\'s own zoom at 90 %', () => {
+  test.use({ deviceScaleFactor: 0.9 });
+  test('at 200 % the picture\'s pixels are square: drawn whole, where a brush changed it, and in the preview', async ({ app }) => {
+    await app.evaluate(() => window.__photopane.newDocument({ width: 60, height: 40, background: '#000000' }));
+    await app.locator('.zoom-input').fill('200');
+    await app.locator('.zoom-input').press('Enter');
+    const soft = await app.evaluate(async () => {
+      const pp = window.__photopane, v = pp.app.viewport, d = pp.app.doc!, l = d.active!;
+      // every second column white
+      const stripes = () => { l.content.ctx.fillStyle = '#ffffff'; for (let x = 0; x < 60; x += 2) l.content.ctx.fillRect(x, 0, 1, 40); };
+      stripes();
+      l.content.markDirty(); l.touch(); d.invalidate();
+      await pp.settle();
+      /** How many screen pixels of the picture are neither black nor white. */
+      const greys = () => {
+        const p = v.main.getContext('2d')!.getImageData(Math.round(d.panX * v.dpr), Math.round(d.panY * v.dpr), 120, 80).data;
+        let n = 0;
+        for (let i = 0; i < p.length; i += 4) if (p[i] > 8 && p[i] < 247) n++;
+        return n;
+      };
+      d.displayComposite();
+      v.render();
+      const whole = greys(), zoom = v.deviceZoom();
+      v.renderPaint({ x: 10, y: 10, w: 30, h: 20 });
+      const painted = greys();
+      d.holdPreview = () => true;
+      d.invalidate();
+      v.render();
+      d.holdPreview = null;
+      return { zoom: Math.round(zoom * 1000) / 1000, whole, painted, preview: greys(), live: v.previewing };
+    });
+    expect(soft).toEqual({ zoom: 2, whole: 0, painted: 0, preview: 0, live: true });
+  });
+});

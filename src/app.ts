@@ -1042,7 +1042,8 @@ export class App {
         return;
       }
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) { if (e.altKey) e.preventDefault(); return; }
+    // (with ⌘ the system's: ⌥⌘H hides the other apps)
+    if (e.ctrlKey || e.metaKey || e.altKey) { if (e.altKey && !e.metaKey) e.preventDefault(); return; }
     const key = combo.replace('Shift+', '');
     // tool shortcuts: a key chooses its one tool (each tool has its own button, none are grouped under another)
     const keyed = this.tools.find(x => x.key === key);

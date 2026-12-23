@@ -12,6 +12,11 @@ export function pictureBounds(d: Pick<Doc, 'width' | 'height' | 'panX' | 'panY' 
 
 export type PictureBounds = ReturnType<typeof pictureBounds>;
 
+/** From this zoom on (device pixels to a pixel of the picture) the picture's pixels are drawn square, not smoothed: 200 %,
+ * less a hair, as that zoom divided by the screen's scale and multiplied by it again may come out just below 2 (at a
+ * browser zoom of 90 % it does). */
+export const SQUARE_FROM = 2 - 1e-6;
+
 /** The canvas's device pixel the pointer is on, along one axis: `s` CSS pixels from the canvas's edge, which is `from`
  * CSS pixels from the window's. The canvas begins on a whole device pixel, the one nearest to its place in the layout.
  * The browser tells both places a little off (at 125 % 720.79999 for 720.8, 46.7999992 for 46.8, half a device pixel). */

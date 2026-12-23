@@ -15,7 +15,7 @@ import { resampleSharp, resampleSharpPart, sharpAvailable } from './resample';
 import { themeColor } from './theme';
 import { checkerPattern, checkerColors } from './checker';
 import { panLimits } from './panlimits';
-import { devicePixel, pictureBounds, pixelAt, type PictureBounds } from './picturebounds';
+import { devicePixel, pictureBounds, pixelAt, SQUARE_FROM, type PictureBounds } from './picturebounds';
 import { drawLayerEdges } from './layeredges';
 import type { Doc } from '../core/document';
 import type { Space } from '../core/render';
@@ -137,6 +137,10 @@ export class Viewport {
       this.resize();
     });
     try { ro.observe(this.main, { box: 'device-pixel-content-box' }); } catch { ro.observe(this.main); }
+    // the window on a screen of another scale, its size the same: Safari, which does not know that box, tells the
+    // observer nothing, and the picture stayed soft until the window was resized
+    const onScale = () => matchMedia(`(-webkit-device-pixel-ratio: ${window.devicePixelRatio})`).addEventListener('change', () => { this.resize(); onScale(); }, { once: true });
+    onScale();
     this.resize();
     onCursorsChange(() => { this.overlay.style.cursor = cursorCss(this.lastCursor); });
 
@@ -444,7 +448,7 @@ export class Viewport {
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.drawChecker(g, x0, y0, x1 - x0, y1 - y0);
     // (pixels are drawn square from 200 % on, as in drawPicture)
-    g.imageSmoothingEnabled = !up || dz < 2; g.imageSmoothingQuality = 'high';
+    g.imageSmoothingEnabled = !up || dz < SQUARE_FROM; g.imageSmoothingQuality = 'high';
     // The same mapping as the full draw (picture at dx, dy, dw × dh), only the changed part of it. The part is
     // first copied 1:1 into a small canvas: scaling the large picture itself makes the browser rebuild its
     // reduced copies of the whole picture (about 12 ms on 11 MP) on every change.
@@ -462,7 +466,7 @@ export class Viewport {
     // drawn at its own place picked the neighbouring picture pixel where a screen pixel's centre fell on the edge
     // between two, so the swath was a screen pixel off from the rest until the stroke ended (and Safari showed
     // seams at 110–175 %). From 200 % on both draws are nudged by 1/64 px, off those edges, alike.
-    if (up) { const e = dz >= 2 ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
+    if (up) { const e = dz >= SQUARE_FROM ? 1 / 64 : 0; g.drawImage(part, dx + rx * sc + e, dy + ry * sv + e, rw * sc, rh * sv); }
     else g.drawImage(part, sx - rx, sy - ry, sw, sh, x0, y0, x1 - x0, y1 - y0);
     g.restore();
     // the sharp resampling follows once painting pauses (without it, the browser's filter drawn here is what the
@@ -557,7 +561,7 @@ export class Viewport {
       const rx1 = Math.min(d.width, Math.ceil((cw - dx) / sx) + 1), ry1 = Math.min(d.height, Math.ceil((ch - dy) / sy) + 1);
       if (rx1 <= rx || ry1 <= ry) return null;
       sp = { w: rx1 - rx, h: ry1 - ry, sx: 1, sy: 1, ox: -rx, oy: -ry };
-      const e = dz >= 2 ? 1 / 64 : 0;
+      const e = dz >= SQUARE_FROM ? 1 / 64 : 0;
       x = dx + rx * sx + e; y = dy + ry * sy + e; w = sp.w * sx; h = sp.h * sy;
     }
     this.sharpLater();
@@ -569,7 +573,7 @@ export class Viewport {
     const dz = d.zoom * this.dpr;
     if (dz <= 1 + 1e-6) g.drawImage(p.c, p.x, p.y);
     else {
-      g.imageSmoothingEnabled = dz < 2;
+      g.imageSmoothingEnabled = dz < SQUARE_FROM;
       g.imageSmoothingQuality = 'high';
       g.drawImage(p.c, p.x, p.y, p.w, p.h);
     }
@@ -612,10 +616,10 @@ export class Viewport {
       if (s.ok) g.drawImage(s.canvas, dx, dy);
       else { g.imageSmoothingQuality = 'high'; g.drawImage(comp, dx, dy, dw, dh); }
     } else {
-      g.imageSmoothingEnabled = dz < 2;
+      g.imageSmoothingEnabled = dz < SQUARE_FROM;
       g.imageSmoothingQuality = 'high';
       // (from 200 % on nudged by 1/64 px, as renderPaint draws a changed part)
-      const e = dz >= 2 ? 1 / 64 : 0;
+      const e = dz >= SQUARE_FROM ? 1 / 64 : 0;
       g.drawImage(comp, dx + e, dy + e, dw, dh);
     }
   }

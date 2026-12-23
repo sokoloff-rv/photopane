@@ -5,6 +5,7 @@ import { t, isMac } from '../i18n';
 import { dialogOpen, toast } from './dialog';
 import { icon } from './icons';
 import { showContextMenu, type CtxItem } from './contextmenu';
+import { waitsForPress } from './viewport';
 import { dropPanelLayers, type TabDrop } from '../tools/layerdrag';
 import { inTauri, docPath, fileManager, revealFile, copyText, REVEAL_GONE } from '../io/desktop';
 import { ownExtension } from '../io/saverules';
@@ -87,7 +88,12 @@ export class Tabs {
     }, { passive: false });
   }
 
+  private redraw = () => app.update('tabs');
+
   render() {
+    // (a cross pressed stays till it is let go: a number typed in a field is taken as the field is left by that very press,
+    // which marks the document as changed, and the click was lost with the cross it was on)
+    if (waitsForPress(this.list.querySelectorAll('.tab-x'), this.redraw)) return;
     this.el.style.display = app.docs.length ? '' : 'none';
     this.add.dataset.tip = t('tabs.newTab');
     this.hint.textContent = t(this.dropMany ? 'tabs.dropNewMany' : 'tabs.dropNew');

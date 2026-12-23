@@ -1,4 +1,4 @@
-import { test, expect, quartersFile } from './helpers';
+import { test, expect, dialog, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /*
@@ -307,6 +307,32 @@ test.describe('the number fields of the Type tool', () => {
         await app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); await window.__photopane.settle(); });
         await expect(input).not.toBeFocused();
       }
+    }
+  });
+
+  // (the first click gave the number, the tabs were drawn anew for it, and the click was lost with its tab)
+  test('a number typed, then the cross of a tab: one click gives the number and closes that tab', async ({ app }) => {
+    const crosses = app.locator('.tab .tab-x');
+    for (const other of [true, false]) {
+      await app.evaluate(() => window.__photopane.closeAll());
+      await build(app);
+      await build(app);
+      await app.evaluate(() => { for (const d of window.__photopane.app.docs) d.dirty = false; });
+      await field(app).locator('.num-input').click();
+      await field(app).locator('.num-input').fill('72');
+      const b = (await crosses.nth(other ? 0 : 1).boundingBox())!;
+      await app.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await app.mouse.down();
+      await settle(app);
+      // (a slow press is a click too)
+      if (other) await app.waitForTimeout(1200);
+      await app.mouse.up();
+      // (its own tab has a change to save by then: it is asked about)
+      if (!other) await dialog(app, 'PhotoPane').getByRole('button', { name: 'Don\'t Save', exact: true }).click();
+      await expect(app.locator('.tab')).toHaveCount(1);
+      expect(await sizes(app)).toEqual(Array(11).fill(other ? 72 : 30));
+      expect(await app.evaluate(() => window.__photopane.app.doc!.dirty)).toBe(other);
+      await expect(app.locator('.tab .tab-dirty')).toHaveCount(other ? 1 : 0);
     }
   });
 

@@ -32,6 +32,36 @@ test('switching and reordering tabs keeps each document and its pixels', async (
   expectColor(await pixel(app, 10, 10), [0, 255, 0, 255]);
 });
 
+test('a tab gone back to right after another picture opened keeps its zoom; the new one is fitted to the window when it is shown', async ({ app }) => {
+  const [first, second] = await app.evaluate(async () => {
+    const pp = window.__photopane, a = pp.app;
+    await pp.newDocument({ width: 400, height: 300, name: 'First' });
+    a.viewport.setDeviceZoom(1.5);
+    await pp.settle();
+    const first = a.doc!;
+    // (the second picture and the first one's tab within one frame, as on a slow computer)
+    const opened = pp.newDocument({ width: 6000, height: 4000, name: 'Second' });
+    const second = a.doc!;
+    a.setDoc(first);
+    await opened;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return [first.id, second.id];
+  });
+  await expect(active(app)).toHaveText('First');
+  const view = () => app.evaluate(() => { const v = window.__photopane.app.viewport; return { zoom: v.deviceZoom(), autoFit: v.doc!.autoFit, wide: v.doc!.width * v.doc!.zoom / v.w }; });
+  expect(await view()).toMatchObject({ zoom: 1.5, autoFit: false });
+
+  // (shown in a window made smaller meanwhile: fitted to it as it is now)
+  await app.setViewportSize({ width: 1000, height: 640 });
+  await app.evaluate(id => window.__photopane.activate(id), second);
+  await expect.poll(async () => (await view()).wide).toBeLessThan(1);
+  const shown = await view();
+  expect(shown.autoFit).toBe(true);
+  expect(shown.zoom).toBeLessThan(0.5);
+  await app.evaluate(id => window.__photopane.activate(id), first);
+  expect(await view()).toMatchObject({ zoom: 1.5, autoFit: false });
+});
+
 test.describe('closing a document with unsaved changes', () => {
   const change = [192, 42, 220, 255];
   const question = (page: Page) => dialog(page, 'PhotoPane').filter({ hasText: 'Save changes to the document "Draft" before closing?' });

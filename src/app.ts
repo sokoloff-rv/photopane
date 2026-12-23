@@ -510,7 +510,8 @@ export class App {
     doc.history.push(historyLabel);
     this.setDoc(doc);
     this.viewport.fit(true);
-    requestAnimationFrame(() => { if (doc.autoFit) this.viewport.fit(true); });
+    // (another tab chosen by then keeps its zoom; the new picture is fitted as it is shown again)
+    requestAnimationFrame(() => { if (doc.autoFit && this.doc === doc) this.viewport.fit(true); });
   }
 
   /**

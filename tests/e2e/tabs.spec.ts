@@ -1,4 +1,4 @@
-import { test, expect, dialog, drag, quartersFile, memoryFile, waitForWrites, decode, expectColor, pixel, b64 } from './helpers';
+import { test, expect, dialog, drag, clickAt, quartersFile, memoryFile, waitForWrites, decode, expectColor, pixel, b64 } from './helpers';
 import { bmpFile, psdFile } from '../helpers/psd';
 import type { Page } from '@playwright/test';
 
@@ -227,13 +227,32 @@ test.describe('the tab says the extension of the document\'s file', () => {
 
 for (const [what, use] of [
   ['painted', app => app.evaluate(() => window.__photopane.stroke([[200, 200], [900, 700]]))],
-  ['transformed', app => app.evaluate(async () => {
-    const pp = window.__photopane;
-    pp.run('freeTransform');
-    await pp.settle();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await pp.settle();
-  })],
+  ...([
+    ['transformed', '', 'mouse', 'Enter'],
+    ['transformed with the keys alone', '', 'keys', 'Enter'],
+    ['left untransformed', '', '', 'Enter'],
+    ['with a text transformed', 'Text', 'keys', 'Enter'],
+    ['with a text left untransformed', 'Text', '', 'Escape'],
+  ] as const).map(([what, text, move, key]) => [what, async app => {
+      if (text) {
+        await app.evaluate(() => { const a = window.__photopane.app; a.setTool('text'); (a.tool.o as { size: number }).size = 400; });
+        await clickAt(app, 600, 900);
+        await expect(app.locator('.text-input-proxy')).toBeFocused();
+        await app.keyboard.type(text);
+        await app.keyboard.press('ControlOrMeta+Enter');
+        await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+      }
+      const at = () => app.evaluate(() => { const l = window.__photopane.layer(); return [l.x, l.y, l.width, l.height]; });
+      const was = await at();
+      await app.evaluate(async () => { window.__photopane.run('freeTransform'); await window.__photopane.settle(); });
+      const x = was[0] + was[2] / 2, y = was[1] + was[3] / 2;
+      if (move === 'mouse') await drag(app, [x, y], [x + 150, y + 200]);
+      if (move === 'keys') await app.keyboard.press('Shift+ArrowRight');
+      await app.keyboard.press(key);
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+      if (move) expect(await at()).not.toEqual(was);
+      else expect(await at()).toEqual(was);
+    }] as [string, (app: Page) => Promise<unknown>]),
   // (a number typed in a window: the field was the last thing reached with the keyboard)
   ['blurred', async app => {
     await app.evaluate(() => { window.__photopane.app.run('gaussian'); });
@@ -275,5 +294,5 @@ for (const [what, use] of [
   await expect.poll(async () => {
     await cdp.send('HeapProfiler.collectGarbage');
     return app.evaluate(() => (window as unknown as { __gone: WeakRef<object>[] }).__gone.filter(x => x.deref()).length);
-  }, 'the document and its two layers still held').toBe(0);
+  }, 'the document and its layers still held').toBe(0);
 });

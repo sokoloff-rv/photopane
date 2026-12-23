@@ -693,7 +693,7 @@ export class TransformTool extends Tool {
         it.layer.touch();
       }
       this.items = [];
-      this.textLayer = null;
+      this.doc = this.textLayer = this.vDue = null;
       this.letGoPixels(); this.nudging = false;
       app.hideSelection = null;
       app.commit('cmd.freeTransform', d);
@@ -1016,6 +1016,7 @@ export class TransformTool extends Tool {
     }
     this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null; this.vDue = null;
     this.items = [];
+    this.textLayer = null;
     this.letGoPixels(); this.nudging = false;
     app.hideSelection = null;
     app.update('canvas', 'overlay');

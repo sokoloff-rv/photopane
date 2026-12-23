@@ -301,7 +301,8 @@ test.describe('Ctrl+S with the keyboard in the editor\'s own fields', () => {
     await open(app);
     await app.keyboard.press('Control+t');
     // (its width, 20, and with it its height: half of it, about the middle)
-    await app.locator('.optionsbar .num-field', { hasText: 'W' }).locator('input.num-input').fill('50');
+    // (the label as a whole: «W» alone is in the brush's «Flow» too, shown until the transform's options are drawn)
+    await app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: /^W$/ }) }).locator('input.num-input').fill('50');
     await app.keyboard.press('Control+s');
     await savedOnce(app);
     expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);

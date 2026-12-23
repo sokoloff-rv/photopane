@@ -108,15 +108,17 @@ export function installTestHooks(app: App) {
 
   /**
    * Everything the app has left to draw is drawn: its redraw for the next frame is done at once (App.flushPending), so
-   * what is read next is the picture and the panels as they are now, however late frames come on a busy machine. Two
-   * frames are still let pass first (or a quarter of a second where no frames come: a window out of sight), for what
-   * the app does in a frame of its own (a new picture fitted to the window).
+   * what is read next is the picture and the panels as they are now. Two frames are let pass first, for what the app
+   * does in a frame of its own (a new picture fitted to the window). In a window out of sight no frames come: a quarter
+   * of a second then. In one that is seen they are waited for: on GitHub's machine a frame may take longer than that,
+   * and it came in the middle of the test's next steps (the picture fitted again after it was zoomed, a field drawn
+   * anew with a number just typed in it).
    */
   const settle = () => new Promise<void>(res => {
     let done = false;
     const end = () => { if (done) return; done = true; setTimeout(() => { app.flushPending(); res(); }, 0); };
     requestAnimationFrame(() => requestAnimationFrame(end));
-    setTimeout(end, 250);
+    setTimeout(end, document.hidden ? 250 : 5000);
   });
   const docOf = (id?: number): Doc => {
     const d = id === undefined ? app.doc : app.docs.find(x => x.id === id);

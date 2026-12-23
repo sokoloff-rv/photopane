@@ -52,6 +52,8 @@ const viewAt = (app: Page, zoom: number) => app.evaluate(async z => {
 
 /** What the screen shows, once it shows the full picture (not the quick preview of a change under way). */
 async function screenNow(app: Page, full = true) {
+  // (what was asked for just now is drawn first: until then the screen is the one before, and says it is ready)
+  if (full) await settle(app);
   if (full) await expect.poll(() => app.evaluate(() => window.__photopane.screenPixels().live), { timeout: 10_000 }).toBe(false);
   return app.evaluate(() => {
     const p = window.__photopane.screenPixels();

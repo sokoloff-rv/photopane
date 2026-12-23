@@ -67,11 +67,26 @@ async function resize(page: Page, w: number) {
   await page.evaluate(() => window.__photopane.settle());
   expect(await page.evaluate(() => window.__photopane.document().width)).toBe(w);
 }
+/**
+ * The least opaque pixel this browser leaves of an opaque picture on one layer, with no join at all, once it is resized:
+ * 255, or 254 where its own resampling rounds so (WebKit on Linux). No less is to be found along a join.
+ */
+async function opaque(page: Page) {
+  let min = 255;
+  for (const w of [500, 1127]) {
+    await picture(page, 751, 502);
+    await resize(page, w);
+    min = Math.min(min, await least(page));
+  }
+  expect(min).toBeGreaterThanOrEqual(254);
+  return min;
+}
 const undo = (page: Page) => page.evaluate(async () => { window.__photopane.undo(); await window.__photopane.settle(); });
 const NONE = { size: [0, 0], changed: 0, open: 0 };
 
 for (const [fill, how] of [['ai', 'Extend with AI'], ['content', 'Content-Aware']] as const) test.describe(how, () => {
   test('a photo extended on every side, then resized: no line along the join, smaller or larger', async ({ app }) => {
+    const whole = await opaque(app);
     await picture(app, 600, 400);
     await standIn(app);
     const rect = { x: -76, y: -51, w: 751, h: 502 };
@@ -80,18 +95,19 @@ for (const [fill, how] of [['ai', 'Extend with AI'], ['content', 'Content-Aware'
     expect(await against(app)).toEqual(NONE);
     for (const w of [500, 333, 1127, 1502]) {
       await resize(app, w);
-      expect(await least(app), `${w} px wide`).toBe(255);
+      expect(await least(app), `${w} px wide`).toBeGreaterThanOrEqual(whole);
       await undo(app);
     }
   });
 
   test('cropped to a size in pixels after that, or turned a little: no line either', async ({ app }) => {
+    const whole = await opaque(app);
     await picture(app, 600, 400);
     await standIn(app);
     await crop(app, { x: -76, y: 0, w: 751, h: 400 }, fill);
     await crop(app, { x: 13, y: 7, w: 730, h: 383 }, 'transparent', 'px:1200x630');
     expect(await app.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; })).toEqual([1200, 630]);
-    expect(await least(app)).toBe(255);
+    expect(await least(app)).toBeGreaterThanOrEqual(whole);
     await undo(app);
     await app.evaluate(() => window.__photopane.setTool('move'));
     await app.evaluate(() => window.__photopane.run('rotArbitrary'));
@@ -107,19 +123,21 @@ for (const [fill, how] of [['ai', 'Extend with AI'], ['content', 'Content-Aware'
       let min = 255;
       for (let y = (h >> 1) - 60; y < (h >> 1) + 60; y++) for (let x = 40; x < w - 40; x++) min = Math.min(min, data[(y * w + x) * 4 + 3]);
       return min;
-    })).toBe(255);
+    })).toBeGreaterThanOrEqual(whole);
   });
 });
 
 test('Extend with AI: as wide as a photo of 24 MP, reduced to 1080 px: no line', async ({ app }) => {
+  const whole = await opaque(app);
   await picture(app, 6000, 600);
   await standIn(app);
   await crop(app, { x: -731, y: 0, w: 7500, h: 600 }, 'ai');
   await resize(app, 1080);
-  expect(await least(app)).toBe(255);
+  expect(await least(app)).toBeGreaterThanOrEqual(whole);
 });
 
 test('Extend with AI: a photo with a slanting edge past the canvas, which comes back: the join along it has no line either', async ({ app }) => {
+  const whole = await opaque(app);
   await app.evaluate(async () => {
     const pp = window.__photopane;
     await pp.newDocument({ width: 400, height: 300, background: 'transparent' });
@@ -135,7 +153,7 @@ test('Extend with AI: a photo with a slanting edge past the canvas, which comes 
   expect(await against(app)).toEqual(NONE);
   for (const w of [401, 251]) {
     await resize(app, w);
-    expect(await least(app), `${w} px wide`).toBe(255);
+    expect(await least(app), `${w} px wide`).toBeGreaterThanOrEqual(whole);
     await undo(app);
   }
 });
@@ -161,10 +179,11 @@ test('Extend with AI: in the picture\'s soft edge and its transparent parts noth
 });
 
 test('Content-Aware: brought to a size in pixels by the same crop: no line', async ({ app }) => {
+  const whole = await opaque(app);
   await picture(app, 600, 400);
   await crop(app, { x: -81, y: 0, w: 762, h: 400 }, 'content', 'px:1200x630');
   expect(await app.evaluate(() => { const d = window.__photopane.document(); return [d.width, d.height]; })).toEqual([1200, 630]);
-  expect(await least(app)).toBe(255);
+  expect(await least(app)).toBeGreaterThanOrEqual(whole);
 });
 
 test('Content-Aware: a photo in Multiply does not show what goes on under it', async ({ app }) => {

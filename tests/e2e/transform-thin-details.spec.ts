@@ -177,6 +177,8 @@ test.describe('Free Transform: thin details in strong perspective', () => {
   // own larger pixels: squeezed about ten times, the line was missing from the preview while Enter made it)
   for (const [x, y, h, to, what] of [[1993, 50, 550, 1965, 'some 57 times'], [1997, 20, 300, 1800, 'about ten times']] as const) {
     test(`on a large picture, a line 1 px wide squeezed ${what}: the preview shows it and Enter keeps it, in the same rows`, async ({ app }) => {
+      // (WebKit on GitHub's machine takes up to 57 seconds for it, of the minute a test has)
+      test.setTimeout(120_000);
       const line = await app.evaluate(async ([x, y, h]) => {
         const pp = window.__photopane;
         await pp.newDocument({ width: 4000, height: 4000, background: null });

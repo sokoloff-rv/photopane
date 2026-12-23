@@ -1,4 +1,4 @@
-import { test, expect, expectColor, pixel, pixels, difference, drag, quartersFile } from './helpers';
+import { test, expect, expectColor, pixel, pixels, difference, drag, clickAt, dialog, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 test('Perspective Crop keeps a copy on the revealed side of an offset layer mask', async ({ app }) => {
@@ -399,5 +399,66 @@ test.describe('Perspective Crop: a frame of a shape no crop gives', () => {
     await expect.poll(() => steps(app)).toEqual([...steps0, 'tool.perspCrop']);
     expect(await size(app)).toEqual([320, 320]);
     expect(await errors(app)).toEqual([]);
+  });
+});
+
+test.describe('Perspective Crop asks before it makes type layers pixels (Solo #13018)', () => {
+  const kinds = (page: Page) => page.evaluate(() => window.__photopane.layers().filter(l => l.name !== 'Background' && l.kind !== 'group').map(l => l.kind));
+  const guides = (page: Page) => page.evaluate(() => window.__photopane.document().guides);
+  const asked = (page: Page) => dialog(page, 'PhotoPane');
+
+  test('No, or Esc, leaves everything as it was, the frame too; Yes crops in one step, and Undo brings the type back', async ({ app }) => {
+    await start(app);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setTool('text'); pp.app.doc!.addGuide('v', 50); pp.app.guidesEdited(pp.app.doc!, 'h.newGuide'); });
+    await clickAt(app, 60, 50);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type('Hi');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    await app.evaluate(() => window.__photopane.setTool('perspCrop'));
+    const text = await app.evaluate(() => window.__photopane.layers().filter(l => l.kind === 'text').length);
+    expect(text).toBe(1);
+    await drag(app, [16, 12], [24, 20]);
+    const steps0 = await steps(app), frame = await corners(app), before = await pixels(app);
+    expect(frame).not.toEqual(FRAME);
+    const asItWas = async () => {
+      await expect(app.locator('.dlg')).toHaveCount(0);
+      await app.evaluate(() => window.__photopane.settle());
+      expect([await steps(app), await corners(app), await size(app), await guides(app)]).toEqual([steps0, frame, [160, 120], { h: [], v: [50] }]);
+      expect(await kinds(app)).toContain('text');
+      expect(difference(await pixels(app), before).max).toBe(0);
+    };
+
+    await app.keyboard.press('Enter');
+    await expect(asked(app)).toContainText('This text layer needs to be rasterized first');
+    await asked(app).locator('.dlg-foot').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await asItWas();
+    await doubleClick(app, 80, 80);
+    await expect(asked(app)).toContainText('This text layer needs to be rasterized first');
+    await app.keyboard.press('Escape');
+    await asItWas();
+
+    // several of them: named so
+    await app.evaluate(async () => { const pp = window.__photopane; pp.app.doc!.setActive(pp.app.doc!.layers.find(l => l.kind === 'text')!); await pp.run('layerViaCopy'); await pp.settle(); });
+    expect((await kinds(app)).filter(k => k === 'text')).toHaveLength(2);
+    const steps1 = await steps(app);
+    await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(asked(app)).toContainText('These text layers need to be rasterized first');
+    await asked(app).getByRole('button', { name: 'Rasterize', exact: true }).click();
+    await expect.poll(() => steps(app)).toEqual([...steps1, 'tool.perspCrop']);
+    expect(await kinds(app)).not.toContain('text');
+    expect(await corners(app)).toBeNull();
+    expect(await size(app)).not.toEqual([160, 120]);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => size(app)).toEqual([160, 120]);
+    expect((await kinds(app)).filter(k => k === 'text')).toHaveLength(2);
+    expect(await guides(app)).toEqual({ h: [], v: [50] });
+  });
+
+  test('with no type layer nothing is asked', async ({ app }) => {
+    await start(app);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => steps(app)).toEqual(['h.open', 'tool.perspCrop']);
+    await expect(app.locator('.dlg')).toHaveCount(0);
   });
 });

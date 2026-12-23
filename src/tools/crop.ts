@@ -15,7 +15,7 @@ import { span, spacer, endGroup, textButton } from './transform';
 import { convexQuad, cropCorner } from './transformgeometry';
 import { css } from '../core/color';
 import { arrowBadgeCursor } from '../ui/icons';
-import { openDialog } from '../ui/dialog';
+import { openDialog, confirmDialog } from '../ui/dialog';
 import { el } from '../core/util';
 import { evalNumber, numberInput } from '../ui/numexpr';
 import { resizeDocument, docSizeProblem } from '../ui/docdialogs';
@@ -1003,7 +1003,8 @@ export class PerspCropTool extends Tool {
     return false;
   }
 
-  apply() {
+  /** `rasterize`: the type layers there are may become pixels (asked for first, as Free Transform does before a distortion). */
+  apply(rasterize = false) {
     if (!this.ensure()) return;
     const d = app.doc!;
     const q = this.quad!;
@@ -1016,6 +1017,11 @@ export class PerspCropTool extends Tool {
     // a frame dragged out beyond what a picture can be: said, the frame stays
     const why = docSizeProblem(W, H, d);
     if (why) { toast(why, 'error', 6000); return; }
+    const texts = d.layers.filter(l => l.kind === 'text').length;
+    if (texts && !rasterize) {
+      void confirmDialog(t(texts > 1 ? 'app.rasterizeAskMany' : 'app.rasterizeAsk'), t('cmd.rasterize')).then(ok => { if (ok && app.doc === d && app.tool === this && this.quad === q) this.apply(true); });
+      return;
+    }
     // the view keeps its zoom; the straightened result is centred where the frame's centre was
     const z = d.zoom;
     const c = app.viewport.toScreen((q[0].x + q[1].x + q[2].x + q[3].x) / 4, (q[0].y + q[1].y + q[2].y + q[3].y) / 4);

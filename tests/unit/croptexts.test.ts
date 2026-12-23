@@ -37,4 +37,10 @@ describe('the texts of the crop tools', () => {
     expect(perspRu).toContain('нажмите Enter или дважды кликните внутри рамки');
     expect(perspEn).toContain('press Enter or double-click inside the frame');
   });
+
+  it('Help → Learn says that Perspective Crop asks before it rasterizes text layers', () => {
+    const [ru, en] = learn('Perspective Crop');
+    expect(ru).toContain('программа сначала спросит, растрировать ли их');
+    expect(en).toContain('PhotoPane first asks whether to rasterize them');
+  });
 });

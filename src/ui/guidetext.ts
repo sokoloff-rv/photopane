@@ -153,8 +153,8 @@ export const GUIDE: GuideSection[] = [
       {
         id: 'tool.perspCrop', t: ['Кадрирование перспективы', 'Perspective Crop'],
         d: [
-          'Выпрямляет то, что снято под углом: страницу, картину на стене, экран. Перетащите углы рамки на углы объекта и нажмите Enter или дважды кликните внутри рамки. Объект станет ровным прямоугольником и займёт весь документ.\n\nEsc убирает рамку, а новую можно протянуть мышью. Завести угол за диагональ рамки нельзя, он скользит вдоль неё. Текстовые слои после этого кадрирования становятся обычными, править их как текст уже нельзя.',
-          'Straightens something shot at an angle: a page, a painting on a wall, a screen. Drag the corners of the frame onto the corners of the object, then press Enter or double-click inside the frame. The object becomes an even rectangle that fills the document.\n\nEsc clears the frame, and you can drag out a new one. A corner can\'t go past the diagonal of the frame; it slides along it. After this crop, text layers become ordinary layers and can no longer be edited as text.',
+          'Выпрямляет то, что снято под углом: страницу, картину на стене, экран. Перетащите углы рамки на углы объекта и нажмите Enter или дважды кликните внутри рамки. Объект станет ровным прямоугольником и займёт весь документ.\n\nEsc убирает рамку, а новую можно протянуть мышью. Завести угол за диагональ рамки нельзя, он скользит вдоль неё. Если в документе есть текстовые слои, программа сначала спросит, растрировать ли их: после этого кадрирования править их как текст уже нельзя.',
+          'Straightens something shot at an angle: a page, a painting on a wall, a screen. Drag the corners of the frame onto the corners of the object, then press Enter or double-click inside the frame. The object becomes an even rectangle that fills the document.\n\nEsc clears the frame, and you can drag out a new one. A corner can\'t go past the diagonal of the frame; it slides along it. If the document has text layers, PhotoPane first asks whether to rasterize them: after this crop they can no longer be edited as text.',
         ],
       },
       {

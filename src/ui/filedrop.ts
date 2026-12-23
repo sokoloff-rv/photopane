@@ -121,7 +121,7 @@ export function installFileDrop(root: HTMLElement) {
     // command run meanwhile would go to the picture shown before, or its window be left over the new one
     const hold = tied ? busy(t(files.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 }) : null;
     void Promise.all([handles, tied ? droppedHandles(files) : []]).then(([hs, os]) =>
-      openFiles(files.map((file, i): PickedFile => ({ file, handle: os[i], recent: hs[i] })), z.kind === 'layer' ? 'place' : 'open'))
+      openFiles(files.map((file, i): PickedFile => ({ file, handle: os[i] ?? undefined, recent: hs[i], unsaved: os[i] === null })), z.kind === 'layer' ? 'place' : 'open'))
       .finally(() => hold?.close());
   });
 }

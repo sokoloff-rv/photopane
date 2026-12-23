@@ -27,9 +27,11 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
  * `file`: none for one the desktop app is to read by its path (see fileAt);
  * `handle`: the file the document is saved back to (a path in the desktop app, a browser's file handle);
  * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window);
- * `copy`: in place of `handle`, a file to read whose document keeps none (a program's temporary copy, see openPaths).
+ * `copy`: in place of `handle`, a file to read whose document keeps none (a program's temporary copy, see openPaths);
+ * `unsaved`: the picture is in no file of the user's (dragged out of a letter or a page), so closing it asks, as for one
+ * pasted into a new document.
  */
-export interface PickedFile { file?: File; handle?: any; recent?: any; copy?: any }
+export interface PickedFile { file?: File; handle?: any; recent?: any; copy?: any; unsaved?: boolean }
 
 /** A file on the disk, in the desktop app: read as its turn to open comes, and not at all when it is open already. */
 export const fileAt = (path: string): PickedFile => ({ handle: { tauriPath: path, name: path.split(/[\\/]/).pop() || path } });
@@ -111,6 +113,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     const at = item instanceof File ? undefined : handle ?? item.copy;
     const recent = item instanceof File ? undefined : item.handle ?? item.recent;
     const name = item instanceof File ? item.name : item.file?.name ?? at.name;
+    const unsaved = !(item instanceof File) && !!item.unsaved;
     try {
       const [has] = target ? [] : await tiedTo(at, app.docs);
       if (has) {
@@ -131,6 +134,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         const { doc: d, notice } = readPsdDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
+        d.dirty = unsaved;
         if (openedMeanwhile(await addUnlessOpen(d, at))) continue;
         rememberRecent(recent);
         ensureDocFonts(d);
@@ -148,6 +152,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.root.children[0].name = t('layers.background');
         d.fileName = f.name;
         d.fileHandle = handle || null;
+        d.dirty = unsaved;
         if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         // (what a JPEG or PNG states comes in its first segments)
         d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;

@@ -117,7 +117,7 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
     await app.evaluate(() => window.__photopane.newDocument({ width: 30, height: 20, name: 'Original' }));
     await app.locator('.tabs').drop({ files: [await png(app, 'one.png'), await png(app, 'from a page.png'), await png(app, 'three.png')] });
     const names = app.locator('.tabs-list .tab-name');
-    await expect(names).toHaveText(['Original', 'one', 'from a page', 'three']);
+    await expect(names).toHaveText(['Original', 'one', 'from a page •', 'three']);
     expect(await exts(app)).toEqual(['', '.png', '', '.png']);
     for (const i of [3, 1]) {
       await names.nth(i).click();
@@ -137,6 +137,20 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
     void app.evaluate(() => { void window.__photopane.run('save'); });
     await expect(dialog(app, 'Save As')).toBeVisible();
     expect(Object.keys(await disk(app))).toHaveLength(2);
+  });
+
+  test('a picture dropped from a letter or a page, in no file of the user\'s, is unsaved: closing it asks', async ({ app }) => {
+    // (a Mac names no files then)
+    await desktopApp(app, system, system === 'Windows' ? [null] : []);
+    await app.locator('.viewport:not(.hidden)').drop({ files: await png(app, 'from a page.png') });
+    await expect(app.locator('.tab.on .tab-name')).toHaveText('from a page •');
+    await app.locator('.tab.on').getByRole('button', { name: 'Close' }).click();
+    const question = dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "from a page" before closing?' });
+    await question.getByRole('button', { name: 'Save', exact: true }).click();
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('input.text-input')).toHaveValue('from a page');
+    await save.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(app.locator('.tab.on .tab-name')).toHaveText('from a page •');
   });
 
   test('a picture opened straight from a letter, a program\'s temporary copy, is not tied to it; one picked in the Open window is', async ({ app }) => {
@@ -190,6 +204,16 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
     await app.keyboard.press('Control+Alt+i');
     await expect(dialog(app, 'Image Size')).toContainText('64 × 48');
   });
+});
+
+test('in the desktop app a file dropped where the system tells no paths (Linux) is not unsaved, nor is one dropped into a browser', async ({ app }) => {
+  await app.locator('.viewport:not(.hidden)').drop({ files: await png(app, 'one.png') });
+  await expect(app.locator('.tabs-list .tab-name')).toHaveText(['one']);
+  await desktopApp(app, 'macOS', []);
+  await app.evaluate(() => Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (X11; Linux x86_64)' }));
+  await app.locator('.tabs').drop({ files: await png(app, 'two.png') });
+  await expect(app.locator('.tabs-list .tab-name')).toHaveText(['one', 'two']);
+  expect(await asked(app)).toEqual(['dragged_files']);
 });
 
 test('in the desktop app a file dropped on the canvas becomes a layer: the document is not tied to it', async ({ app }) => {

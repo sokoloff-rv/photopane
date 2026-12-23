@@ -70,8 +70,8 @@ test('Windows desktop: files dropped on the window keep their files, Ctrl+S writ
         await devtools.send('Input.dispatchDragEvent', { type, ...at, data: { items: [], files: [photo, copy, other], dragOperationsMask: 1 } });
       }
       const names = page.locator('.tabs-list .tab-name');
-      await expect(names).toHaveText(['a photo', 'from an archive', 'other']);
-      // the tab says which are tied to their files; the temporary copy is not
+      // the tab says which are tied to their files; the temporary copy is not, and is unsaved
+      await expect(names).toHaveText(['a photo', 'from an archive •', 'other']);
       expect(await page.locator('.tab').evaluateAll(l => l.map(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? ''))).toEqual(['.png', '', '.png']);
 
       const invert = async () => {

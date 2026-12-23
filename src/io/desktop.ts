@@ -100,11 +100,11 @@ async function webView2Paths(files: File[]): Promise<unknown> {
 
 /**
  * The files dropped into the window, as documents opened from them keep them, in their order, so that Ctrl+S writes
- * back into them as into files opened by File → Open. None for one that is not the user's own file on the disk: a
+ * back into them as into files opened by File → Open. Null for one that is not the user's own file on the disk: a
  * picture dragged out of a web page, a message or an archive (a temporary copy, main.rs tells it by where it is), a
- * folder; and on Linux, whose web view tells no paths.
+ * folder. Undefined where that is not known: on Linux, whose web view tells no paths, and when the app has not answered.
  */
-export async function droppedHandles(files: File[]): Promise<(PathHandle | undefined)[]> {
+export async function droppedHandles(files: File[]): Promise<(PathHandle | null | undefined)[]> {
   let paths: unknown;
   try {
     // (macOS: the app reads them from the drag itself)
@@ -112,8 +112,11 @@ export async function droppedHandles(files: File[]): Promise<(PathHandle | undef
   } catch (e) { console.warn('PhotoPane: dropped files', e); }
   if (!Array.isArray(paths)) return [];
   const nfc = (s: string) => s.normalize('NFC');
+  // (of pictures dragged out of a page, a letter or Photos a Mac names none at all: mac_drag in main.rs)
+  const copies = !paths.length && /Mac/i.test(navigator.userAgent);
   return files.map(({ name }, i) => {
     const p = (paths as unknown[])[i];
+    if (copies || p === null) return null;
     // (a path of another file, should the two lists ever differ, would have Ctrl+S write over that one)
     return typeof p === 'string' && /[\\/]/.test(p) && nfc(p.split(/[\\/]/).pop()!) === nfc(name) ? { tauriPath: p, name } : undefined;
   });

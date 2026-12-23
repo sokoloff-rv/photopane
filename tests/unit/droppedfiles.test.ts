@@ -12,6 +12,7 @@ vi.mock('../../src/io/files', () => ({ openFiles: vi.fn() }));
 
 const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0';
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+const LINUX = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)';
 const w = window as any;
 
 /** What the page asked the app: the messages with the names of the files they carry, the commands. */
@@ -59,7 +60,7 @@ describe('in the Windows app, dropped files', () => {
   it('are asked about in one text message with all of them, and get their paths in their places', async () => {
     runIn(WINDOWS, { message: text => queueMicrotask(() => tell(number(text), ['C:\\Мои фото, 2026\\a.psd', null, '\\\\nas\\pics\\c.png'])) });
     expect(await droppedHandles(files('a.psd', 'web.png', 'c.png'))).toEqual([
-      { tauriPath: 'C:\\Мои фото, 2026\\a.psd', name: 'a.psd' }, undefined, { tauriPath: '\\\\nas\\pics\\c.png', name: 'c.png' },
+      { tauriPath: 'C:\\Мои фото, 2026\\a.psd', name: 'a.psd' }, null, { tauriPath: '\\\\nas\\pics\\c.png', name: 'c.png' },
     ]);
     expect(asked).toEqual([[expect.stringMatching(/^dropped-files:\d+$/), 'a.psd', 'web.png', 'c.png']]);
     // (nothing left listening)
@@ -120,8 +121,15 @@ describe('in the macOS app, dropped files', () => {
     expect(await droppedHandles(files('a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png'))).toEqual(Array(6).fill(undefined));
   });
 
-  it('open without them where none are told (Linux) or the app fails to', async () => {
+  it('are no files of the user\'s where none are told, as of a picture dragged out of a page', async () => {
     runIn(MAC, { dragged: () => [] });
+    expect(await droppedHandles(files('a.png', 'b.png'))).toEqual([null, null]);
+    runIn(MAC, { dragged: () => ['/Users/me/a.png', null] });
+    expect(await droppedHandles(files('a.png', 'b.png'))).toEqual([{ tauriPath: '/Users/me/a.png', name: 'a.png' }, null]);
+  });
+
+  it('open without them, whose they are not known, on Linux and where the app fails to tell', async () => {
+    runIn(LINUX, { dragged: () => [] });
     expect(await droppedHandles(files('a.png'))).toEqual([undefined]);
     runIn(MAC, { dragged: () => { throw new Error('no pasteboard'); } });
     expect(await droppedHandles(files('a.png'))).toEqual([]);

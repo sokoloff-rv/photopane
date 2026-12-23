@@ -184,29 +184,27 @@ test.describe('beside and in a group with a style', () => {
     await app.keyboard.press('t');
     await clickAt(app, 200, 150);
     await expect(app.locator('.text-input-proxy')).toBeFocused();
-    // (the quick preview, at the screen's size, makes the style for itself: with the first letters, and the first drag)
-    await app.keyboard.type('Abc');
-    await rest(app);
-    await made(app);
-    await app.keyboard.type('def');
-    await rest(app);
-    expect(await made(app), 'letters').toBe(0);
+    /**
+     * Done four times over, it makes the style once at most (three such areas are read for it): the quick preview, at the
+     * screen's size, has one for itself, made as it first shows, and when that is depends on how fast the machine draws.
+     */
+    const once = async (what: string, act: (k: number) => Promise<unknown>) => {
+      await rest(app);
+      await made(app);
+      let n = 0;
+      for (let k = 0; k < 4; k++) { await act(k); await rest(app); n += await made(app); }
+      expect(n, what).toBeLessThanOrEqual(3);
+    };
+    await once('letters', k => app.keyboard.type(['Abc', 'def', 'ghi', 'jkl'][k]));
     await app.keyboard.press('ControlOrMeta+Enter');
     await choose(app, 'Paint');
     await app.keyboard.press('b');
-    await rest(app);
-    await made(app);
-    await drag(app, [100, 100], [400, 300]);
-    await rest(app);
-    expect(await made(app), 'a stroke').toBe(0);
+    await once('strokes', k => drag(app, [100, 100 + k * 40], [400, 300 - k * 40]));
     await choose(app, 'Square');
     await app.keyboard.press('v');
-    await drag(app, [330, 230], [420, 260]);
+    await once('moves', k => (k % 2 ? drag(app, [420, 260], [330, 230]) : drag(app, [330, 230], [420, 260])));
+    await drag(app, [330, 230], [330, 330]);
     await rest(app);
-    await made(app);
-    await drag(app, [420, 260], [300, 300]);
-    await rest(app);
-    expect(await made(app), 'a move').toBe(0);
     expect(await pixel(app, 310, 310)).toEqual([200, 60, 30, 255]);
   });
 

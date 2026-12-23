@@ -292,7 +292,8 @@ export class TextTool extends Tool<TextOpts> {
     const was = l.content.bounds();
     renderTextLayer(l);
     const r = rectUnion(was, l.content.bounds())!, e = changeReach(l);
-    // (the style of a group is made anew with any part of the picture, wherever the group is: it counts as slow too)
+    // (a group with a style may hold the text, and its style is made anew with every letter then: it counts as slow too.
+    // One the text is not in keeps its style)
     const styled = !!e || app.doc!.layers.some(g => g.isGroup && hasEffects(g.effects) && g.effectiveVisible);
     if (e === null) app.update('canvas', 'overlay');
     else { app.paintDirty({ x: r.x - e, y: r.y - e, w: r.w + 2 * e, h: r.h + 2 * e }, styled); app.update('overlay'); }

@@ -389,3 +389,14 @@ test.describe('on a touch screen', () => {
     await expect.poll(async () => (await state(app)).autoFit, 'two taps in one place').toBe(true);
   });
 });
+
+test('a zoom typed in the Navigator and not entered is given to the picture it was typed for, not to the tab clicked next', async ({ app }) => {
+  const zooms = () => app.evaluate(() => { const v = window.__photopane.app.viewport as unknown as { dpr: number }; return window.__photopane.app.docs.map(d => +(d.zoom * v.dpr).toFixed(3)); });
+  await app.evaluate(async () => { await window.__photopane.newDocument({ width: 300, height: 200, name: 'A' }); await window.__photopane.newDocument({ width: 300, height: 200, name: 'B' }); });
+  await app.locator('.nav-pct').click();
+  await app.locator('.nav-pct').fill('150');
+  await app.locator('.tab').first().click({ position: { x: 12, y: 12 } });
+  await app.evaluate(() => window.__photopane.settle());
+  expect(await app.evaluate(() => window.__photopane.document().name)).toBe('A');
+  expect(await zooms()).toEqual([1, 1.5]);
+});

@@ -703,6 +703,18 @@ test.describe('in the desktop app', () => {
   /** The window's × pressed while a file is being written; `__quit`: whether the app may close. */
   const closeWindow = (page: Page) => page.evaluate(() => { (window as any).__quit = window.__photopane.closeWindow(); });
 
+  test('quitting with a number typed and not entered: it counts, and the picture is asked about', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.locator('.layers-top .num-input').click();
+    await app.locator('.layers-top .num-input').fill('40');
+    expect((await app.evaluate(() => window.__photopane.document())).dirty).toBe(false);
+    await app.evaluate(() => { (window as any).__quit = window.__photopane.app.windowCloseRequested(() => {}); });
+    await question(app, 'a').getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(false);
+    expect(await app.evaluate(() => [window.__photopane.layer().opacity, window.__photopane.document().dirty])).toEqual([0.4, true]);
+  });
+
   test('quitting while another document is still being written over a PSD: Save for the PSD\'s own asks for a place, and both are kept', async ({ app }) => {
     await desktop(app, 'Windows', { [ART]: b64(psdFile()) });
     await handOver(app, ART);

@@ -304,6 +304,8 @@ export class App {
    */
   async windowCloseRequested(hold: () => void): Promise<boolean> {
     if (busyHoldsClose()) { hold(); return false; }
+    // (a number typed and not entered is a change to save too)
+    this.leaveField();
     if (!this.quitNeedsCare()) return true;
     hold();
     if (this.closeAsking) return false;
@@ -515,12 +517,12 @@ export class App {
   }
 
   /**
-   * Another picture is about to be shown, or this one to close: a number typed in a field and not entered yet is given to the one it was typed
+   * Another picture is about to be shown, or this one or the app to close: a number typed in a field and not entered yet is given to the one it was typed
    * in (left by the press that shows the other, the field gave it to that one).
    */
   private leaveField() {
     const f = document.activeElement as HTMLElement | null;
-    if (f?.matches('.num-input, .zoom-input') && !f.closest('.dlg')) f.blur();
+    if (f?.matches('.num-input, .zoom-input, .nav-pct') && !f.closest('.dlg')) f.blur();
   }
 
   setDoc(doc: Doc | null) {

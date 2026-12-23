@@ -193,7 +193,12 @@ test.describe('Delete and Backspace', () => {
     await app.keyboard.press('Backspace');
     await expect.poll(() => app.evaluate(() => window.__photopane.layer().text)).toBe('Hell');
     // (a button reached with Tab has the keyboard: the key gives it back to the text, and no layer goes either)
-    await eye.focus();
+    // (put there by the test, not by a key, it may be taken back by the text a moment later: once it stays)
+    await expect(async () => {
+      await eye.focus();
+      await app.waitForTimeout(100);
+      await expect(eye).toBeFocused({ timeout: 100 });
+    }).toPass();
     await app.keyboard.press('Tab');
     await expect(app.locator('.text-input-proxy')).not.toBeFocused();
     await app.keyboard.press('Backspace');

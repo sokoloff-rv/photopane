@@ -101,7 +101,8 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
 
   const work = await mkdtemp(join(tmpdir(), 'photopane-desktop-'));
   const appPath = join(work, 'photopane.exe');
-  const files = join(work, 'images');
+  // (the app's own folder for temporary files: a picture in the system's one, where this test's are, is not saved into)
+  const files = join(work, 'images'), temp = join(work, 'temp');
   const photo = join(files, 'native-save.png');
   let browser: Browser | undefined;
   let testFailed = false;
@@ -114,6 +115,7 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
     // The portable directory also keeps the Rust side's app data in this test directory.
     await mkdir(join(work, 'PhotoPane Data'));
     await mkdir(files);
+    await mkdir(temp);
     const input = syntheticPng();
     // (the reader of the saved file reads the test's own one right)
     const fixture = readPng(input);
@@ -127,7 +129,7 @@ test('Windows desktop Ctrl+S updates the original PNG and PhotoPane can reopen i
     const app = spawn(appPath, [photo], {
       cwd: work, stdio: 'ignore',
       env: {
-        ...process.env,
+        ...process.env, TEMP: temp, TMP: temp,
         HTTP_PROXY: offlineProxy, HTTPS_PROXY: offlineProxy, NO_PROXY: 'localhost,127.0.0.1',
         WEBVIEW2_USER_DATA_FOLDER: join(work, 'webview'),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --proxy-server=${offlineProxy}`,

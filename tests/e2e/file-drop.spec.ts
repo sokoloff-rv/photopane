@@ -35,8 +35,9 @@ test('dropping a file on the canvas adds a centred layer to the active document'
  * The desktop app, stood in for in the page: a disk in memory (read and written as safewrite.ts does, through a
  * temporary file and a rename), and the app telling where dropped files are, `paths` in their order (null: not the
  * user's own file): on Windows by an event after a message through WebView2, on a Mac by a command. What it was asked is
- * kept in `window.__asked`, the paths the system's save window was opened for in `window.__saveWindow`. `delay`: how long
- * the app takes to answer, ms (the files are on a disk that sleeps).
+ * kept in `window.__asked`, the paths the system's save window was opened for in `window.__saveWindow`; `window.__pick`:
+ * what File → Open picks. Files the system hands over are the user's own unless they lie in the temporary folder. `delay`:
+ * how long the app takes to answer about a drop, ms (the files are on a disk that sleeps).
  */
 async function desktopApp(page: Page, system: 'Windows' | 'macOS', paths: (string | null)[], delay = 20) {
   await page.evaluate(({ system, paths, delay }) => {
@@ -52,6 +53,9 @@ async function desktopApp(page: Page, system: 'Windows' | 'macOS', paths: (strin
         if (cmd === 'plugin:event|listen') return args.handler;
         if (cmd === 'plugin:fs|write_file') { w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice(); return undefined; }
         if (cmd === 'plugin:fs|rename') { w.__disk[args.newPath] = w.__disk[args.oldPath]; delete w.__disk[args.oldPath]; return undefined; }
+        if (cmd === 'plugin:fs|read_file') return w.__disk[args.path].slice().buffer;
+        if (cmd === 'plugin:dialog|open') return w.__pick;
+        if (cmd === 'are_own_files') return args.paths.map((p: string) => !/\\Temp\\|^\/var\/folders\//.test(p));
         if (cmd === 'plugin:dialog|save') { w.__saveWindow.push(args.options.defaultPath); return null; }
         if (cmd === 'dragged_files') { w.__asked.push(cmd); await new Promise(r => setTimeout(r, delay)); return paths; }
         return undefined;
@@ -68,6 +72,10 @@ async function desktopApp(page: Page, system: 'Windows' | 'macOS', paths: (strin
 const disk = (page: Page) => page.evaluate(() => Object.fromEntries(Object.entries((window as any).__disk as Record<string, Uint8Array>).map(([p, b]) => [p, window.__photopane.base64(b)])));
 const asked = (page: Page) => page.evaluate(() => (window as any).__asked as unknown[]);
 const ext = (page: Page) => page.locator('.tab.on').evaluate(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? null);
+/** The extension each tab shows: that of the file Ctrl+S writes into. */
+const exts = (page: Page) => page.locator('.tab').evaluateAll(l => l.map(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? ''));
+/** The system hands files over (a double click, «Open with»). */
+const handOver = (page: Page, ...paths: string[]) => page.evaluate(async paths => { await window.__photopane.internals.desktop.openPaths(paths); await window.__photopane.settle(); }, paths);
 const png = async (page: Page, name: string) => ({ name, mimeType: 'image/png', buffer: Buffer.from(await quartersFile(page, 64, 48), 'base64') });
 const paint = (page: Page) => page.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 8, h: 8 }, '#000000'));
 
@@ -110,7 +118,7 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
     await app.locator('.tabs').drop({ files: [await png(app, 'one.png'), await png(app, 'from a page.png'), await png(app, 'three.png')] });
     const names = app.locator('.tabs-list .tab-name');
     await expect(names).toHaveText(['Original', 'one', 'from a page', 'three']);
-    expect(await app.locator('.tab').evaluateAll(l => l.map(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? ''))).toEqual(['', '.png', '', '.png']);
+    expect(await exts(app)).toEqual(['', '.png', '', '.png']);
     for (const i of [3, 1]) {
       await names.nth(i).click();
       await paint(app);
@@ -129,6 +137,38 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
     void app.evaluate(() => { void window.__photopane.run('save'); });
     await expect(dialog(app, 'Save As')).toBeVisible();
     expect(Object.keys(await disk(app))).toHaveLength(2);
+  });
+
+  test('a picture opened straight from a letter, a program\'s temporary copy, is not tied to it; one picked in the Open window is', async ({ app }) => {
+    const copy = (system === 'Windows' ? 'C:\\Users\\me\\AppData\\Local\\Temp\\' : '/var/folders/zz/T/') + 'from a letter.png', own = folder + 'own.png';
+    await desktopApp(app, system, []);
+    const bytes = await quartersFile(app, 64, 48);
+    await app.evaluate(([b, ...paths]) => { for (const p of paths) (window as any).__disk[p] = window.__photopane.bytes(b).slice(); }, [bytes, copy, own]);
+    await handOver(app, copy, own);
+    const names = app.locator('.tabs-list .tab-name'), recent = () => app.evaluate(() => JSON.parse(localStorage.getItem('pp.recentFiles')!));
+    // (not marked unsaved: attachments are mostly opened to be looked at)
+    await expect(names).toHaveText(['from a letter', 'own']);
+    expect(await exts(app)).toEqual(['', '.png']);
+    await expect.poll(recent).toEqual([own]);
+
+    await names.first().click();
+    await paint(app);
+    void app.evaluate(() => { void window.__photopane.run('save'); });
+    const save = dialog(app, 'Save As');
+    await expect(save.locator('input.text-input')).toHaveValue('from a letter');
+    expect((await disk(app))[copy]).toBe(bytes);
+    await save.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await app.evaluate(p => { (window as any).__pick = [p]; }, copy);
+    await app.evaluate(() => window.__photopane.run('open'));
+    await expect(names).toHaveText(['from a letter •', 'own', 'from a letter']);
+    expect(await exts(app)).toEqual(['', '.png', '.png']);
+    await expect.poll(recent).toEqual([copy, own]);
+    // (handed over by the system now, that tab is shown)
+    await names.nth(1).click();
+    await handOver(app, copy);
+    await expect(app.locator('.tab.on .tab-name')).toHaveText('from a letter');
+    await expect(names).toHaveCount(3);
   });
 
   test('while the app looks for a dropped file on a slow disk the editor takes nothing; the file is tied once found', async ({ app }) => {

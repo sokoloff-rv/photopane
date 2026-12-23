@@ -10,7 +10,8 @@ const run = promisify(execFile);
 
 /**
  * A picture double-clicked in Explorer while PhotoPane runs: Windows starts the program again with its path, that copy
- * hands the path to the one running and ends. A file open already is shown in its tab, however its path is written.
+ * hands the path to the one running and ends. A file open already is shown in its tab, however its path is written. One
+ * in the folder for temporary files (a letter's attachment) opens without a file of its own.
  */
 test('Windows desktop: PhotoPane started again with a file that is open shows its tab, with another opens it', async () => {
   test.skip(process.platform !== 'win32', 'Requires the Windows PhotoPane executable and WebView2.');
@@ -22,22 +23,23 @@ test('Windows desktop: PhotoPane started again with a file that is open shows it
   // Tauri would hand the test launch to the running app, which may have the user's own documents open.
   expect(stdout.toLowerCase(), 'Close PhotoPane before running the desktop test').not.toContain('"photopane.exe"');
 
-  const work = await mkdtemp(join(tmpdir(), 'photopane-desktop-')), files = join(work, 'Мои фото, 2026');
-  const photo = join(files, 'a photo.png'), other = join(files, 'other.png');
+  const work = await mkdtemp(join(tmpdir(), 'photopane-desktop-')), files = join(work, 'Мои фото, 2026'), temp = join(work, 'temp');
+  const photo = join(files, 'a photo.png'), other = join(files, 'other.png'), copy = join(temp, 'from a letter.png');
   let browser: Browser | undefined;
   try {
     const appPath = join(work, 'photopane.exe');
     await copyFile(executable, appPath);
     // (the portable version: the app's data stays in this test's folder)
-    for (const dir of [join(work, 'PhotoPane Data'), files]) await mkdir(dir);
+    for (const dir of [join(work, 'PhotoPane Data'), files, temp]) await mkdir(dir);
     // a grey picture of 2 × 2 pixels
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGNoAAMGCAUAKg4GARWeQtcAAAAASUVORK5CYII=', 'base64');
-    for (const f of [photo, other]) await writeFile(f, png);
+    for (const f of [photo, other, copy]) await writeFile(f, png);
     const port = await localPort(), endpoint = `http://127.0.0.1:${port}`, offlineProxy = 'http://127.0.0.1:1';
     const start = (file: string) => spawn(appPath, [file], {
       cwd: work, stdio: 'ignore',
       env: {
-        ...process.env,
+        // (the app's own folder for temporary files: this test's others, themselves in the system's one, are not in it)
+        ...process.env, TEMP: temp, TMP: temp,
         HTTP_PROXY: offlineProxy, HTTPS_PROXY: offlineProxy, NO_PROXY: 'localhost,127.0.0.1',
         WEBVIEW2_USER_DATA_FOLDER: join(work, 'webview'),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --proxy-server=${offlineProxy}`,
@@ -71,6 +73,9 @@ test('Windows desktop: PhotoPane started again with a file that is open shows it
         await expect(shown, path).toHaveText('a photo');
         await expect(names, path).toHaveText(['a photo', 'other']);
       }
+      await again(copy);
+      await expect(names).toHaveText(['a photo', 'other', 'from a letter']);
+      expect(await page.locator('.tab').evaluateAll(l => l.map(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? ''))).toEqual(['.png', '.png', '']);
     } finally {
       await stopApp(app, appClosed);
       await browser?.close().catch(() => {});

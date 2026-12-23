@@ -26,9 +26,10 @@ export async function decodeImage(file: Blob): Promise<ImageBitmap> {
 /**
  * `file`: none for one the desktop app is to read by its path (see fileAt);
  * `handle`: the file the document is saved back to (a path in the desktop app, a browser's file handle);
- * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window).
+ * `recent`: only for File → Open Recent, where the document keeps none (a file dropped into a browser's window);
+ * `copy`: in place of `handle`, a file to read whose document keeps none (a program's temporary copy, see openPaths).
  */
-export interface PickedFile { file?: File; handle?: any; recent?: any }
+export interface PickedFile { file?: File; handle?: any; recent?: any; copy?: any }
 
 /** A file on the disk, in the desktop app: read as its turn to open comes, and not at all when it is open already. */
 export const fileAt = (path: string): PickedFile => ({ handle: { tauriPath: path, name: path.split(/[\\/]/).pop() || path } });
@@ -107,10 +108,11 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
   };
   for (const item of files) {
     const handle = item instanceof File ? undefined : item.handle;
+    const at = item instanceof File ? undefined : handle ?? item.copy;
     const recent = item instanceof File ? undefined : item.handle ?? item.recent;
-    const name = item instanceof File ? item.name : item.file?.name ?? handle.name;
+    const name = item instanceof File ? item.name : item.file?.name ?? at.name;
     try {
-      const [has] = target ? [] : await tiedTo(handle, app.docs);
+      const [has] = target ? [] : await tiedTo(at, app.docs);
       if (has) {
         // (one given twice in the same lot has just been opened)
         if (before.has(has)) already.add(has);
@@ -118,7 +120,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         rememberRecent(recent);
         continue;
       }
-      const f = item instanceof File ? item : item.file ?? await readFileAt(handle);
+      const f = item instanceof File ? item : item.file ?? await readFileAt(at);
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
         // (a picture larger than a canvas holds is not read at all)
@@ -129,7 +131,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         const { doc: d, notice } = readPsdDoc(buf, baseName(f.name));
         d.fileName = f.name;
         d.fileHandle = handle || null;
-        if (openedMeanwhile(await addUnlessOpen(d, handle))) continue;
+        if (openedMeanwhile(await addUnlessOpen(d, at))) continue;
         rememberRecent(recent);
         ensureDocFonts(d);
         if (notice?.kind === 'flat') toast(t('psd.note.flat', f.name), 'info', 8000);
@@ -149,7 +151,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         // (what a JPEG or PNG states comes in its first segments)
         d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
-        if (openedMeanwhile(await addUnlessOpen(d, handle))) continue;
+        if (openedMeanwhile(await addUnlessOpen(d, at))) continue;
         rememberRecent(recent);
       }
     } catch (e) {

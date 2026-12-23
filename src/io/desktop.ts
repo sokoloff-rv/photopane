@@ -30,6 +30,10 @@ let opening: Promise<void> | null = null;
  * (a correction or Apply Image shows its result there and writes it on OK, Image Size or the question about saving
  * changes are for it). They are read only then, so a file saved over meanwhile (Save As onto it) opens as it is now. A
  * correction window on top shakes meanwhile, as when a file is dropped on the editor. Resolves once they are open.
+ *
+ * One in a folder where programs keep their copies (a picture opened straight from a letter, a chat or an archive; main.rs
+ * tells it by where it is) opens as one dropped from there: its document has no file, Ctrl+S asks where to save. The copy
+ * may be removed at any time, and the work with it.
  */
 export function openPaths(paths: string[]): Promise<void> {
   queued.push(...paths);
@@ -49,9 +53,18 @@ async function openQueued() {
     // which shows if it takes a while): a correction opened while a large file is read would stay on the picture
     // shown before, the new one shown over it
     const hold = busy(t(paths.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 });
-    try { await openFiles(paths.map(fileAt), 'open'); }
+    try {
+      const own = await ownFiles(paths);
+      await openFiles(paths.map((p, i) => (own[i] === false ? { copy: fileAt(p).handle } : fileAt(p))), 'open');
+    }
     finally { hold.close(); }
   }
+}
+
+/** Whether each of these files is the user's own (waited for as long as it takes: they are read from the same disks next). */
+async function ownFiles(paths: string[]): Promise<boolean[]> {
+  try { return (await (await import('@tauri-apps/api/core')).invoke<boolean[]>('are_own_files', { paths })) ?? []; }
+  catch (e) { console.warn('PhotoPane: files handed over', e); return []; }
 }
 
 /** What a document keeps for its file in the desktop app (see PickedFile in files.ts). */

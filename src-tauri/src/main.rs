@@ -650,11 +650,11 @@ fn drop_asked(message: &str) -> Option<u32> {
     message.strip_prefix("dropped-files:")?.parse().ok()
 }
 
-/// Of files dropped on the window, the paths of the user's own, each in its place in the list: files that are there, by
-/// their whole path, and in none of `apps`, the folders where programs keep their copies (apps_folders). A picture
-/// dragged out of a web page, a message or an archive comes as a copy made there, removed soon after: a document saved
-/// into it would be lost. (Nor is a folder a file.) Asks the disks the files are on, which may take long.
-#[cfg(any(windows, target_os = "macos", test))]
+/// Of files dropped on the window or handed over by the system, the paths of the user's own, each in its place in the
+/// list: files that are there, by their whole path, and in none of `apps`, the folders where programs keep their copies
+/// (apps_folders). A picture dragged or opened straight out of a web page, a message or an archive comes as a copy made
+/// there, removed soon after: a document saved into it would be lost. (Nor is a folder a file.) Asks the disks the files
+/// are on, which may take long.
 fn own_files(paths: Vec<String>, apps: &[std::path::PathBuf]) -> Vec<Option<String>> {
     // (as the system finds both: a folder may be given by a short name, Windows, or through a link, macOS)
     let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -672,27 +672,39 @@ fn own_files(paths: Vec<String>, apps: &[std::path::PathBuf]) -> Vec<Option<Stri
         .collect()
 }
 
+/// Whether each of these files, which the system has handed over, is the user's own (see own_files, and openPaths in
+/// desktop.ts). Off the main thread: the disks they are on may be slow to answer.
+#[tauri::command(async)]
+fn are_own_files(paths: Vec<String>) -> Vec<bool> {
+    own_files(paths, &apps_folders()).iter().map(Option::is_some).collect()
+}
+
 /// The folders where programs keep the copies they hand over: the system's for temporary files, and their private ones
-/// (WINDOWS_APPS, MAC_APPS).
-#[cfg(any(windows, target_os = "macos", test))]
+/// (WINDOWS_APPS, MAC_APPS, LINUX_APPS).
 fn apps_folders() -> Vec<std::path::PathBuf> {
-    let (home, private) = if cfg!(windows) { ("LOCALAPPDATA", WINDOWS_APPS) } else { ("HOME", MAC_APPS) };
+    let (home, private) = if cfg!(windows) {
+        ("LOCALAPPDATA", WINDOWS_APPS)
+    } else {
+        ("HOME", if cfg!(target_os = "macos") { MAC_APPS } else { LINUX_APPS })
+    };
     let home = std::env::var_os(home).map(std::path::PathBuf::from);
     let private = private.iter().filter_map(|dir| Some(home.as_ref()?.join(dir)));
     std::iter::once(std::env::temp_dir()).chain(private).collect()
 }
 
-/// The private folders of apps from the Microsoft Store, in the user's folder of local app data.
-#[cfg(any(windows, target_os = "macos", test))]
-const WINDOWS_APPS: &[&str] = &["Packages"];
+/// In the user's folder of local app data: the private folders of apps from the Microsoft Store, and where Outlook puts
+/// an attachment opened from a letter (the classic one in the system's cache of web files, the new one in its own).
+const WINDOWS_APPS: &[&str] = &["Packages", "Microsoft/Windows/INetCache", "Microsoft/Olk"];
 
 /// Where programs keep their own files on a Mac, in the user's home folder: the private folders of sandboxed apps, and
 /// those several apps of one maker share (Telegram and WhatsApp keep the pictures received there, Notes its
 /// attachments); the attachments of Messages and of Mail; what programs keep only for a while. Not the whole Library:
 /// iCloud Drive (Mobile Documents) and other cloud disks (CloudStorage), the user's own files, are in it too.
-#[cfg(any(windows, target_os = "macos", test))]
 const MAC_APPS: &[&str] =
     &["Library/Containers", "Library/Group Containers", "Library/Messages", "Library/Mail", "Library/Caches"];
+
+/// On Linux, in the user's home folder: what programs keep only for a while, and the private folders of Flatpak apps.
+const LINUX_APPS: &[&str] = &[".cache", ".var/app"];
 
 /// macOS: the paths of the files just dropped on the page, in its order (see own_files, and droppedHandles in
 /// desktop.ts). Windows tells them by a message (answer_dropped_files); on Linux none are told.
@@ -1172,7 +1184,7 @@ fn main() {
             mac_quit::install(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file, dragged_files, web_view_version])
+        .invoke_handler(tauri::generate_handler![startup_files, is_portable, associate_psd, show_window, open_source_page, open_support_page, open_release_page, open_report_page, set_unsaved, allow_local_fonts, clipboard_image_size, reveal_file, dragged_files, are_own_files, web_view_version])
         .build(context)
         .expect("error while building PhotoPane")
         .run(|_app, _event| {
@@ -1423,9 +1435,42 @@ mod tests {
     fn programs_keep_their_copies_in_the_temporary_folder_and_their_private_ones() {
         let folders = apps_folders();
         assert_eq!(folders[0], std::env::temp_dir());
-        let private = if cfg!(windows) { r"\AppData\Local\Packages" } else { "/Library/Containers" };
+        let (private, count) = if cfg!(windows) {
+            (r"\AppData\Local\Packages", WINDOWS_APPS.len())
+        } else if cfg!(target_os = "macos") {
+            ("/Library/Containers", MAC_APPS.len())
+        } else {
+            ("/.cache", LINUX_APPS.len())
+        };
         assert!(folders[1].is_absolute() && folders[1].to_string_lossy().ends_with(private), "{folders:?}");
-        assert_eq!(folders.len(), 1 + if cfg!(windows) { WINDOWS_APPS } else { MAC_APPS }.len());
+        assert_eq!(folders.len(), 1 + count);
+    }
+
+    #[test]
+    fn a_file_the_system_hands_over_out_of_a_programs_folder_is_not_the_users_own() {
+        let dir = std::env::temp_dir().join(format!("photopane-handed-{}", std::process::id()));
+        let put = |folder: &str| {
+            let file = dir.join(folder).join("photo.png");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        let files = [
+            "Microsoft/Windows/INetCache/Content.Outlook/A1B2C3D4",
+            "Microsoft/Olk/Attachments/ooa-1",
+            ".cache/evolution/tmp",
+            ".var/app/org.telegram.desktop/data",
+            "Microsoft/Windows/Themes",
+            "Pictures",
+        ]
+        .map(put);
+        let apps: Vec<_> = WINDOWS_APPS.iter().chain(LINUX_APPS).map(|folder| dir.join(folder)).collect();
+        let own = own_files(files.to_vec(), &apps);
+        // (this test's folder itself is in the system's temporary one)
+        let handed = are_own_files(files.to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(own.iter().map(Option::is_some).collect::<Vec<_>>(), [false, false, false, false, true, true]);
+        assert_eq!(handed, [false; 6]);
     }
 
     #[test]

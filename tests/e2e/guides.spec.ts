@@ -351,6 +351,65 @@ test.describe('Guides beside what the layers show, and through a crop', () => {
       expect(d.guideColors.h).toEqual([{ r: 0, g: 212, b: 255 }]);
     });
   }
+
+  test.describe('stay where they were in the picture when the canvas changes around them, those within it (Solo #13140)', () => {
+    const red = { r: 255, g: 32, b: 32 }, plain = { r: 0, g: 212, b: 255 };
+    /** A picture 200 × 150 with guides at 60 (red) and 180 across it, and at 40 down it. */
+    const guided = (page: Page) => page.evaluate(async red => {
+      const pp = window.__photopane, d = (await pp.newDocument({ width: 200, height: 150, background: '#ffffff' }), pp.app.doc!);
+      d.addGuide('v', 60, red); d.addGuide('v', 180); d.addGuide('h', 40);
+      pp.app.guidesEdited(d, 'h.newGuide');
+    }, red);
+    const was = { width: 200, height: 150, guides: { v: [60, 180], h: [40] }, guideColors: { v: [red, plain], h: [plain] } };
+    /** The size and the guides now; undone, all as it was; redone, as now again. */
+    async function changed(page: Page, now: Partial<typeof was>) {
+      await expect.poll(() => doc(page)).toMatchObject(now);
+      await page.evaluate(() => window.__photopane.undo());
+      expect(await doc(page)).toMatchObject(was);
+      await page.evaluate(() => window.__photopane.redo());
+      expect(await doc(page)).toMatchObject(now);
+    }
+    /** The Crop tool's frame dragged out between two points, and applied. */
+    async function crop(page: Page, from: [number, number], to: [number, number], options: Record<string, unknown> = { ratio: 'free' }) {
+      await page.evaluate(options => window.__photopane.setTool('crop', { fill: 'transparent', portrait: false, deletePixels: true, ...options }), options);
+      await page.keyboard.press('Escape');
+      await page.evaluate(async () => { const pp = window.__photopane; pp.app.settings.snap = false; pp.app.viewport.setZoom(2); await pp.settle(); });
+      await drag(page, from, to);
+      expect(await page.evaluate(() => window.__photopane.cropFrame())).toEqual({ x: from[0], y: from[1], w: to[0] - from[0], h: to[1] - from[1] });
+      await page.keyboard.press('Enter');
+    }
+
+    test('Crop past the edge of the picture', async ({ app }) => {
+      await guided(app);
+      await crop(app, [-20, -10], [220, 160]);
+      await changed(app, { width: 240, height: 170, guides: { v: [80, 200], h: [50] }, guideColors: { v: [red, plain], h: [plain] } });
+    });
+
+    test('Crop into the picture: one that is cut off goes', async ({ app }) => {
+      await guided(app);
+      await crop(app, [10, 0], [150, 100]);
+      await changed(app, { width: 140, height: 100, guides: { v: [50], h: [40] }, guideColors: { v: [red], h: [plain] } });
+    });
+
+    test('Crop to a size in pixels: they are scaled with the picture', async ({ app }) => {
+      await guided(app);
+      await crop(app, [10, 20], [110, 120], { ratio: 'custom', customKind: 'px', customW: 300, customH: 300 });
+      await changed(app, { width: 300, height: 300, guides: { v: [150], h: [60] }, guideColors: { v: [red], h: [plain] } });
+    });
+
+    test('Crop to Selection and Canvas Size', async ({ app }) => {
+      await guided(app);
+      await app.evaluate(async () => { const pp = window.__photopane; await pp.select({ rect: [20, 30, 100, 100] }); await pp.run('cropToSel'); });
+      await expect.poll(() => doc(app)).toMatchObject({ width: 100, height: 100, guides: { v: [40], h: [10] }, guideColors: { v: [red], h: [plain] } });
+      await app.evaluate(() => window.__photopane.undo());
+      expect(await doc(app)).toMatchObject(was);
+      await app.evaluate(() => window.__photopane.run('canvasSize'));
+      await dialog(app, 'Canvas Size').locator('.form-row', { has: app.locator('label', { hasText: /^Width$/ }) }).locator('input.num-input').fill('300');
+      await app.keyboard.press('Tab');
+      await dialog(app, 'Canvas Size').locator('.btn.primary').click();
+      await changed(app, { width: 300, height: 150, guides: { v: [110, 230], h: [40] }, guideColors: { v: [red, plain], h: [plain] } });
+    });
+  });
 });
 
 test.describe('A guide in the middle of other work is a History step of its own, which changes the guides alone', () => {

@@ -152,20 +152,20 @@ test.describe('undo and redo', () => {
       const pp = window.__photopane;
       await pp.newDocument({ width: 200, height: 120 });
       const d = pp.app.doc!;
-      d.guides = { h: [60], v: [50, 150] };
+      d.guides = { h: [60], v: [30, 150] };
       pp.app.guidesEdited(d, 'h.newGuide');
       await pp.select({ rect: [40, 20, 120, 80] });
       await pp.run('cropToSel');
     });
     const doc = () => app.evaluate(() => window.__photopane.document());
-    // (a crop takes the guides away)
-    await expect.poll(doc).toMatchObject({ width: 120, height: 80, guides: { h: [], v: [] } });
+    // (one is cut off, the others move with the picture)
+    await expect.poll(doc).toMatchObject({ width: 120, height: 80, guides: { h: [40], v: [110] } });
     await app.keyboard.press('Control+z');
-    await expect.poll(doc).toMatchObject({ width: 200, height: 120, guides: { h: [60], v: [50, 150] } });
+    await expect.poll(doc).toMatchObject({ width: 200, height: 120, guides: { h: [60], v: [30, 150] } });
     await app.keyboard.press('Control+Shift+z');
-    await expect.poll(doc).toMatchObject({ width: 120, height: 80, guides: { h: [], v: [] } });
+    await expect.poll(doc).toMatchObject({ width: 120, height: 80, guides: { h: [40], v: [110] } });
     await app.keyboard.press('Control+z');
-    await expect.poll(doc).toMatchObject({ guides: { h: [60], v: [50, 150] } });
+    await expect.poll(doc).toMatchObject({ guides: { h: [60], v: [30, 150] } });
   });
 
   test('a blur stroke that changes nothing (outside the selection) adds no History step', async ({ app }) => {

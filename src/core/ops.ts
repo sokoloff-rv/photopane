@@ -195,7 +195,7 @@ export function transformDocument(d: Doc, kind: 'cw' | 'ccw' | '180' | 'flipH' |
   return m;
 }
 
-/** Crop/extend the document to rect (document coords). Pixels outside are deleted. */
+/** Crop/extend the document to rect (document coords). Pixels outside are deleted, guides outside go; the others stay where they were in the picture. */
 export function cropDocument(d: Doc, r: Rect, deletePixels = true) {
   const nx = Math.round(r.x), ny = Math.round(r.y), nw = Math.max(1, Math.round(r.w)), nh = Math.max(1, Math.round(r.h));
   const shift = (s: Surface) => {
@@ -229,7 +229,9 @@ export function cropDocument(d: Doc, r: Rect, deletePixels = true) {
     d.selection = Selection.fromMask(c);
   }
   d.width = nw; d.height = nh;
+  const { guides, guideColors } = d;
   d.guides = { h: [], v: [] };
+  for (const [axis, by, size] of [['h', ny, nh], ['v', nx, nw]] as const) guides[axis].forEach((p, k) => { if (p >= by && p <= by + size) d.addGuide(axis, p - by, guideColors[axis][k]); });
   d.invalidate();
 }
 

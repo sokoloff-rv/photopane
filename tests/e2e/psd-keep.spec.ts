@@ -203,10 +203,10 @@ test.describe('guides in a PSD', () => {
     expect(psdGuides(await saved(app, 'made.psd'))!.guides!.map(g => [g.direction, g.location])).toEqual([['horizontal', 90]]);
     expect((await open(app, await saved(app, 'made.psd'), 'reopened.psd')).guides).toEqual({ h: [90], v: [] });
 
-    // (a crop takes the guides away: the file written after it has none)
+    // (a crop that cuts the guide off takes it away: the file written after it has none)
     await app.evaluate(async () => {
       const pp = window.__photopane;
-      await pp.select({ rect: [10, 10, 100, 80] });
+      await pp.select({ rect: [10, 10, 100, 70] });
       await pp.run('cropToSel');
     });
     await expect.poll(async () => (await doc(app)).guides).toEqual({ h: [], v: [] });

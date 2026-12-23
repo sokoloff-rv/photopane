@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers } from '../../src/core/ops';
+import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers, cropDocument } from '../../src/core/ops';
 
 beforeAll(() => installFakeCanvas());
 
@@ -277,5 +277,17 @@ describe('Layers dragged together in the Layers panel', () => {
     expect(tree(d)).toEqual(['A', 'G', '  C', '  D', 'E', 'B']);
     expect(g.children[0]).toBe(ls.C);
     expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
+  });
+});
+
+describe('Crop and the guides', () => {
+  it('keeps those within the new canvas, its edges too, where they were in the picture and in their colours; the others go', () => {
+    const { d } = doc(['A', '#f00', 0, 40]);
+    const red = { r: 255, g: 32, b: 32 }, blue = { r: 32, g: 32, b: 255 };
+    d.addGuide('v', 4, blue); d.addGuide('v', 5); d.addGuide('v', 12.5, red); d.addGuide('v', 30); d.addGuide('v', 31, blue);
+    d.addGuide('h', 2, red); d.addGuide('h', 9);
+    cropDocument(d, { x: 5, y: -3, w: 25, h: 10 });
+    expect(d.guides).toEqual({ v: [0, 7.5, 25], h: [5] });
+    expect(d.guideColors).toEqual({ v: [undefined, red, undefined], h: [red] });
   });
 });

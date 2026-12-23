@@ -107,9 +107,10 @@ export class App {
   private pressedKey: string | null = null;
   /**
    * What got the focus with the keyboard last (Tab). Noted as it gets it: Chromium counts a button that was clicked as
-   * such too once a key is pressed on it.
+   * such too once a key is pressed on it. (In a weak set: a field or a button of what is closed since would hold its
+   * document.)
    */
-  tabbed: Element | null = null;
+  tabbed = new WeakSet<Element>();
 
   viewport!: Viewport;
   /** Compare: left and right panes (viewport is the active one) */
@@ -216,7 +217,7 @@ export class App {
     // or a transform, and presses the button only when nothing takes it
     window.addEventListener('focusin', e => {
       const tgt = e.target as HTMLElement;
-      this.tabbed = tgt.matches?.(':focus-visible') ? tgt : null;
+      this.tabbed = new WeakSet(tgt.matches?.(':focus-visible') ? [tgt] : []);
       this.keyFocused = tgt?.tagName === 'BUTTON' && tgt.matches(':focus-visible') && !!tgt.closest('.layers-list') ? tgt : null;
     });
     // while a text is edited the keys are its own: what took them from it (a button, a ruler or a row that was pressed, a

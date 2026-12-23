@@ -110,8 +110,8 @@ export class Viewport {
   private pinchAt = -Infinity;
   /** Exact canvas size in physical pixels reported by the browser (avoids a resampled, soft canvas) */
   private devSize: { w: number; h: number } | null = null;
-  /** Cached sharp downscale of the picture for zooms below 100% */
-  private scaled: { canvas: HTMLCanvasElement; doc: unknown; ver: number; w: number; h: number; ok: boolean } | null = null;
+  /** Cached sharp downscale of the picture for zooms below 100% (`doc` its id: a closed document is not held by it). */
+  private scaled: { canvas: HTMLCanvasElement; doc: number; ver: number; w: number; h: number; ok: boolean } | null = null;
   /** When the picture last changed, and the pending sharp redraw after a burst of changes. */
   private lastChange = 0;
   private sharpTimer = 0;
@@ -590,14 +590,14 @@ export class Viewport {
       g.drawImage(comp, dx, dy);
     } else if (dz < 1) {
       let s = this.scaled;
-      if (!s || s.doc !== d || s.ver !== d.version || s.w !== dw || s.h !== dh) {
+      if (!s || s.doc !== d.id || s.ver !== d.version || s.w !== dw || s.h !== dh) {
         // while the picture keeps changing (painting, sliders, filter previews) the sharp resampling of the
         // whole image (tens of ms on a large photo) waits: the browser's quick filter is drawn meanwhile,
         // and the sharp version follows a moment after the last change
         const now = performance.now();
         // (a mouse button held counts too: where each step was slow, more than 250 ms apart, every step of a
         // slider drag made the sharp version, which made each step slower still)
-        const burst = s && s.doc === d && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
+        const burst = s && s.doc === d.id && s.w === dw && s.h === dh && (now - this.lastChange < 250 || pointerHeld());
         this.lastChange = now;
         if (burst) {
           // (without the sharp resampling the browser's filter is what the picture gets anyway)
@@ -609,9 +609,9 @@ export class Viewport {
         const canvas = s?.canvas ?? document.createElement('canvas');
         // only a part changed since the sharp copy was made (a brush stroke): only that part is resampled again (the
         // whole picture took a moment after every stroke)
-        const part = s && s.ok && s.doc === d && s.w === dw && s.h === dh ? d.changedSince(s.ver) : null;
+        const part = s && s.ok && s.doc === d.id && s.w === dw && s.h === dh ? d.changedSince(s.ver) : null;
         const ok = (!!part && resampleSharpPart(comp, dw, dh, canvas, part)) || resampleSharp(comp, dw, dh, canvas, true);
-        s = this.scaled = { canvas, doc: d, ver: d.version, w: dw, h: dh, ok };
+        s = this.scaled = { canvas, doc: d.id, ver: d.version, w: dw, h: dh, ok };
       }
       if (s.ok) g.drawImage(s.canvas, dx, dy);
       else { g.imageSmoothingQuality = 'high'; g.drawImage(comp, dx, dy, dw, dh); }

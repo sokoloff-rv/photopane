@@ -1,4 +1,4 @@
-import { test, expect, dialog, quartersFile, memoryFile, waitForWrites, decode, expectColor, pixel, b64 } from './helpers';
+import { test, expect, dialog, drag, quartersFile, memoryFile, waitForWrites, decode, expectColor, pixel, b64 } from './helpers';
 import { bmpFile, psdFile } from '../helpers/psd';
 import type { Page } from '@playwright/test';
 
@@ -223,4 +223,57 @@ test.describe('the tab says the extension of the document\'s file', () => {
       expect(m.x.right, `${size}: all inside the tab`).toBeLessThanOrEqual(m.right);
     }
   });
+});
+
+for (const [what, use] of [
+  ['painted', app => app.evaluate(() => window.__photopane.stroke([[200, 200], [900, 700]]))],
+  ['transformed', app => app.evaluate(async () => {
+    const pp = window.__photopane;
+    pp.run('freeTransform');
+    await pp.settle();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await pp.settle();
+  })],
+  // (a number typed in a window: the field was the last thing reached with the keyboard)
+  ['blurred', async app => {
+    await app.evaluate(() => { window.__photopane.app.run('gaussian'); });
+    const d = dialog(app);
+    await d.locator('input.slider-val').first().fill('4');
+    await app.keyboard.press('Enter');
+    await app.keyboard.press('Enter');
+    await expect(d).toHaveCount(0);
+  }],
+  ['given a gradient', async app => {
+    await app.evaluate(() => { window.__photopane.app.setTool('gradient'); });
+    await drag(app, [300, 300], [1500, 1200]);
+  }],
+  // (a field of the Layers panel, drawn anew since)
+  ['made half transparent', async app => {
+    const field = app.locator('.layers-panel input.num-input, .panel:has(.layers-list) input.num-input').first();
+    await field.click();
+    await field.fill('50');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.layer().opacity)).toBe(0.5);
+  }],
+] as [string, (app: Page) => Promise<unknown>][]) test(`a picture ${what} and closed takes up no memory any more, though no other is opened after it`, async ({ app, browserName }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium collects garbage when asked to');
+  const cdp = await app.context().newCDPSession(app);
+  // (larger than the window: shown reduced, from a copy made for the screen; the Navigator has a copy of its own)
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 2400, height: 1800, name: 'Large', background: '#ffffff' });
+    await pp.addLayer({ name: 'A', fill: '#ff0000' });
+  });
+  await use(app);
+  await app.waitForTimeout(500);
+  await app.evaluate(async () => {
+    const pp = window.__photopane, d = pp.app.doc!, w = window as unknown as { __gone: WeakRef<object>[] };
+    w.__gone = [d, ...d.layers].map(x => new WeakRef(x));
+    await pp.closeAll();
+  });
+  await expect(app.locator('.tab')).toHaveCount(0);
+  await expect.poll(async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return app.evaluate(() => (window as unknown as { __gone: WeakRef<object>[] }).__gone.filter(x => x.deref()).length);
+  }, 'the document and its two layers still held').toBe(0);
 });

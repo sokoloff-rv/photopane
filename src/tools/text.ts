@@ -54,7 +54,7 @@ function keyboardFree() {
   const a = document.activeElement as HTMLElement | null;
   if (dialogOpen()) return false;
   if (!a || a === document.body || a.closest('.dlg-overlay.closing')) return true;
-  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable && a !== app.tabbed;
+  return !a.closest('.dlg-overlay') && !a.matches('input, textarea, select') && !a.isContentEditable && !app.tabbed.has(a);
 }
 /** All that the options change letter by letter in a text, to tell whether they did. */
 const stylesOf = (l: Layer | null) => (l?.text ? JSON.stringify([getRuns(l.text), !!l.text.psdPixels]) : '');

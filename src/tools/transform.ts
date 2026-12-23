@@ -816,7 +816,7 @@ export class TransformTool extends Tool {
     app.hideSelection = null;
     app.commit(this.selOnly ? 'cmd.transformSel' : 'cmd.freeTransform', d);
     // (a closed picture is not kept in memory by the tool, nor the pixels read)
-    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null; this.vDue = null;
     this.letGoPixels(); this.nudging = false;
     if (pop) app.popTool();
   }
@@ -1014,7 +1014,7 @@ export class TransformTool extends Tool {
       mi.m.replace(mi.was, mi.wx, mi.wy);
       mi.layer.touch();
     }
-    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null;
+    this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null; this.vDue = null;
     this.items = [];
     this.letGoPixels(); this.nudging = false;
     app.hideSelection = null;

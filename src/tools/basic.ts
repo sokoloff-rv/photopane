@@ -1141,7 +1141,7 @@ export class GradientTool extends Tool<GradOpts> {
       this.target.surface.markDirtyDoc({ x: 0, y: 0, w: d.width, h: d.height });
       app.commit('h.gradient');
     }
-    this.backup = null;
+    this.target = this.backup = null;
     this.buf = this.scratch = null;
     app.update('overlay');
   }
@@ -1155,7 +1155,7 @@ export class GradientTool extends Tool<GradOpts> {
     }
     if (this.a) app.update('canvas');
     this.a = null;
-    this.backup = this.buf = this.scratch = null;
+    this.target = this.backup = this.buf = this.scratch = null;
   }
 
   busy() { return !!this.a; }

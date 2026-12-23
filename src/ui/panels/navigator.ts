@@ -72,12 +72,13 @@ export class NavigatorPanel extends Panel {
     new ResizeObserver(() => requestAnimationFrame(() => this.render())).observe(this.canvas.parentElement!);
   }
 
-  private thumb: { canvas: HTMLCanvasElement; doc: unknown; ver: number; at: number } | null = null;
+  /** The copy drawn last (`doc` its document's id: a closed one is not held by it). */
+  private thumb: { canvas: HTMLCanvasElement; doc: number; ver: number; at: number } | null = null;
   private thumbTimer = 0;
   /** Small copy of the picture; while it keeps changing it is redrawn at most every 200 ms. */
   private thumbnail(d: Doc, tw: number, th: number): HTMLCanvasElement {
     let t = this.thumb;
-    const fresh = t && t.doc === d && t.canvas.width === tw && t.canvas.height === th;
+    const fresh = t && t.doc === d.id && t.canvas.width === tw && t.canvas.height === th;
     if (fresh && t!.ver === d.version) return t!.canvas;
     const now = performance.now();
     // (while a mouse button is held, a stroke or a slider drag, the copy waits: it is made from the whole picture; so
@@ -105,7 +106,7 @@ export class NavigatorPanel extends Panel {
       g.clearRect(0, 0, tw, th);
       g.drawImage(d.displayComposite(), 0, 0, tw, th);
     }
-    t = this.thumb = { canvas: c, doc: d, ver: d.version, at: now };
+    t = this.thumb = { canvas: c, doc: d.id, ver: d.version, at: now };
     return c;
   }
 

@@ -91,7 +91,8 @@ const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
 const MIME: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const EXT: Record<Exclude<BatchFormat, 'same'>, string> = { jpeg: '.jpg', png: '.png', webp: '.webp' };
 
-export interface BatchItem { name: string; read(): Promise<Uint8Array>; write(data: Uint8Array, name: string): Promise<void> }
+/** `file`: what a document opened from it keeps for its file (see PickedFile in files.ts). */
+export interface BatchItem { name: string; file?: any; read(): Promise<Uint8Array>; write(data: Uint8Array, name: string): Promise<void> }
 /** The separate folder the results go into. */
 export interface BatchOutput {
   /** a file (or folder) of this name is there already, e.g. from an earlier run */
@@ -151,7 +152,7 @@ async function pickTauri(kind: 'folder' | 'files', processed: string): Promise<B
   const items: BatchItem[] = await Promise.all(files.sort((a, b) => a.localeCompare(b)).map(async p => {
     const name = await path.basename(p);
     return {
-      name,
+      name, file: { tauriPath: p, name },
       read: () => fs.readFile(p),
       write: async (data: Uint8Array, outName: string) => writeFileSafely(await path.join(await path.dirname(p), outName), data),
     };
@@ -207,7 +208,7 @@ async function pickBrowser(kind: 'folder' | 'files', processed: string): Promise
 
 function handleItem(name: string, h: any): BatchItem {
   return {
-    name,
+    name, file: h,
     read: async () => new Uint8Array(await (await h.getFile()).arrayBuffer()),
     write: async (data, outName) => {
       if (outName !== name) throw new Error('rename');

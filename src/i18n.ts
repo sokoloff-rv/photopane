@@ -60,6 +60,8 @@ const D: Record<string, [string, string]> = {
   'app.fileEmptiedOther': ['Записать файл «{0}» не удалось, и сейчас он пуст. Он открыт и в другой вкладке. Сохраните оба документа ещё раз: они отмечены как несохранённые.', '"{0}" couldn\'t be written and is empty now. It is open in another tab too. Save both documents again: they are marked as unsaved.'],
   // a document saved or exported into the file of a document in another tab
   'app.fileGiven': ['Файл «{0}» был открыт в другой вкладке. Документ в ней не изменился, но больше не связан с этим файлом, поэтому при сохранении PhotoPane спросит, куда его записать.', '"{0}" was open in another tab. The document there is unchanged but no longer linked to this file, so PhotoPane will ask where to save it.'],
+  // (several, by a batch)
+  'app.fileGivenMany': ['Эти файлы были открыты во вкладках: {0}. Документы в них не изменились, но больше не связаны с файлами, поэтому при сохранении PhotoPane спросит, куда их записать.', 'These files were open in tabs: {0}. The documents there are unchanged but no longer linked to the files, so PhotoPane will ask where to save them.'],
   'app.copied': ['Скопировано', 'Copied'],
   'app.noSelection': ['Нет выделенной области', 'No selection'],
   'app.layerLocked': ['Сначала выберите обычный слой', 'Select a pixel layer first'],
@@ -303,6 +305,7 @@ const D: Record<string, [string, string]> = {
   'batch.folderNoteNone': ['Готовые файлы сохранятся в отдельную папку. Когда вы выберете файлы, здесь появятся подробности.', 'The results are saved to a separate folder. Details appear here once you choose the files.'],
   'batch.folderNoteAsk': ['После запуска редактор спросит, куда сохранить файлы', 'You\'ll be asked where to save the files after starting'],
   'batch.overwriteNote': ['Исходные файлы будут перезаписаны, и отменить это нельзя. Формат останется прежним.', 'The original files will be overwritten, and this can\'t be undone. Their format stays the same.'],
+  'batch.openNote': ['Открыты во вкладках: {0}. Документы там не изменятся, но больше не будут связаны с этими файлами.', 'Open in tabs: {0}. The documents there stay unchanged but will no longer be linked to these files.'],
   'batch.run': ['Обработать', 'Process'],
   'batch.nothing': ['Выберите хотя бы одно действие', 'Choose at least one action'],
   'batch.preparing': ['Подготовка…', 'Preparing…'],

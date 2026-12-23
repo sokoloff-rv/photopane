@@ -753,11 +753,12 @@ async function encodeAt(d: Doc, step: HistoryEntry, own: number, ...how: [fmt: F
 }
 
 /**
- * `d` has been written into this file (Save As, a file saved apart, Export): the document of it in another tab has no
- * file any more. It is as it was, and unsaved: Ctrl+S in it opens the save window, and closing it asks. So no two
- * documents are of one file, and what is in none is never taken for saved. True where there was one.
+ * `d` has been written into this file (Save As, a file saved apart, Export), or a batch has written its result over it (no
+ * `d`): the document of it in another tab has no file any more. It is as it was, and unsaved: Ctrl+S in it opens the save
+ * window, and closing it asks. So no two documents are of one file, and what is in none is never taken for saved. True
+ * where there was one.
  */
-async function giveFile(file: any, d: Doc): Promise<boolean> {
+export async function giveFile(file: any, d?: Doc): Promise<boolean> {
   const others = await tiedTo(file, app.docs, d);
   // (what its PSD had and PhotoPane does not keep is gone with that file: nothing to save a copy for)
   for (const o of others) { o.fileHandle = null; o.psdLosses = []; o.dirty = true; }
@@ -997,7 +998,11 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
           const step = savedStep(d);
           await writeTarget(h, await encodeAt(d, step, 1, f, q, withExif, sz), name);
           given = await giveFile(h, d);
-          if (!saveAs) return;
+          if (!saveAs) {
+            // (over the picture's own file: it holds the exported copy now, and what is on screen is in none)
+            if (await sameFile(h, d.fileHandle)) { d.dirty = true; onDisk.set(d, await stampOf(h)); }
+            return;
+          }
           // a file apart, the document as it was, with its own file, metadata, losses and unsaved changes: a flat file of
           // one kept in a PSD; and a PSD given a name that is no PSD's in the system's window ("photo.jpg", "photo"),
           // which PhotoPane opens only once renamed

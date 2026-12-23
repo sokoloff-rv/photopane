@@ -46,6 +46,16 @@ describe('interface texts', () => {
     expect(learn[1]).toContain('If another program has changed the file since, its new version opens in that tab');
   });
 
+  it('a batch over files open in tabs: the window and the message at its end name them in both languages', () => {
+    const list = 'a.jpg, b.png';
+    setLang('ru');
+    expect(t('batch.openNote', list)).toBe('Открыты во вкладках: a.jpg, b.png. Документы там не изменятся, но больше не будут связаны с этими файлами.');
+    expect(t('app.fileGivenMany', list)).toBe('Эти файлы были открыты во вкладках: a.jpg, b.png. Документы в них не изменились, но больше не связаны с файлами, поэтому при сохранении PhotoPane спросит, куда их записать.');
+    setLang('en');
+    expect(t('batch.openNote', list)).toBe('Open in tabs: a.jpg, b.png. The documents there stay unchanged but will no longer be linked to these files.');
+    expect(t('app.fileGivenMany', list)).toBe('These files were open in tabs: a.jpg, b.png. The documents there are unchanged but no longer linked to the files, so PhotoPane will ask where to save them.');
+  });
+
   it('Batch processing resize labels and correction preset hint match both languages', () => {
     expect(both('batch.longSide')).toEqual(['Уменьшить по длинной стороне', 'Reduce by the long side']);
     expect(both('batch.enlarge')).toEqual(['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it']);

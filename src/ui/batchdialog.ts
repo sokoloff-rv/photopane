@@ -16,6 +16,8 @@ import {
 import { evalNumber, numberInput } from './numexpr';
 import { adjustPresets } from '../core/presets';
 import { BatchAi, BatchOps, BatchSource, BatchFormat, batchOps, batchSupported, pickSource, runBatch } from '../io/batch';
+import { giveFile } from '../io/files';
+import { tiedTo } from '../io/saverules';
 import { NAME, hasKey, moneyText } from '../ai/cloud';
 import { CLOUD, isCloud, isService, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
 import { cloudPrice, upscaleMost } from '../ai/cloudops';
@@ -58,11 +60,15 @@ function cloudUse(ops: BatchOps): Map<Service, FilePrice> {
 }
 
 const isJpeg = (name: string) => /\.jpe?g$/i.test(name);
+/** The first names of a list, and how many more there are, for a message. */
+const some = (names: string[]) => names.slice(0, 3).join(', ') + (names.length > 3 ? ' ' + t('batch.moreErrors', String(names.length - 3)) : '');
 
 export function batchDialog() {
   const ops = batchOps(app.settings.batch);
   if (ops.adjust && ops.adjust !== '__auto' && !adjustPresets().some(p => p.name === ops.adjust)) ops.adjust = '';
   let src: BatchSource | null = null;
+  /** those of the files that are open in tabs (none more is opened while this window is) */
+  let open: string[] = [];
   const processed = t('batch.processed');
 
   const group = (title: string, ...items: (HTMLElement | null)[]) =>
@@ -86,7 +92,10 @@ export function batchDialog() {
       const s = await pickSource(kind, processed);
       if (!s) return;
       if (!s.items.length) { toast(t('batch.noImages'), 'error'); return; }
-      src = s;
+      const tied: string[] = [];
+      // (GIF and BMP are not written over, see runBatch)
+      for (const it of s.items) if (!/\.(gif|bmp)$/i.test(it.name) && (await tiedTo(it.file, app.docs)).length) tied.push(it.name);
+      src = s; open = tied;
       srcInfo.classList.remove('muted');
       srcInfo.textContent = kind === 'folder' ? t('batch.folderInfo', s.folder, String(s.items.length)) : t('batch.filesInfo', String(s.items.length));
       update();
@@ -206,7 +215,7 @@ export function batchDialog() {
     const jpegOut = ops.format === 'jpeg' || (ops.format === 'same' && !!src?.items.some(it => isJpeg(it.name)));
     noAlpha.style.display = ops.removeBg && jpegOut ? '' : 'none';
     saveNote.classList.toggle('warn', ops.overwrite);
-    saveNote.textContent = ops.overwrite ? t('batch.overwriteNote')
+    saveNote.textContent = ops.overwrite ? t('batch.overwriteNote') + (open.length ? ' ' + t('batch.openNote', some(open)) : '')
       : !src ? (supported ? t('batch.folderNoteNone') : '')
       : src.outLabel ? t('batch.folderNote', src.outLabel) : t('batch.folderNoteAsk');
     showCloud();
@@ -259,6 +268,9 @@ async function run(src: BatchSource, ops: BatchOps) {
   // the models of this batch stay as they are until its end: the worker is not let go between two pictures, and a
   // model the browser would not keep is not downloaded again for each of them
   const jobOver = modelJob(localModels(ops));
+  // (an original open in a tab, written over: the document there has it no more)
+  const given: string[] = [];
+  if (ops.overwrite) src = { ...src, items: src.items.map(it => ({ ...it, write: async (data, name) => { await it.write(data, name); if (await giveFile(it.file)) given.push(it.name); } })) };
   try {
     // (the separate folder first: the browser asks where it goes only just after a click)
     const out = ops.overwrite ? null : await src.openOutput();
@@ -320,5 +332,8 @@ async function run(src: BatchSource, ops: BatchOps) {
     b.close();
     if (stop || isAbortError(e)) { if (stop) toast(t('ai.cancelled')); return; }
     toast(`${t('app.error')}: ${e?.message || e}`, 'error', 6000);
-  } finally { jobOver(); }
+  } finally {
+    jobOver();
+    if (given.length) { toast(t(given.length > 1 ? 'app.fileGivenMany' : 'app.fileGiven', some(given)), 'info', 10000); app.update('tabs'); }
+  }
 }

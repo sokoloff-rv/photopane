@@ -40,6 +40,16 @@ async function confirmSave(page: Page, format?: string, name?: string) {
   await save.getByRole('button', { name: 'Save', exact: true }).click();
 }
 
+/** File → Batch Processing, its files chosen in the system's window, over the originals: made 32 px by the long side. */
+async function batchOver(page: Page) {
+  await page.evaluate(() => { window.__photopane.app.settings.batch = { resize: true, long: 32 }; void window.__photopane.run('batch'); });
+  const batch = dialog(page, 'Batch Processing');
+  await batch.getByRole('button', { name: 'Choose files' }).click();
+  await expect(batch.getByText('Files chosen:')).toBeVisible();
+  await expect(batch.locator('.batch-note')).not.toContainText('Open in tabs');
+  await batch.getByRole('button', { name: 'Replace originals' }).click();
+}
+
 /* ---------------- the desktop app ---------------- */
 
 /**
@@ -83,6 +93,9 @@ async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<st
       if (cmd === 'plugin:fs|rename') { const b = w.__disk[at(args.oldPath)]; delete w.__disk[at(args.oldPath)]; w.__changed[at(args.newPath)] = (w.__changed[at(args.newPath)] ?? 0) + 1; w.__disk[at(args.newPath)] = b; return undefined; }
       if (cmd === 'plugin:fs|remove') { delete w.__disk[at(args.path)]; return undefined; }
       if (cmd === 'dragged_files') return w.__dropped;
+      if (cmd === 'plugin:path|dirname') return args.path.replace(/[\\/][^\\/]*$/, '');
+      if (cmd === 'plugin:path|basename') return args.path.split(/[\\/]/).pop();
+      if (cmd === 'plugin:path|join') return args.paths.join('\\');
       return base(cmd, args);
     };
     // (WebView2, asked where dropped files are, answers with an event)
@@ -630,6 +643,58 @@ test.describe('in the desktop app', () => {
     expectColor((await decode(app, await disk(app, 'C:\\Pics\\b2.png'), [[2, 2]])).colors[0], BLACK);
   });
 
+  test('a batch over a file open in a tab, its path written differently: the window says so, the document stays whole, with no file and unsaved', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    const a = await app.evaluate(() => window.__photopane.document().id);
+    await handOver(app, B);
+    await set(app, { __pick: ['c:/pics/A.png', C] });
+    await batchOver(app);
+    await expect(dialog(app, 'Batch Processing').locator('.batch-note')).toContainText('Open in tabs: A.png. The documents there stay unchanged but will no longer be linked to these files.');
+    await dialog(app, 'Batch Processing').getByRole('button', { name: 'Process', exact: true }).click();
+    await expect(message(app, `"A.png" ${GIVEN}`)).toBeVisible({ timeout: 30_000 });
+    await expect(message(app, 'Done. Images processed: 2')).toBeVisible();
+    expect((await decode(app, await disk(app, A))).width).toBe(32);
+    await expect.poll(() => tabNames(app)).toEqual(['a •', 'b']);
+    expect(await info(app, a)).toMatchObject({ width: 64, hasFile: false, dirty: true, steps: ['h.open'] });
+    expect(await app.evaluate(() => window.__photopane.document())).toMatchObject({ name: 'b', hasFile: true, dirty: false });
+    // the file's new picture opens beside it, and Ctrl+S in the document asks where to
+    await handOver(app, A);
+    expect(await tabNames(app)).toEqual(['a •', 'b', 'a']);
+    await show(app, a);
+    await app.keyboard.press('Control+s');
+    await expect(dialog(app, 'Save As')).toBeVisible();
+    expect((await decode(app, await disk(app, A))).width).toBe(32);
+  });
+
+  test('Export over the document\'s own file: it stays the document\'s, unsaved, as the file has the copy now; Ctrl+S writes the document', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    const was = await info(app, await app.evaluate(() => window.__photopane.document().id));
+    const exportOver = async (path: string) => {
+      await set(app, { __saveTo: path });
+      await app.evaluate(() => { void window.__photopane.run('export'); });
+      await dialog(app, 'Export').getByRole('button', { name: 'PNG', exact: true }).click();
+      await dialog(app, 'Export').locator('.save-dims input').first().fill('32');
+      await app.keyboard.press('Tab');
+      await dialog(app, 'Export').locator('.btn.primary').click();
+      await expect(app.locator('.dlg')).toHaveCount(0);
+    };
+    await exportOver('C:\\Pics\\copy.png');
+    expect(await info(app, was.id)).toEqual(was);
+    await exportOver('c:/pics/A.png');
+    expect((await decode(app, await disk(app, A))).width).toBe(32);
+    await expect.poll(() => tabNames(app)).toEqual(['a •']);
+    expect(await info(app, was.id)).toEqual({ ...was, dirty: true });
+    // (PhotoPane's own export is no change made by another program)
+    await handOver(app, A);
+    await expect(message(app, '"a.png" is already open')).toBeVisible();
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    await app.keyboard.press('Control+s');
+    await expect.poll(() => tabNames(app)).toEqual(['a']);
+    expect((await decode(app, await disk(app, A))).width).toBe(64);
+  });
+
   const ART = 'C:\\Pics\\art.psd', ART2 = 'C:\\Pics\\art 2.psd';
   const layerNames = async (page: Page, path: string) => readPsd(await disk(page, path), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children!.map(l => l.name);
   /** The window's × pressed while a file is being written; `__quit`: whether the app may close. */
@@ -752,6 +817,24 @@ test.describe('in a browser that gives a page the files themselves', () => {
     await dialog(app, 'PhotoPane').getByRole('button', { name: 'Open the Version on the Disk' }).click();
     await expect.poll(() => tabNames(app)).toEqual(['photo', 'Other']);
     expectColor(await pixel(app, 2, 2), BLACK);
+  });
+
+  test('a batch over files open in tabs: the window names them, the documents stay whole, with no file and unsaved', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    for (const name of ['one.png', 'two.png', 'three.png', 'four.png', 'five.png']) await onDisk(app, png, name);
+    await browserWindows(app, { open: ['one.png', 'two.png', 'three.png', 'four.png'] });
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['one', 'two', 'three', 'four']);
+    await browserWindows(app, { open: ['five.png', 'four.png', 'three.png', 'two.png', 'one.png'] });
+    // (Safari's engine has no such windows)
+    await app.evaluate(() => { (window as any).showDirectoryPicker ??= () => {}; });
+    await batchOver(app);
+    await expect(dialog(app, 'Batch Processing').locator('.batch-note')).toContainText('Open in tabs: four.png, three.png, two.png …and 1 more. The');
+    await dialog(app, 'Batch Processing').getByRole('button', { name: 'Process', exact: true }).click();
+    await expect(message(app, 'These files were open in tabs: four.png, three.png, two.png …and 1 more. The documents there are unchanged but no longer linked to the files, so PhotoPane will ask where to save them.')).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => tabNames(app)).toEqual(['one •', 'two •', 'three •', 'four •']);
+    for (const d of await app.evaluate(() => window.__photopane.documents())) expect(d).toMatchObject({ width: 64, height: 48, hasFile: false, dirty: true });
+    for (const name of ['one.png', 'two.png', 'three.png', 'four.png', 'five.png']) expect((await decode(app, (await memoryFile(app, name))!.bytes)).width).toBe(32);
   });
 
   test('Open Recent of a file open already shows its tab', async ({ app }) => {

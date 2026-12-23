@@ -4,7 +4,7 @@ import type { HistoryEntry } from '../core/history';
 import { newRasterLayer } from '../core/layer';
 import { createCanvas, ctx2d, canvasToBlob, el, debounce } from '../core/util';
 import { t } from '../i18n';
-import { openDialog, toast, busy, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
+import { openDialog, toast, busy, aboveBusy, editorBlocked, dialogOpen, sideDialogOpen, nudgeSideDialog } from '../ui/dialog';
 import { numberField, select, checkbox } from '../ui/controls';
 import { pointerHeld } from '../ui/viewport';
 import { readPsdDoc, psdComposite, docToPsd, psdHeader, PsdError } from './psd';
@@ -72,17 +72,79 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
 
 type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
 
+/** The file of each document as this tab read it or wrote it last (see stampOf). */
+const onDisk = new WeakMap<Doc, string>();
+/**
+ * What tells a file from the one it was before: when it was changed, and its size; empty where that is not known. `read`:
+ * the file as a browser has read it.
+ */
+async function stampOf(h: any, read?: File): Promise<string> {
+  try {
+    if (h.tauriPath) {
+      const { mtime, size } = await (await import('@tauri-apps/plugin-fs')).stat(h.tauriPath);
+      return `${mtime?.getTime()} ${size}`;
+    }
+    const { lastModified, size } = read ?? await h.getFile();
+    return `${lastModified} ${size}`;
+  } catch { return ''; }
+}
+
+/** Whether a document's file is another than this tab read or wrote. */
+async function changedOnDisk(d: Doc): Promise<boolean> {
+  const other = async () => { const was = onDisk.get(d), now = was && await stampOf(d.fileHandle); return !!now && now !== was; };
+  if (!(await other())) return false;
+  // (looked at again once the saves under way, its own perhaps, are over)
+  let changed = false;
+  await inTurn(async before => { changed = await other(); return before; });
+  return changed;
+}
+
+/** Layers that the document's file does not have: a flat picture was saved from them (see flattenAgreed). */
+const onlyInTab = (d: Doc) => !keptInPsd(d) && hasLayers(d.history);
+
+/**
+ * The file of a document with unsaved changes, or with layers the file does not have, asked for again, has changed on the disk: its tab, shown, stays as it is
+ * (Enter, Esc), or the file's new version is opened in it (true), the changes lost.
+ */
+const askReopen = (d: Doc) => aboveBusy(() => new Promise<boolean>(res => {
+  app.setDoc(d);
+  const reopen = el('button', { class: 'btn' }, t('dlg.reopen.ok'));
+  const dlg = openDialog({
+    title: 'PhotoPane', body: el('p', { class: 'dlg-text' }, t(d.dirty || !onlyInTab(d) ? 'dlg.reopen.text' : 'dlg.reopen.layers', d.fileName || d.name)),
+    okLabel: t('dlg.reopen.keep'), cancelLabel: null, width: 440, extraButtons: [reopen],
+    onOk: () => res(false), onCancel: () => res(false),
+  });
+  reopen.addEventListener('click', () => { res(true); dlg.close(); });
+}));
+
+/** A document's changed file, read again as `d`, takes its place: its tab, and its zoom where the size is the same. */
+function reopenAs(old: Doc, d: Doc) {
+  // (what the tool has under way goes with the changes)
+  if (old === app.doc) app.tool.cancel();
+  d.fileHandle = old.fileHandle;
+  app.addDoc(d, 'h.open', old);
+  const { zoom, panX, panY, fitted, autoFit, viewW, viewH } = old;
+  if (d.width === old.width && d.height === old.height) Object.assign(d, { zoom, panX, panY, fitted, autoFit, viewW, viewH });
+  old.dirty = false;
+  void app.closeDoc(old);
+  toast(t('app.reopened', d.fileName!), 'info', 4000);
+}
+
 let adding: Promise<unknown> = Promise.resolve();
 /**
- * A document read from a file gets its tab, unless the file has one by now: asked for twice while it was being read, or
- * another document saved over it meanwhile. That document then; undefined once this one is added. One at a time: files are
- * read side by side, and two readings of one file may end together.
+ * A document read from a file (as `stamp` tells it) gets its tab, unless the file has one by now: asked for twice while it
+ * was being read, or another document saved over it meanwhile. That document then; undefined once this one is added, or has
+ * taken the place of the one read before the file changed. One at a time: files are read side by side, and two readings of
+ * one file may end together.
  */
-function addUnlessOpen(d: Doc, handle: any): Promise<Doc | undefined> {
+function addUnlessOpen(d: Doc, handle: any, stamp: string): Promise<Doc | undefined> {
   const done = adding.then(async () => {
     const [has] = await tiedTo(handle, app.docs);
-    if (!has) app.addDoc(d);
-    return has;
+    if (has && !(await changedOnDisk(has))) return has;
+    // (what a tool has under way is unsaved work too)
+    if (has && (has.dirty || onlyInTab(has) || (has === app.doc && app.tool.busy())) && !(await askReopen(has))) return has;
+    onDisk.set(d, stamp);
+    if (has) reopenAs(has, d); else app.addDoc(d);
   });
   adding = done.catch(() => {});
   return done;
@@ -91,7 +153,8 @@ function addUnlessOpen(d: Doc, handle: any): Promise<Doc | undefined> {
 /**
  * Opens files as documents, each in a tab of its own, or adds them as layers to the document shown (`place`). A file a
  * document is tied to already is not opened again: its tab is shown, the document in it as it is, and a message says so.
- * (Two tabs of one file wrote over each other's changes unseen.)
+ * (Two tabs of one file wrote over each other's changes unseen.) One that has changed on the disk since is read again into
+ * its tab; with unsaved changes there, asked about first.
  */
 export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
   // pictures placed into the current document are read first and added together, as one step; they go into the
@@ -103,9 +166,10 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
   const before = new Set(app.docs), already = new Set<Doc>();
   let show: Doc | null = null;
   // (read, its file has a tab: one opened meanwhile was shown then, and is not shown again over what is done since)
-  const openedMeanwhile = (has: Doc | undefined) => {
+  // (`asked`: the one whose changed file was read again, left as it is by the answer)
+  const openedMeanwhile = (has: Doc | undefined, asked?: Doc) => {
     if (!has) show = null;
-    else if (before.has(has)) { already.add(has); show = has; }
+    else if (before.has(has)) { if (has !== asked) already.add(has); show = has; }
     return !!has;
   };
   for (const item of files) {
@@ -114,15 +178,19 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     const recent = item instanceof File ? undefined : item.handle ?? item.recent;
     const name = item instanceof File ? item.name : item.file?.name ?? at.name;
     const unsaved = !(item instanceof File) && !!item.unsaved;
+    let hold: { close(): void } | null = null;
     try {
       const [has] = target ? [] : await tiedTo(at, app.docs);
-      if (has) {
+      // (its tab may be read anew: the editor takes nothing until that is done, as in openPaths, which holds it already)
+      if (has && !editorBlocked()) hold = busy(t('app.opening'), undefined, { after: 400 });
+      if (has && !(await changedOnDisk(has))) {
         // (one given twice in the same lot has just been opened)
         if (before.has(has)) already.add(has);
         show = has;
         rememberRecent(recent);
         continue;
       }
+      const stamp = target ? '' : await stampOf(at, item instanceof File ? item : item.file);
       const f = item instanceof File ? item : item.file ?? await readFileAt(at);
       if (/\.psd$/i.test(f.name)) {
         const buf = await f.arrayBuffer();
@@ -135,7 +203,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         d.fileName = f.name;
         d.fileHandle = handle || null;
         d.dirty = unsaved;
-        if (openedMeanwhile(await addUnlessOpen(d, at))) continue;
+        if (openedMeanwhile(await addUnlessOpen(d, at, stamp), has)) continue;
         rememberRecent(recent);
         ensureDocFonts(d);
         if (notice?.kind === 'flat') toast(t('psd.note.flat', f.name), 'info', 8000);
@@ -156,7 +224,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
         if (JPEG_NAME.test(f.name)) d.exif = extractExif(await f.arrayBuffer());
         // (what a JPEG or PNG states comes in its first segments)
         d.ppi = readPpi(await f.slice(0, 1 << 20).arrayBuffer()) ?? d.ppi;
-        if (openedMeanwhile(await addUnlessOpen(d, at))) continue;
+        if (openedMeanwhile(await addUnlessOpen(d, at, stamp), has)) continue;
         rememberRecent(recent);
       }
     } catch (e) {
@@ -164,7 +232,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
       console.error(`PhotoPane: cannot open "${name}"`, e);
       if (e instanceof PsdError) toast(openFailure(name, e), 'error', 8000);
       else toast(`${t('app.openFailed')}: ${name}`, 'error');
-    }
+    } finally { hold?.close(); }
   }
   if (show && app.docs.includes(show)) app.setDoc(show);
   // (not one closed while the others were being read)
@@ -755,6 +823,7 @@ export async function saveDoc(asNew: boolean, d: Doc | null = app.doc, closing =
         if (before?.handle !== handle || !hasAll(d, before!.step, fmt, step)) {
           // (written over, the file keeps its metadata: the picture carries its own file's, see fileDialog)
           await writeTarget(handle, await encodeAt(d, step, hold ? 1 : 0, fmt, qualityFor(fmt), true), name);
+          onDisk.set(d, await stampOf(handle));
         }
         // (marked saved only if it is still at that step: a change made, or undone, meanwhile is one more to save; undone
         // to the step the save before this one wrote, it was marked saved by that one, and the file is another now)
@@ -940,7 +1009,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
             else if (await sameFile(h, d.fileHandle)) { d.fileHandle = null; d.dirty = true; }
             return;
           }
-          if (h !== 'download') { d.fileHandle = h; d.fileName = savedAs; d.name = baseName(savedAs); rememberRecent(h); }
+          if (h !== 'download') { d.fileHandle = h; d.fileName = savedAs; d.name = baseName(savedAs); rememberRecent(h); onDisk.set(d, await stampOf(h)); }
           // downloaded (no file to write back to was given): Ctrl+S asks again, and no longer writes into the file
           // the picture came from
           else { d.fileHandle = null; d.fileName = name; }

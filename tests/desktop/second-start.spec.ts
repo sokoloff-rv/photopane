@@ -11,7 +11,8 @@ const run = promisify(execFile);
 /**
  * A picture double-clicked in Explorer while PhotoPane runs: Windows starts the program again with its path, that copy
  * hands the path to the one running and ends. A file open already is shown in its tab, however its path is written. One
- * in the folder for temporary files (a letter's attachment) opens without a file of its own.
+ * in the folder for temporary files (a letter's attachment) opens without a file of its own. One that another program has
+ * written anew since is read again into its tab.
  */
 test('Windows desktop: PhotoPane started again with a file that is open shows its tab, with another opens it', async () => {
   test.skip(process.platform !== 'win32', 'Requires the Windows PhotoPane executable and WebView2.');
@@ -73,6 +74,16 @@ test('Windows desktop: PhotoPane started again with a file that is open shows it
         await expect(shown, path).toHaveText('a photo');
         await expect(names, path).toHaveText(['a photo', 'other']);
       }
+      await writeFile(photo, Buffer.from(await page.evaluate(() => {
+        const c = document.createElement('canvas');
+        c.width = 5; c.height = 4;
+        return c.toDataURL('image/png').split(',')[1];
+      }), 'base64'));
+      await names.last().click();
+      await again(photo);
+      await expect(shown).toHaveText('a photo');
+      await expect(page.locator('.statusbar')).toContainText('5 × 4');
+      await expect(names).toHaveText(['a photo', 'other']);
       await again(copy);
       await expect(names).toHaveText(['a photo', 'other', 'from a letter']);
       expect(await page.locator('.tab').evaluateAll(l => l.map(e => e.querySelector('.tab-ext')?.getAttribute('data-ext') ?? ''))).toEqual(['.png', '.png', '']);

@@ -80,6 +80,8 @@ export interface StrokeOptions { shift?: boolean; alt?: boolean; ctrl?: boolean;
 export interface MemoryFile {
   name: string;
   bytes: Uint8Array;
+  /** when it was changed last, as the file handle tells it (raised by each write) */
+  modified: number;
   /** how many times the app has written it */
   writes: number;
   /** each write takes this long, in ms (to change the picture while it is being saved) */
@@ -171,13 +173,13 @@ export function installTestHooks(app: App) {
   };
 
   const memoryFile = (name: string, bytes: Uint8Array = new Uint8Array(0)): MemoryFile => {
-    const f: MemoryFile = { name, bytes, writes: 0, writeDelay: 0, failWith: null, handle: null };
+    const f: MemoryFile = { name, bytes, modified: Date.now(), writes: 0, writeDelay: 0, failWith: null, handle: null };
     // (the part of a FileSystemFileHandle the app uses; without `kind`, so that File → Open Recent leaves it alone)
     f.handle = {
       name, memoryFile: f,
       // (another handle of the same file, as a browser gives each time it is picked, is a copy of this one)
       isSameEntry: async (o: any) => o?.memoryFile === f,
-      getFile: async () => new File([f.bytes as BlobPart], name),
+      getFile: async () => new File([f.bytes as BlobPart], name, { lastModified: f.modified }),
       createWritable: async () => {
         const parts: BlobPart[] = [];
         return {
@@ -186,7 +188,7 @@ export function installTestHooks(app: App) {
             const out = new Uint8Array(await new Blob(parts).arrayBuffer());
             if (f.writeDelay) await new Promise(r => setTimeout(r, f.writeDelay));
             if (f.failWith) throw new Error(f.failWith);
-            f.bytes = out; f.writes++;
+            f.bytes = out; f.modified++; f.writes++;
           },
         };
       },
@@ -346,7 +348,7 @@ export function installTestHooks(app: App) {
     async openFile(bytes: Bytes, name: string, o: { file?: boolean; place?: boolean } = {}): Promise<DocInfo> {
       const data = toBytes(bytes);
       const f = o.file === false || o.place ? null : memoryFile(name, data);
-      await files.openFiles([{ file: new File([data as BlobPart], name), handle: f?.handle }], o.place ? 'place' : 'open');
+      await files.openFiles([{ file: await f?.handle.getFile() ?? new File([data as BlobPart], name), handle: f?.handle }], o.place ? 'place' : 'open');
       await settle();
       return docInfo(docOf());
     },

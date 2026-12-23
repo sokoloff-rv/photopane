@@ -35,6 +35,17 @@ describe('interface texts', () => {
     expect(learn[1]).toContain('A file that is already open isn\'t opened again: PhotoPane shows its tab');
   });
 
+  it('a file open already that another program has changed: the messages name it, both answers are plain, and Learn tells of it', () => {
+    for (const [L, reopened, text, keep, open] of [[0, 'Файл «a.psd» изменился на диске, открыта новая версия', 'Файл «a.psd» изменился на диске, а в его вкладке есть несохранённые изменения. Если открыть версию с диска, они пропадут.', 'Оставить вкладку как есть', 'Открыть версию с диска'],
+      [1, '"a.psd" has changed on the disk, the new version is open', '"a.psd" has changed on the disk, and its tab has unsaved changes. If you open the version on the disk, they will be lost.', 'Keep the Tab As It Is', 'Open the Version on the Disk']] as const) {
+      setLang((['ru', 'en'] as Lang[])[L]);
+      expect([t('app.reopened', 'a.psd'), t('dlg.reopen.text', 'a.psd'), t('dlg.reopen.keep'), t('dlg.reopen.ok')]).toEqual([reopened, text, keep, open]);
+    }
+    const learn = GUIDE.flatMap(s => s.items).find(i => i.t[1] === 'Open and create')!.d;
+    expect(learn[0]).toContain('Если с тех пор файл изменила другая программа, во вкладке откроется его новая версия');
+    expect(learn[1]).toContain('If another program has changed the file since, its new version opens in that tab');
+  });
+
   it('Batch processing resize labels and correction preset hint match both languages', () => {
     expect(both('batch.longSide')).toEqual(['Уменьшить по длинной стороне', 'Reduce by the long side']);
     expect(both('batch.enlarge')).toEqual(['Если исходное изображение меньше, то увеличить', 'If the original is smaller, enlarge it']);

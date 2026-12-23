@@ -20,6 +20,8 @@ const D: Record<string, [string, string]> = {
   // files asked to be opened whose documents are open already (their tab is shown)
   'app.alreadyOpen': ['Файл «{0}» уже открыт', '"{0}" is already open'],
   'app.alreadyOpenMany': ['Эти файлы уже открыты: {0}', 'These files are already open: {0}'],
+  // one asked for again that another program has changed since
+  'app.reopened': ['Файл «{0}» изменился на диске, открыта новая версия', '"{0}" has changed on the disk, the new version is open'],
   'tabs.newTab': ['Новая вкладка', 'New Tab'],
   // a tab's menu (a right click on it); where the file is: the desktop app only, named as the system names its file manager
   'tabs.closeOthers': ['Закрыть другие', 'Close Others'],
@@ -1249,6 +1251,11 @@ const D: Record<string, [string, string]> = {
   'dlg.saveHintApart': ['Сохраняет отдельный файл. Документ останется связан с {0}: Ctrl+S, как и раньше, сохраняет в PSD.', 'Saves a separate file. The document stays linked to {0}, so Ctrl+S still saves as PSD.'],
   'dlg.saveHintApartAsk': ['Сохраняет отдельный файл. Документ останется связан с {0}: Ctrl+S предложит сохранить PSD.', 'Saves a separate file. The document stays linked to {0}, and Ctrl+S will offer to save a PSD.'],
   'dlg.exportHint': ['Сохраняет отдельную копию для публикации или отправки, не меняя исходный документ.', 'Saves a separate copy for sharing or publishing without changing your open document.'],
+  // a file open already, asked for again: another program has changed it, and its tab has unsaved changes
+  'dlg.reopen.text': ['Файл «{0}» изменился на диске, а в его вкладке есть несохранённые изменения. Если открыть версию с диска, они пропадут.', '"{0}" has changed on the disk, and its tab has unsaved changes. If you open the version on the disk, they will be lost.'],
+  'dlg.reopen.layers': ['Файл «{0}» изменился на диске, а в его вкладке есть слои, которых в файле нет. Если открыть версию с диска, они пропадут.', '"{0}" has changed on the disk, and its tab has layers that are not in the file. If you open the version on the disk, they will be lost.'],
+  'dlg.reopen.keep': ['Оставить вкладку как есть', 'Keep the Tab As It Is'],
+  'dlg.reopen.ok': ['Открыть версию с диска', 'Open the Version on the Disk'],
   // Ctrl+S into a JPEG, PNG, WebP or PDF of a document with layers
   'dlg.flatten.text': ['Формат {1} не хранит слои: в файле «{0}» они будут сведены в одно изображение. В открытом документе слои останутся.', '{1} files don\'t keep layers, so they will be flattened into one image in "{0}". The open document keeps its layers.'],
   'dlg.flatten.ok': ['Свести и сохранить', 'Flatten and Save'],

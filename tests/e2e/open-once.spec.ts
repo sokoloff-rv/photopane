@@ -5,8 +5,8 @@ import type { Page } from '@playwright/test';
 
 /*
  * One file, one tab. A file a document is tied to is not opened again: its tab is shown, with the document in it as it
- * is. And a file saved over from another tab belongs to the document written into it: the one that had it is left whole,
- * with no file and unsaved.
+ * is; one that another program has changed since is read again into that tab. And a file saved over from another tab
+ * belongs to the document written into it: the one that had it is left whole, with no file and unsaved.
  */
 
 const tab = (page: Page, name: string) =>
@@ -46,13 +46,15 @@ async function confirmSave(page: Page, format?: string, name?: string) {
  * The desktop app stood in for, with a disk in memory (`window.__disk`, by path; no case is told apart, and either slash
  * will do). `__reads`: the files read, in turn; `__pick`, `__saveTo`: what the system's windows give; `__dropped`: where
  * the files dropped next are; `__slow`: a file on a slow disk, read only once `__release` is called; `__slowWrites`: so is
- * writing any; `__full`: nothing more can be written.
+ * writing any; `__full`: nothing more can be written; `__changed`: when each file was changed last,
+ * told after `__slowStat` ms.
  */
 async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<string, string>) {
   await startInDesktopApp(page, system);
   await page.evaluate(files => {
     const w = window as any, bridge = w.__TAURI_INTERNALS__, base = bridge.invoke, callback = bridge.transformCallback, listening: ((e: unknown) => void)[] = [];
     w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice()]));
+    w.__changed = Object.fromEntries(Object.keys(files).map(p => [p, 1000]));
     w.__reads = [];
     const held = new Promise<void>(r => { w.__release = r; });
     const one = (p: string) => p.replace(/\//g, '\\').toLowerCase().normalize('NFC');
@@ -66,6 +68,10 @@ async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<st
         return w.__disk[at(args.path)].slice().buffer;
       }
       if (cmd === 'plugin:fs|exists') return !!w.__disk[at(args.path)];
+      if (cmd === 'plugin:fs|stat') {
+        await new Promise(r => setTimeout(r, w.__slowStat ?? 0));
+        return { size: w.__disk[at(args.path)].length, mtime: w.__changed[at(args.path)], atime: null, birthtime: null };
+      }
       if (cmd === 'plugin:dialog|open') return w.__pick;
       if (cmd === 'plugin:dialog|save') return w.__saveTo;
       if (cmd === 'plugin:fs|write_file') {
@@ -74,7 +80,7 @@ async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<st
         w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice();
         return undefined;
       }
-      if (cmd === 'plugin:fs|rename') { const b = w.__disk[at(args.oldPath)]; delete w.__disk[at(args.oldPath)]; w.__disk[at(args.newPath)] = b; return undefined; }
+      if (cmd === 'plugin:fs|rename') { const b = w.__disk[at(args.oldPath)]; delete w.__disk[at(args.oldPath)]; w.__changed[at(args.newPath)] = (w.__changed[at(args.newPath)] ?? 0) + 1; w.__disk[at(args.newPath)] = b; return undefined; }
       if (cmd === 'plugin:fs|remove') { delete w.__disk[at(args.path)]; return undefined; }
       if (cmd === 'dragged_files') return w.__dropped;
       return base(cmd, args);
@@ -89,6 +95,12 @@ async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<st
 const set = (page: Page, what: Record<string, unknown>) => page.evaluate(what => { Object.assign(window, what); }, what);
 const reads = (page: Page) => page.evaluate(() => (window as any).__reads as string[]);
 const disk = (page: Page, path: string) => page.evaluate(p => window.__photopane.base64((window as any).__disk[p]), path).then(unb64);
+/** Another program writes a file anew. */
+const rewrite = (page: Page, path: string, bytes: string) => page.evaluate(([p, b]) => {
+  const w = window as any;
+  w.__disk[p] = window.__photopane.bytes(b).slice();
+  w.__changed[p] += 1000;
+}, [path, bytes] as const);
 /** The system hands files over (a double click, «Open with»). */
 const handOver = (page: Page, ...paths: string[]) => page.evaluate(async paths => { await window.__photopane.internals.desktop.openPaths(paths); await window.__photopane.settle(); }, paths);
 const nameOf = (path: string) => path.split(/[\\/]/).pop()!;
@@ -169,9 +181,229 @@ for (const system of ['Windows', 'macOS'] as const) test.describe(`in the ${syst
   });
 });
 
+const A = 'C:\\Pics\\a.png', B = 'C:\\Pics\\b.png', C = 'C:\\Pics\\c.png';
+/** The Windows app with three pictures on its disk, none of them open. */
+const start = async (page: Page) => { const png = await quartersFile(page, 64, 48); await desktop(page, 'Windows', { [A]: png, [B]: png, [C]: png }); return png; };
+/** A picture of one colour, as another program saves it. */
+const flatFile = (page: Page, w: number, h: number, color: string) => page.evaluate(([w, h, color]) => {
+  const c = document.createElement('canvas');
+  c.width = w as number; c.height = h as number;
+  const g = c.getContext('2d')!;
+  g.fillStyle = color as string; g.fillRect(0, 0, c.width, c.height);
+  return c.toDataURL('image/png').split(',')[1];
+}, [w, h, color] as const);
+
+test.describe('in the desktop app, a file open already that another program has changed', () => {
+  const REOPENED = '"a.png" has changed on the disk, the new version is open';
+  const changedQuestion = (page: Page) => dialog(page, 'PhotoPane').filter({ hasText: '"a.png" has changed on the disk, and its tab has unsaved changes. If you open the version on the disk, they will be lost.' });
+  const ASK: Record<string, (page: Page, bytes: string) => Promise<unknown>> = {
+    'File → Open': async page => { await set(page, { __pick: [A] }); await page.evaluate(() => window.__photopane.run('open')); },
+    'the system': page => handOver(page, A),
+    'a drop on the tab bar': (page, bytes) => drop(page, '.tabs', [A], bytes),
+    'Open Recent': page => openRecent(page, 'a.png'),
+  };
+  /** a, open and shown larger, then b, shown. */
+  async function open(page: Page) {
+    await start(page);
+    await handOver(page, A);
+    await page.evaluate(async () => { await window.__photopane.run('zoomIn'); await window.__photopane.settle(); });
+    const was = await page.evaluate(() => window.__photopane.document());
+    await handOver(page, B);
+    return was;
+  }
+
+  for (const [way, ask] of Object.entries(ASK)) {
+    test(`asked for by ${way}, is read again into its tab; asked for once more, it is just shown`, async ({ app }) => {
+      const was = await open(app);
+      const now = await flatFile(app, 64, 48, '#ff0000');
+      await rewrite(app, A, now);
+      await ask(app, now);
+      await expect(app.locator('.toast')).toHaveText(REOPENED);
+      await settle(app);
+      expect(await tabNames(app)).toEqual(['a', 'b']);
+      await expect(active(app)).toHaveText('a');
+      expectColor(await pixel(app, 40, 30), RED);
+      const d = await info(app, await app.evaluate(() => window.__photopane.document().id));
+      expect(d).toMatchObject({ dirty: false, hasFile: true, fileName: 'a.png', zoom: was.zoom, steps: ['h.open'] });
+      await expect(app.locator('.dlg, .busy')).toHaveCount(0);
+      const read = await reads(app);
+      await ask(app, now);
+      await expect(message(app, '"a.png" is already open')).toBeVisible();
+      expect(await info(app, d.id)).toEqual(d);
+      expect(await reads(app)).toEqual(read);
+    });
+  }
+
+  test('to another size, is fitted to the window; Ctrl+S then writes into it', async ({ app }) => {
+    const was = await open(app);
+    await rewrite(app, A, await flatFile(app, 3000, 2000, '#ff0000'));
+    await handOver(app, A);
+    const d = await app.evaluate(() => window.__photopane.document());
+    expect(d).toMatchObject({ width: 3000, height: 2000, dirty: false });
+    expect(d.zoom).toBeLessThan(was.zoom);
+    await paint(app, '#000000');
+    await app.keyboard.press('Control+s');
+    await expect(message(app, 'Saved')).toBeVisible();
+    expectColor((await decode(app, await disk(app, A), [[2, 2]])).colors[0], BLACK);
+  });
+
+  test('with unsaved changes in its tab: asked about, Enter and Esc keep the tab as it is; or the file\'s version is opened', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await paint(app, '#000000');
+    const was = await info(app, await app.evaluate(() => window.__photopane.document().id));
+    await handOver(app, B);
+    await rewrite(app, A, await flatFile(app, 64, 48, '#ff0000'));
+    for (const key of ['Enter', 'Escape']) {
+      await show(app, (await app.evaluate(() => window.__photopane.documents()[1])).id);
+      const done = handOver(app, A);
+      await expect(changedQuestion(app)).toBeVisible();
+      await expect(active(app)).toHaveText('a •');
+      await expect(changedQuestion(app).locator('.dlg-foot button')).toHaveText(['Open the Version on the Disk', 'Keep the Tab As It Is']);
+      await app.keyboard.press(key);
+      await done;
+      expect(await info(app, was.id), key).toEqual(was);
+      await expect(active(app), key).toHaveText('a •');
+      expect(await toastText(app)).toEqual([]);
+    }
+    const done = handOver(app, A);
+    await changedQuestion(app).getByRole('button', { name: 'Open the Version on the Disk' }).click();
+    await done;
+    await expect(app.locator('.toast')).toHaveText(REOPENED);
+    expect(await tabNames(app)).toEqual(['a', 'b']);
+    await expect(active(app)).toHaveText('a');
+    expectColor(await pixel(app, 2, 2), RED);
+    expect(await app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.open']);
+  });
+
+  test('with layers in its tab that a flat file does not have, saved and nothing changed since: asked about all the same', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.evaluate(async () => { const l = await window.__photopane.addLayer({ name: 'Sticker' }); await window.__photopane.fillRect(l.id, { x: 0, y: 0, w: 6, h: 6 }, '#000000'); });
+    await app.keyboard.press('Control+s');
+    await dialog(app, 'PhotoPane').getByRole('button', { name: 'Flatten and Save' }).click();
+    await expect(message(app, 'Saved')).toBeVisible();
+    const was = await info(app, await app.evaluate(() => window.__photopane.document().id));
+    expect(was).toMatchObject({ dirty: false, hasFile: true });
+    // (nothing changed: just shown)
+    await handOver(app, B);
+    await handOver(app, A);
+    await expect(message(app, '"a.png" is already open')).toBeVisible();
+    await rewrite(app, A, await flatFile(app, 64, 48, '#ff0000'));
+    const asked = dialog(app, 'PhotoPane').filter({ hasText: '"a.png" has changed on the disk, and its tab has layers that are not in the file. If you open the version on the disk, they will be lost.' });
+    let done = handOver(app, A);
+    await expect(asked).toBeVisible();
+    await app.keyboard.press('Enter');
+    await done;
+    expect(await info(app, was.id)).toEqual(was);
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'Sticker']);
+    done = handOver(app, A);
+    await asked.getByRole('button', { name: 'Open the Version on the Disk' }).click();
+    await done;
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background']);
+    expectColor(await pixel(app, 2, 2), RED);
+  });
+
+  test('another file being saved meanwhile does not hold back the tab of one that did not change', async ({ app }) => {
+    await start(app);
+    await handOver(app, A, B);
+    await paint(app, '#ff0000');
+    await set(app, { __slowWrites: true });
+    await app.keyboard.press('Control+s');
+    await handOver(app, A);
+    await expect(message(app, '"a.png" is already open')).toBeVisible();
+    await expect(active(app)).toHaveText('a');
+    // (b's save is not over yet)
+    expect((await app.evaluate(() => window.__photopane.documents())).map(d => d.dirty)).toEqual([false, true]);
+    await app.evaluate(() => (window as any).__release());
+    await expect.poll(async () => (await app.evaluate(() => window.__photopane.documents()))[1].dirty).toBe(false);
+  });
+
+  test('while a text is typed in it: asked about, and the typing goes on; or the text goes with the changes', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.evaluate(() => window.__photopane.setTool('text', { font: 'Arial', size: 12 }));
+    await clickAt(app, 10, 20);
+    await app.keyboard.type('one');
+    await rewrite(app, A, await flatFile(app, 64, 48, '#ff0000'));
+    let done = handOver(app, A);
+    await expect(changedQuestion(app)).toBeVisible();
+    await app.keyboard.press('Enter');
+    await done;
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    await app.keyboard.type(' two');
+    done = handOver(app, A);
+    await changedQuestion(app).getByRole('button', { name: 'Open the Version on the Disk' }).click();
+    await done;
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background']);
+    expect(await app.evaluate(() => window.__photopane.document().dirty)).toBe(false);
+    expectColor(await pixel(app, 40, 30), RED);
+  });
+
+  test('by PhotoPane itself is no change: saved by Ctrl+S or Save As, or being saved just then', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await paint(app, '#ff0000');
+    await app.keyboard.press('Control+s');
+    await expect(message(app, 'Saved')).toBeVisible();
+    await set(app, { __saveTo: C });
+    await handOver(app, B);
+    await app.evaluate(() => window.__photopane.run('saveAs'));
+    await confirmSave(app, 'PNG', 'c');
+    await expect.poll(() => tabNames(app)).toEqual(['a', 'c']);
+    await handOver(app, C, A);
+    await expect(message(app, 'These files are already open: c.png, a.png')).toBeVisible();
+    // (a slow save: asked for before it is over, then with the file in place and the save not yet over)
+    await paint(app, '#0000ff');
+    await set(app, { __slowWrites: true });
+    await app.keyboard.press('Control+s');
+    const done = handOver(app, A);
+    await app.waitForTimeout(300);
+    await app.evaluate(() => (window as any).__release());
+    await done;
+    const before = await disk(app, A);
+    await paint(app, '#000000');
+    await set(app, { __slowStat: 700 });
+    await app.keyboard.press('Control+s');
+    await expect.poll(async () => b64(await disk(app, A))).not.toBe(b64(before));
+    await handOver(app, A);
+    expect(await toastText(app)).not.toContain(REOPENED);
+    await expect(message(app, '"a.png" is already open').last()).toBeVisible();
+    expect(await reads(app)).toEqual([A, B]);
+    expect(await tabNames(app)).toEqual(['a', 'c']);
+    expectColor(await pixel(app, 2, 2), BLACK);
+    await expect(app.locator('.dlg')).toHaveCount(0);
+  });
+
+  test('into what cannot be read: said, the tab stays as it was', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await paint(app, '#000000');
+    const was = await info(app, await app.evaluate(() => window.__photopane.document().id));
+    await rewrite(app, A, b64(new Uint8Array([1, 2, 3])));
+    await handOver(app, A);
+    await expect(app.locator('.toast.error')).toContainText('a.png');
+    await expect(app.locator('.dlg, .busy')).toHaveCount(0);
+    expect(await tabNames(app)).toEqual(['a •']);
+    expect(await info(app, was.id)).toEqual(was);
+  });
+
+  test('shown in Compare: the comparison ends, the file\'s version takes the tab, the copy keeps its own', async ({ app }) => {
+    await start(app);
+    await handOver(app, A);
+    await app.evaluate(async () => { window.__photopane.app.startCompare(); await window.__photopane.settle(); });
+    await rewrite(app, A, await flatFile(app, 64, 48, '#ff0000'));
+    await handOver(app, A);
+    expect(await app.evaluate(() => !!window.__photopane.app.split)).toBe(false);
+    expect(await tabNames(app)).toEqual(['a', 'a (copy) •']);
+    await expect(active(app)).toHaveText('a');
+    expectColor(await pixel(app, 2, 2), RED);
+    await show(app, (await app.evaluate(() => window.__photopane.documents()[1])).id);
+    expectColor(await pixel(app, 2, 2), QUARTERS.red);
+  });
+});
+
 test.describe('in the desktop app', () => {
-  const A = 'C:\\Pics\\a.png', B = 'C:\\Pics\\b.png', C = 'C:\\Pics\\c.png';
-  const start = async (page: Page) => { const png = await quartersFile(page, 64, 48); await desktop(page, 'Windows', { [A]: png, [B]: png, [C]: png }); return png; };
 
   test('a file given twice at once, or asked for again while it is being read, gets one tab', async ({ app }) => {
     await start(app);
@@ -493,6 +725,33 @@ test.describe('in a browser that gives a page the files themselves', () => {
     await onDisk(app, png, 'photo.png');
     await runOpen(app);
     await expect.poll(() => tabNames(app)).toEqual(['photo •', 'Other', 'photo']);
+  });
+
+  test('a file open already that another program has changed is read again into its tab, asked about with unsaved changes there', async ({ app }) => {
+    await onDisk(app, await quartersFile(app, 64, 48), 'photo.png');
+    await browserWindows(app, { open: ['photo.png'] });
+    const change = async (color: string) => app.evaluate(b => { const f = window.__photopane.file('photo.png')!; f.bytes = window.__photopane.bytes(b); f.modified += 1000; }, await flatFile(app, 64, 48, color));
+    await runOpen(app);
+    await expect.poll(() => tabNames(app)).toEqual(['photo']);
+    await newDocument(app, 'Other');
+    await change('#ff0000');
+    await runOpen(app);
+    await expect(app.locator('.toast')).toHaveText('"photo.png" has changed on the disk, the new version is open');
+    await settle(app);
+    expect(await tabNames(app)).toEqual(['photo', 'Other']);
+    expectColor(await pixel(app, 40, 30), RED);
+
+    await paint(app, '#00ff00');
+    await app.evaluate(() => window.__photopane.run('save'));
+    await waitForWrites(app, 'photo.png');
+    await runOpen(app);
+    await expect(message(app, '"photo.png" is already open')).toBeVisible();
+    await paint(app, '#0000ff');
+    await change('#000000');
+    await runOpen(app);
+    await dialog(app, 'PhotoPane').getByRole('button', { name: 'Open the Version on the Disk' }).click();
+    await expect.poll(() => tabNames(app)).toEqual(['photo', 'Other']);
+    expectColor(await pixel(app, 2, 2), BLACK);
   });
 
   test('Open Recent of a file open already shows its tab', async ({ app }) => {

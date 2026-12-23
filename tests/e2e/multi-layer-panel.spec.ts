@@ -831,13 +831,13 @@ test.describe('the layer others are clipped to', () => {
   });
 
   // (it came between them and the frame: an empty one hid both photos)
-  test('chosen, and a layer added over it, in every way: it goes above all that is clipped to it, and those stay as they were', async ({ app }) => {
+  for (const under of ['Frame', 'Lower']) test(`${under === 'Frame' ? 'chosen' : 'or a layer clipped to it chosen'}, and a layer added, in every way: it goes above the whole clipping mask, and that stays as it was`, async ({ app }) => {
     test.setTimeout(120_000);   // (seven documents)
     const click = async (x: number, y: number) => { const p = await app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const); await app.mouse.click(p.x, p.y); };
     const ways: [string, string, () => Promise<unknown>][] = [
       ['New Layer', 'Layer 1', () => button(app, 'New layer').click()],
       ['New Group', 'Group 2', () => app.evaluate(() => window.__photopane.run('newGroup'))],
-      ['Duplicate', 'Frame copy', () => app.keyboard.press('Control+j')],
+      ['Duplicate', `${under} copy`, () => app.keyboard.press('Control+j')],
       ['a piece copied', 'Layer 1', async () => { await app.evaluate(() => window.__photopane.select({ rect: [45, 15, 10, 10] })); await app.keyboard.press('Control+j'); }],
       ['a picture placed', 'photo', async () => { const file = await app.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 8; c.getContext('2d')!.fillRect(0, 0, 8, 8); return c.toDataURL('image/png').split(',')[1]; }); await app.evaluate(b => window.__photopane.openFile(b, 'photo.png', { place: true }), file); }],
       ['a shape', 'Rectangle 1', async () => {
@@ -850,11 +850,13 @@ test.describe('the layer others are clipped to', () => {
     for (const [how, added, add] of ways) {
       await app.evaluate(async () => { await window.__photopane.closeAll(); await window.__photopane.setTool('move'); });
       await framed(app);
-      await only(app, 'Frame');
+      await only(app, under);
       await add();
-      await expect.poll(() => tree(app), how).toEqual(['Background', 'Group 1', '  Frame', '  Lower', '  Upper', '  ' + added]);
+      // (the copy of a clipped layer is clipped too, right above it)
+      const clippedCopy = how === 'Duplicate' && under === 'Lower';
+      await expect.poll(() => tree(app), how).toEqual(['Background', 'Group 1', '  Frame', '  Lower', ...(clippedCopy ? ['  ' + added, '  Upper'] : ['  Upper', '  ' + added])]);
       expect((await chosen(app)).names, how).toEqual([added]);
-      expect((await look(app)).clipped, how).toEqual(['Lower', 'Upper']);
+      expect((await look(app)).clipped, how).toEqual(clippedCopy ? ['Lower', added, 'Upper'] : ['Lower', 'Upper']);
       expect((await look(app)).left, how).toEqual(WHITE);
     }
   });

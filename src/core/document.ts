@@ -171,8 +171,8 @@ export class Doc {
 
   /**
    * Insert layer above `ref` (same parent), or at the top of root. If ref is an expanded group, inserts inside it. If
-   * layers are clipped to ref, above them all: put between, it would become the layer they are clipped to (an empty one
-   * hid them).
+   * ref is in a clipping mask, its base or clipped to it, above the whole of it: put inside, it would become the layer
+   * those above it are clipped to (an empty one hid them).
    */
   add(layer: Layer, ref: Layer | null = this.active, inside = false) {
     let parent = this.root, index = this.root.children.length;
@@ -181,7 +181,7 @@ export class Doc {
         parent = ref; index = ref.children.length;
       } else if (ref.parent) {
         parent = ref.parent; index = parent.children.indexOf(ref) + 1;
-        if (!ref.clipped || index === 1) while (parent.children[index]?.clipped) index++;
+        while (parent.children[index]?.clipped) index++;
       }
     }
     parent.children.splice(index, 0, layer);

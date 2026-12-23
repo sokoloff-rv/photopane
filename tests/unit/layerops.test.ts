@@ -246,16 +246,18 @@ describe('Arrange with several layers (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+
     expect(marks(d)).toEqual(['A', 'C', 'B', 'D*', 'E', 'F*']);
   });
 
-  it('a layer added over the one others are clipped to goes above them all; over a clipped one, right above it', () => {
+  it('a layer added with any layer of a clipping mask chosen, its base or a clipped one, goes above the whole of it', () => {
     const { d, ls } = six();
     ls.C.clipped = ls.D.clipped = true;
     const add = (ref: Layer, name: string) => { d.add(newRasterLayer(name, 1, 1), ref, false); return tree(d); };
     expect(add(ls.B, 'n')).toEqual(['A', 'B', 'C', 'D', 'n', 'E', 'F']);
     expect(d.active!.name).toBe('n');
-    expect(add(ls.C, 'm')).toEqual(['A', 'B', 'C', 'm', 'D', 'n', 'E', 'F']);
+    expect(add(ls.C, 'm')).toEqual(['A', 'B', 'C', 'D', 'm', 'n', 'E', 'F']);
+    expect(add(ls.D, 'l')).toEqual(['A', 'B', 'C', 'D', 'l', 'm', 'n', 'E', 'F']);
+    expect(d.root.children.filter(l => l.clipped)).toEqual([ls.C, ls.D]);
     // (at the bottom, marked clipped with nothing below it: it is the one the others are clipped to)
     ls.A.clipped = ls.B.clipped = true;
-    expect(add(ls.A, 'k')).toEqual(['A', 'B', 'C', 'k', 'm', 'D', 'n', 'E', 'F']);
+    expect(add(ls.A, 'k')).toEqual(['A', 'B', 'C', 'D', 'k', 'l', 'm', 'n', 'E', 'F']);
   });
 
   it('duplicated, the one others are clipped to gets its copy above them all, and the copies of those go with it', () => {

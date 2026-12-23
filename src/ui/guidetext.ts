@@ -367,8 +367,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Обтравочная маска', 'Clipping mask'], k: 'Ctrl+Alt+G',
         d: [
-          'Показывает слой только там, где непрозрачен слой под ним. Так внутрь букв или вырезанного предмета кладут текстуру, тень или цвет. Чтобы включить или снять её, нажмите Ctrl+Alt+G или кликните по слою правой кнопкой мыши и выберите «Создать / отменить обтравочную маску».\n\nК одному слою можно прикрепить сразу несколько. Если выбрать его и добавить новый слой, тот встанет над всеми прикреплёнными. А если удалить его, прикреплённые слои открепятся и будут видны целиком.',
-          'Shows a layer only where the layer under it isn\'t transparent. This is how you put a texture, a shadow, or a color inside letters or a cutout object. To turn it on or off, press Ctrl+Alt+G, or right-click the layer and choose Create / Release Clipping Mask.\n\nSeveral layers can be clipped to the same one. If you select that layer and add a new one, it goes above all the clipped ones. If you delete it, the clipped layers are released and shown whole.',
+          'Показывает слой только там, где непрозрачен слой под ним. Так внутрь букв или вырезанного предмета кладут текстуру, тень или цвет. Чтобы включить или снять её, нажмите Ctrl+Alt+G или кликните по слою правой кнопкой мыши и выберите «Создать / отменить обтравочную маску».\n\nК одному слою можно прикрепить сразу несколько. Выберете вы его или любой из прикреплённых, новый слой встанет над ними всеми. А если удалить слой, к которому прикреплены остальные, они открепятся и будут видны целиком.',
+          'Shows a layer only where the layer under it isn\'t transparent. This is how you put a texture, a shadow, or a color inside letters or a cutout object. To turn it on or off, press Ctrl+Alt+G, or right-click the layer and choose Create / Release Clipping Mask.\n\nSeveral layers can be clipped to the same one. Whether you select that layer or one clipped to it, a new layer goes above them all. If you delete the layer the others are clipped to, they are released and shown whole.',
         ],
       },
       {
@@ -395,8 +395,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Объединение и сведение', 'Merging and flattening'], k: 'Ctrl+E, Ctrl+Shift+E',
         d: [
-          '«Объединить с предыдущим» сливает слой с тем, что лежит под ним. Когда выбрано несколько слоёв, на месте этой команды стоит «Объединить слои»: они сливаются в один на месте верхнего. «Объединить видимые» собирает в один слой всё, что не скрыто.\n\nЧтобы исходные слои остались, выберите «Свести видимые в новый слой» (Ctrl+Alt+Shift+E): сверху появится их общая копия. «Выполнить сведение» превращает весь документ в один фоновый слой, и прозрачные места становятся белыми.',
-          'Merge Down joins a layer with the one below it. With several layers selected, Merge Layers takes the place of this command and joins them into one where the topmost was. Merge Visible gathers everything that isn\'t hidden into one layer.\n\nTo keep the original layers, choose Stamp Visible (Ctrl+Alt+Shift+E): a merged copy of them appears on top. Flatten Image turns the whole document into a single background layer, and transparent areas become white.',
+          '«Объединить с предыдущим» сливает слой с тем, что лежит под ним. Когда выбрано несколько слоёв, на месте этой команды стоит «Объединить слои»: они сливаются в один на месте верхнего. «Объединить видимые» собирает в один слой всё, что не скрыто.\n\nЧтобы исходные слои остались, выберите «Свести видимые в новый слой» (Ctrl+Alt+Shift+E): над выбранным слоем появится их общая копия. «Выполнить сведение» превращает весь документ в один фоновый слой, и прозрачные места становятся белыми.',
+          'Merge Down joins a layer with the one below it. With several layers selected, Merge Layers takes the place of this command and joins them into one where the topmost was. Merge Visible gathers everything that isn\'t hidden into one layer.\n\nTo keep the original layers, choose Stamp Visible (Ctrl+Alt+Shift+E): a merged copy of them appears above the selected layer. Flatten Image turns the whole document into a single background layer, and transparent areas become white.',
         ],
       },
       {

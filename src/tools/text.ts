@@ -36,7 +36,8 @@ onGoogleFontLoaded(family => {
     if (l.kind !== 'text' || !td || td.psdPixels) continue;
     if (td.font === family || td.runs?.some(r => r.s.font === family)) renderTextLayer(l);
   }
-  app.update('canvas', 'overlay', 'options');
+  app.update('canvas', 'overlay');
+  app.optionsbar.fontLoaded();
 });
 // a text layer drawn in a Google family that is not downloaded: said once, with what to do (nothing is downloaded
 // unless the user picks the font)
@@ -622,6 +623,8 @@ export class TextTool extends Tool<TextOpts> {
     else applyStyleAll(l.text, patch);
     if (part) { this.redraw(l); return true; }
     if (this.editing) this.redraw(l); else { renderTextLayer(l); app.commit('h.text'); }
+    // (a font that took a while to download, and a number is being typed by now: the field keeps the keyboard)
+    if ('font' in patch && app.optionsbar.fontLoaded()) return true;
     // (the selection put back as it was, its direction too: a Shift-click extends it from where it was begun)
     if (this.ta) { const ta = this.ta; const a = ta.selectionStart, b = ta.selectionEnd, dir = ta.selectionDirection; this.focusSoon(); setTimeout(() => ta.setSelectionRange(a, b, dir), 0); }
     app.update('options');

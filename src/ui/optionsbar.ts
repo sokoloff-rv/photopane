@@ -6,9 +6,27 @@ import { waitsForPress } from './viewport';
 import { keysOf } from './controls';
 
 export class OptionsBar {
-  constructor(public el: HTMLElement) {}
+  /** The field in which something was typed last, and not given since. */
+  private typedIn: HTMLElement | null = null;
+
+  constructor(public el: HTMLElement) {
+    el.addEventListener('input', e => { this.typedIn = e.target as HTMLElement; });
+    el.addEventListener('change', () => { this.typedIn = null; });
+  }
 
   private redraw = () => app.update('options');
+
+  /**
+   * Drawn anew for a font that has loaded. True: not now, but once the field a number is being typed in is left. (The rest
+   * of the number, and Enter, went into the text being edited; the click on a button that leaves the field counts too.)
+   */
+  fontLoaded(): boolean {
+    const f = this.typedIn;
+    if (!f || f !== document.activeElement) { this.redraw(); return false; }
+    f.addEventListener('blur', () => { if (!waitsForPress([this.el], this.redraw, 1000)) this.redraw(); }, { once: true });
+    return true;
+  }
+
   /** The size of the picture the options were drawn with. */
   private size = '';
   private sizeNow = () => `${app.doc?.width} × ${app.doc?.height}`;

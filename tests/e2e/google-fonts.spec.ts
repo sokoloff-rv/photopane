@@ -1017,6 +1017,81 @@ test.describe('Google Fonts only with the user\'s consent: around the edges', ()
     expect(await layerFont(app)).toBe('Arial');
   });
 
+  // (the options were drawn anew under the field, and the text took the keyboard: «20» and a line break went into it)
+  test('a font that arrives while a number is typed leaves the field its keyboard and what is typed; the options are drawn anew once it is left', async ({ app }) => {
+    await answer(app, true);
+    let release!: () => void, slow!: Promise<void>;
+    const hold = () => { slow = new Promise<void>(r => { release = r; }); };
+    await families(app, () => false, () => slow);
+    await textLayer(app, 'HHHH');
+    const text = () => app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return { text: t.text, font: t.font, size: t.size }; });
+    const label = app.locator('.optionsbar .font-pick-name'), size = app.locator('.optionsbar .num-field', { hasText: 'Size' }).locator('.num-input');
+    const settled = () => app.evaluate(async () => { await window.__photopane.settle(); await new Promise(r => setTimeout(r, 100)); await window.__photopane.settle(); });
+    /** The font picked, `1` typed in the field while it is on its way, and it arrives. */
+    const typeAsItComes = async (family: string, field: typeof size, meanwhile?: () => Promise<unknown>) => {
+      hold();
+      await pick(app, family);
+      await expect(label).toHaveText('Loading…');
+      await meanwhile?.();
+      await field.click();
+      await expect(app.locator('.font-pop')).toHaveCount(0);
+      await app.keyboard.press('Control+a');
+      await app.keyboard.type('1');
+      // (the options as they are drawn now are told from those drawn anew)
+      await app.evaluate(() => { document.querySelector<HTMLElement>('.optionsbar .opt-tool')!.dataset.old = ''; });
+      release();
+      await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.layers.find(l => l.text)!.text!.font)).toBe(family);
+      await settled();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue('1');
+      await expect(app.locator('.optionsbar .opt-tool[data-old]')).toHaveCount(1);
+    };
+    const anew = () => expect(app.locator('.optionsbar .opt-tool[data-old]')).toHaveCount(0);
+    for (const [family, edited, rest] of [['Roboto', true, '20'], ['Lobster', false, '00']] as const) {
+      if (edited) { await clickAt(app, 40, 40); await expect(app.locator('.text-input-proxy')).toBeFocused(); }
+      await typeAsItComes(family, size);
+      await app.keyboard.type(rest);
+      await app.keyboard.press('Enter');
+      await anew();
+      expect(await text()).toEqual({ text: 'HHHH', font: family, size: +`1${rest}` });
+      await expect(label).toHaveText(family);
+      await expect(size).toHaveValue(`1${rest}.0`);
+      if (edited) { await expect(app.locator('.text-input-proxy')).toBeFocused(); await app.keyboard.press('Escape'); }
+    }
+    // left by a press on a button of the options: both the number and the click are taken
+    await typeAsItComes('Pacifico', size);
+    await app.keyboard.type('10');
+    const center = (await app.locator('.optionsbar .seg-btn[aria-label="Center"]').boundingBox())!;
+    await app.mouse.move(center.x + center.width / 2, center.y + center.height / 2);
+    await app.mouse.down();
+    await settled();
+    await app.mouse.up();
+    await anew();
+    expect(await text()).toEqual({ text: 'HHHH', font: 'Pacifico', size: 110 });
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.align)).toBe('center');
+    // any other redraw goes on as it did: another layer chosen, the field shows its size, and the number is the first one's
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, l = new pp.internals.Layer('text', 'Other');
+      l.text = { ...structuredClone(d.active!.text!), text: 'Other', font: 'Arial', size: 24, ay: 100 };
+      const first = d.active!;
+      d.add(l); d.setActive(first); pp.app.commit('h.text'); pp.app.update('all'); await pp.settle();
+    });
+    await typeAsItComes('Oswald', size);
+    await app.keyboard.type('5');
+    await app.locator('.lrow-name', { hasText: /^Other$/ }).click();
+    await expect(size).toHaveValue('24.0');
+    expect(await app.evaluate(() => window.__photopane.app.doc!.layers.filter(l => l.text).map(l => l.text!.size))).toEqual([15, 24]);
+    // another tool's field
+    await app.locator('.lrow-name', { hasText: /^HHHH$/ }).click();
+    const width = app.locator('.optionsbar .crop-num input').first();
+    await typeAsItComes('Caveat', width, () => app.evaluate(() => window.__photopane.setTool('crop', { ratio: 'free', portrait: false })));
+    await app.keyboard.type('20');
+    await app.keyboard.press('Enter');
+    await anew();
+    expect(await app.evaluate(() => window.__photopane.cropFrame()!.w)).toBe(120);
+    expect(await errors(app)).toEqual([]);
+  });
+
   test('a font still downloading when another is picked for the same text: the later pick stands, the first is only downloaded', async ({ app }) => {
     await answer(app, true);
     // (Lobster's stylesheet answered when the test says so: a slow connection)

@@ -643,7 +643,9 @@ export class TextTool extends Tool<TextOpts> {
     const toggle = (k: 'italic' | 'underline' | 'strike' | 'caps', ico: string) => {
       const on = !!(td as any)[k];
       const b = el('button', { class: 'seg-btn' + (on ? ' on' : ''), title: t('opt.' + k) }, icon(ico, 15));
-      b.addEventListener('mousedown', e => e.preventDefault()); // keep text selection
+      // (keep the text selection; a number field is left by the press, which gives what is typed in it: WebKit does not
+      // tell a field taken out of the page that it was left, and the click has the options drawn anew)
+      b.addEventListener('mousedown', e => { if (!document.activeElement?.matches('.num-input')) e.preventDefault(); });
       b.addEventListener('click', () => {
         const patch: Partial<CharStyle> = { [k]: !on };
         if (k === 'italic') Object.assign(patch, { psName: undefined });   // a manual change leaves the exact PSD face

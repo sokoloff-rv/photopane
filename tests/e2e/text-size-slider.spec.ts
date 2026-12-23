@@ -336,6 +336,32 @@ test.describe('the number fields of the Type tool', () => {
     }
   });
 
+  // (WebKit lost the number: a clicked button takes no keyboard there, and the field went with the options drawn anew)
+  for (const edited of [false, true]) test(`a size typed, then a button of the text's style or alignment clicked${edited ? ' while the text is edited' : ''}: both are taken`, async ({ app }) => {
+    await build(app);
+    if (edited) { await app.keyboard.press('Enter'); await inText(app); }
+    const style = () => app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return { italic: !!t.italic, underline: !!t.underline, strike: !!t.strike, align: t.align }; });
+    const now = { italic: false, underline: false, strike: false, align: 'left' };
+    for (const [i, [title, set]] of ([
+      ['Italic', { italic: true }], ['Underline', { underline: true }], ['Strikethrough', { strike: true }], ['Italic', { italic: false }], ['Center', { align: 'center' }], ['Align right', { align: 'right' }],
+    ] as const).entries()) {
+      const size = 50 + i * 4, input = field(app).locator('.num-input'), n = await steps(app);
+      await input.click();
+      await input.fill(String(size));
+      const b = (await app.locator(`.optionsbar .seg-btn[title="${title}"], .optionsbar .seg-btn[data-tip="${title}"]`).boundingBox())!;
+      await app.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await app.mouse.down();
+      await settle(app);
+      await app.mouse.up();
+      await settle(app);
+      Object.assign(now, set);
+      expect(await sizes(app), title).toEqual(Array(11).fill(size));
+      expect(await style(), title).toEqual(now);
+      expect(await shown(app), title).toBe(size);
+      if (edited) await inText(app); else expect(await steps(app), title).toBe(n + 2);
+    }
+  });
+
   // (it went on showing the size before, and an arrow key went on from that)
   test('after Image Size the field shows the size the text has then', async ({ app }) => {
     await build(app);

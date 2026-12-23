@@ -38,7 +38,7 @@ jobs:
       - name: Unit tests
         run: npm test
 
-  # each browser on a machine of its own, WebKit, three times slower there, on four: about 20 minutes for the longest part
+  # each browser on a machine of its own, WebKit, three times slower there, on four: up to 26 minutes for the longest part
   # (December 2026). The tests give up some minutes before the job does (globalTimeout in playwright.config.ts): cut off
   # at the job's end, they would say nothing of what they were at
   browser:

@@ -592,8 +592,8 @@ test.describe('Type: the text colour is the foreground colour', () => {
       await tab('B').click();
       await expect.poll(() => app.evaluate(() => window.__photopane.document().name)).toBe('B');
       const thumb = app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: /^Hi$/ }) }).locator('.lthumb');
-      await thumb.click();
-      await thumb.click();
+      // (one command: two clicks of their own came more than the panel's 350 ms apart on a busy machine)
+      await thumb.dblclick();
       await expect.poll(() => app.evaluate(() => window.__photopane.app.tool.busy())).toBe(true);
       const steps = await app.evaluate(() => window.__photopane.history().steps.length);
       const field = picker.locator('input[maxlength="7"]');

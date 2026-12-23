@@ -37,6 +37,22 @@ function invertWhite(c: HTMLCanvasElement) {
   g.restore();
 }
 
+/**
+ * A mask is inverted as a whole (not within a selection): so is its value beyond its own area. (Kept as it was, a layer
+ * hidden by a white mask inverted showed as a thin line along its edges once it was transformed.) `greys`: the mask's, as
+ * a picture, before that. It comes out what most of the mask's edge does, so that the two agree, as they may not have
+ * before: a mask made of a selected background hides beyond it, and is white along its edge; a white one filled with
+ * black shows. As much of the one as of the other: the value is switched.
+ */
+export function invertFill(m: Surface, greys: Uint8ClampedArray) {
+  const w = m.w, h = m.h;
+  let white = 0;
+  const at = (x: number, y: number) => { white += greys[(y * w + x) * 4] > 127 ? 1 : -1; };
+  for (let x = 0; x < w; x++) { at(x, 0); at(x, h - 1); }
+  for (let y = 0; y < h; y++) { at(0, y); at(w - 1, y); }
+  m.fill = white > 0 ? 0 : white < 0 ? 255 : m.fill ? 0 : 255;
+}
+
 /** Resample only the deviations from the mask's fill. A sample beyond the
  * stored area then contributes the correct background even along soft edges. */
 export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect?: false, near?: P): HTMLCanvasElement;

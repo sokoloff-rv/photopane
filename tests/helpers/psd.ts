@@ -91,6 +91,10 @@ export function psdEffects(bytes: Uint8Array, name?: string) {
   return (name ? layers.find(l => l.name === name) : layers[1])?.effects;
 }
 
+/** The mask of a PSD's layer of this name: where it lies and its value beyond that area (`defaultColor`), as the library reads it from the file. */
+export const psdMask = (bytes: Uint8Array, name: string) =>
+  readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children?.find(l => l.name === name)?.mask;
+
 /** The glow of a PSD's second layer (see psdFile), as the library reads it from the file. */
 export function psdGlow(bytes: Uint8Array, inner = false): LayerEffectsOuterGlow | LayerEffectInnerGlow | undefined {
   const fx = psdEffects(bytes);

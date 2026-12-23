@@ -1,7 +1,7 @@
 import { app, PaintTarget } from '../app';
 import { createCanvas, ctx2d, readPixels } from './util';
 import { rgbToHsl, hslToRgb } from './color';
-import { alphaToGray, grayToAlpha } from './maskpixels';
+import { alphaToGray, grayToAlpha, invertFill } from './maskpixels';
 import { levelsLUT, histogram, clipPoints, identityLUT, gaussianBlur, smoothstep } from './filters';
 import type { Doc } from './document';
 
@@ -127,6 +127,7 @@ export class AdjustSession {
 export function instantAdjust(label: string, fn: (src: Uint8ClampedArray, dst: Uint8ClampedArray, s: AdjustSession) => void) {
   const s = AdjustSession.start();
   if (!s) return;
+  if (fn === invert && s.target.isMask && !s.sel) invertFill(s.target.surface, s.orig.data);
   s.commit(label, (a, b) => fn(a, b, s));
 }
 

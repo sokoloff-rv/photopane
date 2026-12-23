@@ -18,7 +18,7 @@ import type { Doc } from './document';
 import { createCanvas, ctx2d, readPixels } from './util';
 import { t } from '../i18n';
 import { toast } from '../ui/dialog';
-import { alphaToGray, grayToAlpha } from './maskpixels';
+import { alphaToGray, grayToAlpha, invertFill } from './maskpixels';
 import { GpuChain, GpuStageDesc, GPU_FX } from './gpuchain';
 import { runJob, FxJob } from './fxjobs';
 import { keepAlpha } from './fx';
@@ -615,6 +615,9 @@ export class AdjustChain {
         data ??= this.computeSync(1);
         const s = this.target.surface, px = new Uint8ClampedArray(data);
         s.ctx.putImageData(new ImageData(this.target.isMask ? grayToAlpha(px) : px, this.w, this.h), 0, 0);
+        // (Invert at 100 % is what Ctrl+I does)
+        const [op, amount] = st.spec.job?.(this.ctx()) ?? [];
+        if (op === 'invert' && amount === 100 && this.target.isMask && !this.sel) invertFill(s, this.base);
         this.target.layer.touch();
         s.markDirty();
         app.commit(st.spec.label, this.doc);

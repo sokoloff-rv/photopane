@@ -7,7 +7,7 @@ import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
 import {
   alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
-  putMaskPixels, maskContentBounds, maskPieceHasDetail, transformMask, warpMask,
+  putMaskPixels, maskContentBounds, maskPieceHasDetail, transformMask, warpMask, invertFill,
 } from '../../src/core/maskpixels';
 import { floodMask } from '../../src/core/fill';
 
@@ -213,4 +213,16 @@ describe('mask pixels', () => {
     expect(pixelOf(maskCanvas(shows, { x: -1, y: 3, w: 4, h: 1 }), 0, 0)).toEqual([255, 255, 255, 255]);
     expect(pixelOf(maskCanvas(shows, { x: -1, y: 3, w: 4, h: 1 }), 3, 0)[3]).toBe(0);
   });
+});
+
+it('inverted as a whole, a mask comes out beyond its own area what most of its edge does; half and half, the value there is switched', () => {
+  const beyond = (fill: 0 | 255, ...greys: number[]) => {
+    const m = mask(0, 0, 2, 1, fill, 0);
+    invertFill(m, Uint8ClampedArray.from(greys.flatMap(v => [v, v, v, 255])));
+    return m.fill;
+  };
+  expect([beyond(255, 255, 255), beyond(0, 0, 0)]).toEqual([0, 255]);
+  expect([beyond(255, 255, 0), beyond(0, 255, 0), beyond(255, 90, 90), beyond(0, 90, 90)]).toEqual([0, 255, 255, 255]);
+  // (a white mask filled with black, a black one filled with white)
+  expect([beyond(255, 0, 0), beyond(0, 255, 255)]).toEqual([255, 0]);
 });

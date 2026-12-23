@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import { Tool, PEvent } from './tool';
 import { Layer, LayerMask, Surface, hasEffects, newRasterLayer } from '../core/layer';
 import { putMaskPiece } from '../core/maskpixels';
+import { fillHole, softParts, type Hole } from '../core/softcut';
 import type { Doc } from '../core/document';
 import { Selection } from '../core/selection';
 import { createCanvas, ctx2d, cloneCanvas, alphaBounds, readPixels } from '../core/util';
@@ -50,14 +51,20 @@ function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
 /** A layer's lifted piece. `back`: the layer's pixels there before it was lifted (null for an Alt copy, which cuts nothing). */
 type Float = {
   canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null;
+  /** the hole it was cut from by a soft selection, wherever it has been moved to since */
+  hole?: Hole;
   /** the box around the piece's pixels (in it), once asked for (see previewBounds) */
   opaque?: Rect | null;
 };
 /**
  * A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas).
- * `onMask`: a piece of the layer's mask (put down by putMaskPiece, within the selection's piece `mask`).
+ * `onMask`: a piece of the layer's mask (put down by putMaskPiece, within the selection's piece `mask`). `hole`: see
+ * Float; with it `look`, the layer there as the move left it, reduced (see liesThere).
  */
-type Put = { layerId: number; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; mask: HTMLCanvasElement; onMask?: boolean };
+type Put = {
+  layerId: number; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; mask: HTMLCanvasElement; onMask?: boolean;
+  hole?: Hole; look?: Uint8ClampedArray;
+};
 /** What a move keeps with its History step: the pieces it put down, still floating, and the selection it left. */
 type FloatSnap = { puts: Put[]; sel: Selection };
 /**
@@ -67,8 +74,28 @@ type FloatSnap = { puts: Put[]; sel: Selection };
  */
 type MaskFloat = {
   layer: Layer; m: LayerMask; piece: HTMLCanvasElement; cut: HTMLCanvasElement; x: number; y: number;
-  back: HTMLCanvasElement; base: HTMLCanvasElement; shown: Rect | null;
+  back: HTMLCanvasElement; base: HTMLCanvasElement; shown: Rect | null; hole?: Hole;
 };
+
+/** The hole selection sel leaves where its piece p is cut out; undefined with hard edges all round. */
+function holeOf(sel: Selection, p: { mask: HTMLCanvasElement; x: number; y: number }): Hole | undefined {
+  return sel.soft ? { cut: p.mask, x: p.x, y: p.y, soft: softParts(p.mask, p.x, p.y) } : undefined;
+}
+
+/**
+ * While a mask's soft piece is dragged (it is shown in the mask itself, at full size): the most pixels of it lying over
+ * the hole it left for the hole to be filled on every step. Past that it is filled once the piece is let go.
+ */
+const MASK_FILL = 2e6;
+
+/** Part w × h at (x, y) of a layer's canvas, reduced to 256 pixels at most. */
+function reducedLook(src: HTMLCanvasElement, x: number, y: number, w: number, h: number): Uint8ClampedArray {
+  const k = Math.min(1, 256 / Math.max(w, h)), sw = Math.max(1, Math.round(w * k)), sh = Math.max(1, Math.round(h * k));
+  const c = createCanvas(sw, sh), g = ctx2d(c);
+  g.imageSmoothingQuality = 'low';
+  g.drawImage(src, x, y, w, h, 0, 0, sw, sh);
+  return readPixels(c, 0, 0, sw, sh).data;
+}
 
 /**
  * The surface (a layer's pixels or its mask) still is as the move left it there: the piece over what it covered (an
@@ -79,17 +106,14 @@ type MaskFloat = {
 function liesThere(s: Surface, u: Put): boolean {
   const w = u.canvas.width, h = u.canvas.height, lx = u.x - s.x, ly = u.y - s.y;
   if (lx < 0 || ly < 0 || lx + w > s.canvas.width || ly + h > s.canvas.height) return false;
-  const k = Math.min(1, 256 / Math.max(w, h)), sw = Math.max(1, Math.round(w * k)), sh = Math.max(1, Math.round(h * k));
-  const exp = createCanvas(w, h), eg = ctx2d(exp);
-  eg.drawImage(u.under, 0, 0);
-  if (u.onMask) putMaskPiece(eg, u.canvas, u.mask, 0, 0); else eg.drawImage(u.canvas, 0, 0);
-  const small = (src: HTMLCanvasElement, x: number, y: number) => {
-    const c = createCanvas(sw, sh), g = ctx2d(c);
-    g.imageSmoothingQuality = 'low';
-    g.drawImage(src, x, y, w, h, 0, 0, sw, sh);
-    return readPixels(c, 0, 0, sw, sh).data;
-  };
-  const a = small(exp, 0, 0), b = small(s.canvas, lx, ly);
+  let a = u.look;
+  if (!a) {
+    const exp = createCanvas(w, h), eg = ctx2d(exp);
+    eg.drawImage(u.under, 0, 0);
+    if (u.onMask) putMaskPiece(eg, u.canvas, u.mask, 0, 0); else eg.drawImage(u.canvas, 0, 0);
+    a = reducedLook(exp, 0, 0, w, h);
+  }
+  const b = reducedLook(s.canvas, lx, ly, w, h);
   for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 3) return false;
   return true;
 }
@@ -357,8 +381,10 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const mask = d.maskEdited;
     if (d.selection && mask) {
       // the mask edited (a group's too): its selected part moves, the layer's pixels stay
-      const sel = d.selection, p = sel.piece();
-      this.liftMask(l, mask, p, e.alt, lastPut(d, sel, p, l.id, mask, true));
+      const sel = d.selection, p = sel.piece(), put = lastPut(d, sel, p, l.id, mask, true);
+      this.liftMask(l, mask, p, e.alt, put);
+      const f = this.mfloat!;
+      if (!e.alt) f.hole = put ? put.hole : holeOf(sel, p);
       this.fsel = sel;
       this.items = [];
       this.layers = [l];
@@ -374,6 +400,9 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       // piece moved several times leaves one hole, where it was first taken from, not one at every place it lay.
       // (Only while its layer is as that move left it there.)
       this.floats = rasters.map(x => this.lift(x, p.mask, b, e.alt, lastPut(d, sel, p, x.id, x.content, false)));
+      // (with a soft selection, the hole goes with the piece from move to move; a copy leaves none)
+      let hole: Hole | undefined;
+      for (const f of this.floats) f.hole = f.put ? f.put.hole : f.back ? hole ??= holeOf(sel, p) : undefined;
       this.fsel = sel;
       this.shown = null;
       const texts = chosen.filter(x => x.kind === 'text');
@@ -489,19 +518,24 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       const l = f.layer;
       previews.set(l.id, g => {
         g.drawImage(l.canvas, l.x, l.y);
+        fillHole(g, f.hole, l.content, f.canvas, false, f.x + dx, f.y + dy);
+        // (drawn at the size of the screen, see below: smoothly, as its edge was worked out)
+        if (f.hole) g.imageSmoothingQuality = 'high';
         g.drawImage(f.canvas, f.x + dx, f.y + dy);
+        g.imageSmoothingQuality = 'low';
       });
     }
     if (this.floats.length) {
       app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy };
       // Only where the pieces were and where they are now is composited and drawn again, as under a brush: the
       // whole picture on every mouse move made the drag lag on a large one. (All of it with a layer moved whole
-      // alongside, or effects, which reach past the pieces.)
+      // alongside, or effects, which reach past the pieces; and with a soft piece, whose hole is filled at the size of
+      // the screen then, see Viewport.livePicture: at full size a step took half a second on a large one.)
       const f0 = this.floats[0];
       const now = { x: f0.x + dx, y: f0.y + dy, w: f0.canvas.width, h: f0.canvas.height };
       const was = this.shown ?? { x: f0.x, y: f0.y, w: now.w, h: now.h };
       this.shown = now;
-      if (!this.items.length && !this.floats.some(f => inEffects(f.layer))) { app.paintDirty(unionRect(was, now)); return; }
+      if (!this.items.length && !this.floats.some(f => f.hole || inEffects(f.layer))) { app.paintDirty(unionRect(was, now)); return; }
     }
     if (this.items.length) {
       for (const it of this.items) { it.s.x = it.x + dx; it.s.y = it.y + dy; }
@@ -582,6 +616,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const now = { x: f.x + dx, y: f.y + dy, w, h };
     const was = f.shown ?? { x: f.x, y: f.y, w, h };
     this.maskBase(f, was);
+    if (f.hole && Math.max(0, w - Math.abs(now.x - f.hole.x)) * Math.max(0, h - Math.abs(now.y - f.hole.y)) <= MASK_FILL) fillHole(f.m.ctx, f.hole, { canvas: f.base, x: f.m.x, y: f.m.y }, f.piece, true, now.x, now.y, f.m);
     putMaskPiece(f.m.ctx, f.piece, f.cut, now.x - f.m.x, now.y - f.m.y);
     f.shown = now;
     app.selOffset = { x: dx, y: dy }; (this as any)._d = { dx, dy };
@@ -607,6 +642,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     // (what the piece covers, kept: moved on, the piece is lifted off it again)
     const under = createCanvas(w, h);
     ctx2d(under).drawImage(m.canvas, m.x - nx, m.y - ny);
+    fillHole(m.ctx, f.hole, { canvas: under, x: nx, y: ny }, f.piece, true, nx, ny, m);
     putMaskPiece(m.ctx, f.piece, f.cut, nx - m.x, ny - m.y);
     m.markDirtyDoc({ x: nx, y: ny, w, h });
     m.markDirtyDoc({ x: f.x, y: f.y, w, h });
@@ -617,7 +653,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     // the piece put down floats on with this step (see lastPut)
     const entry = d.history.entries[d.history.index];
     if (entry && d.selection) {
-      const put: Put = { layerId: f.layer.id, canvas: f.piece, x: nx, y: ny, under, mask: d.selection.piece().mask, onMask: true };
+      const put: Put = { layerId: f.layer.id, canvas: f.piece, x: nx, y: ny, under, mask: d.selection.piece().mask, onMask: true, hole: f.hole, look: f.hole && reducedLook(m.canvas, nx - m.x, ny - m.y, w, h) };
       entry.snap.float = { puts: [put], sel: d.selection } satisfies FloatSnap;
     }
   }
@@ -701,11 +737,12 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
         // (what the piece covers, kept: moved on, the piece is lifted off it again)
         const under = createCanvas(w, h);
         ctx2d(under).drawImage(f.layer.canvas, f.layer.x - nx, f.layer.y - ny);
+        fillHole(s.ctx, f.hole, { canvas: under, x: nx, y: ny }, f.canvas, false, nx, ny, s);
         s.ctx.drawImage(f.canvas, nx - f.layer.x, ny - f.layer.y);
         s.markDirtyDoc({ x: nx, y: ny, w, h });
         s.markDirtyDoc({ x: f.x, y: f.y, w, h });
         f.layer.touch();
-        puts.push({ layerId: f.layer.id, canvas: f.canvas, x: nx, y: ny, under, mask: f.canvas });
+        puts.push({ layerId: f.layer.id, canvas: f.canvas, x: nx, y: ny, under, mask: f.canvas, hole: f.hole, look: f.hole && reducedLook(s.canvas, nx - s.x, ny - s.y, w, h) });
       }
       d.selection = this.fsel!.translate(dx, dy);
       this.floats = []; this.fsel = null;

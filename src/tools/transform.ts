@@ -11,7 +11,7 @@ import { layerBounds } from '../core/ops';
 import { reachOfLayers } from '../core/layerdoc';
 import { P, Quad, homography, applyH, rectQuad, quadBounds, pointInPoly, isParallelogram, warp, H } from '../core/geom';
 import { Tile, RipMap, foldedTiles, meshTiles, drawTiles, deviceBox, canvasToPicture, exactPlan, meshLimits } from '../core/meshwarp';
-import { fillUnder } from '../core/softcut';
+import { fillUnder, partsWhere, softParts } from '../core/softcut';
 import { hasSurface, marginBounds, quadWarp, QuadWarp, withMargins } from '../core/quadwarp';
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
@@ -1504,35 +1504,6 @@ function maskContentParts(m: LayerMask, d: Doc): Rect[] {
   for (let x = 0; around && x < W; x++) if (at(x, 0) !== around || at(x, Hh - 1) !== around) around = 0;
   for (let y = 0; around && y < Hh; y++) if (at(0, y) !== around || at(W - 1, y) !== around) around = 0;
   return partsWhere(a, W, Hh, m.x, m.y, v => v !== around);
-}
-
-/** Where a selection's piece at (x, y) is soft, neither all nor nothing selected, by squares as in maskContentParts. */
-function softParts(mask: HTMLCanvasElement, x: number, y: number): Rect[] {
-  return partsWhere(readPixels(mask, 0, 0, mask.width, mask.height).data, mask.width, mask.height, x, y, v => v > 0 && v < 255);
-}
-
-/**
- * Of W × Hh pixels at (ox, oy) in the document: the boxes around those whose alpha `is` what is looked for, within each
- * square of a grid (see maskContentParts).
- */
-function partsWhere(a: Uint8ClampedArray, W: number, Hh: number, ox: number, oy: number, is: (v: number) => boolean): Rect[] {
-  // (squares of 64 pixels, larger in a large mask: at most 64 of them each way)
-  const T = Math.max(64, Math.ceil(Math.max(W, Hh) / 64)), cols = Math.ceil(W / T), n = cols * Math.ceil(Hh / T);
-  const x0 = new Int32Array(n).fill(W), y0 = new Int32Array(n), x1 = new Int32Array(n).fill(-1), y1 = new Int32Array(n);
-  for (let y = 0, i = 3; y < Hh; y++) {
-    const row = Math.floor(y / T) * cols;
-    for (let x = 0; x < W; x++, i += 4) {
-      if (!is(a[i])) continue;
-      const k = row + Math.floor(x / T);
-      if (x1[k] < 0) y0[k] = y;
-      if (x < x0[k]) x0[k] = x;
-      if (x > x1[k]) x1[k] = x;
-      y1[k] = y;
-    }
-  }
-  const out: Rect[] = [];
-  for (let k = 0; k < n; k++) if (x1[k] >= 0) out.push({ x: x0[k] + ox, y: y0[k] + oy, w: x1[k] - x0[k] + 1, h: y1[k] - y0[k] + 1 });
-  return out;
 }
 
 /** The part of the picture in view in a pane (document coordinates; none: a point at its corner). */

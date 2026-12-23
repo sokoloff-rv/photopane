@@ -84,3 +84,15 @@ it('has the box of its marching ants, smaller than its extent when its edge is s
   expect(past.extent()).toEqual({ x: 90, y: 5, w: 20, h: 10 });
   expect(past.outlineBox()).toEqual({ x: 95, y: 8, w: 10, h: 4 });
 });
+
+it('tells a soft selection from one with hard edges all round, its part past the picture\'s edges included', () => {
+  const row = (...v: number[]) => Selection.fromAlphaArray(Uint8Array.from(v), v.length, 1)!;
+  expect(row(0, 255, 255, 0).soft).toBe(false);
+  expect(row(255, 255, 255, 255).soft).toBe(false);
+  expect(row(0, 254, 255, 0).soft).toBe(true);
+  expect(row(0, 0, 255, 1).soft).toBe(true);
+  // (soft at its left end only, which is moved out of the picture and kept)
+  const moved = row(0, 90, 255, 255).translate(-2, 0)!;
+  expect([...moved.alpha()]).toEqual([255, 255, 0, 0]);
+  expect(moved.soft).toBe(true);
+});

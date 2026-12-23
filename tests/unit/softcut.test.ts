@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shareUnder } from '../../src/core/softcut';
+import { partsWhere, shareUnder } from '../../src/core/softcut';
 
 // Selected pixels cut out with a soft selection and laid down again over the hole they left (src/core/softcut.ts).
 
@@ -42,4 +42,12 @@ describe('a piece laid over the soft edge of the hole it left', () => {
   it('a full piece of a half transparent layer hides of what is left as much as it always did', () => {
     for (const s of every) expect(Math.abs(laid(128, s, 255).share - (255 - s)), `cut ${s}`).toBeLessThanOrEqual(1);
   });
+});
+
+it('finds where a picture is soft square by square, with nothing said of the squares that are not', () => {
+  const W = 150, H = 70, a = new Uint8ClampedArray(W * H * 4);
+  const set = (x: number, y: number, v: number) => { a[(y * W + x) * 4 + 3] = v; };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) set(x, y, 255);
+  set(3, 5, 100); set(10, 9, 1); set(149, 69, 254); set(100, 20, 0);
+  expect(partsWhere(a, W, H, 1000, -40, v => v > 0 && v < 255)).toEqual([{ x: 1003, y: -35, w: 8, h: 5 }, { x: 1149, y: 29, w: 1, h: 1 }]);
 });

@@ -230,6 +230,9 @@ export class Selection {
     return this._rle;
   }
 
+  /** Whether it is soft anywhere, neither all nor nothing selected (told by the run lengths, which History has made of it already). */
+  get soft(): boolean { return (this.outsideRle()?.rle ?? this.rle()).some((v, i) => !(i % 2) && v > 0 && v < 255); }
+
   static fromRle(rle: Uint32Array, w: number, h: number): Selection | null {
     const a = new Uint8Array(w * h);
     let p = 0;

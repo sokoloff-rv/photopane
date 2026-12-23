@@ -413,10 +413,11 @@ export function sampleColor(x: number, y: number, size: number, allLayers: boole
   let g: CanvasRenderingContext2D, ox = 0, oy = 0;
   if (allLayers) g = d.compositeRead();
   else { const l = d.active; if (!l || l.isGroup) return null; g = ctx2d(l.canvas); ox = l.x; oy = l.y; }
-  const sx = Math.max(0, ix - r - ox), sy = Math.max(0, iy - r - oy);
-  const w = Math.min(g.canvas.width - sx, size), h = Math.min(g.canvas.height - sy, size);
+  // (the square around the pixel, cut by the picture's edge and by the layer's: past that the layer has nothing)
+  const x0 = Math.max(0, ix - r, ox), y0 = Math.max(0, iy - r, oy);
+  const w = Math.min(d.width, ix + r + 1, ox + g.canvas.width) - x0, h = Math.min(d.height, iy + r + 1, oy + g.canvas.height) - y0;
   if (w <= 0 || h <= 0) return null;
-  const data = g.getImageData(sx, sy, w, h).data;
+  const data = g.getImageData(x0 - ox, y0 - oy, w, h).data;
   let R = 0, G = 0, B = 0, A = 0;
   for (let i = 0; i < data.length; i += 4) { const a = data[i + 3]; R += data[i] * a; G += data[i + 1] * a; B += data[i + 2] * a; A += a; }
   if (!A) return null;

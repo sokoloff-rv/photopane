@@ -1,4 +1,4 @@
-import { test, expect, pixel } from './helpers';
+import { test, expect, pixel, clickAt } from './helpers';
 import type { Page } from '@playwright/test';
 
 // A colour is picked from the picture's pixel seen under the pointer at any zoom. With a fractional zoom the picture is
@@ -69,6 +69,48 @@ for (const dpr of [null, 1.25, 1.5]) test.describe(dpr ? `display scaling ${dpr 
       }
       await app.mouse.up();
       expect.soft(wrong, `at ${percent} %`).toEqual([]);
+    }
+  });
+});
+
+test.describe('the Eyedropper\'s sample', () => {
+  /** The foreground colour after a click on this pixel of the picture, green before it. */
+  const picked = async (app: Page, x: number, y: number) => {
+    await app.evaluate(async green => { await window.__photopane.setColors({ fg: green }); await window.__photopane.settle(); }, GREEN);
+    await clickAt(app, x + 0.5, y + 0.5);
+    return (await colors(app)).fg;
+  };
+
+  test('with Current Layer: beside a small layer, on any side of it, the colour stays; on it, it is taken', async ({ app }) => {
+    await app.evaluate(async ([blue, red]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 100, height: 80, background: `rgb(${blue})` });
+      await pp.addLayer({ name: 'Small', x: 40, y: 30, width: 20, height: 20, fill: `rgb(${red})` });
+      pp.app.viewport.setDeviceZoom(4);
+    }, [BLUE, RED]);
+    for (const sample of [1, 3, 5]) {
+      await app.evaluate(sample => window.__photopane.setTool('eyedropper', { sample, allLayers: false }), sample);
+      for (const [x, y] of [[20, 40], [80, 40], [50, 15], [50, 65], [20, 15], [80, 65]]) expect.soft(await picked(app, x, y), `${sample} px at ${x}, ${y}`).toEqual(GREEN);
+      for (const [x, y] of [[50, 40], [40, 30], [59, 49]]) expect.soft(await picked(app, x, y), `${sample} px at ${x}, ${y}`).toEqual(RED);
+    }
+  });
+
+  test('3 × 3 and 5 × 5 at the picture\'s edge are cut by it, the same on every side', async ({ app }) => {
+    // blue, with a red line one pixel wide along each edge
+    await app.evaluate(async ([blue, red]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 100, height: 80, background: `rgb(${red})` });
+      await pp.fillRect(undefined, { x: 1, y: 1, w: 98, h: 78 }, `rgb(${blue})`);
+      pp.app.viewport.setDeviceZoom(4);
+    }, [BLUE, RED]);
+    const part = (red: number) => BLUE.map((b, i) => b + (RED[i] - b) * red);
+    for (const allLayers of [true, false]) for (const [sample, of] of [[3, 2], [5, 3]]) {
+      await app.evaluate(o => window.__photopane.setTool('eyedropper', o), { sample, allLayers });
+      // (of the columns or rows left by the edge one is red)
+      for (const [x, y] of [[0, 40], [99, 40], [50, 0], [50, 79]]) {
+        const c = await picked(app, x, y);
+        c.forEach((v, i) => expect.soft(Math.abs(v - part(1 / of)[i]), `${sample} px at ${x}, ${y}: ${c}`).toBeLessThanOrEqual(2));
+      }
     }
   });
 });

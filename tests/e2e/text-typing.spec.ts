@@ -384,6 +384,15 @@ test.describe('a text of a PSD, which shows the pixels of the file', () => {
     expect(await inFile(app)).toBe(was.layer);
   });
 
+  test('entered, nothing changed, and Flatten Image chosen at once: the picture has them', async ({ app }) => {
+    const flat = () => app.evaluate(async () => { const pp = window.__photopane; await pp.run('flatten'); await pp.settle(); return [pp.layers().length, pp.pixels().data.reduce((h, v) => (h * 31 + v) | 0, 7)]; });
+    await open(app);
+    const want = await flat();
+    await open(app);
+    await enter(app);
+    expect(await flat()).toEqual(want);
+  });
+
   test('Ctrl+S while it is edited with nothing changed writes them, and it has them when it is left; a letter typed draws it anew, as one step', async ({ app }) => {
     const was = await open(app);
     await app.evaluate(() => { window.__photopane.app.doc!.dirty = true; });

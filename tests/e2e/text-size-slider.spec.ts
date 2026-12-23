@@ -273,6 +273,7 @@ test.describe('the number fields of the Type tool', () => {
 
   // (it went to the text of the picture shown next, and that one was marked as changed; an opacity was lost)
   for (const edited of [false, true]) test(`a number typed and not entered yet goes to the picture it was typed in, whatever brings another one to the front${edited ? ', the text being edited too' : ''}`, async ({ app }) => {
+    test.setTimeout(120_000);   // (twelve goes)
     const file = await quartersFile(app, 40, 30);
     const [size, leading, opacity] = [field(app), field(app, 'Leading'), app.locator('.layers-top .num-field')].map(f => f.locator('.num-input'));
     const ways: [string, () => Promise<unknown>][] = [
@@ -534,6 +535,54 @@ test.describe('the number fields of the Type tool', () => {
     await leading.locator('.num-preset', { hasText: /^150 / }).click();
     await inText(app);
     expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.leading)).toBe(1.5);
+  });
+
+  // (some of the letters: the number went to none of them in WebKit)
+  test('a size typed for the letters selected, then Italic clicked: they get both, the others neither', async ({ app }) => {
+    await build(app);
+    await app.keyboard.press('Enter');
+    await inText(app);
+    await app.keyboard.press('Home');
+    for (let i = 0; i < 3; i++) await app.keyboard.press('Shift+ArrowRight');
+    await field(app).locator('.num-input').click();
+    await field(app).locator('.num-input').fill('77');
+    await app.locator('.optionsbar .seg-btn[title="Italic"], .optionsbar .seg-btn[data-tip="Italic"]').click();
+    await settle(app);
+    expect(await sizes(app)).toEqual([...Array(3).fill(77), ...Array(8).fill(30)]);
+    expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.runs!.map(r => [r.len, !!r.s.italic]))).toEqual([[3, true], [8, false]]);
+    await inText(app);
+  });
+
+  // (it was closed at once, the number lost with it: there was nothing to save yet)
+  test('a number typed, then the picture closed with a middle click on its tab: it is asked about, the number in it', async ({ app }) => {
+    await build(app);
+    await app.evaluate(() => { window.__photopane.app.doc!.dirty = false; });
+    await field(app).locator('.num-input').click();
+    await field(app).locator('.num-input').fill('72');
+    await app.locator('.tab').first().click({ button: 'middle' });
+    await dialog(app, 'PhotoPane').getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await sizes(app)).toEqual(Array(11).fill(72));
+    expect(await app.evaluate(() => window.__photopane.app.doc!.dirty)).toBe(true);
+  });
+
+  // (the letters went to the list, each changed the weight, and none came to the text)
+  for (const [how, key] of [['Esc', 'Escape'], ['the same weight chosen again', 'Enter']] as const) test(`the list of weights opened with the mouse and closed with nothing changed (${how}): what is typed next goes to the text`, async ({ app }) => {
+    await build(app);
+    await app.keyboard.press('Enter');
+    await inText(app);
+    const list = app.locator('.optionsbar .weight-select');
+    const text = () => app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return [t.text, t.weight ?? 400]; });
+    const [was, weight] = await text();
+    await list.click();
+    await app.waitForTimeout(300);
+    await app.keyboard.press(key);
+    await app.waitForTimeout(300);
+    await app.keyboard.type(' best');
+    await settle(app);
+    expect(await text()).toEqual([was + ' best', weight]);
+    await inText(app);
+    await app.keyboard.press('Escape');
+    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
   });
 
   // (the list lost the keyboard with the first one)

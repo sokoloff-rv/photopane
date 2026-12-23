@@ -457,6 +457,7 @@ export class TextTool extends Tool<TextOpts> {
       l.text = psd.text;
       l.content.replace(psd.canvas, psd.x, psd.y);
       l.touch();
+      d.invalidate();
       app.update('canvas', 'layers');
       return;
     }
@@ -700,7 +701,9 @@ export class TextTool extends Tool<TextOpts> {
     weightSel.addEventListener('pointerdown', () => { byMouse = true; });
     // (a key held down chooses once, as in the list of blend modes; Ctrl+Z after a choice undoes it)
     weightSel.addEventListener('keydown', e => {
-      if (e.key !== 'Escape') byMouse = false;
+      // (closed with nothing else chosen, it has the keyboard: Esc, or a letter after the mouse, gives it back to the text)
+      if (!e.ctrlKey && !e.metaKey && (e.key === 'Escape' || (byMouse && e.key.length === 1))) { if (this.editing) this.ta?.focus({ preventScroll: true }); else weightSel.blur(); return; }
+      if (e.key !== 'Enter') byMouse = false;
       if (e.repeat && e.key !== 'Tab') e.preventDefault();
       if (!chosen || !isUndoKey(e)) return;
       e.preventDefault(); e.stopPropagation();

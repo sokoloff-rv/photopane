@@ -514,7 +514,7 @@ export class App {
   }
 
   /**
-   * Another picture is about to be shown: a number typed in a field and not entered yet is given to the one it was typed
+   * Another picture is about to be shown, or this one to close: a number typed in a field and not entered yet is given to the one it was typed
    * in (left by the press that shows the other, the field gave it to that one).
    */
   private leaveField() {
@@ -571,7 +571,7 @@ export class App {
     // what the tool has under way is finished first, so that a transform counts as a change to save; a question
     // it asks on the way (rasterize the type?) is answered before the picture can close
     if (!this.docs.includes(doc)) return true;
-    if (doc === this.doc) { this.tool.finish(); if (this.tool.busy()) return false; }
+    if (doc === this.doc) { this.leaveField(); this.tool.finish(); if (this.tool.busy()) return false; }
     if (doc.dirty && !(await this.saveBeforeClosing(doc))) return false;
     // (closed meanwhile, while the question was open: nothing more to close)
     if (!this.docs.includes(doc)) return true;

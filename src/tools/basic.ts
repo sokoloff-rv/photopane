@@ -59,11 +59,11 @@ type Float = {
 /**
  * A piece a move put down: what it covers (`under`), and the layer as the move left it (its version and canvas).
  * `onMask`: a piece of the layer's mask (put down by putMaskPiece, within the selection's piece `mask`). `hole`: see
- * Float; with it `look`, the layer there as the move left it, reduced (see liesThere).
+ * Float. `look`: the layer there as the move left it, reduced (see liesThere).
  */
 type Put = {
   layerId: number; canvas: HTMLCanvasElement; x: number; y: number; under: HTMLCanvasElement; mask: HTMLCanvasElement; onMask?: boolean;
-  hole?: Hole; look?: Uint8ClampedArray;
+  hole?: Hole; look: Uint8ClampedArray;
 };
 /** What a move keeps with its History step: the pieces it put down, still floating, and the selection it left. */
 type FloatSnap = { puts: Put[]; sel: Selection };
@@ -101,19 +101,13 @@ function reducedLook(src: HTMLCanvasElement, x: number, y: number, w: number, h:
  * The surface (a layer's pixels or its mask) still is as the move left it there: the piece over what it covered (an
  * edit since would be lost). Compared at a reduced size: reading a large piece back whole took a good part of a second
  * on a laptop, and a step's pieces only go with that step, so what is checked is that nothing has been drawn over them
- * since.
+ * since. (Not with the piece laid over what it covered once more: WebKit on Linux rounds that otherwise, by up to 15
+ * levels where it is nearly transparent. The piece was not known again, and moved on it left a second hole.)
  */
 function liesThere(s: Surface, u: Put): boolean {
   const w = u.canvas.width, h = u.canvas.height, lx = u.x - s.x, ly = u.y - s.y;
   if (lx < 0 || ly < 0 || lx + w > s.canvas.width || ly + h > s.canvas.height) return false;
-  let a = u.look;
-  if (!a) {
-    const exp = createCanvas(w, h), eg = ctx2d(exp);
-    eg.drawImage(u.under, 0, 0);
-    if (u.onMask) putMaskPiece(eg, u.canvas, u.mask, 0, 0); else eg.drawImage(u.canvas, 0, 0);
-    a = reducedLook(exp, 0, 0, w, h);
-  }
-  const b = reducedLook(s.canvas, lx, ly, w, h);
+  const a = u.look, b = reducedLook(s.canvas, lx, ly, w, h);
   for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 3) return false;
   return true;
 }
@@ -653,7 +647,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     // the piece put down floats on with this step (see lastPut)
     const entry = d.history.entries[d.history.index];
     if (entry && d.selection) {
-      const put: Put = { layerId: f.layer.id, canvas: f.piece, x: nx, y: ny, under, mask: d.selection.piece().mask, onMask: true, hole: f.hole, look: f.hole && reducedLook(m.canvas, nx - m.x, ny - m.y, w, h) };
+      const put: Put = { layerId: f.layer.id, canvas: f.piece, x: nx, y: ny, under, mask: d.selection.piece().mask, onMask: true, hole: f.hole, look: reducedLook(m.canvas, nx - m.x, ny - m.y, w, h) };
       entry.snap.float = { puts: [put], sel: d.selection } satisfies FloatSnap;
     }
   }
@@ -742,7 +736,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
         s.markDirtyDoc({ x: nx, y: ny, w, h });
         s.markDirtyDoc({ x: f.x, y: f.y, w, h });
         f.layer.touch();
-        puts.push({ layerId: f.layer.id, canvas: f.canvas, x: nx, y: ny, under, mask: f.canvas, hole: f.hole, look: f.hole && reducedLook(s.canvas, nx - s.x, ny - s.y, w, h) });
+        puts.push({ layerId: f.layer.id, canvas: f.canvas, x: nx, y: ny, under, mask: f.canvas, hole: f.hole, look: reducedLook(s.canvas, nx - s.x, ny - s.y, w, h) });
       }
       d.selection = this.fsel!.translate(dx, dy);
       this.floats = []; this.fsel = null;

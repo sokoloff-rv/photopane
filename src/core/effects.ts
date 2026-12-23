@@ -5,7 +5,7 @@ import { gradientCanvas } from './gradient';
 import { createCanvas, ctx2d, Rect, rectIntersect, alphaBounds } from './util';
 import { css, RGB } from './color';
 import { distanceTransform } from './selection';
-import { canvasHolds, heldArea, hooks, previews, Space, ComposeOpts } from './render';
+import { applyMask, canvasHolds, heldArea, hooks, previews, reachOf, renderArea, renderChildren, Space, ComposeOpts } from './render';
 import { blurChannel, blurReach, canvasBlurWorks, drawBlurred } from './blur';
 
 /*
@@ -160,6 +160,8 @@ interface Kept { key: string; made: Made; x: number; y: number }
 const cache = new WeakMap<Layer, Kept>();
 /** The same for the screen's preview (reduced, or a part of the picture), kept apart from the full-size results. */
 const previewCache = new WeakMap<Layer, Kept>();
+/** And for the layers of a group drawn small, beside the preview, to find its bounds (see groupBounds). */
+const roughCache = new WeakMap<Layer, Kept>();
 
 /** The opacity of the layer's own pixels under its effects (groups have none of their own). */
 const fillOf = (l: Layer) => (l.isGroup ? 1 : l.fillOpacity);
@@ -279,22 +281,24 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   const R = base && roomFor(base, fx, held);
   if (!R) return;
   const key = l.isGroup || live ? '' : `${fa?.key}|${R.x},${R.y},${R.w},${R.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
-  const ph = key ? previewCache.get(l) : undefined;
+  const kepts = sp.rough ? roughCache : previewCache, ph = key ? kepts.get(l) : undefined;
   let kept = ph && ph.key === key ? ph : null;
   if (!kept) {
     // gradients (overlays, strokes) follow the bounds of the layer's content: when part of the layer lies out of view,
     // they are found on the whole layer, not on the part in view (the gradient would move as the view does)
     let bounds: Rect | null = null;
-    const cut = Math.max(l.x, 0) * sp.sx + sp.ox < -0.01 || Math.max(l.y, 0) * sp.sy + sp.oy < -0.01
-      || Math.min(l.x + l.canvas.width, W) * sp.sx + sp.ox > CW + 0.01 || Math.min(l.y + l.canvas.height, H) * sp.sy + sp.oy > CH + 0.01;
-    if (usesBounds(fx) && !l.isGroup && !live && cut) {
-      const b = contentBounds(l, W, H);
-      if (b) bounds = { x: b.x * sp.sx + sp.ox, y: b.y * sp.sy + sp.oy, w: b.w * sp.sx, h: b.h * sp.sy };
+    const cut = (r: Rect) => Math.max(r.x, 0) * sp.sx + sp.ox < -0.01 || Math.max(r.y, 0) * sp.sy + sp.oy < -0.01
+      || Math.min(r.x + r.w, W) * sp.sx + sp.ox > CW + 0.01 || Math.min(r.y + r.h, H) * sp.sy + sp.oy > CH + 0.01;
+    // (a group's content may lie anywhere in the picture. The bounds come from a small copy: with all of the content in
+    // view after all, what is seen gives them to the pixel)
+    if (usesBounds(fx) && (l.isGroup || !live) && cut(l.isGroup ? { x: 0, y: 0, w: W, h: H } : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height })) {
+      const b = l.isGroup ? groupBounds(l, W, H) : contentBounds(l, W, H);
+      if (b && cut(b)) bounds = { x: b.x * sp.sx + sp.ox, y: b.y * sp.sy + sp.oy, w: b.w * sp.sx, h: b.h * sp.sy };
     }
     const dx = Math.floor(sp.ox), dy = Math.floor(sp.oy);
     const doc = { x: dx, y: dy, w: Math.ceil(W * sp.sx + sp.ox - 0.01) - dx, h: Math.ceil(H * sp.sy + sp.oy - 0.01) - dy, mixed: k < 1 ? 1 : 0 };
     kept = { key, ...make(shape.canvas, R, fx, doc, bounds, fillOf(l), o) };
-    if (key) previewCache.set(l, kept);
+    if (key) kepts.set(l, kept);
   }
   compose(g, kept.made, { x: kept.x + o.x, y: kept.y + o.y, sx: 1, sy: 1 }, o.opacity, content);
 }
@@ -366,6 +370,18 @@ function contentBounds(l: Layer, W: number, H: number): Rect | null {
   const r = ab && { x: ab.x / k, y: ab.y / k, w: ab.w / k, h: ab.h / k };
   boundsCache.set(l, { key, r });
   return r;
+}
+
+/**
+ * The same of what a group holds, as it is drawn (its layers' masks, styles and clipping, a piece being dragged, its own
+ * mask), found anew each time: any of its layers may be the one that changes.
+ */
+function groupBounds(l: Layer, W: number, H: number): Rect | null {
+  const all = { x: 0, y: 0, w: W, h: H }, r = rectIntersect(reachOf(l, true) ?? all, all);
+  if (!r) return null;
+  const k = Math.min(1, 512 / Math.max(r.w, r.h));
+  const ab = alphaBounds(renderArea(r, g => { renderChildren(l.children, g, W, H); applyMask(g, l, W, H); }, k), 8);
+  return ab && { x: r.x + ab.x / k, y: r.y + ab.y / k, w: ab.w / k, h: ab.h / k };
 }
 
 /* ---------- the effects ---------- */

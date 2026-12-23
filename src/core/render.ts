@@ -15,9 +15,10 @@ export const maskPreviews = new Map<number, { draw: (g: CanvasRenderingContext2D
  * Where the picture is drawn: document point (x, y) lands on pixel (x·sx + ox, y·sy + oy) of a w × h canvas. The
  * screen's preview while the picture keeps changing (a drag, a slider) is the part of it in view at the size it is
  * shown there (see Doc.previewComposite); the composite itself is the whole picture at full size (`full`: that one, with
- * room around it for what a layer with effects has past the picture's edge, see grownFor).
+ * room around it for what a layer with effects has past the picture's edge, see grownFor). `rough`: drawn beside the
+ * preview only to find where something is (renderArea reduced): the layers' reduced copies are the preview's, and stay.
  */
-export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number; full?: boolean }
+export interface Space { w: number; h: number; sx: number; sy: number; ox: number; oy: number; full?: boolean; rough?: boolean }
 
 /**
  * How a layer with effects is drawn onto what lies below it (see hooks.compose): with this opacity, its own pixels
@@ -101,7 +102,7 @@ const lastPlace = new WeakMap<Layer, string>();
  */
 function moving(l: Layer): boolean {
   const sp = space;
-  if (!sp || sp.sx > 0.5 || sp.sy > 0.5) return false;
+  if (!sp || sp.rough || sp.sx > 0.5 || sp.sy > 0.5) return false;
   const k = `${l.x},${l.y}`, was = lastPlace.get(l);
   lastPlace.set(l, k);
   return was !== undefined && was !== k;
@@ -161,7 +162,7 @@ export function dropReduced(layers: Iterable<Layer>) {
  */
 function blitLayer(g: CanvasRenderingContext2D, l: Layer, alpha: number, op: GlobalCompositeOperation) {
   const sp = space;
-  if (!sp || sp.sx > 0.5 || sp.sy > 0.5) { blit(g, l.canvas, l.x, l.y, alpha, op); return; }
+  if (!sp || sp.rough || sp.sx > 0.5 || sp.sy > 0.5) { blit(g, l.canvas, l.x, l.y, alpha, op); return; }
   const c = l.canvas;
   const px = l.x * sp.sx + sp.ox, py = l.y * sp.sy + sp.oy;
   // the layer's pixels that land on the canvas (and two more around, for the filter at its edges), and where they go
@@ -331,7 +332,7 @@ function straightColour(src: HTMLCanvasElement, a: Box, level: number): CanvasRe
  * Where drawNode can leave pixels of a layer (`own`: its own pixels alone, without its effects), in document
  * coordinates (a group: where its visible layers can); null where that is not known at once (a preview drawing): anywhere.
  */
-function reachOf(l: Layer, own: boolean): Box | null {
+export function reachOf(l: Layer, own: boolean): Box | null {
   if (previews.has(l.id)) return null;
   let b: Box = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
   if (l.isGroup) {
@@ -493,7 +494,7 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
       } else {
         // (in the space of u: the part of t's it holds)
         const sp = space, r = reach!;
-        space = sp && { w: r.w, h: r.h, sx: sp.sx, sy: sp.sy, ox: sp.ox - r.x, oy: sp.oy - r.y };
+        space = sp && { w: r.w, h: r.h, sx: sp.sx, sy: sp.sy, ox: sp.ox - r.x, oy: sp.oy - r.y, rough: sp.rough };
         u.setTransform(sp?.sx ?? 1, 0, 0, sp?.sy ?? 1, (sp?.ox ?? 0) - r.x, (sp?.oy ?? 0) - r.y);
         try { blitLayer(u, c, alpha, op); } finally { space = sp; u.setTransform(1, 0, 0, 1, 0, 0); }
       }
@@ -623,12 +624,12 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
 /**
  * What `draw` draws of the document's layers within its area `r`, at full size, on a canvas of that area's size: the
  * temporary canvases are no larger either, so a small layer of a large photo costs as much as it is large. `draw` gets
- * a context in document coordinates, for renderChildren, drawNode and applyMask.
+ * a context in document coordinates, for renderChildren, drawNode and applyMask. `k`: reduced so many times, roughly.
  */
-export function renderArea(r: Box, draw: (g: CanvasRenderingContext2D) => void): HTMLCanvasElement {
-  const c = createCanvas(r.w, r.h), g = ctx2d(c), outer = space;
-  space = { w: c.width, h: c.height, sx: 1, sy: 1, ox: -r.x, oy: -r.y };
-  g.setTransform(1, 0, 0, 1, -r.x, -r.y);
+export function renderArea(r: Box, draw: (g: CanvasRenderingContext2D) => void, k?: number): HTMLCanvasElement {
+  const z = k ?? 1, c = createCanvas(r.w * z, r.h * z), g = ctx2d(c), outer = space;
+  space = { w: c.width, h: c.height, sx: z, sy: z, ox: -r.x * z, oy: -r.y * z, rough: k !== undefined };
+  g.setTransform(z, 0, 0, z, -r.x * z, -r.y * z);
   try { draw(g); } finally { space = outer; }
   g.setTransform(1, 0, 0, 1, 0, 0);
   return c;

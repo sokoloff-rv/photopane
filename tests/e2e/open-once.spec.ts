@@ -62,15 +62,17 @@ async function batchOver(page: Page) {
 async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<string, string>) {
   await startInDesktopApp(page, system);
   await page.evaluate(files => {
-    const w = window as any, bridge = w.__TAURI_INTERNALS__, base = bridge.invoke, callback = bridge.transformCallback, listening: ((e: unknown) => void)[] = [];
+    const w = window as any, bridge = w.__TAURI_INTERNALS__, base = bridge.invoke, callback = bridge.transformCallback, callbacks = new Map<number, (e: unknown) => void>(), listening: ((e: unknown) => void)[] = [];
     w.__disk = Object.fromEntries(Object.entries(files).map(([p, b]) => [p, window.__photopane.bytes(b).slice()]));
     w.__changed = Object.fromEntries(Object.keys(files).map(p => [p, 1000]));
     w.__reads = [];
     const held = new Promise<void>(r => { w.__release = r; });
     const one = (p: string) => p.replace(/\//g, '\\').toLowerCase().normalize('NFC');
     const at = (p: string) => Object.keys(w.__disk).find(k => one(k) === one(p)) ?? p;
-    bridge.transformCallback = (f: (e: unknown) => void) => { listening.push(f); return callback(f); };
+    bridge.transformCallback = (f: (e: unknown) => void) => { const id = callback(f); callbacks.set(id, f); return id; };
     bridge.invoke = async (cmd: string, args: any, options?: { headers?: Record<string, string> }) => {
+      // (each event to those who listen for it: the page, started slowly, may begin to listen for others only now)
+      if (cmd === 'plugin:event|listen' && args.event === 'dropped-files') listening.push(callbacks.get(args.handler)!);
       if (cmd === 'plugin:fs|read_file') {
         w.__reads.push(args.path);
         if (args.path === w.__slow) await held;

@@ -1003,6 +1003,9 @@ export class App {
     const typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
     // (Undo and Redo come through from a number field in which nothing is typed, see numberField, and from the blend list)
     if (typing && !(isUndoKey(e) && tgt.matches('.num-input, .num-pop .range, .blend-select'))) return;
+    // (text selected in the window beside the picture that has the keyboard, a value in Metadata: Ctrl+C is the browser's,
+    // and copies it. The text stays selected after a click on the picture or a panel, where the key copies the layer)
+    if (App.comboFromEvent(e) === 'Ctrl+C' && tgt.closest?.('.dlg') && getSelection()?.toString().trim()) return;
     // (Enter and Space on a button of the layers list reached with the keyboard press it, as the browser does: not a
     // shortcut. Space with the pointer over the canvas pans all the same)
     const overCanvas = this.viewportA.pointer.inside || this.viewportB.pointer.inside;

@@ -170,3 +170,35 @@ test.describe('in the desktop app, a file the system hands over', () => {
     await expect.poll(() => names(app)).toEqual(['a', 'b']);
   });
 });
+
+test('text selected in Metadata: Ctrl+C copies it, not the layer; with nothing selected, or back on the picture, the layer', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 60, height: 40, name: 'Holiday', background: '#2468ac' });
+    // (what the browser copies)
+    const w = window as unknown as { copied: string[] };
+    w.copied = [];
+    document.addEventListener('copy', () => w.copied.push(getSelection()!.toString().trim()));
+    await pp.run('metadata');
+  });
+  const copied = () => app.evaluate(() => ({ text: (window as unknown as { copied: string[] }).copied, layer: !!window.__photopane.app.clipboard }));
+  const value = app.locator('.meta-val', { hasText: 'Holiday' });
+  // (a click in the window, no text selected)
+  await app.locator('.meta-row .muted').first().click();
+  await app.keyboard.press('ControlOrMeta+c');
+  await expect.poll(copied).toEqual({ text: [], layer: true });
+  await app.evaluate(() => { window.__photopane.app.clipboard = null; });
+
+  await value.dblclick({ position: { x: 12, y: 8 } });
+  expect(await app.evaluate(() => getSelection()!.toString().trim())).toBe('Holiday');
+  await app.keyboard.press('ControlOrMeta+c');
+  await expect.poll(copied).toEqual({ text: ['Holiday'], layer: false });
+  // (the other keys are the editor's all the same)
+  await app.keyboard.press('b');
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
+
+  // back in the editor, with the text still marked in the window
+  await app.locator('.lrow .lrow-name').first().click();
+  await app.keyboard.press('ControlOrMeta+c');
+  await expect.poll(copied).toEqual({ text: ['Holiday'], layer: true });
+});

@@ -1,11 +1,11 @@
 import {
-  Layer, LayerEffects, BlendMode, BevelFx, DropShadowFx, InnerShadowFx, OuterGlowFx, InnerGlowFx, StrokeFx, SatinFx, Contour, compositeOp, hasEffects,
+  Layer, LayerEffects, Surface, BlendMode, BevelFx, DropShadowFx, InnerShadowFx, OuterGlowFx, InnerGlowFx, StrokeFx, SatinFx, Contour, compositeOp, hasEffects,
 } from './layer';
 import { gradientCanvas } from './gradient';
 import { createCanvas, ctx2d, Rect, rectIntersect, alphaBounds } from './util';
 import { css, RGB } from './color';
 import { distanceTransform } from './selection';
-import { applyMask, canvasHolds, heldArea, hooks, previews, reachOf, renderArea, renderChildren, Space, ComposeOpts } from './render';
+import { applyMask, canvasHolds, heldArea, hooks, maskPreviews, previews, reachOf, renderArea, renderChildren, Space, ComposeOpts } from './render';
 import { blurChannel, blurReach, canvasBlurWorks, drawBlurred } from './blur';
 
 /*
@@ -156,12 +156,59 @@ function compose(g: CanvasRenderingContext2D, m: Made, at: At, opacity: number, 
 
 /* ---------- caches and the areas effects are made over ---------- */
 
-interface Kept { key: string; made: Made; x: number; y: number }
+interface Kept { key: string; made: Made; x: number; y: number; n: number }
+/** How many results have been made (Kept.n: its number). */
+let results = 0;
 const cache = new WeakMap<Layer, Kept>();
 /** The same for the screen's preview (reduced, or a part of the picture), kept apart from the full-size results. */
 const previewCache = new WeakMap<Layer, Kept>();
 /** And for the layers of a group drawn small, beside the preview, to find its bounds (see groupBounds). */
 const roughCache = new WeakMap<Layer, Kept>();
+/** The number of the result each layer was drawn from in the preview last: its own there, or the full-size one reduced. */
+const shownFrom = new WeakMap<Layer, number>();
+
+/**
+ * All that the picture of a layer, or of a group with what it holds, is made of, as a key: two pictures with the same
+ * one are the same. Empty while any of it is shown otherwise than it is (a transform, a correction, a piece dragged).
+ */
+function contentKey(l: Layer): string {
+  if (previews.has(l.id) || maskPreviews.has(l.id)) return '';
+  const at = (s: Surface) => `${s.x},${s.y},${s.w},${s.h}`, m = l.mask;
+  let k = `${l.id},${l.version},${at(l.content)},${l.visible},${l.opacity},${l.fillOpacity},${l.blend},${l.clipped}`;
+  if (m) k += `,${m.enabled},${m.fill},${at(m)}`;
+  if (hasEffects(l.effects)) k += JSON.stringify(l.effects);
+  for (const c of l.children) {
+    const h = contentKey(c);
+    if (!h) return '';
+    k += `(${h})`;
+  }
+  return k;
+}
+
+/** How many pixels the canvases of an effects' result hold. */
+const pixelsIn = ({ made: m }: Kept) => m.w * m.h * m.steps.reduce((n, s) => n + (s.kind === 'inside' ? 1 + s.parts.length : s.kind === 'part' ? 1 : 0), m.src ? 1 : 0);
+
+/**
+ * The results of a document's groups are kept together up to this many pixels (128 MB; the tests lower it), those at full
+ * size and the preview's each by themselves, one alone however large: a group may be as large as the picture. Beyond,
+ * those kept already stay, and the others are made anew each time.
+ */
+export const groupLimits = { kept: 32_000_000 };
+function keep(kepts: WeakMap<Layer, Kept>, l: Layer, k: Kept) {
+  kepts.delete(l);
+  if (l.isGroup) {
+    let root = l, held = 0;
+    while (root.parent) root = root.parent;
+    for (const x of root.descendants()) {
+      const o = x.isGroup && kepts.get(x);
+      if (!o) continue;
+      // (nothing of a group that is not drawn is kept from the others)
+      if (x.effectiveVisible && hasEffects(x.effects)) held += pixelsIn(o); else kepts.delete(x);
+    }
+    if (held && held + pixelsIn(k) > groupLimits.kept) return;
+  }
+  kepts.set(l, k);
+}
 
 /** The opacity of the layer's own pixels under its effects (groups have none of their own). */
 const fillOf = (l: Layer) => (l.isGroup ? 1 : l.fillOpacity);
@@ -186,12 +233,16 @@ function roomFor(r: Rect, fx: LayerEffects, held: Rect): Rect | null {
   return rectIntersect({ x: r.x - ext, y: r.y - ext, w: r.w + ext * 2, h: r.h + ext * 2 }, { x: held.x - p, y: held.y - p, w: held.w + p * 2, h: held.h + p * 2 });
 }
 
-/** The area a layer's effects are made over at full size, and the key of the result there. `held`: see heldArea. */
+/**
+ * The area a layer's effects are made over at full size, and the key of the result there (empty: not to be kept, see
+ * contentKey). `held`: see heldArea.
+ */
 function fullArea(l: Layer, held: Rect, W: number, H: number, o: ComposeOpts): { R: Rect; key: string } | null {
   const fx = l.effects;
   const R = roomFor(l.isGroup ? held : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height }, fx, held);
   if (!R) return null;
-  return { R, key: `${l.version}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${W}x${H}|${l.mask ? l.mask.enabled : ''}` };
+  const c = l.isGroup ? contentKey(l) : `${l.version}`;
+  return { R, key: c && `${c}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${W}x${H}|${l.mask ? l.mask.enabled : ''}` };
 }
 
 function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
@@ -204,37 +255,39 @@ function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
  * Draw layer l, held by t, with its effects onto g (see hooks.compose): t holds the whole document at full size (sp
  * null, or a full one: with what the layer has past the picture's edge), or the screen's preview in space sp (see
  * render.ts), where they are made at its scale: a shadow 40 px wide at full size is 10 px wide at 25 %, as it is seen
- * there.
+ * there. With t null (a group, see hooks.kept): from the result kept, else false, and nothing is drawn.
  */
-export function composeEffects(l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) {
+export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts): boolean {
   const fx = l.effects;
-  if (!hasEffects(fx)) return;
+  if (!hasEffects(fx)) return true;
   const shape = o.shape ?? t;
-  const content = o.shape ? { c: t.canvas, x: o.x, y: o.y } : null;
-  if (sp && !sp.full) { previewEffects(l, shape, g, W, H, sp, o, content); return; }
+  const content = o.shape && t ? { c: t.canvas, x: o.x, y: o.y } : null;
+  if (sp && !sp.full) { if (shape) previewEffects(l, shape, g, W, H, sp, o, content); return !!shape; }
   // while a preview (free transform…) replaces the layer, its pixels are elsewhere than the layer canvas
   // and change every frame: found on the canvas, and the cache skipped
   const live = previews.has(l.id), ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
   const held = { x: -ox, y: -oy, w: sp?.w ?? W, h: sp?.h ?? H };
   let R: Rect | null, key = '';
   if (live && !l.isGroup) {
-    const ab = alphaBounds(shape.canvas);
-    if (!ab) return;
+    const ab = alphaBounds(shape!.canvas);
+    if (!ab) return true;
     R = roomFor({ x: ab.x - ox, y: ab.y - oy, w: ab.w, h: ab.h }, fx, held);
   } else {
     const a = fullArea(l, held, W, H, o);
     R = a && a.R;
-    if (a && !l.isGroup) key = a.key;
+    if (a) key = a.key;
   }
-  if (!R) return;
+  if (!R) return true;
   const hit = key ? cache.get(l) : undefined;
   let kept = hit && hit.key === key ? hit : null;
   if (!kept) {
+    if (!shape) return false;
     const m = make(shape.canvas, { ...R, x: R.x + ox, y: R.y + oy }, fx, { x: ox, y: oy, w: W, h: H }, null, fillOf(l), o);
-    kept = { key, made: m.made, x: m.x - ox, y: m.y - oy };
-    if (key) cache.set(l, kept);
+    kept = { key, made: m.made, x: m.x - ox, y: m.y - oy, n: ++results };
+    if (key) keep(cache, l, kept);
   }
   compose(g, kept.made, { x: kept.x + ox + o.x, y: kept.y + oy + o.y, sx: 1, sy: 1 }, o.opacity, content, o.part ?? null);
+  return true;
 }
 
 /**
@@ -261,10 +314,12 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   content: { c: HTMLCanvasElement; x: number; y: number } | null) {
   const CW = shape.canvas.width, CH = shape.canvas.height;
   // the full-size result still holds (another layer is the one changing): shown reduced, as it is
+  // (a group's is not: what it holds is drawn sharper here than a large result reduced)
   const live = previews.has(l.id);
-  const fa = !live && !l.isGroup ? fullArea(l, heldArea(l, W, H, null), W, H, o) : null;
-  const hit = fa ? cache.get(l) : undefined;
+  const fa = !live ? fullArea(l, heldArea(l, W, H, null), W, H, o) : null;
+  const hit = fa && !l.isGroup ? cache.get(l) : undefined;
   if (fa && hit && hit.key === fa.key) {
+    shownFrom.set(l, hit.n);
     compose(g, hit.made, { x: hit.x * sp.sx + sp.ox + o.x, y: hit.y * sp.sy + sp.oy + o.y, sx: sp.sx, sy: sp.sy }, o.opacity, content);
     return;
   }
@@ -280,7 +335,9 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   }
   const R = base && roomFor(base, fx, held);
   if (!R) return;
-  const key = l.isGroup || live ? '' : `${fa?.key}|${R.x},${R.y},${R.w},${R.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}`;
+  // (a group's is made of those its layers with a style were just drawn from)
+  const from = l.isGroup ? [...l.descendants()].map(x => (hasEffects(x.effects) ? shownFrom.get(x) : '')).join() : '';
+  const key = live || (l.isGroup && !fa?.key) ? '' : `${fa?.key}|${R.x},${R.y},${R.w},${R.h}|${sp.sx},${sp.sy},${sp.ox},${sp.oy}|${from}`;
   const kepts = sp.rough ? roughCache : previewCache, ph = key ? kepts.get(l) : undefined;
   let kept = ph && ph.key === key ? ph : null;
   if (!kept) {
@@ -297,9 +354,10 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
     }
     const dx = Math.floor(sp.ox), dy = Math.floor(sp.oy);
     const doc = { x: dx, y: dy, w: Math.ceil(W * sp.sx + sp.ox - 0.01) - dx, h: Math.ceil(H * sp.sy + sp.oy - 0.01) - dy, mixed: k < 1 ? 1 : 0 };
-    kept = { key, ...make(shape.canvas, R, fx, doc, bounds, fillOf(l), o) };
-    if (key) kepts.set(l, kept);
+    kept = { key, ...make(shape.canvas, R, fx, doc, bounds, fillOf(l), o), n: ++results };
+    if (key && !(l.isGroup && o.passing)) keep(kepts, l, kept);
   }
+  shownFrom.set(l, kept.n);
   compose(g, kept.made, { x: kept.x + o.x, y: kept.y + o.y, sx: 1, sy: 1 }, o.opacity, content);
 }
 
@@ -915,4 +973,8 @@ function contourLut(c: Contour): Uint8ClampedArray {
   return lut;
 }
 
-export function installEffects() { hooks.compose = composeEffects; hooks.reach = effectsReach; }
+export function installEffects() {
+  hooks.compose = composeEffects;
+  hooks.kept = (l, ...a) => composeEffects(l, null, ...a);
+  hooks.reach = effectsReach;
+}

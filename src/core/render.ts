@@ -30,18 +30,22 @@ export interface Space { w: number; h: number; sx: number; sy: number; ox: numbe
 export interface ComposeOpts {
   opacity: number; op: GlobalCompositeOperation; x: number; y: number; shape?: CanvasRenderingContext2D;
   part?: { x: number; y: number; w: number; h: number } | null;
+  /** What the layer holds was drawn otherwise than it will be once it rests (see passing): its effects are not kept. */
+  passing?: boolean;
 }
 
 /**
  * Hooks for layer style rendering, installed by the effects module. `compose` draws layer l, held by t, with its
  * effects onto g, which holds what lies below it (shadows and glows blend with that in their own modes): t at full
- * size over the document (sp null), or in space sp. `reach`: how far (document pixels) the effects reach past the
- * layer's pixels, or into them.
+ * size over the document (sp null), or in space sp. `kept`: draws group l so from what was kept of it, at full size only
+ * (false: there is nothing kept that still holds, and nothing was drawn). `reach`: how far (document pixels) the effects
+ * reach past the layer's pixels, or into them.
  */
 export const hooks: {
   compose: ((l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => void) | null;
+  kept: ((l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => boolean) | null;
   reach: ((fx: LayerEffects) => number) | null;
-} = { compose: null, reach: null };
+} = { compose: null, kept: null, reach: null };
 
 /** The space being composited into; null: the document at full size (composite(), merging, a layer rendered alone). */
 let space: Space | null = null;
@@ -93,6 +97,12 @@ function acquire(W: number, H: number): CanvasRenderingContext2D {
   return g;
 }
 
+/**
+ * How many times a layer was drawn in the preview otherwise than it will be on the frames that follow, once nothing
+ * changes it (moving, or not from its reduced copy yet): what a group's effects are made of is not kept then.
+ */
+let passing = 0;
+
 /** Where each layer was in the last preview (see moving). */
 const lastPlace = new WeakMap<Layer, string>();
 /**
@@ -105,7 +115,9 @@ function moving(l: Layer): boolean {
   if (!sp || sp.rough || sp.sx > 0.5 || sp.sy > 0.5) return false;
   const k = `${l.x},${l.y}`, was = lastPlace.get(l);
   lastPlace.set(l, k);
-  return was !== undefined && was !== k;
+  if (was === undefined || was === k) return false;
+  passing++;
+  return true;
 }
 function release(g: CanvasRenderingContext2D) {
   if (clipped.delete(g)) g.restore();
@@ -188,7 +200,7 @@ function blitLayer(g: CanvasRenderingContext2D, l: Layer, alpha: number, op: Glo
   g.globalAlpha = alpha;
   g.globalCompositeOperation = op;
   if (r?.copy && r.key === key && r.canvas === c) g.drawImage(r.copy, r.x, r.y);
-  else { g.imageSmoothingQuality = q; g.drawImage(c, u0, v0, u1 - u0, v1 - v0, dx, dy, dw, dh); }
+  else { passing++; g.imageSmoothingQuality = q; g.drawImage(c, u0, v0, u1 - u0, v1 - v0, dx, dy, dw, dh); }
   g.restore();
 }
 
@@ -453,7 +465,9 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     // (whole, not only within the part being composited again: the base's effects are made from it; on larger canvases,
     // the clipped layers too: that part is in the document's own pixels)
     if (fx) partial = null;
+    const before = passing;
     drawNode(base, shape, W, H, true, true);
+    const later = passing !== before;
     if (!grow) partial = part;
     const t = acquire(W, H);
     blitPx(t, shape.canvas, 1, 'source-over');
@@ -520,7 +534,7 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     }
     const tsp = space;
     space = outer; partial = part;
-    if (fx) hooks.compose!(base, t, g, W, H, tsp, { opacity: base.opacity, op: compositeOp(base.blend), x: grow?.x ?? 0, y: grow?.y ?? 0, shape, part: partial });
+    if (fx) hooks.compose!(base, t, g, W, H, tsp, { opacity: base.opacity, op: compositeOp(base.blend), x: grow?.x ?? 0, y: grow?.y ?? 0, shape, part: partial, passing: later });
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);
@@ -574,18 +588,20 @@ export function drawNode(l: Layer, g: CanvasRenderingContext2D, W: number, H: nu
       renderChildren(l.children, g, W, H);
       return;
     }
-    const outer = space, grow = fx ? grownFor(l, W, H) : null;
+    const outer = space, grow = fx ? grownFor(l, W, H) : null, o: ComposeOpts = { opacity, op, x: grow?.x ?? 0, y: grow?.y ?? 0, part: partial };
+    // (its effects kept from before, as nothing in it has changed: its layers need not be drawn)
+    if (fx && hooks.kept?.(l, g, W, H, grow?.sp ?? outer, o)) return;
     if (grow) space = grow.sp;
     try {
       const t = acquire(W, H);
       // (whole, not only within the part being composited again: the group's effects are made from what it holds)
-      const part = partial;
+      const part = partial, before = passing;
       if (fx) partial = null;
       try { renderChildren(l.children, t, W, H); } finally { partial = part; }
       if (masked) applyMask(t, l, W, H);
       const tsp = space;
       space = outer;
-      if (fx) hooks.compose!(l, t, g, W, H, tsp, { opacity, op, x: grow?.x ?? 0, y: grow?.y ?? 0, part: partial });
+      if (fx) hooks.compose!(l, t, g, W, H, tsp, { ...o, passing: passing !== before });
       else blitPx(g, t.canvas, opacity, op, grow?.x, grow?.y);
       release(t);
     } finally { space = outer; }

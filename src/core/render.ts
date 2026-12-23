@@ -443,6 +443,21 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
   }
 }
 
+/** Whether a layer, or anything a group holds, has a style that is drawn. */
+const styled = (l: Layer): boolean => hasEffects(l.effects) || l.children.some(styled);
+
+/**
+ * Where the clipping mask of layers `ls` is put together when only part r of the picture is composited again: on canvases
+ * of that part alone, as the preview at 100 % is of the part in view (their sides whole steps, so that the next part
+ * finds them in the pool); x, y: where they lie in the picture. Null: on canvases of the whole picture, for a style,
+ * which is made from the whole of its layer, or a part hardly smaller.
+ */
+function partSpace(r: Box, ls: Layer[], W: number, H: number): { sp: Space; x: number; y: number } | null {
+  const w = Math.ceil(r.w / ROOM_STEP) * ROOM_STEP, h = Math.ceil(r.h / ROOM_STEP) * ROOM_STEP;
+  if (w * h >= W * H || ls.some(styled)) return null;
+  return { sp: { w, h, sx: 1, sy: 1, ox: -r.x, oy: -r.y }, x: r.x, y: r.y };
+}
+
 /**
  * A clipping mask: the layers clipped to the base show only where the base's own pixels are (its effects do not
  * change that) and are drawn over them; the base's fill opacity applies to them together, so that a transparent fill
@@ -457,8 +472,8 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
 function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
   const fx = hasEffects(base.effects) && !!hooks.compose;
   const fill = base.isGroup ? 1 : base.fillOpacity;
-  const outer = space, part = partial, grow = fx ? grownFor(base, W, H) : null;
-  if (grow) space = grow.sp;
+  const outer = space, part = partial, grow = fx ? grownFor(base, W, H) : part && partSpace(part, [base, ...clips], W, H);
+  if (grow) { space = grow.sp; partial = null; }
   const level = scratchLevel++;
   try {
     const shape = acquire(W, H);

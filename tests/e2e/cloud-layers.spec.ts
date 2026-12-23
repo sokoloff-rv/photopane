@@ -107,19 +107,16 @@ test.describe('Select Subject sends only what is seen of a layer (#12692)', () =
     expect(await sent(app)).toEqual(['One']);
   });
 
-  // (two photos clipped to a frame, the frame deleted: the upper one is drawn within the lower one from then on)
-  test('a layer whose clipping base was deleted is seen within the layer left at the bottom: that one hidden, it is not sent', async ({ app }) => {
+  // (as a PSD may have it: the clipped layer at the bottom has no base, and the clipped one above is drawn within it)
+  test('a layer over a clipped one at the bottom of its group is seen within that one: that one hidden, it is not sent', async ({ app }) => {
     await picture(app, 'One');
     await app.evaluate(async fill => {
       const pp = window.__photopane;
-      await pp.addLayer({ name: 'Frame', x: 140, y: 10, width: 80, height: 80, fill: 'rgb(90,90,90)' });
-      await pp.addLayer({ name: 'Lower', x: 150, y: 20, width: 60, height: 60, fill: 'rgb(120,120,40)', clipped: true });
+      await pp.addLayer({ name: 'Lower', x: 150, y: 20, width: 60, height: 60, fill: 'rgb(120,120,40)' });
       await pp.addLayer({ name: 'Two', x: 140, y: 10, width: 80, height: 80, fill, clipped: true });
     }, rgb('Two'));
-    await group(app, 'Photos', 'Frame', 'Lower', 'Two');
-    await pick(app, 'Frame');
-    await app.evaluate(() => window.__photopane.run('deleteLayer'));
-    await setLayer(app, 'Lower', { visible: false });
+    await group(app, 'Photos', 'Lower', 'Two');
+    await setLayer(app, 'Lower', { clipped: true, visible: false });
     expect(await app.evaluate(() => Array.from(window.__photopane.pixel(180, 50)))).toEqual([255, 255, 255, 255]);
     await cloud(app);
     await pick(app, 'Two');

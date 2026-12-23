@@ -6,7 +6,7 @@ import { css } from './core/color';
 import { t, tAll, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
-import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, Arrange } from './core/ops';
+import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, releaseLeft, Arrange } from './core/ops';
 import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
@@ -400,8 +400,10 @@ export function registerCommands(app: App) {
   }, ['Ctrl+Shift+J'], () => hasPixelLayer() && !hasMask() && hasSel() && oneLayer());
   R('deleteLayer', () => {
     const d = D();
-    const sel = app.layersPanel.selected();
+    const sel = app.layersPanel.selected(), release = releaseLeft(sel);
     for (const l of sel) d.remove(l);
+    // (what was clipped to one of them is seen whole now)
+    release();
     app.layersPanel.clearMulti();
     done('cmd.deleteLayer');
   }, [], canDeleteLayers);

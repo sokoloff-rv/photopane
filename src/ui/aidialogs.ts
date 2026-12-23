@@ -1276,7 +1276,7 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
 
 /**
  * The layer a clipped one rests on: the nearest one below it that is not clipped, or the lowest one, whatever it says of
- * itself (its own base deleted, it has nothing to be clipped to, and the others are drawn within it). Null when it is
+ * itself (with no layer below, it has nothing to be clipped to, and the others are drawn within it). Null when it is
  * not clipped, or is that lowest one.
  */
 function clipBaseOf(l: Layer): Layer | null {

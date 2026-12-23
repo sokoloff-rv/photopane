@@ -16,6 +16,7 @@ import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
 import { el, normRect, Rect, rectUnion } from '../core/util';
 import { changeReach } from '../core/effects';
+import { releaseLeft } from '../core/ops';
 import { numberField, select, segmented, colorSwatch, sep, isUndoKey } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
@@ -462,10 +463,11 @@ export class TextTool extends Tool<TextOpts> {
       return;
     }
     if (!l.text || !l.text.text.trim()) {
-      const was = this.isNew && d.activeId === l.id ? this.chosen : null;
+      const was = this.isNew && d.activeId === l.id ? this.chosen : null, release = releaseLeft([l]);
       d.remove(l);
       if (was && d.find(was.activeId)) Object.assign(d, was);
-      if (!this.isNew) app.commit('cmd.deleteLayer');
+      // (what was clipped to it is released, as by Delete Layer; a new text only stood in between for a moment)
+      if (!this.isNew) { release(); app.commit('cmd.deleteLayer'); }
       else app.update('canvas', 'layers');
       return;
     }

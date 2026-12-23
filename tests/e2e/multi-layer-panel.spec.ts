@@ -1,4 +1,4 @@
-import { test, expect } from './helpers';
+import { test, expect, pixel } from './helpers';
 import type { Page, Locator } from '@playwright/test';
 
 // The Layers panel with several layers selected (Ctrl+click, Shift+click): its folder button groups them, a selected
@@ -714,5 +714,115 @@ test.describe('Select Layer Pixels with several layers selected', () => {
     const selected = (x: number) => app.evaluate(x => window.__photopane.app.doc!.selection!.mask.getContext('2d')!.getImageData(x, 20, 1, 1).data[3], x);
     // A and the half of D the mask shows; not B, C, the white between them, nor the hidden half
     expect([await selected(20), await selected(160), await selected(70), await selected(120), await selected(180)]).toEqual([255, 255, 0, 0, 0]);
+  });
+});
+
+test.describe('the layer others are clipped to', () => {
+  /** A white 120 × 60 picture; in a group a grey Frame over x 40–80 and two photos clipped to it, each wider on one side. */
+  async function framed(app: Page) {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 60 });
+      await pp.addLayer({ name: 'Frame', x: 40, y: 10, width: 40, height: 40, fill: 'rgb(128,128,128)' });
+      await pp.addLayer({ name: 'Lower', x: 20, y: 10, width: 40, height: 40, fill: 'rgb(220,40,40)', clipped: true });
+      await pp.addLayer({ name: 'Upper', x: 60, y: 10, width: 50, height: 40, fill: 'rgb(40,40,220)', clipped: true });
+    });
+    await choose(app, 'Frame', 'Lower', 'Upper');
+    await app.evaluate(() => window.__photopane.run('groupLayers'));
+    expect(await look(app)).toEqual({ clipped: ['Lower', 'Upper'], left: WHITE, right: WHITE });
+  }
+  const WHITE = [255, 255, 255, 255], RED = [220, 40, 40, 255], BLUE = [40, 40, 220, 255];
+  /** The clipped layers, and the picture where each photo reaches out of the frame. */
+  const look = async (app: Page) => {
+    await rest(app);
+    return {
+      clipped: await app.evaluate(() => window.__photopane.layers().filter(l => l.clipped).map(l => l.name)),
+      left: await pixel(app, 25, 30), right: await pixel(app, 100, 30),
+    };
+  };
+
+  const ways: [string, (app: Page) => Promise<unknown>][] = [
+    ['with the Delete key', app => app.keyboard.press('Delete')],
+    ['with the bin', app => button(app, 'Delete layer').click()],
+    ['dragged onto the bin', app => dragTo(app, 'Frame', button(app, 'Delete layer'))],
+    ['from its right-click menu', async app => {
+      await row(app, 'Frame').click({ button: 'right' });
+      await app.locator('.ctx-menu .menu-item', { hasText: 'Delete Layer' }).click();
+    }],
+  ];
+  for (const [how, remove] of ways) {
+    test(`deleted ${how}: every layer clipped to it is released and seen whole, as one step; Undo gives everything back`, async ({ app }) => {
+      await framed(app);
+      const steps = (await history(app)).index;
+      await only(app, 'Frame');
+      await rest(app);
+      await remove(app);
+      await expect.poll(() => tree(app)).toEqual(['Background', 'Group 1', '  Lower', '  Upper']);
+      await oneStep(app, steps, 'cmd.deleteLayer');
+      expect(await look(app)).toEqual({ clipped: [], left: RED, right: BLUE });
+      await expect(app.locator('.layers-list .lrow.clipped')).toHaveCount(0);
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => tree(app)).toEqual(['Background', 'Group 1', '  Frame', '  Lower', '  Upper']);
+      expect(await look(app)).toEqual({ clipped: ['Lower', 'Upper'], left: WHITE, right: WHITE });
+    });
+  }
+
+  test('deleted together with one of the layers clipped to it: the others are released; hidden with its eye, it releases none', async ({ app }) => {
+    await framed(app);
+    await only(app, 'Frame');
+    await row(app, 'Frame').locator('.lrow-eye').click();
+    await expect.poll(async () => (await layer(app, 'Frame')).visible).toBe(false);
+    expect(await look(app)).toEqual({ clipped: ['Lower', 'Upper'], left: WHITE, right: WHITE });
+    await row(app, 'Frame').locator('.lrow-eye').click();
+    await expect.poll(async () => (await layer(app, 'Frame')).visible).toBe(true);
+
+    await choose(app, 'Lower', 'Frame');
+    await app.keyboard.press('Delete');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Group 1', '  Upper']);
+    expect(await look(app)).toEqual({ clipped: [], left: WHITE, right: BLUE });
+  });
+
+  test('a text, all of it erased: what is clipped to it is released, as one step; a new text begun over it and left empty releases nothing', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 60 });
+      await pp.setTool('text', { font: 'Arial', size: 20 });
+    });
+    const at = async (x: number, y: number) => { const p = await app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const); await app.mouse.click(p.x, p.y); };
+    const typing = app.locator('.text-input-proxy');
+    await at(10, 40);
+    await expect(typing).toBeFocused();
+    await app.keyboard.type('HHHH');
+    await app.keyboard.press('Escape');
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Photo', fill: 'rgb(220,40,40)', clipped: true }));
+    const now = async () => { await rest(app); return { tree: await tree(app), clipped: (await layer(app, 'Photo')).clipped, picture: await pixel(app, 110, 8) }; };
+    const was = await now();
+    expect(was).toEqual({ tree: ['Background', 'HHHH', 'Photo'], clipped: true, picture: WHITE });
+    await only(app, 'HHHH');
+    await at(100, 15);
+    await expect(typing).toBeFocused();
+    await app.keyboard.press('Escape');
+    expect(await now()).toEqual(was);
+    const steps = (await history(app)).index;
+    await at(20, 35);
+    await expect(typing).toBeFocused();
+    await app.keyboard.press('Control+a');
+    await app.keyboard.press('Delete');
+    await app.keyboard.press('Escape');
+    expect(await now()).toEqual({ tree: ['Background', 'Photo'], clipped: false, picture: RED });
+    await oneStep(app, steps, 'cmd.deleteLayer');
+    await app.keyboard.press('Control+z');
+    await expect.poll(now).toEqual(was);
+  });
+
+  test('dragged out of its group: the layers left there are released and seen whole, as one step', async ({ app }) => {
+    await framed(app);
+    const steps = (await history(app)).index;
+    await dragTo(app, 'Frame', row(app, 'Background'), 'top');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Frame', 'Group 1', '  Lower', '  Upper']);
+    await oneStep(app, steps, 'h.reorder');
+    expect(await look(app)).toEqual({ clipped: [], left: RED, right: BLUE });
+    await app.keyboard.press('Control+z');
+    await expect.poll(async () => (await look(app)).clipped).toEqual(['Lower', 'Upper']);
   });
 });

@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers, cropDocument } from '../../src/core/ops';
+import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers, cropDocument, releaseLeft } from '../../src/core/ops';
 
 beforeAll(() => installFakeCanvas());
 
@@ -212,6 +212,21 @@ describe('Arrange with several layers (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+
     expect([ls.A.clipped, ls.C.clipped, ls.B.clipped]).toEqual([false, false, true]);
   });
 
+  it('layers left by the one they were clipped to are not clipped any more; those still on it are', () => {
+    const { d, ls } = six();
+    ls.C.clipped = ls.D.clipped = true;
+    expect(arrangeLayers(d, [ls.B], 'forward')).toBe(true);
+    expect(tree(d)).toEqual(['A', 'C', 'B', 'D', 'E', 'F']);
+    expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
+    expect(arrangeLayers(d, [ls.B], 'front')).toBe(true);
+    expect(ls.D.clipped).toBe(false);
+    // (moved together, they stay as they were)
+    ls.F.clipped = true;
+    expect(arrangeLayers(d, [ls.E, ls.F], 'back')).toBe(true);
+    expect(tree(d)).toEqual(['E', 'F', 'A', 'C', 'D', 'B']);
+    expect(ls.F.clipped).toBe(true);
+  });
+
   it('each moves among the layers of its own group, and a group with what it holds', () => {
     const { d, ls } = six();
     const g = group(d, 'G', ls.B, ls.C, ls.D);
@@ -269,14 +284,46 @@ describe('Layers dragged together in the Layers panel', () => {
     expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
   });
 
-  it('nor one left at the bottom of its group when its base is dragged out', () => {
+  it('nor those left in their group when their base is dragged out; a clipped layer dragged on its own changes no other', () => {
     const { d, ls } = five();
     const g = group(d, 'G', ls.B, ls.C, ls.D);
     ls.C.clipped = ls.D.clipped = true;
     expect(moveLayers(d, [ls.B], ls.E, 'above')).toBe(true);
     expect(tree(d)).toEqual(['A', 'G', '  C', '  D', 'E', 'B']);
     expect(g.children[0]).toBe(ls.C);
-    expect([ls.C.clipped, ls.D.clipped]).toEqual([false, true]);
+    expect([ls.C.clipped, ls.D.clipped]).toEqual([false, false]);
+
+    const two = five();
+    for (const n of ['C', 'D', 'E']) two.ls[n].clipped = true;
+    expect(moveLayers(two.d, [two.ls.C], two.ls.E, 'above')).toBe(true);
+    expect(tree(two.d)).toEqual(['A', 'B', 'D', 'E', 'C']);
+    expect(['C', 'D', 'E'].map(n => two.ls[n].clipped)).toEqual([true, true, true]);
+    // the base with one of them, away from the others: that one stays clipped to it
+    expect(moveLayers(two.d, [two.ls.B, two.ls.E], two.ls.A, 'below')).toBe(true);
+    expect(tree(two.d)).toEqual(['B', 'E', 'A', 'D', 'C']);
+    expect(['C', 'D', 'E'].map(n => two.ls[n].clipped)).toEqual([false, false, true]);
+  });
+});
+
+describe('Layers deleted', () => {
+  const after = (clipped: string[], gone: string[]) => {
+    const { d, ls } = doc(['A', '#f00', 0, 5], ['B', '#0f0', 5, 10], ['C', '#00f', 10, 15], ['D', '#ff0', 15, 20], ['E', '#0ff', 20, 25]);
+    for (const n of clipped) ls[n].clipped = true;
+    const list = gone.map(n => ls[n]), release = releaseLeft(list);
+    for (const l of list) d.remove(l);
+    release();
+    return d.root.children.map(l => l.name + (l.clipped ? ' clipped' : ''));
+  };
+  it('release every layer clipped to one of them, and no other', () => {
+    expect(after(['C', 'D'], ['B'])).toEqual(['A', 'C', 'D', 'E']);
+    // some of the clipped ones deleted with their base, or two bases at once
+    expect(after(['C', 'D'], ['B', 'C'])).toEqual(['A', 'D', 'E']);
+    expect(after(['B', 'D', 'E'], ['A', 'C'])).toEqual(['B', 'D', 'E']);
+    // one of the clipped ones, or a layer beside them
+    expect(after(['C', 'D'], ['C'])).toEqual(['A', 'B', 'D clipped', 'E']);
+    expect(after(['C', 'D'], ['A'])).toEqual(['B', 'C clipped', 'D clipped', 'E']);
+    // (the lowest one is a base, whatever it says of itself)
+    expect(after(['A', 'B'], ['A'])).toEqual(['B', 'C', 'D', 'E']);
   });
 });
 

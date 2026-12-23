@@ -40,6 +40,28 @@ export function duplicateLayers(d: Doc, layers: Layer[], suffix = ''): [Layer, L
   return pairs;
 }
 
+/** The layers clipped to `l`: the clipped ones right above it (none when it is clipped itself, to a layer below it). */
+function clippedTo(l: Layer): Layer[] {
+  const s = l.parent?.children ?? [], at = s.indexOf(l), out: Layer[] = [];
+  if (at === 0 || !l.clipped) for (let k = at + 1; s[k]?.clipped; k++) out.push(s[k]);
+  return out;
+}
+
+/**
+ * For layers about to be deleted or moved: the function returned, called after, releases each layer that was clipped to
+ * one of them and is not any more, so that it is seen whole. (Left clipped, it would be cut to whatever layer is under
+ * it now, one nobody chose for it.)
+ */
+export function releaseLeft(layers: Layer[]): () => void {
+  const held = layers.map(l => [l, clippedTo(l)] as const);
+  return () => {
+    for (const [l, was] of held) {
+      const now = clippedTo(l);
+      for (const c of was) if (c.clipped && !now.includes(c)) { c.clipped = false; c.touch(); }
+    }
+  };
+}
+
 /** How layers go up or down their stack (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+[). */
 export type Arrange = 'front' | 'forward' | 'backward' | 'back';
 
@@ -55,7 +77,8 @@ function unclipBottom(stacks: Iterable<Layer>) {
  * The layers selected in the Layers panel (in stack order, none inside another) moved up or down among the layers of
  * their own group, each group of them on its own: one step up or down, or to the top or the bottom of it. They keep
  * their order and none goes past another: one at the top (or the bottom) stays there, and those right under it (or
- * over it) stay too. A layer left at the bottom of its stack is not clipped any more. Returns whether anything moved.
+ * over it) stay too. A layer left at the bottom of its stack, or by the layer it was clipped to, is not clipped any
+ * more. Returns whether anything moved.
  */
 export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
   const byParent = new Map<Layer, Layer[]>();
@@ -66,6 +89,7 @@ export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
     if (a) a.push(l); else byParent.set(p, [l]);
   }
   let moved = false;
+  const release = releaseLeft(layers);
   for (const [p, ls] of byParent) {
     const before = [...p.children], kids = p.children, set = new Set(ls);
     // (in the group's order, bottom to top)
@@ -85,7 +109,7 @@ export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
     }
     if (kids.some((l, i) => l !== before[i])) moved = true;
   }
-  if (moved) { unclipBottom(byParent.keys()); d.invalidate(); }
+  if (moved) { release(); unclipBottom(byParent.keys()); d.invalidate(); }
   return moved;
 }
 
@@ -93,19 +117,20 @@ export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
  * Layers dragged in the Layers panel (in stack order, none inside another) put down together, in their order: right
  * above or below `target`, among the layers of its group, or at the top of the group `target` ('into'). One that is
  * the target or holds it stays where it is (a group does not go into itself). A layer left at the bottom of its stack
- * (one moved there, or one whose base was moved away) is not clipped any more. Returns whether anything moved.
+ * (one moved there), or by the layer it was clipped to, is not clipped any more. Returns whether anything moved.
  */
 export function moveLayers(d: Doc, layers: Layer[], target: Layer, where: 'above' | 'below' | 'into'): boolean {
   const holds = (l: Layer) => { for (let p: Layer | null = target; p; p = p.parent) if (p === l) return true; return false; };
   const ls = layers.filter(l => l.parent && !holds(l));
   const parent = where === 'into' ? target : target.parent;
   if (!ls.length || !parent) return false;
-  const was = ls.map(l => [l.parent!, l.parent!.children.indexOf(l)] as const);
+  const was = ls.map(l => [l.parent!, l.parent!.children.indexOf(l)] as const), release = releaseLeft(ls);
   for (const l of ls) { const p = l.parent!; p.children.splice(p.children.indexOf(l), 1); }
   const i = where === 'into' ? parent.children.length : parent.children.indexOf(target) + (where === 'above' ? 1 : 0);
   parent.children.splice(i, 0, ...ls);
   for (const l of ls) l.parent = parent;
   if (ls.every((l, k) => l.parent === was[k][0] && l.parent!.children.indexOf(l) === was[k][1])) return false;
+  release();
   unclipBottom(new Set([parent, ...was.map(w => w[0])]));
   d.invalidate();
   return true;

@@ -38,19 +38,22 @@ jobs:
       - name: Unit tests
         run: npm test
 
-  # each browser on a machine of its own, WebKit, three times slower there, on two: together they took over 50 minutes by
-  # the end of December 2026, and runs that long were stopped from outside more than once
+  # each browser on a machine of its own, WebKit, three times slower there, on four: about 20 minutes for the longest part
+  # (December 2026). The tests give up some minutes before the job does (globalTimeout in playwright.config.ts): cut off
+  # at the job's end, they would say nothing of what they were at
   browser:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - { browser: chromium, part: 1, of: 1 }
-          - { browser: webkit, part: 1, of: 2 }
-          - { browser: webkit, part: 2, of: 2 }
+          - { browser: webkit, part: 1, of: 4 }
+          - { browser: webkit, part: 2, of: 4 }
+          - { browser: webkit, part: 3, of: 4 }
+          - { browser: webkit, part: 4, of: 4 }
     name: browser (${{ matrix.browser }} ${{ matrix.part }} of ${{ matrix.of }})
     steps:
       - uses: actions/checkout@v4

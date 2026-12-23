@@ -14,7 +14,9 @@ export default defineConfig({
   retries: ci ? 1 : 0,
   workers: ci ? 2 : undefined,
   timeout: 60_000,
-  reporter: ci ? [['github'], ['list']] : 'list',
+  // (less than the job's timeout-minutes in .github/workflows/tests.yml)
+  globalTimeout: ci ? 35 * 60_000 : undefined,
+  reporter: ci ? [['github'], ['list'], ['./tests/e2e/watch-reporter.ts']] : 'list',
   use: {
     baseURL: `http://localhost:${port}`,
     viewport: { width: 1440, height: 900 },

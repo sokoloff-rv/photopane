@@ -60,6 +60,10 @@ const shownSince = (app: Page, by: number) => app.evaluate(by => {
 }, by);
 
 test.describe('Free Transform: thin details in strong perspective', () => {
+  // one after another: on a large picture WebKit takes some 3 GB for each, and two of them side by side is where
+  // GitHub's machine was stopped, more than once
+  test.describe.configure({ mode: 'default' });
+
   for (const one of [false, true]) {
     test(`a line 1 px wide, squeezed tenfold, stays after Enter as the preview shows it${one ? ' (in the same layer as what is around it)' : ''}`, async ({ app }) => {
       // a transparent 1500 × 1800 picture: a grey rectangle 1250 × 1600 at (100, 100), and a red line 1 × 300 at

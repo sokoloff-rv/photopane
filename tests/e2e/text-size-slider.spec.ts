@@ -536,6 +536,56 @@ test.describe('the number fields of the Type tool', () => {
     expect(await app.evaluate(() => window.__photopane.app.doc!.active!.text!.leading)).toBe(1.5);
   });
 
+  // (the list lost the keyboard with the first one)
+  for (const edited of [false, true]) test(`each arrow key in the list of weights reached with Tab picks the next one${edited ? ', with a text edited too' : ''}; Ctrl+Z there undoes it, and after a choice with the mouse the list lets the keys go`, async ({ app }) => {
+    await build(app);
+    if (edited) { await app.keyboard.press('Enter'); await inText(app); }
+    const list = app.locator('.optionsbar .weight-select');
+    const weights = () => app.evaluate(() => { const t = window.__photopane.app.doc!.active!.text!; return [t.weight ?? 400, t.bold]; });
+    const n = await steps(app);
+    await field(app).locator('.num-input').click();
+    await app.keyboard.press('Shift+Tab');
+    await expect(list).toBeFocused();
+    for (const [i, w] of [500, 600, 700].entries()) {
+      // (held down it chooses once)
+      for (let k = 0; k <= i; k++) await app.keyboard.down('ArrowDown');
+      await app.keyboard.up('ArrowDown');
+      await settle(app);
+      await app.waitForTimeout(50);
+      expect(await weights()).toEqual([w, w >= 600]);
+      await expect(list).toHaveValue(String(w));
+      await expect(list).toBeFocused();
+      expect(await steps(app)).toBe(edited ? n : n + i + 1);
+    }
+    await expectWhole(app);
+    if (edited) {
+      // (the text goes on from there, and the whole edit is one step)
+      await field(app).locator('.num-input').click();
+      await app.keyboard.press('Enter');
+      await inText(app);
+    } else {
+      await undo(app);
+      expect(await weights()).toEqual([600, true]);
+      await expect(list).toHaveValue('600');
+      expect(await steps(app)).toBe(n + 2);
+    }
+    // (opened with a click; what is chosen in a native list is told by its `change` alone)
+    await list.click();
+    await list.selectOption('300');
+    await settle(app);
+    expect(await weights()).toEqual([300, false]);
+    await expect(list).not.toBeFocused();
+    if (edited) {
+      await inText(app);
+      await app.keyboard.press('Escape');
+      expect(await steps(app)).toBe(n + 1);
+    } else {
+      expect(await steps(app)).toBe(n + 3);
+      await app.keyboard.press('v');
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().id)).toBe('move');
+    }
+  });
+
   // (a finger's drag that the browser takes to scroll with ends so)
   test('a drag on a label cut short is one Undo step as far as it came, and the next change counts', async ({ app }) => {
     await build(app);

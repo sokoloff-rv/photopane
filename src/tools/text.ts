@@ -14,7 +14,7 @@ import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
 import { el, normRect, Rect, rectUnion } from '../core/util';
 import { changeReach } from '../core/effects';
-import { numberField, select, segmented, colorSwatch, sep } from '../ui/controls';
+import { numberField, select, segmented, colorSwatch, sep, isUndoKey } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
 import { toast, dialogOpen } from '../ui/dialog';
@@ -658,9 +658,23 @@ export class TextTool extends Tool<TextOpts> {
     const weights = [100, 200, 300, 400, 500, 600, 700, 800, 900];
     const weightSel = select(weights.map(v => ({ value: String(v), label: t('opt.weight' + v) })), String(weights.includes(w) ? w : Math.round(w / 100) * 100), v => {
       const n = +v;
-      this.setStyle({ weight: n, bold: n >= 600, psName: undefined, fauxBold: undefined });
+      // (the options are not drawn anew for it, as for a number: the list has the keyboard for the next arrow key too.
+      // After a choice with the mouse it gives it up)
+      this.slide({ weight: n, bold: n >= 600, psName: undefined, fauxBold: undefined }, true);
+      if (byMouse) weightSel.blur();
+      chosen = true;
     }, 'weight-select');
     weightSel.title = t('opt.weight');
+    let byMouse = false, chosen = false;
+    weightSel.addEventListener('pointerdown', () => { byMouse = true; });
+    // (a key held down chooses once, as in the list of blend modes; Ctrl+Z after a choice undoes it)
+    weightSel.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') byMouse = false;
+      if (e.repeat && e.key !== 'Tab') e.preventDefault();
+      if (!chosen || !isUndoKey(e)) return;
+      e.preventDefault(); e.stopPropagation();
+      app.run(e.shiftKey || e.code === 'KeyY' ? 'redo' : 'undo');
+    });
     weightSel.addEventListener('mousedown', e => e.stopPropagation());
     return [
       fontSel,

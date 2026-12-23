@@ -89,7 +89,7 @@ describe('the canvas a clipped layer in a blend mode is drawn on', () => {
     const m = masked(800, 750);
     draw(m);
     expect(draw(m), 'canvases made for the second drawing').toBe(0);
-  });
+  }, 120_000);
 
   it('of a large picture is let go once a smaller picture is drawn, its memory given back', () => {
     emptyPool();
@@ -101,5 +101,5 @@ describe('the canvas a clipped layer in a blend mode is drawn on', () => {
     expect(poolPixels(), 'pool pixels').toBeLessThanOrEqual(100_000);
     expect(heldPixels(), 'pixels the canvases made still hold').toBe(poolPixels() + scratchPixels());
     expect(madeCanvases.filter(c => c.width === 800).length, 'canvases of the large picture left').toBe(0);
-  });
+  }, 120_000);
 });

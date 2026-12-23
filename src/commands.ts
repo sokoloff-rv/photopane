@@ -359,7 +359,7 @@ export function registerCommands(app: App) {
     d.invalidate();
     done('cmd.ungroup');
   }, ['Ctrl+Shift+G'], () => app.layersPanel.chosen().some(l => l.isGroup));
-  // each layer selected in the panel copied right above itself, as one step; the copies are selected after, the copy
+  // each layer selected in the panel copied (see duplicateLayers for where the copies go), as one step; the copies are selected after, the copy
   // of the active layer active
   R('duplicate', () => {
     const d = D(), act = A();

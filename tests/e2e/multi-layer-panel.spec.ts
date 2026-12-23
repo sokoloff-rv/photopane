@@ -815,6 +815,35 @@ test.describe('the layer others are clipped to', () => {
     await expect.poll(now).toEqual(was);
   });
 
+  // (it came between them and the frame: an empty one hid both photos)
+  test('chosen, and a layer added over it, in every way: it goes above all that is clipped to it, and those stay as they were', async ({ app }) => {
+    test.setTimeout(120_000);   // (seven documents)
+    const click = async (x: number, y: number) => { const p = await app.evaluate(([x, y]) => window.__photopane.toScreen(x, y), [x, y] as const); await app.mouse.click(p.x, p.y); };
+    const ways: [string, string, () => Promise<unknown>][] = [
+      ['New Layer', 'Layer 1', () => button(app, 'New layer').click()],
+      ['New Group', 'Group 2', () => app.evaluate(() => window.__photopane.run('newGroup'))],
+      ['Duplicate', 'Frame copy', () => app.keyboard.press('Control+j')],
+      ['a piece copied', 'Layer 1', async () => { await app.evaluate(() => window.__photopane.select({ rect: [45, 15, 10, 10] })); await app.keyboard.press('Control+j'); }],
+      ['a picture placed', 'photo', async () => { const file = await app.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 8; c.getContext('2d')!.fillRect(0, 0, 8, 8); return c.toDataURL('image/png').split(',')[1]; }); await app.evaluate(b => window.__photopane.openFile(b, 'photo.png', { place: true }), file); }],
+      ['a shape', 'Rectangle 1', async () => {
+        await app.evaluate(() => window.__photopane.setTool('shape', { kind: 'rect', fill: true, strokeWidth: 0, radius: 0, layer: 'new' }));
+        const [a, b] = await app.evaluate(() => [window.__photopane.toScreen(45, 15), window.__photopane.toScreen(60, 30)]);
+        await app.mouse.move(a.x, a.y); await app.mouse.down(); await app.mouse.move(b.x, b.y, { steps: 3 }); await app.mouse.up();
+      }],
+      ['a text', 'Hi', async () => { await app.evaluate(() => window.__photopane.setTool('text', { font: 'Arial', size: 10 })); await click(45, 30); await app.keyboard.type('Hi'); await app.keyboard.press('Escape'); }],
+    ];
+    for (const [how, added, add] of ways) {
+      await app.evaluate(async () => { await window.__photopane.closeAll(); await window.__photopane.setTool('move'); });
+      await framed(app);
+      await only(app, 'Frame');
+      await add();
+      await expect.poll(() => tree(app), how).toEqual(['Background', 'Group 1', '  Frame', '  Lower', '  Upper', '  ' + added]);
+      expect((await chosen(app)).names, how).toEqual([added]);
+      expect((await look(app)).clipped, how).toEqual(['Lower', 'Upper']);
+      expect((await look(app)).left, how).toEqual(WHITE);
+    }
+  });
+
   test('dragged out of its group: the layers left there are released and seen whole, as one step', async ({ app }) => {
     await framed(app);
     const steps = (await history(app)).index;

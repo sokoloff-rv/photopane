@@ -25,15 +25,25 @@ export function cloneLayer(l: Layer, suffix = ''): Layer {
 
 /**
  * Duplicate: a copy of each of these layers and groups (the layers selected in the Layers panel, none inside another)
- * right above its original, in its group. Copies of layers linked with each other are linked with each other, in a
+ * right above its original, in its group; of one that others are clipped to, above them all, and the copies of those go
+ * with it, clipped to it. Copies of layers linked with each other are linked with each other, in a
  * link group of their own; a copy is not linked with its original (see relinkCopies). Returns each layer with its copy.
  */
 export function duplicateLayers(d: Doc, layers: Layer[], suffix = ''): [Layer, Layer][] {
   const pairs = layers.map(l => [l, copyLayer(l, suffix)] as [Layer, Layer]);
   relinkCopies(pairs);
+  const copies = new Map(pairs);
   for (const [l, c] of pairs) {
-    const p = l.parent!;
-    p.children.splice(p.children.indexOf(l) + 1, 0, c);
+    const p = l.parent!, s = p.children, own = s.indexOf(l);
+    // (the layer it is clipped to, and that one's copy, made already: a base is lower)
+    let b = own;
+    while (b > 0 && s[b].clipped) b--;
+    const base = b < own ? copies.get(s[b]) : undefined;
+    let at = base ? s.indexOf(base) + 1 : own + 1;
+    if (base || b === own) while (s[at]?.clipped) at++;
+    // (the lowest of its stack may be marked clipped, in a PSD, with nothing under it: its copy has something there)
+    if (b === own) c.clipped = false;
+    s.splice(at, 0, c);
     c.parent = p;
   }
   d.invalidate();

@@ -367,8 +367,8 @@ export const GUIDE: GuideSection[] = [
       {
         t: ['Обтравочная маска', 'Clipping mask'], k: 'Ctrl+Alt+G',
         d: [
-          'Показывает слой только там, где непрозрачен слой под ним. Так внутрь букв или вырезанного предмета кладут текстуру, тень или цвет. Чтобы включить или снять её, нажмите Ctrl+Alt+G или кликните по слою правой кнопкой мыши и выберите «Создать / отменить обтравочную маску».',
-          'Shows a layer only where the layer under it isn\'t transparent. This is how you put a texture, a shadow, or a color inside letters or a cutout object. To turn it on or off, press Ctrl+Alt+G, or right-click the layer and choose Create / Release Clipping Mask.',
+          'Показывает слой только там, где непрозрачен слой под ним. Так внутрь букв или вырезанного предмета кладут текстуру, тень или цвет. Чтобы включить или снять её, нажмите Ctrl+Alt+G или кликните по слою правой кнопкой мыши и выберите «Создать / отменить обтравочную маску».\n\nК одному слою можно прикрепить сразу несколько. Если выбрать его и добавить новый слой, тот встанет над всеми прикреплёнными. А если удалить его, прикреплённые слои открепятся и будут видны целиком.',
+          'Shows a layer only where the layer under it isn\'t transparent. This is how you put a texture, a shadow, or a color inside letters or a cutout object. To turn it on or off, press Ctrl+Alt+G, or right-click the layer and choose Create / Release Clipping Mask.\n\nSeveral layers can be clipped to the same one. If you select that layer and add a new one, it goes above all the clipped ones. If you delete it, the clipped layers are released and shown whole.',
         ],
       },
       {

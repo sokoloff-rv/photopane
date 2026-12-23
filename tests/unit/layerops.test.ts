@@ -227,6 +227,36 @@ describe('Arrange with several layers (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+
     expect(ls.F.clipped).toBe(true);
   });
 
+  it('a layer added over the one others are clipped to goes above them all; over a clipped one, right above it', () => {
+    const { d, ls } = six();
+    ls.C.clipped = ls.D.clipped = true;
+    const add = (ref: Layer, name: string) => { d.add(newRasterLayer(name, 1, 1), ref, false); return tree(d); };
+    expect(add(ls.B, 'n')).toEqual(['A', 'B', 'C', 'D', 'n', 'E', 'F']);
+    expect(d.active!.name).toBe('n');
+    expect(add(ls.C, 'm')).toEqual(['A', 'B', 'C', 'm', 'D', 'n', 'E', 'F']);
+    // (at the bottom, marked clipped with nothing below it: it is the one the others are clipped to)
+    ls.A.clipped = ls.B.clipped = true;
+    expect(add(ls.A, 'k')).toEqual(['A', 'B', 'C', 'k', 'm', 'D', 'n', 'E', 'F']);
+  });
+
+  it('duplicated, the one others are clipped to gets its copy above them all, and the copies of those go with it', () => {
+    const copy = (...names: ('B' | 'C' | 'D' | 'E')[]) => {
+      const { d, ls } = six();
+      ls.C.clipped = ls.D.clipped = true;
+      duplicateLayers(d, names.map(n => ls[n]), "'");
+      return d.root.children.map(l => l.name + (l.clipped ? '*' : ''));
+    };
+    expect(copy('B')).toEqual(['A', 'B', 'C*', 'D*', "B'", 'E', 'F']);
+    expect(copy('B', 'C', 'D')).toEqual(['A', 'B', 'C*', 'D*', "B'", "C'*", "D'*", 'E', 'F']);
+    expect(copy('B', 'D', 'E')).toEqual(['A', 'B', 'C*', 'D*', "B'", "D'*", 'E', "E'", 'F']);
+    expect(copy('C', 'D')).toEqual(['A', 'B', 'C*', "C'*", 'D*', "D'*", 'E', 'F']);
+    // (the lowest one marked clipped: its copy is the base of the second stack, clipped to nothing)
+    const { d, ls } = six();
+    ls.A.clipped = ls.B.clipped = true;
+    duplicateLayers(d, [ls.A, ls.B], "'");
+    expect(d.root.children.map(l => l.name + (l.clipped ? '*' : ''))).toEqual(['A*', 'B*', "A'", "B'*", 'C', 'D', 'E', 'F']);
+  });
+
   it('each moves among the layers of its own group, and a group with what it holds', () => {
     const { d, ls } = six();
     const g = group(d, 'G', ls.B, ls.C, ls.D);

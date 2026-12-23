@@ -11,13 +11,23 @@ import type { Page } from '@playwright/test';
  */
 
 /**
+ * With `on`, the window waits as long as it takes for an answer that comes by itself: on a busy machine one of a few
+ * milliseconds took longer than the wait (CLIP_WAIT_MS, 400), and its preset came last, as that of a slow answer does.
+ */
+const patient = (page: Page, on: boolean) => page.evaluate(on => {
+  const w = window as any, real: typeof setTimeout = (w.__realTimeout ??= window.setTimeout.bind(window));
+  w.setTimeout = on ? (f: TimerHandler, ms?: number, ...rest: unknown[]) => real(f, ms === 400 ? 20_000 : ms, ...rest) : real;
+}, on);
+
+/**
  * The browser's clipboard, replaced in the page where the app reads it: what it holds (a w × h PNG, text only, or
  * 'refused': reading fails, as when Safari's Paste button is dismissed), whether reading it is allowed already
  * (`allowed`: the permission query answers 'granted'; otherwise the browser's own answer stays: 'prompt' in Chromium,
  * an error in WebKit), and `held`: the answer waits until `window.__releaseClipboard()`. Counts the reads in
  * `window.__clipboardReads`.
  */
-function clipboard(page: Page, o: { holds: [number, number] | 'text' | 'refused'; allowed?: boolean; held?: boolean }) {
+async function clipboard(page: Page, o: { holds: [number, number] | 'text' | 'refused'; allowed?: boolean; held?: boolean }) {
+  await patient(page, !o.held);
   return page.evaluate(async ({ holds, allowed, held }) => {
     const w = window as any;
     let blob: Blob | null = null;
@@ -442,7 +452,8 @@ test.describe('New Document and the clipboard', () => {
  * decode, of a size not known), 'other' (text), 'nothing', or fails ('fails': held by another program). `held`: the
  * answer waits until `window.__releaseApp()`. The commands sent are recorded in `window.__sent`.
  */
-function desktopApp(page: Page, o: { answer: { width: number; height: number } | 'undecoded' | 'other' | 'nothing' | 'fails'; held?: boolean }) {
+async function desktopApp(page: Page, o: { answer: { width: number; height: number } | 'undecoded' | 'other' | 'nothing' | 'fails'; held?: boolean }) {
+  await patient(page, !o.held);
   return page.evaluate(({ answer, held }) => {
     const w = window as any;
     const sent: string[] = (w.__sent = []);

@@ -227,6 +227,25 @@ describe('Arrange with several layers (Ctrl+], Ctrl+[, Ctrl+Shift+], Ctrl+Shift+
     expect(ls.F.clipped).toBe(true);
   });
 
+  it('one taken up or down past a clipping mask of others goes past the whole of it, and that one stays as it was', () => {
+    const marks = (d: Doc) => d.root.children.map(l => l.name + (l.clipped ? '*' : ''));
+    const { d, ls } = six();
+    ls.C.clipped = ls.D.clipped = true;
+    expect(arrangeLayers(d, [ls.A], 'forward')).toBe(true);
+    expect(marks(d)).toEqual(['B', 'C*', 'D*', 'A', 'E', 'F']);
+    expect(arrangeLayers(d, [ls.A], 'backward')).toBe(true);
+    expect(marks(d)).toEqual(['A', 'B', 'C*', 'D*', 'E', 'F']);
+    // two at once, and a clipping mask of its own taken past another
+    expect(arrangeLayers(d, [ls.E, ls.F], 'backward')).toBe(true);
+    expect(marks(d)).toEqual(['A', 'E', 'F', 'B', 'C*', 'D*']);
+    ls.F.clipped = true;
+    expect(arrangeLayers(d, [ls.E, ls.F], 'forward')).toBe(true);
+    expect(marks(d)).toEqual(['A', 'B', 'C*', 'D*', 'E', 'F*']);
+    // the base itself: what it leaves behind is released, as decided
+    expect(arrangeLayers(d, [ls.B], 'forward')).toBe(true);
+    expect(marks(d)).toEqual(['A', 'C', 'B', 'D*', 'E', 'F*']);
+  });
+
   it('a layer added over the one others are clipped to goes above them all; over a clipped one, right above it', () => {
     const { d, ls } = six();
     ls.C.clipped = ls.D.clipped = true;

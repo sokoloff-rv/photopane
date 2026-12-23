@@ -85,7 +85,8 @@ function unclipBottom(stacks: Iterable<Layer>) {
 
 /**
  * The layers selected in the Layers panel (in stack order, none inside another) moved up or down among the layers of
- * their own group, each group of them on its own: one step up or down, or to the top or the bottom of it. They keep
+ * their own group, each group of them on its own: one step up or down (a clipping mask of others counts as one), or to
+ * the top or the bottom of it. They keep
  * their order and none goes past another: one at the top (or the bottom) stays there, and those right under it (or
  * over it) stay too. A layer left at the bottom of its stack, or by the layer it was clipped to, is not clipped any
  * more. Returns whether anything moved.
@@ -109,12 +110,18 @@ export function arrangeLayers(d: Doc, layers: Layer[], how: Arrange): boolean {
       kids.splice(0, kids.length, ...(how === 'front' ? [...rest, ...mine] : [...mine, ...rest]));
     } else {
       // from the end they move towards, each at most one step and never past the one moved before it
-      const up = how === 'forward';
-      let limit = up ? kids.length - 1 : 0;
-      for (const l of up ? [...mine].reverse() : mine) {
-        const i = kids.indexOf(l), j = up ? Math.min(i + 1, limit) : Math.max(i - 1, limit);
-        if (j !== i) { kids.splice(i, 1); kids.splice(j, 0, l); }
-        limit = up ? j - 1 : j + 1;
+      const up = how === 'forward', baseOf = (l: Layer) => { let k = kids.indexOf(l); while (k > 0 && kids[k].clipped) k--; return kids[k]; };
+      // (never left inside a clipping mask of others, between its base and what is clipped to it: past the whole of it)
+      const others = kids.filter(l => l.clipped && !set.has(l)).map(l => [l, baseOf(l)] as const);
+      for (let went = true; went;) {
+        went = false;
+        let limit = up ? kids.length - 1 : 0;
+        for (const l of up ? [...mine].reverse() : mine) {
+          const i = kids.indexOf(l), j = up ? Math.min(i + 1, limit) : Math.max(i - 1, limit);
+          if (j !== i) { kids.splice(i, 1); kids.splice(j, 0, l); went = true; }
+          limit = up ? j - 1 : j + 1;
+        }
+        if (!others.some(([l, base]) => { const b = baseOf(l); return b !== base && set.has(b); })) break;
       }
     }
     if (kids.some((l, i) => l !== before[i])) moved = true;

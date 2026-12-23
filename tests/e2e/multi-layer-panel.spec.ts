@@ -815,6 +815,21 @@ test.describe('the layer others are clipped to', () => {
     await expect.poll(now).toEqual(was);
   });
 
+  test('another layer taken past them with Ctrl+] and Ctrl+[ goes past them all, and they stay clipped', async ({ app }) => {
+    await framed(app);
+    await app.evaluate(async () => { await window.__photopane.setTool('move'); await window.__photopane.setActiveLayer(window.__photopane.layers().find(l => l.name === 'Frame')!.id); });
+    await app.evaluate(async () => { const pp = window.__photopane, d = pp.app.doc!; const star = await pp.addLayer({ name: 'Star', x: 0, y: 0, width: 5, height: 5, fill: 'rgb(0,0,0)' }); d.move(d.find(star.id)!, d.find(star.id)!.parent!, 0); await pp.settle(); });
+    await only(app, 'Star');
+    const steps = (await history(app)).index;
+    await app.keyboard.press('Control+]');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Group 1', '  Frame', '  Lower', '  Upper', '  Star']);
+    await expect.poll(async () => (await history(app)).index).toBe(steps + 1);
+    expect(await look(app)).toEqual({ clipped: ['Lower', 'Upper'], left: WHITE, right: WHITE });
+    await app.keyboard.press('Control+[');
+    await expect.poll(() => tree(app)).toEqual(['Background', 'Group 1', '  Star', '  Frame', '  Lower', '  Upper']);
+    expect(await look(app)).toEqual({ clipped: ['Lower', 'Upper'], left: WHITE, right: WHITE });
+  });
+
   // (it came between them and the frame: an empty one hid both photos)
   test('chosen, and a layer added over it, in every way: it goes above all that is clipped to it, and those stay as they were', async ({ app }) => {
     test.setTimeout(120_000);   // (seven documents)

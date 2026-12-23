@@ -1,6 +1,7 @@
 import { app } from '../app';
 import { t, tAll } from '../i18n';
 import { Tool, PEvent } from './tool';
+import type { Doc } from '../core/document';
 import { Layer, TextData, defaultText, CharStyle, numberedName, hasEffects } from '../core/layer';
 import {
   layoutText, renderTextLayer, COMMON_FONTS, baselineOffset, styleAt, applyStyle, applyStyleAll, textEdited,
@@ -244,12 +245,17 @@ export class TextTool extends Tool<TextOpts> {
     const l = new Layer('text', numberedName(d.root, t('tool.text'), tAll('tool.text')));
     l.text = td;
     renderTextLayer(l);
+    const { activeId, editMask, picked } = d;
+    this.chosen = { activeId, editMask, picked };
     d.add(l);
     app.layersPanel.clearMulti();
     this.isNew = true;
     this.startEditor(l);
     app.update('canvas', 'layers', 'overlay');
   }
+
+  /** What was chosen in the Layers panel before a new text was begun: it is again, if nothing is typed. */
+  private chosen: Pick<Doc, 'activeId' | 'editMask' | 'picked'> | null = null;
 
   /** Start editing an existing text layer. */
   edit(l: Layer) {
@@ -436,7 +442,9 @@ export class TextTool extends Tool<TextOpts> {
     this.closeEditor();
     const d = app.doc!;
     if (!l.text || !l.text.text.trim()) {
+      const was = this.isNew && d.activeId === l.id ? this.chosen : null;
       d.remove(l);
+      if (was && d.find(was.activeId)) Object.assign(d, was);
       if (!this.isNew) app.commit('cmd.deleteLayer');
       else app.update('canvas', 'layers');
       return;

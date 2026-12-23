@@ -1,4 +1,4 @@
-import { test, expect } from './helpers';
+import { test, expect, clickAt } from './helpers';
 import type { Page } from '@playwright/test';
 
 /*
@@ -288,4 +288,50 @@ test('where each frame takes long, letters typed one after another still show in
   await expectAsWhole(app, 'at rest');
   expect(await app.evaluate(() => window.__photopane.screenPixels().live)).toBe(false);
   expect(await wholeRedraws(app)).toBe(0);
+});
+
+// (the layer above the one chosen before was chosen then, and the next brush stroke went on that)
+test.describe('a new text left with nothing typed', () => {
+  const chosen = (app: Page) => app.evaluate(() => { const d = window.__photopane.app.doc!; return { active: d.active?.name, mask: d.editMask, picked: d.layers.filter(l => d.picked.has(l.id)).map(l => l.name) }; });
+  const begin = async (app: Page) => {
+    await app.keyboard.press('t');
+    await clickAt(app, 150, 150);
+    await expect(app.locator('.text-input-proxy')).toBeFocused();
+    expect((await chosen(app)).active).toBe('Type 1');
+  };
+  test('leaves the layers chosen as they were, whatever ends it: one of them, its mask, several', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 300, height: 200, background: '#ffffff' });
+      for (const [i, name] of ['A', 'B', 'C'].entries()) await pp.addLayer({ name, x: 20 + i * 60, y: 20, width: 40, height: 40, fill: '#30a050' });
+      pp.app.doc!.layers.find(l => l.name === 'A')!.addMask(300, 200);
+      pp.app.commit('h.layerProps');
+      pp.app.doc!.dirty = false;
+    });
+    const row = (name: string) => app.locator('.layers-list .lrow', { has: app.locator('.lrow-name', { hasText: new RegExp(`^${name}$`) }) });
+    const { index } = await app.evaluate(() => window.__photopane.history());
+    // (B between two clicks on A: they are no double click, which renames it)
+    const chooseA = async () => { await row('B').locator('.lrow-name').click(); await row('A').locator('.lrow-name').click(); };
+    for (const [what, choose, was] of [
+      ['a layer', chooseA, { active: 'A', mask: false, picked: [] }],
+      ['a mask', () => row('A').locator('.lthumb.mask').click(), { active: 'A', mask: true, picked: [] }],
+      ['two layers', async () => { await row('B').locator('.lrow-name').click(); await row('A').locator('.lrow-name').click({ modifiers: ['ControlOrMeta'] }); }, { active: 'A', mask: false, picked: ['A', 'B'] }],
+    ] as const) {
+      for (const [how, end] of [['Esc', () => app.keyboard.press('Escape')], ['a click elsewhere', () => clickAt(app, 280, 20)], ['another tool', () => app.locator('.tool-btn[aria-label="Brush"]').click()]] as const) {
+        await choose();
+        await expect.poll(() => chosen(app), what).toEqual(was);
+        await begin(app);
+        await end();
+        await expect(app.locator('.text-input-proxy')).toHaveCount(0);
+        expect(await chosen(app), `${what}, ${how}`).toEqual(was);
+        expect(await app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background', 'A', 'B', 'C']);
+      }
+    }
+    // (another layer chosen in the panel meanwhile is the one chosen; and nothing of it all was a step)
+    await chooseA();
+    await begin(app);
+    await row('B').locator('.lrow-name').click();
+    await expect.poll(() => chosen(app)).toEqual({ active: 'B', mask: false, picked: [] });
+    expect(await app.evaluate(() => ({ index: window.__photopane.history().index, dirty: window.__photopane.document().dirty }))).toEqual({ index, dirty: false });
+  });
 });

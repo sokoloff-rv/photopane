@@ -513,7 +513,17 @@ export class App {
     requestAnimationFrame(() => { if (doc.autoFit) this.viewport.fit(true); });
   }
 
+  /**
+   * Another picture is about to be shown: a number typed in a field and not entered yet is given to the one it was typed
+   * in (left by the press that shows the other, the field gave it to that one).
+   */
+  private leaveField() {
+    const f = document.activeElement as HTMLElement | null;
+    if (f?.matches('.num-input, .zoom-input') && !f.closest('.dlg')) f.blur();
+  }
+
   setDoc(doc: Doc | null) {
+    if (this.doc !== doc) this.leaveField();
     if (this.split) {
       const pane = doc === this.split.a ? this.viewportA : doc === this.split.b ? this.viewportB : null;
       if (pane) { this.activatePane(pane); return; }
@@ -679,6 +689,7 @@ export class App {
   /** Make a Compare pane the active one (its document becomes the current document). */
   activatePane(vp: Viewport) {
     if (!this.split || vp === this.viewport) return;
+    this.leaveField();
     this.tool.finish();
     this.viewport = vp;
     this.doc = vp.bound;

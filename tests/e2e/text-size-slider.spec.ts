@@ -1,4 +1,4 @@
-import { test, expect } from './helpers';
+import { test, expect, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /*
@@ -269,6 +269,45 @@ test.describe('the number fields of the Type tool', () => {
     await undo(app);
     expect(await shown(app)).toBe(30);
     await type();
+  });
+
+  // (it went to the text of the picture shown next, and that one was marked as changed; an opacity was lost)
+  for (const edited of [false, true]) test(`a number typed and not entered yet goes to the picture it was typed in, whatever brings another one to the front${edited ? ', the text being edited too' : ''}`, async ({ app }) => {
+    const file = await quartersFile(app, 40, 30);
+    const [size, leading, opacity] = [field(app), field(app, 'Leading'), app.locator('.layers-top .num-field')].map(f => f.locator('.num-input'));
+    const ways: [string, () => Promise<unknown>][] = [
+      ['a click on another tab', () => app.locator('.tab').nth(1).click({ position: { x: 12, y: 12 } })],
+      ['the empty tab', () => app.locator('.tab-add').click()],
+      ['a file opened by the system', () => app.evaluate(b => window.__photopane.openFile(b, 'photo.png'), file)],
+      ['the other pane of Compare', async () => {
+        const b = (await app.locator('.viewport:not(.pane-active)').boundingBox())!;
+        await app.mouse.click(b.x + b.width - 30, b.y + b.height - 30);
+      }],
+    ];
+    for (const [what, go] of ways) {
+      await app.evaluate(() => window.__photopane.closeAll());
+      await build(app);
+      if (what.includes('Compare')) await app.evaluate(async () => { await window.__photopane.run('compare'); await window.__photopane.settle(); });
+      else { await build(app); await app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); await window.__photopane.settle(); }); }
+      await app.evaluate(() => { for (const d of window.__photopane.app.docs) d.dirty = false; });
+      const n = await steps(app), had = { size: 30, leading: 1.2, opacity: 1 };
+      const state = () => app.evaluate(() => window.__photopane.app.docs.slice(0, 2).map(d => {
+        const l = d.layers.find(l => l.name === 'Second')!;
+        return { size: l.text!.size, leading: l.text!.leading, opacity: l.opacity, dirty: d.dirty, step: d.history.index };
+      }));
+      for (const [i, [input, typed, now]] of ([[size, '90', { size: 90 }], [leading, '200', { leading: 2 }], [opacity, '40', { opacity: 0.4 }]] as const).entries()) {
+        if (edited) { await app.keyboard.press('Enter'); await inText(app); }
+        await input.click();
+        await input.fill(typed);
+        await go();
+        await settle(app);
+        expect(await app.evaluate(() => { const a = window.__photopane.app; return a.doc === a.docs[0]; }), what).toBe(false);
+        Object.assign(had, now);
+        expect(await state(), `${what}, ${typed}`).toEqual([{ ...had, dirty: true, step: n + i + 1 }, { size: 30, leading: 1.2, opacity: 1, dirty: false, step: n }]);
+        await app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); await window.__photopane.settle(); });
+        await expect(input).not.toBeFocused();
+      }
+    }
   });
 
   // (it went on showing the size before, and an arrow key went on from that)

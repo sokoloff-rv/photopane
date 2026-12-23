@@ -699,14 +699,24 @@ interface Written { step: HistoryEntry; handle: any }
  * wrote; nothing when it waited for none.
  */
 let writing: Promise<Written | void> = Promise.resolve();
+/**
+ * How many files are being written or wait for their turn (closing the page or the app now would leave them unwritten), and
+ * how many could not be written so far (which is said where it was asked for).
+ */
+export const writes = { left: 0, failed: 0 };
 function inTurn(job: (before: Written | void) => Promise<Written | void>): Promise<unknown> {
+  writes.left++;
+  // (closing the app has to wait from here on, and no more once it is written: see App.quitNeedsCare)
+  app.update();
   const r = writing.then(job);
   // (a write that failed does not hold up the next)
-  const mine = writing = r.catch(() => {});
+  const mine = writing = r.catch(() => { writes.failed++; }).finally(() => { writes.left--; app.update(); });
   // (none waits behind it: what it wrote is forgotten, and Ctrl+S pressed later writes the file again)
   void mine.then(() => { if (writing === mine) writing = Promise.resolve(); });
   return r;
 }
+/** Resolves once no file is being written. */
+export async function writesOver() { while (writes.left) await writing; }
 
 /**
  * A browser asks before a page writes into a file it was given for reading (File → Open): asked at once, while the

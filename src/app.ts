@@ -27,8 +27,8 @@ import { initLaunchQueue } from './io/launch';
 import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dropOldKeys } from './io/settingsfile';
-import { dialogOpen, onceNoneOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
-import { handlePaste, saveDoc } from './io/files';
+import { dialogOpen, onceNoneOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busy, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
+import { handlePaste, saveDoc, writes, writesOver } from './io/files';
 import { keptInPsd } from './io/saverules';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -246,8 +246,8 @@ export class App {
     // the browser's own menu (Reload, Save page as, Print the window, Share a link) makes no sense in the editor;
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
-    // (a transform still under way is unsaved work too)
-    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy()) { e.preventDefault(); e.returnValue = ''; } });
+    // (a transform still under way is unsaved work too, and so is a file still being written)
+    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy() || writes.left) { e.preventDefault(); e.returnValue = ''; } });
     // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
     onSideDialogsChange(() => {
       reportUnsaved(this.quitNeedsCare());
@@ -286,12 +286,12 @@ export class App {
   }
 
   /**
-   * Quitting has something to take care of first: a picture with unsaved changes, a tool's work under way, or a side
-   * window open (a correction or Apply Image shows its result in the layer's or the mask's own pixels until OK, and a
-   * filter whose OK was pressed may wait in the adjustment chain behind another window, not yet a change of the
-   * picture: written when that window is cancelled, see beforeQuit).
+   * Quitting has something to take care of first: a picture with unsaved changes, a tool's work under way, a file still
+   * being written, or a side window open (a correction or Apply Image shows its result in the layer's or the mask's own
+   * pixels until OK, and a filter whose OK was pressed may wait in the adjustment chain behind another window, not yet a
+   * change of the picture: written when that window is cancelled, see beforeQuit).
    */
-  quitNeedsCare(): boolean { return this.docs.some(d => d.dirty) || !!this.tool?.busy() || sideDialogOpen(); }
+  quitNeedsCare(): boolean { return this.docs.some(d => d.dirty) || !!this.tool?.busy() || writes.left > 0 || sideDialogOpen(); }
 
   private closeAsking = false;
   /**
@@ -300,7 +300,7 @@ export class App {
    * window held meanwhile with `hold`. The busy screen up: the first close asked shakes its card and waits (what it
    * shows, a batch writing files, a paid cloud request, an update, is not dropped by a slip from Minimize beside ×);
    * asked again, it closes as usual, the questions coming above the screen (an operation that hangs cannot keep the app
-   * open).
+   * open; only a file being written can, until the system gives it up).
    */
   async windowCloseRequested(hold: () => void): Promise<boolean> {
     if (busyHoldsClose()) { hold(); return false; }
@@ -314,7 +314,8 @@ export class App {
 
   /**
    * Quitting with unsaved work (the desktop app's window closed): each picture with unsaved changes in turn, Save,
-   * Don't Save or Cancel (which stops). True when the app may close.
+   * Don't Save or Cancel (which stops); then the files still being written (Export, a save) are waited for, and one that
+   * could not be keeps the app open. True when the app may close.
    */
   async beforeQuit(): Promise<boolean> {
     // the side windows are cancelled first, as by their Cancel: a correction or Apply Image shows its result in the
@@ -330,11 +331,17 @@ export class App {
       // (until none is left: one saved already is unsaved again once another is saved over its file, see giveFile in
       // io/files.ts. One not to be saved is asked about once)
       const dropped = new Set<Doc>();
-      for (let d: Doc | undefined; (d = this.docs.find(x => x.dirty && !dropped.has(x)));) {
-        if (!(await this.saveBeforeClosing(d))) return false;
-        if (d.dirty) dropped.add(d);
+      const { failed } = writes;
+      for (;;) {
+        const d = this.docs.find(x => x.dirty && !dropped.has(x));
+        if (d) {
+          if (!(await this.saveBeforeClosing(d))) return false;
+          if (d.dirty) dropped.add(d);
+        } else if (writes.left) {
+          const hold = busy(t('app.saving'), undefined, { after: 400 });
+          try { await writesOver(); } finally { hold.close(); }
+        } else return writes.failed === failed;
       }
-      return true;
     });
     if (!go) { if (!was || this.docs.includes(was)) this.setDoc(was); return false; }
     return true;

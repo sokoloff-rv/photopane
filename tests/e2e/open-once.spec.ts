@@ -57,7 +57,7 @@ async function batchOver(page: Page) {
  * will do). `__reads`: the files read, in turn; `__pick`, `__saveTo`: what the system's windows give; `__dropped`: where
  * the files dropped next are; `__slow`: a file on a slow disk, read only once `__release` is called; `__slowWrites`: so is
  * writing any; `__full`: nothing more can be written; `__changed`: when each file was changed last,
- * told after `__slowStat` ms.
+ * told after `__slowStat` ms; `__careToQuit`: what the app was told last of whether quitting has to wait.
  */
 async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<string, string>) {
   await startInDesktopApp(page, system);
@@ -85,14 +85,15 @@ async function desktop(page: Page, system: 'Windows' | 'macOS', files: Record<st
       if (cmd === 'plugin:dialog|open') return w.__pick;
       if (cmd === 'plugin:dialog|save') return w.__saveTo;
       if (cmd === 'plugin:fs|write_file') {
-        if (w.__full) throw new Error('The disk is full');
         if (w.__slowWrites) await held;
+        if (w.__full) throw new Error('The disk is full');
         w.__disk[decodeURIComponent(options!.headers!.path)] = new Uint8Array(args).slice();
         return undefined;
       }
       if (cmd === 'plugin:fs|rename') { const b = w.__disk[at(args.oldPath)]; delete w.__disk[at(args.oldPath)]; w.__changed[at(args.newPath)] = (w.__changed[at(args.newPath)] ?? 0) + 1; w.__disk[at(args.newPath)] = b; return undefined; }
       if (cmd === 'plugin:fs|remove') { delete w.__disk[at(args.path)]; return undefined; }
       if (cmd === 'dragged_files') return w.__dropped;
+      if (cmd === 'set_unsaved') w.__careToQuit = args.unsaved;
       if (cmd === 'plugin:path|dirname') return args.path.replace(/[\\/][^\\/]*$/, '');
       if (cmd === 'plugin:path|basename') return args.path.split(/[\\/]/).pop();
       if (cmd === 'plugin:path|join') return args.paths.join('\\');
@@ -742,6 +743,67 @@ test.describe('in the desktop app', () => {
     expect(b64(await disk(app, ART))).toBe(b64(psdFile()));
   });
 
+  /** A copy of the document shown is being written on a slow disk, with nothing unsaved; the window's × is pressed. */
+  async function closeWhileWriting(page: Page, command: 'export' | 'saveAs') {
+    await start(page);
+    await handOver(page, A);
+    await set(page, { __saveTo: 'C:\\Pics\\copy.png', __slowWrites: true });
+    await page.evaluate(id => { void window.__photopane.run(id); }, command);
+    const win = dialog(page, command === 'export' ? 'Export' : 'Save As');
+    await win.getByRole('button', { name: 'PNG', exact: true }).click();
+    await win.locator('input.text-input').first().fill('copy');
+    expect(await page.evaluate(() => !!(window as any).__careToQuit)).toBe(false);
+    await win.locator('.btn.primary').click();
+    await expect.poll(() => page.evaluate(() => (window as any).__careToQuit)).toBe(true);
+    await closeWindow(page);
+    // (it is said what is waited for; pressed again, the × closes nothing either)
+    await expect(page.locator('.busy-text')).toBeVisible();
+    await expect(page.locator('.busy-text')).toHaveText('Saving the file…');
+    for (let i = 0; i < 2; i++) expect(await page.evaluate(() => window.__photopane.closeWindow())).toBe(false);
+    expect(await page.evaluate(() => Promise.race([(window as any).__quit, 'not yet']))).toBe('not yet');
+    return win;
+  }
+  for (const command of ['export', 'saveAs'] as const) {
+    test(`closing the window while a file is being written (${command}): it closes once the file is there`, async ({ app }) => {
+      await closeWhileWriting(app, command);
+      await app.evaluate(() => (window as any).__release());
+      expect(await app.evaluate(() => (window as any).__quit)).toBe(true);
+      expect((await decode(app, await disk(app, 'C:\\Pics\\copy.png'))).width).toBe(64);
+      await expect.poll(() => app.evaluate(() => (window as any).__careToQuit)).toBe(false);
+    });
+  }
+
+  test('closing the window while a file is being written, which fails: the app stays open, with the error and the window to try again', async ({ app }) => {
+    const win = await closeWhileWriting(app, 'export');
+    await set(app, { __full: true });
+    await app.evaluate(() => (window as any).__release());
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(false);
+    await expect(message(app, 'The disk is full')).toBeVisible();
+    await expect(app.locator('.busy')).toHaveCount(0);
+    await expect(win).toBeVisible();
+    // (nothing is left to wait for: once the window is cancelled the app closes at once)
+    await win.getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__careToQuit)).toBe(false);
+    expect(await app.evaluate(() => window.__photopane.closeWindow())).toBe(true);
+  });
+
+  test('closing the window while a file is being written, which fails while another document is asked about: the app stays open', async ({ app }) => {
+    await start(app);
+    await newDocument(app, 'Other');
+    await paint(app, '#ff0000');
+    await handOver(app, A);
+    await set(app, { __saveTo: 'C:\\Pics\\copy.png', __slowWrites: true, __full: true });
+    await app.evaluate(() => { void window.__photopane.run('export'); });
+    await dialog(app, 'Export').getByRole('button', { name: 'PNG', exact: true }).click();
+    await dialog(app, 'Export').locator('.btn.primary').click();
+    await closeWindow(app);
+    await expect(question(app, 'Other')).toBeVisible();
+    await app.evaluate(() => (window as any).__release());
+    await expect(message(app, 'The disk is full')).toBeVisible();
+    await question(app, 'Other').getByRole('button', { name: "Don't Save", exact: true }).click();
+    expect(await app.evaluate(() => (window as any).__quit)).toBe(false);
+  });
+
   test('quitting: a document not to be saved is asked about once', async ({ app }) => {
     await start(app);
     for (const name of ['One', 'Two']) { await newDocument(app, name); await paint(app, '#ff0000'); }
@@ -835,6 +897,22 @@ test.describe('in a browser that gives a page the files themselves', () => {
     await expect.poll(() => tabNames(app)).toEqual(['one •', 'two •', 'three •', 'four •']);
     for (const d of await app.evaluate(() => window.__photopane.documents())) expect(d).toMatchObject({ width: 64, height: 48, hasFile: false, dirty: true });
     for (const name of ['one.png', 'two.png', 'three.png', 'four.png', 'five.png']) expect((await decode(app, (await memoryFile(app, name))!.bytes)).width).toBe(32);
+  });
+
+  test('leaving the page while a file is being exported is asked about by the browser, and no more once it is written', async ({ app }) => {
+    const png = await quartersFile(app, 64, 48);
+    await onDisk(app, png, 'copy.png');
+    await app.evaluate(b => window.__photopane.openFile(b, 'photo.png'), png);
+    await browserWindows(app, { save: 'copy.png' });
+    const asks = () => app.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    await app.evaluate(() => { window.__photopane.file('copy.png')!.writeDelay = 1500; void window.__photopane.run('export'); });
+    await dialog(app, 'Export').getByRole('button', { name: 'PNG', exact: true }).click();
+    expect(await asks()).toBe(false);
+    await dialog(app, 'Export').locator('.btn.primary').click();
+    await expect.poll(asks).toBe(true);
+    await waitForWrites(app, 'copy.png');
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    expect(await asks()).toBe(false);
   });
 
   test('Open Recent of a file open already shows its tab', async ({ app }) => {

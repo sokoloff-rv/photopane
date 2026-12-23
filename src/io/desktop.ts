@@ -188,9 +188,9 @@ let unsavedSent = false;
 let unsavedSending: Promise<unknown> = Promise.resolve();
 /**
  * Desktop app: whether quitting has anything to take care of (a picture with unsaved changes, a tool's work under way, a
- * side window open: see App.quitNeedsCare), told when it changes. macOS asks the app whether to quit (Quit in the Dock,
- * logging out) and wants the answer at once: with nothing of the kind PhotoPane just quits, otherwise the window asks
- * (main.rs).
+ * file being written, a side window open: see App.quitNeedsCare), told when it changes. macOS asks the app whether to
+ * quit (Quit in the Dock, logging out) and wants the answer at once: with nothing of the kind PhotoPane just quits,
+ * otherwise the window asks (main.rs).
  */
 export function reportUnsaved(unsaved: boolean) {
   if (unsaved === unsavedSent || !inTauri()) return;

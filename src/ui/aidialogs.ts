@@ -157,13 +157,16 @@ function placeResult(d: Doc, engine: UpscaleEngine | SubjectEngine, place: () =>
     console.error(e);
     const paid = isService(engine);
     sayErrors([paid ? new CloudError(NAME[engine], 'paidFailed') : new Error(t('ai.placeFailed')), ...errors], paid);
-    d.history.putBack();
-    // (that keeps the layers chosen now: selectLeft may have changed them)
-    d.picked = picked;
-    d.invalidate();
-    app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
+    putBack(d, picked);
     return false;
   }
+}
+/** The document as it was before a change that failed halfway; `picked`: the layers chosen then (History keeps those chosen now). */
+function putBack(d: Doc, picked: Set<number>) {
+  d.history.putBack();
+  d.picked = picked;
+  d.invalidate();
+  app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
 }
 
 /* ---------------- several layers ---------------- */
@@ -875,7 +878,8 @@ function toSrgb(c: HTMLCanvasElement, profile: RgbProfile | null): HTMLCanvasEle
  * of its size, its transparency as it was; `sel` limits the change (see ai/enhance.ts), and a cloud service is sent
  * nothing outside it (a local model sees the picture around it too). What it is doing and its
  * progress are said through `ui`; null when cancelled (a cloud request is not stopped: it is charged by then). Errors
- * are thrown. `profile`: the colour profile of the picture, when it is not sRGB (a cloud service is sent sRGB).
+ * are thrown; what fails here once a service has answered is said to have been paid. `profile`: the colour profile of the
+ * picture, when it is not sRGB (a cloud service is sent sRGB).
  */
 export function enhanceWith(
   src: HTMLCanvasElement,
@@ -886,16 +890,22 @@ export function enhanceWith(
   o: { sel?: Uint8Array | null; profile?: RgbProfile | null } = {},
 ): Promise<HTMLCanvasElement | null> {
   const local = isLocalUpscale(engine), label = t('ai.enhancing'), profile = o.profile ?? null, scale = enhanceScale(engine);
+  let paid = false;
   return enhanceCanvas(src, async (c, progress) => {
     if (local) return upscaleCanvas(c, scale, engine, ui, cancelled, signal, { span: progress });
     const up = await upscaleCanvas(toSrgb(c, profile), scale, engine, ui, cancelled, signal, { asIs: true });
+    paid = !!up;
     if (up && profile) {
       const g = ctx2d(up), data = g.getImageData(0, 0, up.width, up.height);
       convertPixels(data.data, null, profile);
       g.putImageData(data, 0, 0);
     }
     return up;
-  }, { sel: o.sel, selectedOnly: !local, piece: enhancePiece(engine), cancelled, onProgress: local ? p => ui.set(label, p) : undefined });
+  }, { sel: o.sel, selectedOnly: !local, piece: enhancePiece(engine), cancelled, onProgress: local ? p => ui.set(label, p) : undefined }).catch(e => {
+    if (!paid) throw e;
+    console.error(e);
+    throw new CloudError(NAME[engine as Service], 'paidFailed');
+  });
 }
 
 /** The part of a layer Enhance Quality works on: its place in the layer's own pixels, a copy of it, the selection over it. */
@@ -1869,8 +1879,8 @@ async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, 
       convertPixels(data.data, null, d.colorProfile);
       g.putImageData(data, 0, 0);
     }
-    layAbove(d, l, top);
-    app.commit('cmd.genFill', d);
+    const { picked } = d;
+    try { layAbove(d, l, top); app.commit('cmd.genFill', d); } catch (e) { putBack(d, picked); throw e; }
   } catch (e) {
     if (ac.signal.aborted) toast(t('ai.cancelled')); else { console.error(e); failed = e; }
   } finally { ui.close(); }

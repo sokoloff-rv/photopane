@@ -1396,7 +1396,8 @@ export function resetLang() {
 /**
  * Windows that are open while the language changes (Adjust, Levels, filters…) were built with the old texts.
  * Every text and tooltip in them that is a known phrase is replaced by the same phrase in the new language,
- * so the whole editor switches at once without closing the windows (their settings stay as they are).
+ * so the whole editor switches at once without closing the windows (their settings stay as they are). So are the messages
+ * that stay until they are closed, but for those made of several phrases.
  */
 function retranslateOpen(from: Lang, to: Lang) {
   const a = from === 'ru' ? 0 : 1, b = to === 'ru' ? 0 : 1;
@@ -1411,7 +1412,7 @@ function retranslateOpen(from: Lang, to: Lang) {
     const v = k ? map.get(k) : undefined;
     return v ? s.replace(k, v) : null;
   };
-  for (const root of document.querySelectorAll<HTMLElement>('.dlg-overlay, .busy')) {
+  for (const root of document.querySelectorAll<HTMLElement>('.dlg-overlay, .busy, .toasts')) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) { const v = swap(n.nodeValue || ''); if (v != null) n.nodeValue = v; }
     for (const elem of root.querySelectorAll<HTMLElement>('[title], [data-tip], [placeholder], [aria-label]')) {

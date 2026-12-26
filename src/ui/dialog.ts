@@ -433,9 +433,9 @@ export function promptNumber(title: string, label: string, value: number, min: n
 /* ---------- toasts ---------- */
 let toastHost: HTMLElement | null = null;
 /**
- * `ms` 0: it stays until its × is clicked, for what must not be missed by someone who has looked away; said again, it is
- * still there once. It holds nothing up: clicks go through all of it but the ×, as through any toast, and the × leaves the
- * keyboard to what has it (a text being typed).
+ * `ms` 0: it stays until its × is clicked, for what must not be missed by someone who has looked away (a screen reader reads
+ * it out); said again, it is still there once. It holds nothing up: clicks go through all of it but the ×, as through any
+ * toast, and the × leaves the keyboard to what has it (a text being typed).
  */
 export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) {
   if (!toastHost) { toastHost = el('div', { class: 'toasts' }); document.body.append(toastHost); }
@@ -448,6 +448,7 @@ export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) 
     x.addEventListener('mousedown', e => e.preventDefault());
     x.addEventListener('click', go);
     tEl.classList.add('stays');
+    tEl.setAttribute('role', 'alert');
     tEl.append(x);
   }
   toastHost.append(tEl);

@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { test, expect, batchFolder, batchWritten, clickAt, decode, dialog, drag, everything, expectColor, quartersFile, unb64 } from './helpers';
+import { test, expect, batchFolder, batchWritten, clickAt, decode, dialog, drag, everything, expectColor, failNextRead, quartersFile, unb64 } from './helpers';
 import { GREEN, KEYS, cancelWhileBusy, go, middle, money, others, pictureSent, requests, spent, standIn, type Cloud, type Request } from './cloudstub';
 
 /**
@@ -867,8 +867,7 @@ test.describe('paid for, and the memory runs out for the result', () => {
       await picture(app);
       await app.evaluate(() => window.__photopane.addLayer({ name: 'Glass', x: 100, y: 100, width: 100, height: 100, fill: 'rgba(0,255,0,0.5)' }));
       await standIn(app, ['wait']);
-      /** The picture, its layers and steps. */
-      const now = () => app.evaluate(async () => { const pp = window.__photopane; await pp.settle(); const p = pp.pixels(); return { size: [p.width, p.height], px: pp.base64(new Uint8Array(p.data.buffer)), layers: pp.layers().map(l => l.name), at: pp.history().index }; });
+      const now = () => everything(app);
       const begin = async () => {
         if (cmd === 'Upscale (AI)') { await ok(await open(app, 'upscale', cmd, 'recraft')); return; }
         await app.evaluate(async () => {
@@ -903,7 +902,7 @@ test.describe('paid for, and the memory runs out for the result', () => {
       await begin();
       await expect.poll(async () => (await steps(app)).at(-1), { timeout: 20_000 }).toBe(cmd === 'Upscale (AI)' ? 'cmd.upscale' : 'cmd.outpaint');
       await idle(app);
-      expect((await now()).size).toEqual(cmd === 'Upscale (AI)' ? [800, 600] : [500, 300]);
+      expect((await now()).size.slice(0, 2)).toEqual(cmd === 'Upscale (AI)' ? [800, 600] : [500, 300]);
       expect(await spent(app, 'recraft')).toEqual([2 * price, 2]);
     });
   }
@@ -989,6 +988,7 @@ test.describe('what is said when a paid request fails, or its result is not used
       await idle(app);
     };
     await fail(1);
+    await expect(app.getByRole('alert')).toContainText(FAILED);
     await app.waitForTimeout(6500);
     await expect(said).toBeVisible();
     // the keys are the editor's, and a click goes through it to the picture
@@ -1053,6 +1053,31 @@ test.describe('what is said when a paid request fails, or its result is not used
     expect(await said.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
     await x.click();
     await expect(said).toHaveCount(0);
+  });
+
+  test('the language switched while it is there: its × is named in the new one, and a message that is one phrase is said in it', async ({ app }) => {
+    await picture(app);
+    await standIn(app, ['server', 'wait']);
+    await ok(await open(app, 'upscale', 'Upscale (AI)', 'recraft'));
+    await expect(toasts(app, FAILED)).toBeVisible();
+    await idle(app);
+    await ok(await open(app, 'upscale', 'Upscale (AI)', 'recraft'));
+    await expect.poll(async () => (await requests(app)).length).toBe(2);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Placed', x: 0, y: 0, width: 20, height: 20, fill: '#00ff00' }));
+    await go(app);
+    await expect(toasts(app, CHANGED)).toBeVisible();
+    await idle(app);
+    await app.evaluate(() => window.__photopane.run('settings'));
+    await dialog(app, 'Settings').locator('select').first().selectOption('ru');
+    await expect(toasts(app, 'Пока шёл запрос, документ изменился, поэтому результат не применён')).toBeVisible();
+    await expect(toasts(app, CHANGED)).toHaveCount(0);
+    // (with the window open: they are over it)
+    const close = app.getByRole('alert').getByRole('button', { name: 'Закрыть', exact: true });
+    await expect(close).toHaveCount(2);
+    await close.first().click();
+    await expect(close).toHaveCount(1);
+    await close.click();
+    await expect(app.getByRole('alert')).toHaveCount(0);
   });
 
   test('an error of a local model goes by itself, as it did', async ({ app }) => {
@@ -1172,6 +1197,19 @@ test.describe('batch processing through the services', () => {
     expect([Object.keys(out).sort(), a.width, a.height]).toEqual([['a.png', 'b.png', 'c.png'], 300, 260]);
     expectColor(a.colors[0], GREEN, 3);
     expect(a.colors[1][3]).toBe(0);
+  });
+
+  test('the memory runs out as an enhanced file is scaled back: the file is listed as charged for, the others are done', async ({ app }) => {
+    await standIn(app, ['wait']);
+    const win = await batch(app, { 'Enhance quality': 'recraft' });
+    await win.getByRole('button', { name: 'Process', exact: true }).click();
+    await expect.poll(async () => (await requests(app)).length).toBe(1);
+    await failNextRead(app);
+    await go(app);
+    const result = dialog(app, 'Batch Processing').filter({ hasText: 'a.png' });
+    await expect(result).toContainText('a.png: Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again');
+    await expect(result).toContainText('Recraft: spent 12 units ($0.012)');
+    expect(Object.keys(await batchWritten(app)).sort()).toEqual(['b.png', 'c.png']);
   });
 
   test('before it starts, the window says which services the images go to, whole, and that the cost is charged there; nothing of it for a local model', async ({ app }) => {

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, clickAt, dialog, drag, expectColor } from './helpers';
+import { test, expect, clickAt, dialog, drag, everything, expectColor } from './helpers';
 import { GREEN, KEYS, cancelWhileBusy, go, maskSent, middle, money, others, requests, spent, standIn } from './cloudstub';
 
 /**
@@ -443,6 +443,25 @@ test('something fails here before the request or after the answer: the window sa
   await done(app);
   expectColor(await at(app, 400, 330), GREEN, 1);
   expect(await spent(app, 'recraft')).toEqual([80, 2]);
+});
+
+test('the memory runs out as the History step is made: the window says that it was charged for, and the new layer is not left in the document', async ({ app }) => {
+  await picture(app);
+  await standIn(app, ['wait']);
+  await select(app, BOX);
+  await app.evaluate(() => { window.__photopane.app.doc!.dirty = false; });
+  const before = await everything(app);
+  await fill(app, 'a wooden bench');
+  await okButton(app).click();
+  await expect.poll(async () => (await requests(app)).length).toBe(1);
+  await app.evaluate(() => { const h = window.__photopane.app.doc!.history; h.push = () => { delete (h as { push?: unknown }).push; throw new RangeError('Array buffer allocation failed'); }; });
+  await go(app);
+  await expect(dialog(app, TITLE)).toContainText('Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again.');
+  await idle(app);
+  expect(await everything(app)).toEqual(before);
+  await okButton(app).click();
+  await done(app);
+  expect((await layers(app)).filter(l => l.name === 'Generative Fill')).toHaveLength(1);
 });
 
 test('two pieces, one at the corner of the picture, the other with a hole, chosen while a mask is edited: each is filled, the mask is not touched', async ({ app }) => {

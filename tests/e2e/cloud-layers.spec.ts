@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, dialog, everything, expectColor, clickAt } from './helpers';
+import { test, expect, dialog, everything, expectColor, clickAt, failNextRead } from './helpers';
 import { GREEN, go, money, requests, spent as spentAt, standIn, type Outcome } from './cloudstub';
 
 /**
@@ -941,4 +941,24 @@ test.describe('the memory runs out as the results are put into the document', ()
     expect([(await steps(app)).at(-1), await picked(app)]).toEqual([cmd === 'selectSubject' ? 'h.select' : `cmd.${cmd}`, ['One', 'Two', 'Three']]);
     if (paid) expect(await spent(app)).toEqual([5 * (cmd === 'enhanceQuality' ? UP : BG), 5]);
   });
+
+  for (const [service, name, price, profile] of [['recraft', 'Recraft', UP, false], ['recraft', 'Recraft', UP, true], ['topaz', 'Topaz Labs', 3, false]] as const)
+    test(`Enhance Quality, ${name}, as its answer is ${profile ? 'brought into the document\'s colour profile' : 'scaled back'}: it is said that it was charged for, the document is as it was, and another try goes through`, async ({ app }) => {
+      await picture(app, 'One');
+      if (profile) await app.evaluate(async () => { const pp = window.__photopane; pp.app.doc!.setIccProfile(pp.internals.colorspace.makeIcc('p3')); pp.app.commit('cmd.colorProfile'); await pp.settle(); });
+      await pick(app, 'One');
+      await standIn(app, ['wait'], { desktop: service === 'topaz' });
+      const before = await everything(app), begin = async () => ok(await open(app, 'enhanceQuality', 'Enhance Quality', { label: `${name} (external API)` }));
+      await begin();
+      await expect.poll(async () => (await requests(app)).length).toBe(1);
+      await failNextRead(app);
+      await go(app);
+      await expect(toasts(app, `Error: ${name}: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again`).getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+      await idle(app);
+      expect(await everything(app)).toEqual(before);
+      await expect.poll(() => spent(app, service)).toEqual([price, 1]);
+      await begin();
+      await expect.poll(async () => (await steps(app)).at(-1), { timeout: 20_000 }).toBe('cmd.enhanceQuality');
+      await idle(app);
+    });
 });

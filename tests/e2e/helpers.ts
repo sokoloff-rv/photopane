@@ -53,6 +53,12 @@ export const everything = (page: Page) => page.evaluate(async () => {
   };
 });
 
+/** From now on the next picture read back (as a result is worked on) fails, as when memory runs out. */
+export const failNextRead = (page: Page) => page.evaluate(() => {
+  const p = CanvasRenderingContext2D.prototype, read = p.getImageData;
+  p.getImageData = () => { p.getImageData = read; throw new RangeError('Array buffer allocation failed'); };
+});
+
 /** The largest and the mean difference between two pictures of the same size, over all channels. */
 export function difference(a: Pixels, b: Pixels) {
   expect([a.width, a.height]).toEqual([b.width, b.height]);

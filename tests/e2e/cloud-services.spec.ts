@@ -1474,6 +1474,71 @@ test.describe('Topaz Labs works in the desktop app only (#12926)', () => {
     await expect(said.locator('visible=true')).toHaveText(`Bria works only in the PhotoPane desktop app. ${NOTE}`);
   });
 
+  for (const [cmd, title] of [['upscale', 'Upscale (AI)'], ['enhanceQuality', 'Enhance Quality']] as const) {
+    test(`${title}: Cancel ends the wait at once, nothing is applied, and the charge is still counted and said (#13426)`, async ({ app }) => {
+      await picture(app);
+      await standIn(app, ['wait'], { desktop: true });
+      const before = await steps(app);
+      await ok(await open(app, cmd, title, 'topaz'));
+      await expect.poll(async () => (await requests(app)).length).toBe(1);
+      await app.locator('.busy').getByRole('button', { name: 'Cancel', exact: true }).click();
+      // (the service has not answered yet)
+      await expect(app.locator('.busy')).toHaveCount(0);
+      await expect(toasts(app, 'Canceled')).toBeVisible();
+      expect(await spent(app, 'topaz')).toEqual([0, 0]);
+      // the picture can be worked on meanwhile, and what comes then does not change it
+      await app.evaluate(() => window.__photopane.addLayer({ name: 'Placed', x: 0, y: 0, width: 20, height: 20, fill: '#00ff00' }));
+      const seen = await at(app, 200, 150);
+      await go(app);
+      await expect(toasts(app, 'Topaz Labs: spent 3 credits, 97 credits remaining')).toBeVisible();
+      expect(await spent(app, 'topaz')).toEqual([3, 1]);
+      await idle(app);
+      expect([(await steps(app)).length, await at(app, 200, 150)]).toEqual([before.length + 1, seen]);
+      await expect(app.locator('.toast.error')).toHaveCount(0);
+    });
+  }
+
+  test('an error that comes after Cancel is not said as one of what is done by then (#13426)', async ({ app }) => {
+    await picture(app);
+    await standIn(app, ['wait', 'ok'], { desktop: true });
+    await ok(await open(app, 'upscale', 'Upscale (AI)', 'topaz'));
+    await expect.poll(async () => (await requests(app)).length).toBe(1);
+    await app.locator('.busy').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(app.locator('.busy')).toHaveCount(0);
+    await go(app, 'server');
+    await ok(await open(app, 'removeBg', 'Remove Background', 'recraft'));
+    await expect.poll(async () => (await steps(app)).at(-1)).toBe('cmd.removeBg');
+    await idle(app);
+    await expect(toasts(app, 'Recraft: spent 10 units')).toBeVisible();
+    await expect(app.locator('.toast.error')).toHaveCount(0);
+    expect([await spent(app, 'topaz'), await spent(app, 'recraft')]).toEqual([[0, 0], [10, 1]]);
+  });
+
+  test('Batch Processing: Cancel ends it at once, the file being made is left, and both charges are said (#13426)', async ({ app }) => {
+    await standIn(app, ['ok', 'wait'], { desktop: true });
+    await batchFolder(app, { 'a.png': await quartersFile(app, 300, 260), 'b.png': await quartersFile(app, 320, 300), 'c.png': await quartersFile(app, 280, 280) });
+    await app.evaluate(() => window.__photopane.run('batch'));
+    const win = dialog(app, 'Batch Processing'), row = win.locator('.batch-row', { hasText: 'Upscale' });
+    // (the folder is the browser's stand-in, not one of the system's window)
+    const w = await app.evaluateHandle(() => { const w = window as { __TAURI_INTERNALS__?: unknown }, it = w.__TAURI_INTERNALS__; delete w.__TAURI_INTERNALS__; return { it }; });
+    await win.getByRole('button', { name: 'Choose folder' }).click();
+    await expect(win.getByText('Images in "Photos": 3')).toBeVisible();
+    await app.evaluate(({ it }) => { (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = it; }, w);
+    await win.locator('.batch-row', { hasText: 'Reduce by the long side' }).locator('.check').click();
+    await row.locator('.check').click();
+    await row.locator('select').last().selectOption('topaz');
+    await win.getByRole('button', { name: 'Process', exact: true }).click();
+    await expect.poll(async () => (await requests(app)).length).toBe(2);
+    await app.locator('.busy').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(app.locator('.busy')).toHaveCount(0);
+    await expect(toasts(app, 'Topaz Labs: spent 3 credits, 97 credits remaining')).toBeVisible();
+    await go(app);
+    await expect(toasts(app, 'Topaz Labs: spent 3 credits, 94 credits remaining')).toBeVisible();
+    await idle(app);
+    expect([await spent(app, 'topaz'), (await requests(app)).length, Object.keys(await batchWritten(app))]).toEqual([[6, 2], 2, ['a.png']]);
+    await expect(app.locator('.toast.error')).toHaveCount(0);
+  });
+
   test('in the desktop app it is as it was: offered, remembered, its key and balance in the settings', async ({ app }) => {
     await picture(app);
     await standIn(app, [], { desktop: true });

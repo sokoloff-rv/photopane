@@ -11,7 +11,7 @@ import type { Locator, Page } from '@playwright/test';
 export type Cloud = 'recraft' | 'bria' | 'topaz';
 /**
  * How a paid request ends. 'shade': a picture filled comes back 20 levels lighter all over, the new part too; 'blank': a background remover finds nothing; 'whole': it takes all of it for the subject; 'broken': charged for, but no picture can be read
- * from it; 'cut': charged for, the connection lost while the answer comes; 'wait': answered once `go` is called; 'key',
+ * from it; 'cut': charged for, the connection lost while the answer comes; 'wait': answered once `go` is called, as it says; 'key',
  * 'credits', 'moderated', 'busy', 'server', 'offline': refused, as the service says it; 'lost': made, but not to be fetched.
  */
 export type Outcome = 'ok' | 'shade' | 'blank' | 'whole' | 'broken' | 'cut' | 'wait' | 'key' | 'credits' | 'moderated' | 'busy' | 'server' | 'offline' | 'lost';
@@ -25,7 +25,7 @@ export interface Request {
   /** of a part to be filled: the size of the mask, the box around its white pixels, and how many it has that are neither black nor white */
   mask?: { w: number; h: number; box: { x: number; y: number; w: number; h: number }; gray: number };
 }
-interface Stub { requests: Request[]; pictures: HTMLCanvasElement[]; masks: HTMLCanvasElement[]; others: { url: string; headers: Record<string, string> }[]; plan: Outcome[]; left: Record<string, number>; go: () => void }
+interface Stub { requests: Request[]; pictures: HTMLCanvasElement[]; masks: HTMLCanvasElement[]; others: { url: string; headers: Record<string, string> }[]; plan: Outcome[]; left: Record<string, number>; go: (how?: Outcome) => void }
 
 export const KEYS = { recraftKey: 'rc-test-key', briaKey: 'br-test-key', topazKey: 'tz-test-key' };
 export const GREEN = [20, 180, 90, 255];
@@ -96,7 +96,7 @@ export function standIn(page: Page, plan: Outcome[] = [], o: { desktop?: boolean
         c.requests.at(-1)!.mask = { w: mask.width, h: mask.height, box: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, gray };
       }
       let what = c.plan.shift() ?? 'ok';
-      if (what === 'wait') { await new Promise<void>(res => { c.go = res; }); what = 'ok'; }
+      if (what === 'wait') what = await new Promise<Outcome>(res => { c.go = (how = 'ok') => res(how); });
       if (what === 'offline') throw new TypeError('Failed to fetch');
       const recraft = service === 'recraft';
       const refuse = (status: number, code: string, message: string, h?: HeadersInit) => (recraft
@@ -217,8 +217,8 @@ export async function cancelWhileBusy(page: Page, okButton: Locator, cancel: { x
   await Promise.all([first, page.mouse.click(cancel.x, cancel.y)]);
 }
 export const middle = async (l: Locator) => { const b = (await l.boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
-/** The request that waits is answered. */
-export const go = (page: Page) => page.evaluate(() => (window as unknown as W).cloud.go());
+/** The request that waits is answered, or ends as `how` says. */
+export const go = (page: Page, how?: Outcome) => page.evaluate(how => (window as unknown as W).cloud.go(how), how);
 /** What PhotoPane has recorded as spent at a service: [amount, requests]. */
 export const spent = (page: Page, service: string) => page.evaluate(s => JSON.parse(localStorage.getItem('pp.aiUsage') || '{}').total?.[s] ?? [0, 0], service);
 

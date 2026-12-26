@@ -22,7 +22,7 @@ import {
   defaultUpscaleEngine, defaultEnhanceEngine, defaultSubjectEngine,
 } from '../ai/cloud';
 import { CLOUD, isCloud, isService, offered, cloudOffered, desktopOnly, upscaleEngines, subjectEngines, type CloudId, type Service, type SubjectEngine, type UpscaleEngine } from '../ai/cloudlist';
-import { cloudInpaint, cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, fit, outpaintReduced, promptProblem } from '../ai/cloudops';
+import { cloudInpaint, cloudOutpaint, cloudPrice, cloudProblem, cloudRemoveBg, cloudUpscale, fit, outpaintReduced, promptProblem, unlessCancelled } from '../ai/cloudops';
 import { fillArea, fillMask, fillReach } from '../ai/genfill';
 import { CloudError, LAST_CHANCE, inTauri, pause, type Sides } from '../ai/cloudservice';
 import { spentOver } from '../ai/usage';
@@ -550,13 +550,15 @@ export async function upscaleCanvas(
     ui.note(costText(engine, cloudPrice(CLOUD[engine], 'upscale', src.width, src.height, scale)));
     return cloudUpscale(CLOUD[engine], cloudCall(engine, signal), src, scale, o.asIs);
   }
-  const blob = await canvasToBlob(src), model = topazModelFor(src).model;
-  // (cancelled while the file was being made: nothing is sent)
-  await pause(LAST_CHANCE);
-  if (cancelled()) return null;
-  // (the estimate the window asked for, kept)
-  void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText('topaz', c)), () => {});
-  return topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model);
+  return unlessCancelled(signal, async () => {
+    const blob = await canvasToBlob(src), model = topazModelFor(src).model;
+    // (cancelled while the file was being made: nothing is sent)
+    await pause(LAST_CHANCE);
+    if (cancelled()) return null;
+    // (the estimate the window asked for, kept)
+    void within(topazEstimate(src.width, src.height, src.width * scale, src.height * scale, model)).then(c => ui.note(costText('topaz', c)), () => {});
+    return topazUpscale(blob, src.width, src.height, src.width * scale, src.height * scale, model);
+  });
 }
 
 /**

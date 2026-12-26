@@ -261,9 +261,18 @@ function evenPart(out: HTMLCanvasElement, picture: HTMLCanvasElement, mask: HTML
 type Result = Promise<HTMLCanvasElement | null>;
 /**
  * The work, or null as soon as it is cancelled. A request sent by then is not stopped: it goes on unseen, only for what
- * it costs to be told (CloudCall.charged), and how it ends does not matter any more. What fails here once the service has
- * charged for its part is said to have been paid.
+ * it costs to be told, and how it ends does not matter any more.
  */
+export function unlessCancelled<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T | null> {
+  if (!signal) return work();
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((res, rej) => {
+    const stop = () => res(null);
+    signal.addEventListener('abort', stop, { once: true });
+    work().then(res, rej).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+/** A service's work (see unlessCancelled). What fails here once the service has charged for its part is said to have been paid. */
 function run(s: CloudService, { signal, charged, key }: CloudCall, work: (call: CloudCall) => Promise<HTMLCanvasElement>): Result {
   let paid = false;
   const begin = () => work({ signal, key, charged: n => { paid = true; charged(n); } }).catch(e => {
@@ -271,13 +280,7 @@ function run(s: CloudService, { signal, charged, key }: CloudCall, work: (call: 
     console.error(e);
     throw new CloudError(s.name, 'paidFailed');
   });
-  if (!signal) return begin();
-  if (signal.aborted) return Promise.resolve(null);
-  return new Promise((res, rej) => {
-    const stop = () => res(null);
-    signal.addEventListener('abort', stop, { once: true });
-    begin().then(res, rej).finally(() => signal.removeEventListener('abort', stop));
-  });
+  return unlessCancelled(signal, begin);
 }
 /** A description as it is sent: in one line. */
 const words = (prompt: string) => prompt.replace(/\s+/g, ' ').trim();

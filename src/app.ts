@@ -28,7 +28,7 @@ import { initRecent } from './io/recent';
 import { updateCheckAtStart } from './io/updater';
 import { dropOldKeys } from './io/settingsfile';
 import { dialogOpen, onceNoneOpen, toast, confirmDialog, askSaveChanges, sideDialogs, sideDialogOpen, onSideDialogsChange, nudgeSideDialog, busy, busyHoldsClose, aboveBusy, cancelSideDialogs } from './ui/dialog';
-import { handlePaste, saveDoc, writes, writesOver } from './io/files';
+import { handlePaste, oncePlaced, saveDoc, writes, writesOver } from './io/files';
 import { keptInPsd } from './io/saverules';
 import { closeContextMenu } from './ui/contextmenu';
 import { installFileDrop } from './ui/filedrop';
@@ -948,6 +948,18 @@ export class App {
     return !(App.CHAIN_COMMANDS.has(id) && open.every(d => d.chain));
   }
 
+  /**
+   * Commands that do not wait for a picture just pasted or dropped (see ask): what touches no layer, and what a browser
+   * lets a page do only straight from the user's action (the clipboard, its file windows).
+   */
+  private static readonly AT_ONCE = new Set([...App.VIEW_COMMANDS, 'new', 'newFromClipboard', 'open', 'place', 'save', 'saveAs', 'export', 'batch', 'print', 'close', 'copy', 'copyMerged', 'cut', 'paste', 'compare', 'guide']);
+
+  /**
+   * A command by its key or from the menu bar. While a large picture just pasted or dropped is still being read it waits
+   * for it: Ctrl+T then is for that one, not for the layer chosen until it is there.
+   */
+  ask(id: string) { if (App.AT_ONCE.has(id) || !oncePlaced(() => this.run(id))) this.run(id); }
+
   /** `goesOn`: the tool's work under way is not finished (see saveKeys). */
   run(id: string, goesOn = false) {
     const c = this.commands.get(id);
@@ -1045,6 +1057,8 @@ export class App {
       if (!this.spaceDown) { this.spaceDown = true; this.viewport.updateCursor(); }
       return;
     }
+    // (an arrow moves the picture just pasted, see ask)
+    if (e.key.startsWith('Arrow') && oncePlaced(() => this.tool.keydown(e))) { e.preventDefault(); return; }
     // (a key the editor takes: the user is back at editing, and the button focused with the keyboard is left)
     if (this.tool.keydown(e)) { this.keyFocused = null; e.preventDefault(); return; }
     const combo = App.comboFromEvent(e);
@@ -1058,7 +1072,7 @@ export class App {
         if (e.repeat && c.id === 'clear') return;
         // an open popup menu goes, as the menu bar's does: its items were made for what was there before
         closeContextMenu();
-        this.run(c.id);
+        this.ask(c.id);
         // (from a field: drawn now, not in the next frame, as an arrow key right after goes on from the value shown;
         // not for each repeat of the key held down, which takes a while each on a large picture)
         if (typing && !e.repeat) this.flushPending();

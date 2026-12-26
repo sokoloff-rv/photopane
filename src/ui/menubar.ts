@@ -157,7 +157,7 @@ export class MenuBar {
       e.stopPropagation();
       if (!enabled) return;
       this.close();
-      app.run(it);
+      app.ask(it);
     });
     return row;
   }

@@ -137,6 +137,14 @@ export function paste(page: Page, file: string | null, type = 'image/png') {
   }, [file, type] as const);
 }
 
+/** From now on pictures wait to be decoded, as large ones do, until `decoded`. */
+export const holdDecoding = (page: Page) => page.evaluate(() => {
+  const real = window.createImageBitmap.bind(window) as (...a: unknown[]) => Promise<ImageBitmap>;
+  const gate = new Promise<void>(res => { (window as any).__decoded = res; });
+  window.createImageBitmap = (async (...a: unknown[]) => { await gate; return real(...a); }) as typeof createImageBitmap;
+});
+export const decoded = (page: Page) => page.evaluate(() => (window as any).__decoded());
+
 /** A folder of pictures kept in the page, in place of the system's folder window; what the batch writes is kept there too. */
 export async function batchFolder(page: Page, files: Record<string, string>) {
   await page.evaluate(files => {

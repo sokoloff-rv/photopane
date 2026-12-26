@@ -11,7 +11,7 @@
 import { app } from '../app';
 import { el } from '../core/util';
 import { t } from '../i18n';
-import { openFiles, type PickedFile } from '../io/files';
+import { openFiles, whilePlacing, type PickedFile } from '../io/files';
 import { recentSupported } from '../io/recent';
 import { inTauri, droppedHandles } from '../io/desktop';
 import { sideDialogOpen, nudgeSideDialog, editorBlocked, busy } from './dialog';
@@ -120,9 +120,11 @@ export function installFileDrop(root: HTMLElement) {
     // while the app is asked where they are, and until they are open, the editor takes nothing (as in openPaths): a
     // command run meanwhile would go to the picture shown before, or its window be left over the new one
     const hold = tied ? busy(t(files.length > 1 ? 'app.openingMany' : 'app.opening'), undefined, { after: 400 }) : null;
-    void Promise.all([handles, tied ? droppedHandles(files) : []]).then(([hs, os]) =>
-      openFiles(files.map((file, i): PickedFile => ({ file, handle: os[i] ?? undefined, recent: hs[i], unsaved: os[i] === null })), z.kind === 'layer' ? 'place' : 'open'))
+    const d = app.doc;
+    const opened = Promise.all([handles, tied ? droppedHandles(files) : []]).then(([hs, os]) =>
+      openFiles(files.map((file, i): PickedFile => ({ file, handle: os[i] ?? undefined, recent: hs[i], unsaved: os[i] === null })), z.kind === 'layer' ? 'place' : 'open', d))
       .finally(() => hold?.close());
+    void (z.kind === 'layer' ? whilePlacing(d, opened) : opened);
   });
 }
 

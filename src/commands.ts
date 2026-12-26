@@ -8,7 +8,7 @@ import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dial
 import { resetPanelLayout } from './ui/panels/panel';
 import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, releaseLeft, Arrange } from './core/ops';
 import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
-import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, placeImage, newDocFromPaste, internalCopyOf } from './io/files';
+import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, newDocFromPaste, pastePicture, whilePlacing } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
 import { imageSizeDialog, canvasSizeDialog, rotateArbitraryDialog, newDocDialog, newGuideDialog } from './ui/docdialogs';
@@ -78,7 +78,7 @@ export function registerCommands(app: App) {
   R('open', async () => openFiles(await pickFiles(), 'open'), ['Ctrl+O']);
   // (File → Open Recent's last item; the files themselves are in its submenu, ui/menubar.ts)
   R('clearRecent', () => clearRecent(), [], () => recentFiles().length > 0);
-  R('place', async () => openFiles(await pickFiles(), 'place'), [], hasDoc);
+  R('place', async () => { const files = await pickFiles(); await whilePlacing(app.doc, openFiles(files, 'place')); }, [], hasDoc);
   R('save', () => saveDoc(false), ['Ctrl+S'], hasDoc);
   R('saveAs', () => saveDoc(true), ['Ctrl+Shift+S'], hasDoc);
   R('export', () => exportDialog(false), ['Ctrl+Alt+Shift+W'], hasDoc);
@@ -122,13 +122,7 @@ export function registerCommands(app: App) {
     if (m) { clearMaskArea(m, d.selection); A().touch(); } else clearSelected(A(), d.selection);
     done('cmd.cut');
   }, ['Ctrl+X'], () => editable() && hasSel());
-  R('paste', async () => {
-    const img = await readClipboardImage();
-    if (!img) return;
-    if (!app.doc) { newDocFromPaste(img); return; }
-    const ic = internalCopyOf(img, D());
-    placeImage(img, t('layers.layer'), 'h.paste', ic?.x, ic?.y);
-  }, ['Ctrl+V']);
+  R('paste', () => pastePicture(readClipboardImage(app.doc)), ['Ctrl+V']);
   // Delete / Backspace (Edit → Clear): with a selection, its area is erased on the active layer (or the mask edited,
   // a group's too); with none, the layers selected in the Layers panel go, as by the panel's bin (the menu item then
   // reads Delete Layer), or the mask edited alone (the layer stays, the only one too: Delete Mask)
@@ -659,8 +653,6 @@ export function registerCommands(app: App) {
       el('div', { class: 'about-links' }, t('about.source'), link, el('span', { class: 'about-sep' }, '·'), licBtn, el('span', { class: 'about-sep' }, '·'), thirdBtn));
     openDialog({ title: t('cmd.about'), body, okLabel: null, cancelLabel: null, extraButtons: [support], width: 420 });
   });
-
-  void placeImage;
 }
 
 /* ---------------- dialogs ---------------- */

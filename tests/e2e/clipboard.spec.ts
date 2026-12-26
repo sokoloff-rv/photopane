@@ -1,4 +1,4 @@
-import { test, expect, expectColor, paste, quartersFile } from './helpers';
+import { test, expect, expectColor, paste, quartersFile, holdDecoding, decoded } from './helpers';
 
 /**
  * What Copy put into PhotoPane's own clipboard, as the PNG the system clipboard would hand back; `shift`: each colour
@@ -241,5 +241,158 @@ test.describe('paste', () => {
     await expect(app.locator('.dlg')).toBeVisible();
     await paste(app, await copied(app));
     expect((await top(app)).count).toBe(1);
+  });
+});
+
+test.describe('a large picture pasted, before it is read', () => {
+  type P = import('@playwright/test').Page;
+  /** The layers of every document, by its name, with where each is; the one shown marked. */
+  const docs = (app: P) => app.evaluate(() => Object.fromEntries(window.__photopane.app.docs.map(d =>
+    [d.name + (d === window.__photopane.app.doc ? ' (shown)' : ''), d.layers.map(l => `${l.name} ${l.x},${l.y}`)])));
+  const shapes = { A: ['Background 0,0', 'Shape 10,10'], B: ['Background 0,0', 'Shape 10,10'] };
+  const chooseTab = (app: P, name: string) => app.locator('.tab-name', { hasText: new RegExp(`^${name}( •)?$`) }).click();
+  /** Two documents of a white background and a small shape, the first one shown, and the Move tool; decoding held. */
+  const start = async (app: P) => {
+    const file = await quartersFile(app, 80, 30);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.setTool('move');
+      for (const name of ['A', 'B']) {
+        await pp.newDocument({ width: 200, height: 150, name });
+        await pp.addLayer({ name: 'Shape', x: 10, y: 10, width: 20, height: 20, fill: '#303030' });
+      }
+    });
+    await chooseTab(app, 'A');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': shapes.A, B: shapes.B });
+    await holdDecoding(app);
+    return file;
+  };
+  /** Edit → Paste, the system clipboard holding this picture. */
+  const menuPaste = (app: P, file: string) => app.evaluate(async file => {
+    const png = new Blob([window.__photopane.bytes(file) as BlobPart], { type: 'image/png' });
+    navigator.clipboard.read = async () => [{ types: ['image/png'], getType: async () => png, presentationStyle: 'unspecified' } as unknown as ClipboardItem];
+    window.__photopane.app.run('paste');
+  }, file);
+  const settle = (app: P) => app.evaluate(async () => { await new Promise(r => setTimeout(r, 50)); await window.__photopane.settle(); });
+
+  for (const [how, put] of [['Ctrl+V', paste], ['Edit → Paste', menuPaste]] as const) {
+    test(`with another tab chosen meanwhile, goes into the document it was pasted into, as its step; the tab chosen stays (${how})`, async ({ app }) => {
+      const file = await start(app);
+      await put(app, file);
+      await chooseTab(app, 'B');
+      // (a command here is for this document, and waits for nothing)
+      await app.keyboard.press('ArrowRight');
+      await expect.poll(() => docs(app)).toEqual({ A: shapes.A, 'B (shown)': ['Background 0,0', 'Shape 11,10'] });
+      await decoded(app);
+      await expect.poll(() => docs(app)).toEqual({ A: [...shapes.A, 'Layer 60,60'], 'B (shown)': ['Background 0,0', 'Shape 11,10'] });
+      await chooseTab(app, 'A');
+      await expect.poll(() => app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'cmd.newLayer', 'h.paste']);
+      expect(await app.evaluate(() => window.__photopane.layer().name)).toBe('Layer');
+      await app.keyboard.press('Control+z');
+      await expect.poll(() => docs(app)).toEqual({ 'A (shown)': shapes.A, B: ['Background 0,0', 'Shape 11,10'] });
+    });
+  }
+
+  test('with its document closed meanwhile, is placed nowhere', async ({ app }) => {
+    const file = await start(app);
+    await paste(app, file);
+    await app.evaluate(() => { const pp = window.__photopane, d = pp.app.doc!; d.dirty = false; void pp.app.closeDoc(d); });
+    await expect.poll(() => docs(app)).toEqual({ 'B (shown)': shapes.B });
+    await decoded(app);
+    await settle(app);
+    expect(await docs(app)).toEqual({ 'B (shown)': shapes.B });
+  });
+
+  for (const [how, put] of [['Ctrl+V', paste], ['Edit → Paste', menuPaste]] as const) {
+    test(`Ctrl+T pressed at once transforms the picture pasted, not the layer chosen before (${how})`, async ({ app }) => {
+      const file = await start(app);
+      await put(app, file);
+      await app.keyboard.press('Control+t');
+      await settle(app);
+      expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+      await decoded(app);
+      await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+      await app.keyboard.press('Shift+ArrowRight');
+      await app.keyboard.press('Enter');
+      await expect.poll(() => docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 70,60'], B: shapes.B });
+    });
+  }
+
+  test('the arrows move it, Delete deletes it and Ctrl+Z takes it back, pressed at once', async ({ app }) => {
+    const file = await start(app);
+    await paste(app, file);
+    await app.keyboard.press('ArrowRight');
+    await app.keyboard.press('ArrowRight');
+    await app.keyboard.press('Shift+ArrowDown');
+    await decoded(app);
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 62,70'], B: shapes.B });
+
+    await holdDecoding(app);
+    await paste(app, file);
+    await app.keyboard.press('Delete');
+    await decoded(app);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe('cmd.deleteLayer');
+    expect(await docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 62,70'], B: shapes.B });
+
+    await holdDecoding(app);
+    await paste(app, file);
+    await app.keyboard.press('Control+z');
+    await decoded(app);
+    await expect.poll(() => app.evaluate(() => { const h = window.__photopane.history(); return [h.steps.at(-1), h.index === h.steps.length - 2]; })).toEqual(['h.paste', true]);
+    expect(await docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 62,70'], B: shapes.B });
+  });
+
+  test('Edit → Delete Layer is for it too; a layer clicked in the Layers panel meanwhile is what the keys are for', async ({ app }) => {
+    const file = await start(app);
+    await paste(app, file);
+    await app.locator('.menu-btn', { hasText: 'Edit' }).click();
+    await app.locator('.menu-item', { hasText: 'Delete Layer' }).click();
+    await decoded(app);
+    await expect.poll(() => app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'cmd.newLayer', 'h.paste', 'cmd.deleteLayer']);
+    expect(await docs(app)).toEqual({ 'A (shown)': shapes.A, B: shapes.B });
+
+    await holdDecoding(app);
+    await paste(app, file);
+    await app.locator('.layers-list .lrow-name', { hasText: 'Background' }).click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.layer().name)).toBe('Background');
+    await app.keyboard.press('ArrowLeft');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background -1,0', 'Shape 10,10'], B: shapes.B });
+    await app.keyboard.press('Delete');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Shape 10,10'], B: shapes.B });
+    await decoded(app);
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Shape 10,10', 'Layer 60,60'], B: shapes.B });
+  });
+
+  test('a key pressed for it does nothing in another document chosen meanwhile, nor when it cannot be read', async ({ app }) => {
+    const file = await start(app);
+    await paste(app, file);
+    await app.keyboard.press('Control+t');
+    await chooseTab(app, 'B');
+    await decoded(app);
+    await expect.poll(() => docs(app)).toEqual({ A: [...shapes.A, 'Layer 60,60'], 'B (shown)': shapes.B });
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    // (no picture came of it: the keys go on with the layer chosen)
+    await app.evaluate(() => { window.createImageBitmap = async () => { throw new DOMException('The source image could not be decoded.', 'InvalidStateError'); }; });
+    await app.evaluate(() => { const png = new Blob(['no picture'], { type: 'image/png' }); navigator.clipboard.read = async () => [{ types: ['image/png'], getType: async () => png } as unknown as ClipboardItem]; window.__photopane.app.run('paste'); });
+    await app.keyboard.press('ArrowRight');
+    await expect.poll(() => docs(app)).toEqual({ A: [...shapes.A, 'Layer 60,60'], 'B (shown)': ['Background 0,0', 'Shape 11,10'] });
+  });
+
+  test('pasted twice with no picture open: a new one, and a layer in it; with another tab chosen meanwhile, a new one', async ({ app }) => {
+    const file = await quartersFile(app, 80, 30);
+    await holdDecoding(app);
+    await paste(app, file);
+    await paste(app, file);
+    await decoded(app);
+    await expect.poll(() => docs(app)).toEqual({ 'Untitled (shown)': ['Layer 1 0,0', 'Layer 0,0'] });
+    // (pasted into the empty tab)
+    await holdDecoding(app);
+    await app.locator('.tab-add').click();
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.newTabActive)).toBe(true);
+    await paste(app, file);
+    await chooseTab(app, 'Untitled');
+    await decoded(app);
+    await expect.poll(() => app.evaluate(() => window.__photopane.app.docs.map(d => d.layers.length))).toEqual([2, 1]);
   });
 });

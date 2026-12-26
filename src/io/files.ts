@@ -72,6 +72,28 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
 
 type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
 
+/** The documents a picture is being read for, to be placed in them, and the layer chosen in each until it is. */
+const placing = new Map<Doc, { active: number; done: Promise<unknown> }>();
+/** `work`: a picture is being read, to be placed in `d` (none: a new document) as soon as it is. */
+export function whilePlacing<T>(d: Doc | null, work: Promise<T>): Promise<T> {
+  if (!d) return work;
+  const p = { active: d.activeId, done: Promise.allSettled([placing.get(d)?.done, work]).then(() => { if (placing.get(d) === p) placing.delete(d); }) };
+  placing.set(d, p);
+  return work;
+}
+/**
+ * While a picture is being read for the document shown, and nothing has been done there since with another layer chosen
+ * or with the tool: `then` is called once it is in its place, with another document or a window opened by then not at
+ * all. False when there is none.
+ */
+export function oncePlaced(then: () => void): boolean {
+  const d = app.doc, p = d && placing.get(d);
+  if (!p || p.active !== d.activeId || app.tool.busy()) return false;
+  // (in a task of its own: what has been read is placed right after, in this one)
+  void p.done.then(() => setTimeout(() => { if (app.doc === d && !dialogOpen()) then(); }));
+  return true;
+}
+
 /** The file of each document as this tab read it or wrote it last (see stampOf). */
 const onDisk = new WeakMap<Doc, string>();
 /**
@@ -156,10 +178,10 @@ function addUnlessOpen(d: Doc, handle: any, stamp: string): Promise<Doc | undefi
  * (Two tabs of one file wrote over each other's changes unseen.) One that has changed on the disk since is read again into
  * its tab; with unsaved changes there, asked about first.
  */
-export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place') {
-  // pictures placed into the current document are read first and added together, as one step; they go into the
-  // document shown when this started, even if another tab was chosen while they were being read
-  const target = mode === 'place' ? app.doc : null;
+export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'place', into = app.doc) {
+  // pictures placed into a document are read first and added together, as one step; they go into the one shown when
+  // this was asked for (`into`), even if another tab was chosen while they were being read: that one stays shown
+  const target = mode === 'place' ? into : null;
   const placed: PlacedImage[] = [];
   // the documents open before, those of them whose files were asked for, and the one to show: the last file's, open
   // already or not (null: the last one opened, which is shown)
@@ -241,10 +263,7 @@ export async function openFiles(files: (File | PickedFile)[], mode: 'open' | 'pl
     toast(names.length === 1 ? t('app.alreadyOpen', names[0]) : t('app.alreadyOpenMany', names.slice(0, 3).join(', ') + (names.length > 3 ? ', …' : '')), 'info', 4000);
   }
   // (closed meanwhile: nothing is placed)
-  if (placed.length && target && app.docs.includes(target)) {
-    app.setDoc(target);
-    placeImages(placed, 'h.place');
-  }
+  if (placed.length && target && app.docs.includes(target)) placeImages(target, placed, 'h.place');
   for (const p of placed) if (p.img instanceof ImageBitmap) p.img.close();
 }
 
@@ -255,22 +274,36 @@ function openFailure(name: string, e: PsdError): string {
   return t('psd.err.' + e.reason, name);
 }
 
-/** Add an image as a new layer centered in the document (or at x,y). */
-export function placeImage(img: CanvasImageSource & { width: number; height: number }, name: string, label: string, x?: number, y?: number) {
-  placeImages([{ img, name, x, y }], label);
-}
-
 /** Add images as new layers, each centered in the document (or at its x,y) above the one before: one history step. */
-function placeImages(items: PlacedImage[], label: string) {
-  const d = app.doc!;
+function placeImages(d: Doc, items: PlacedImage[], label: string) {
   for (const { img, name, x, y } of items) {
     const l = newRasterLayer(name, img.width, img.height,
       x ?? Math.round((d.width - img.width) / 2), y ?? Math.round((d.height - img.height) / 2));
     l.content.ctx.drawImage(img, 0, 0);
     d.add(l);
   }
-  app.layersPanel.clearMulti();
-  app.commit(label);
+  d.picked = new Set();
+  // (another one still being read: this layer is the one chosen until it is there)
+  const p = placing.get(d);
+  if (p) p.active = d.activeId;
+  app.commit(label, d);
+}
+
+/**
+ * A picture pasted, once it is read: a layer of the document shown when it was pasted, though another tab is chosen by
+ * now (that one closed meanwhile: of none), at its place if it was copied in PhotoPane; with no picture open then, a new
+ * document (or a layer of the one made meanwhile by the paste before it).
+ */
+export async function pastePicture(read: Promise<ImageBitmap | null>) {
+  const had = [...app.docs], shown = app.doc;
+  const img = await read;
+  if (!img) return;
+  const d = shown ?? (app.doc && !had.includes(app.doc) ? app.doc : null);
+  if (!d) { newDocFromPaste(img); return; }
+  if (!app.docs.includes(d)) return;
+  // prefer internal clipboard position if it is the same image
+  const ic = internalCopyOf(img, d);
+  placeImages(d, [{ img: ic?.canvas ?? img, name: t('layers.layer'), x: ic?.x, y: ic?.y }], 'h.paste');
 }
 
 export async function handlePaste(e: ClipboardEvent) {
@@ -289,19 +322,14 @@ export async function handlePaste(e: ClipboardEvent) {
   if (imgItem && (!app.doc || !ownCopyFirst('image'))) {
     const file = imgItem.getAsFile();
     if (!file) return;
-    const bmp = await decodeImage(file);
-    if (!app.doc) { newDocFromPaste(bmp); return; }
-    // prefer internal clipboard position if it is the same image
-    const ic = internalCopyOf(bmp, app.doc);
-    if (ic) placeImage(ic.canvas, t('layers.layer'), 'h.paste', ic.x, ic.y);
-    else placeImage(bmp, t('layers.layer'), 'h.paste');
+    await pastePicture(whilePlacing(app.doc, decodeImage(file)));
     return;
   }
   const held: Held = imgItem ? 'image' : items.length || cd?.types?.length || cd?.files?.length ? 'other' : 'nothing';
   if (app.clipboard && app.doc && ownCopyFirst(held)) {
     const ic = app.clipboard;
     const same = ic.docW === app.doc.width && ic.docH === app.doc.height;
-    placeImage(ic.canvas, t('layers.layer'), 'h.paste', same ? ic.x : undefined, same ? ic.y : undefined);
+    placeImages(app.doc, [{ img: ic.canvas, name: t('layers.layer'), x: same ? ic.x : undefined, y: same ? ic.y : undefined }], 'h.paste');
   }
 }
 
@@ -412,19 +440,20 @@ function ownCopyFirst(held: Held): boolean {
 
 /**
  * The picture Edit → Paste and File → New from Clipboard take: the system clipboard's, or PhotoPane's own copy (see
- * ownCopyFirst). null: none.
+ * ownCopyFirst). null: none. `into`: the document it is to be placed in, while it is read (not while the browser asks
+ * whether the clipboard may be read).
  */
-export async function readClipboardImage(): Promise<ImageBitmap | null> {
+export async function readClipboardImage(into: Doc | null = null): Promise<ImageBitmap | null> {
   let held: Held = 'unread';
   // (PhotoPane's copy still being written: the system clipboard is not read)
   if (!ownCopyPending()) {
     try {
       const got = await systemClipboard();
-      if (typeof got !== 'string') return await decodeImage(got);
+      if (typeof got !== 'string') return await whilePlacing(into, decodeImage(got));
       held = got;
     } catch (e) { console.warn(e); }
   }
-  if (app.clipboard && ownCopyFirst(held)) return await createImageBitmap(app.clipboard.canvas);
+  if (app.clipboard && ownCopyFirst(held)) return await whilePlacing(into, createImageBitmap(app.clipboard.canvas));
   return null;
 }
 

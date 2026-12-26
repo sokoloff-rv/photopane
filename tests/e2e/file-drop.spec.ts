@@ -1,4 +1,4 @@
-import { test, expect, expectColor, pixel, quartersFile, decode, dialog, unb64, QUARTERS } from './helpers';
+import { test, expect, expectColor, pixel, quartersFile, decode, dialog, unb64, holdDecoding, decoded, QUARTERS } from './helpers';
 import type { Page } from '@playwright/test';
 
 test('dropping a file on the tab strip opens it with its own canvas', async ({ app }) => {
@@ -29,6 +29,37 @@ test('dropping a file on the canvas adds a centred layer to the active document'
   await app.keyboard.press('Control+z');
   await expect.poll(() => app.evaluate(() => window.__photopane.layers().map(l => l.name))).toEqual(['Background']);
   await expect.poll(() => pixel(app, 36, 34)).toEqual([255, 255, 255, 255]);
+});
+
+test('files dropped on the canvas, still being read when another tab is chosen, go into the picture they were dropped on, as one step; the tab chosen stays', async ({ app }) => {
+  const docs = () => app.evaluate(() => window.__photopane.app.docs.map(d => d.name + (d === window.__photopane.app.doc ? ' (shown)' : '') + ': ' + d.layers.map(l => l.name).join(', ')));
+  const psd = await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 40, height: 30, name: 'Card', background: '#ffffff' });
+    const b = pp.base64(await pp.exportBytes('psd'));
+    await pp.closeAll();
+    for (const name of ['Other', 'Original']) await pp.newDocument({ width: 120, height: 100, name });
+    return b;
+  });
+  const buffer = Buffer.from(await quartersFile(app, 64, 48), 'base64');
+  const canvas = app.locator('.viewport:not(.hidden) .vp-overlay');
+  await holdDecoding(app);
+  await canvas.drop({ files: [{ name: 'One.png', mimeType: 'image/png', buffer }, { name: 'Card.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: Buffer.from(psd, 'base64') }, { name: 'Two.png', mimeType: 'image/png', buffer }] });
+  await app.locator('.tab-name', { hasText: 'Other' }).click();
+  await decoded(app);
+  await expect.poll(docs).toEqual(['Other (shown): Background', 'Original: Background, One, Card, Two']);
+  await app.locator('.tab-name', { hasText: 'Original' }).click();
+  await expect.poll(() => app.evaluate(() => window.__photopane.history().steps)).toEqual(['h.new', 'h.place']);
+
+  // Ctrl+T right after a drop takes the picture dropped
+  await holdDecoding(app);
+  await canvas.drop({ files: { name: 'Three.png', mimeType: 'image/png', buffer } });
+  await app.keyboard.press('Control+t');
+  await decoded(app);
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+  await app.keyboard.press('ArrowRight');
+  await app.keyboard.press('Enter');
+  await expect.poll(() => app.evaluate(() => window.__photopane.app.doc!.layers.slice(-2).map(l => [l.name, l.x]))).toEqual([['Two', 28], ['Three', 29]]);
 });
 
 /**

@@ -15,7 +15,7 @@
   <a href="README.ru.md">Русская версия</a>
 </p>
 
-![PhotoPane workspace showing a layered photo composition with masks, editable text, and layer styles](docs/screenshots/en/main.jpg)
+![A poster made of layers in PhotoPane: a photo of a hiker in the rain, a color layer with a mask, and editable text with layer styles](docs/screenshots/en/main.jpg)
 
 PhotoPane handles everything most people open a heavy photo editor for — fixing light and color, retouching, making clean cutouts, combining layers, and adding editable text — without the bloat. It opens layered Photoshop files, runs offline, and the installer is only about 9 MB on Windows and 18 MB on macOS. Your images stay on your computer and are never uploaded unless you explicitly run a cloud AI tool with your own API key.
 
@@ -33,19 +33,19 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 **Light and color.** A single **Adjust** window brings together light, color, skin tone, clarity, grain, and vignette — complete with an Auto button and custom presets. For finer control, open Levels, Curves, the HSL Mixer, or Toning. Every adjustment previews live as you move the sliders, and several windows can stay open at once.
 
-![Curves and Adjust open together in a live adjustment chain with a Before / After split](docs/screenshots/en/adjust.jpg)
+![Curves and Adjust open together over a photo of a woman in a red coat, with the Before / After line across it](docs/screenshots/en/adjust.jpg)
 
 **Retouching.** Remove distractions with the Spot Healing Brush, Clone Stamp, and local Content-Aware Fill — just select what you want gone and PhotoPane rebuilds the area from surrounding textures right on your computer, with a classic algorithm or a local neural network (MI-GAN or LaMa). You also get Blur, Sharpen, Smudge, Dodge, Burn, and Color Replacement brushes.
 
 **Filters.** Apply Gaussian, Motion, Radial, and Surface blur, or shape depth of field directly on the photo with Field Blur, Iris Blur, and Tilt-Shift with bokeh highlights. Unsharp Mask, Dehaze, Reduce Noise, Glow, Halftone, Emboss, 3D color LUTs (`.cube`), and more all support a Before / After split, with heavy filters accelerated on your GPU.
 
-![Tilt-Shift blur with bokeh highlights and on-canvas handles over a twilight coastal town](docs/screenshots/en/blur.jpg)
+![Iris Blur with its handles on the canvas: the dancer stays sharp, the hall around her is blurred](docs/screenshots/en/blur.jpg)
 
 **Selections & crop.** Make precise cutouts with rectangular and elliptical marquees, freehand, polygonal, and magnetic lassos (with Ctrl+drag point tweaking), and the Magic Wand, then refine edges with feather, expand, contract, and smooth. Crop freely, lock to ratios or exact pixel sizes, straighten angled shots with Perspective Crop, or expand past the canvas edges and fill the new space with a solid color, local content-aware fill, or AI.
 
 **Compare.** Split the workspace into two independent copies of your document with their full history intact. Step one version back or try a different edit and inspect both side by side with synced zoom and pan.
 
-![Side-by-side comparison of the original photograph and an edited version](docs/screenshots/en/compare.jpg)
+![The original portrait and its black-and-white version side by side](docs/screenshots/en/compare.jpg)
 
 **Files & color profiles.** Open PNG, JPEG, WebP, GIF, BMP, AVIF, and PSD files. Save PSD with layers, masks, styles, and editable text, or export to JPEG, PNG, WebP, and PDF with a live file-size preview as you choose the quality. Batch-process folders or groups of files in one go, and work accurately across sRGB, Display P3, and Adobe RGB color profiles.
 
@@ -53,7 +53,7 @@ PhotoPane handles everything most people open a heavy photo editor for — fixin
 
 **Learn as you go.** Open **Help → Learn PhotoPane** (`F1`) for a searchable, plain-language guide to every tool, adjustment, and filter in a floating window that stays beside your work.
 
-![The built-in Help → Learn PhotoPane window open beside the canvas](docs/screenshots/en/learn.jpg)
+![The Learn PhotoPane window open beside a photo, at the section about tools](docs/screenshots/en/learn.jpg)
 
 The interface is available in English and Russian, with the keyboard shortcuts you already know from Photoshop. Your settings, tool options, and presets can be exported to a file and imported on another computer (**Edit → Settings → Transfer Settings**).
 

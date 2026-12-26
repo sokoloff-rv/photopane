@@ -84,7 +84,7 @@ export class TransformTool extends Tool {
   /** see Mode; chosen for one transform: the next one begins as the ordinary one */
   private mode: Mode = 'free';
   /** The layers whose selected pixels are lifted and transformed: each one's pixels as they were (at bx, by). */
-  private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number }[] = [];
+  private floats: { layer: Layer; backup: HTMLCanvasElement; bx: number; by: number; marks: Set<number> | null }[] = [];
   /** The selection the pixels were lifted with (transformed with them). */
   private floatSel: Selection | null = null;
   /** Its mask and where that lies (Selection.piece), and the parts of the document where it is soft, once found (see softParts). */
@@ -95,7 +95,7 @@ export class TransformTool extends Tool {
    * and where the piece was last shown in the mask (`shown`, document coordinates).
    */
   private maskInfo: {
-    layer: Layer; m: LayerMask; was: HTMLCanvasElement; wx: number; wy: number; rest: HTMLCanvasElement; cov: HTMLCanvasElement; sel: Selection | null; shown: Rect;
+    layer: Layer; m: LayerMask; was: HTMLCanvasElement; wx: number; wy: number; marks: Set<number> | null; rest: HTMLCanvasElement; cov: HTMLCanvasElement; sel: Selection | null; shown: Rect;
     /** the piece's place (document coordinates), and the mask's values there before it was lifted (with a selection) */
     box: Rect; whole: HTMLCanvasElement | null;
     /** the piece's and its coverage's pixels, read once for the distorted previews */
@@ -193,7 +193,7 @@ export class TransformTool extends Tool {
       if (!pieces.length && !b) { toast(t('app.emptyArea')); return false; }
       if (pieces.length) { this.floatSel = sel; this.cut = { ...sp }; }
       for (const { x, piece, r } of pieces) {
-        this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y });
+        this.floats.push({ layer: x, backup: cloneCanvas(x.canvas), bx: x.x, by: x.y, marks: x.content.marks() });
         const lg = x.content.ctx;
         lg.globalCompositeOperation = 'destination-out';
         lg.drawImage(sp.mask, sp.x - x.x, sp.y - x.y);
@@ -254,7 +254,7 @@ export class TransformTool extends Tool {
     const sp = sel?.piece();
     const B = sp ? { x: sp.x, y: sp.y, w: sp.mask.width, h: sp.mask.height } : maskContentBounds(m);
     if (!B) { toast(t('app.maskEmpty')); return false; }
-    const was = cloneCanvas(m.canvas), wx = m.x, wy = m.y;
+    const was = cloneCanvas(m.canvas), wx = m.x, wy = m.y, marks = m.marks();
     // (the mask covers the picture and the piece, so what is shown and lifted is the mask's own pixels)
     m.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
     m.ensureCovers(B);
@@ -271,7 +271,7 @@ export class TransformTool extends Tool {
       rg.clearRect(B.x - m.x, B.y - m.y, B.w, B.h);
       if (m.fill === 255) { rg.fillStyle = '#fff'; rg.fillRect(B.x - m.x, B.y - m.y, B.w, B.h); }
     }
-    this.maskInfo = { layer: l, m, was, wx, wy, rest, cov, sel, shown: { ...B }, box: { ...B }, whole };
+    this.maskInfo = { layer: l, m, was, wx, wy, marks, rest, cov, sel, shown: { ...B }, box: { ...B }, whole };
     this.items.push({ layer: l, surface: m, src: piece, sx: B.x, sy: B.y, kind: 'maskFloat' });
     this.B = { ...B };
     return true;
@@ -1019,17 +1019,14 @@ export class TransformTool extends Tool {
     this.removePreview();
     // (a picture not shown any more, the Compare partner: drawn anew when it is)
     if (this.doc && this.doc !== app.doc) this.doc.invalidate();
-    for (const fi of this.floats) {
-      fi.layer.content.replace(fi.backup, fi.bx, fi.by);
-      fi.layer.content.dirty = 'all';
-      fi.layer.touch();
-    }
-    // (the mask as it was, exactly)
-    if (this.maskInfo) {
-      const mi = this.maskInfo;
-      mi.m.replace(mi.was, mi.wx, mi.wy);
-      mi.layer.touch();
-    }
+    // (exactly as it was: not a change either, unless there was one before, see Surface.marks)
+    const back = (s: Surface, was: HTMLCanvasElement, x: number, y: number, marks: Set<number> | null) => {
+      const same = s.unchanged(marks);
+      s.replace(was, x, y);
+      if (same) s.dirty = marks!;
+    };
+    for (const fi of this.floats) { back(fi.layer.content, fi.backup, fi.bx, fi.by, fi.marks); fi.layer.touch(); }
+    if (this.maskInfo) { const mi = this.maskInfo; back(mi.m, mi.was, mi.wx, mi.wy, mi.marks); mi.layer.touch(); }
     this.doc = null; this.floats = []; this.floatSel = null; this.cut = null; this.maskInfo = null; this.vDue = null;
     this.items = [];
     this.textLayer = null;

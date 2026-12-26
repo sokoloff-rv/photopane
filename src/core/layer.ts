@@ -267,6 +267,19 @@ export class Surface {
 
   markDirtyDoc(r: Rect) { this.markDirty({ x: r.x - this.x, y: r.y - this.y, w: r.w, h: r.h }); }
 
+  /** Before a change that may be taken back (see unchanged): the set its marks go into, null when others are in it already. */
+  marks(): Set<number> | null { return this.dirty !== 'all' && !this.dirty.size ? this.dirty : null; }
+  /**
+   * The pixels are exactly what they were at marks(): nothing has changed since History took them. (Left marked, a layer
+   * counted as changed until its next step.) False, and nothing done, when there were other changes then, or a step was
+   * made since: History has the pixels of the middle of the change.
+   */
+  unchanged(marks: Set<number> | null): boolean {
+    if (!marks || this.dirty !== marks) return false;
+    marks.clear();
+    return true;
+  }
+
   /** Grow canvas so that rect (document coordinates) is covered. Returns true if resized. */
   ensureCovers(r: Rect): boolean {
     const x0 = Math.min(this.x, Math.floor(r.x)), y0 = Math.min(this.y, Math.floor(r.y));

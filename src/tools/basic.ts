@@ -51,6 +51,8 @@ function touchAll(l: Layer) { l.touch(); l.children.forEach(touchAll); }
 /** A layer's lifted piece. `back`: the layer's pixels there before it was lifted (null for an Alt copy, which cuts nothing). */
 type Float = {
   canvas: HTMLCanvasElement; x: number; y: number; layer: Layer; back: HTMLCanvasElement | null; put: Put | null;
+  /** the layer's marks of change from before it was lifted (see Surface.marks) */
+  marks: Set<number> | null;
   /** the hole it was cut from by a soft selection, wherever it has been moved to since */
   hole?: Hole;
   /** the box around the piece's pixels (in it), once asked for (see previewBounds) */
@@ -74,7 +76,7 @@ type FloatSnap = { puts: Put[]; sel: Selection };
  */
 type MaskFloat = {
   layer: Layer; m: LayerMask; piece: HTMLCanvasElement; cut: HTMLCanvasElement; x: number; y: number;
-  back: HTMLCanvasElement; base: HTMLCanvasElement; shown: Rect | null; hole?: Hole;
+  back: HTMLCanvasElement; base: HTMLCanvasElement; shown: Rect | null; hole?: Hole; marks: Set<number> | null;
 };
 
 /** The hole selection sel leaves where its piece p is cut out; undefined with hard edges all round. */
@@ -583,7 +585,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     const b = { x: p.x, y: p.y, w: p.mask.width, h: p.mask.height };
     // (a mask that shows the layer beyond its own area is given that area where the piece is taken from)
     if (m.fill === 255) m.ensureCovers(b);
-    const g = m.ctx, x = b.x - m.x, y = b.y - m.y;
+    const g = m.ctx, x = b.x - m.x, y = b.y - m.y, marks = m.marks();
     const back = createCanvas(b.w, b.h);
     ctx2d(back).drawImage(m.canvas, -x, -y);
     let piece: HTMLCanvasElement;
@@ -609,7 +611,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       }
       m.markDirtyDoc(b);
     }
-    this.mfloat = { layer: l, m, piece, cut: p.mask, x: b.x, y: b.y, back, base: cloneCanvas(m.canvas), shown: null };
+    this.mfloat = { layer: l, m, piece, cut: p.mask, x: b.x, y: b.y, back, base: cloneCanvas(m.canvas), shown: null, marks };
   }
 
   /** The mask without the lifted piece in r (document coordinates), as it was when the piece was lifted. */
@@ -678,7 +680,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     g.globalCompositeOperation = 'copy';
     g.drawImage(f.back, x, y);
     g.restore();
-    f.m.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
+    if (!f.m.unchanged(f.marks)) f.m.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
     f.layer.touch();
   }
 
@@ -687,7 +689,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
    * off again, so that what it covered shows again (instead of a second hole).
    */
   private lift(l: Layer, mask: HTMLCanvasElement, b: Rect, copy: boolean, put: Put | null): Float {
-    const lg = l.content.ctx;
+    const lg = l.content.ctx, marks = l.content.marks();
     if (put && !copy) {
       const back = createCanvas(b.w, b.h);
       ctx2d(back).drawImage(l.canvas, l.x - b.x, l.y - b.y);
@@ -700,7 +702,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       // (its pixels changed, within b: what is kept by its version, as the box around them, is made again)
       pixelsChanged(l.content, b);
       l.touch();
-      return { canvas: put.canvas, x: b.x, y: b.y, layer: l, back, put };
+      return { canvas: put.canvas, x: b.x, y: b.y, layer: l, back, put, marks };
     }
     const fc = createCanvas(b.w, b.h);
     const g = ctx2d(fc);
@@ -720,7 +722,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
       pixelsChanged(l.content, b);
       l.touch();
     }
-    return { canvas: fc, x: b.x, y: b.y, layer: l, back, put: null };
+    return { canvas: fc, x: b.x, y: b.y, layer: l, back, put: null, marks };
   }
 
   up() {
@@ -806,7 +808,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     g.globalCompositeOperation = 'copy';
     g.drawImage(f.back, x, y);
     g.restore();
-    f.layer.content.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
+    if (!f.layer.content.unchanged(f.marks)) f.layer.content.markDirtyDoc({ x: f.x, y: f.y, w: f.back.width, h: f.back.height });
     f.layer.touch();
   }
 

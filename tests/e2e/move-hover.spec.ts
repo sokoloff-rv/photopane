@@ -788,4 +788,47 @@ test.describe('Move tool: Auto-Select takes the layer seen near the pointer', ()
     await lookAt(app, 600, 200, 1);
     await expect.poll(() => framed(app)).toEqual(['Photo']);
   });
+
+  // (the pixels were back in their place, but the layer counted as changed until its next step, and was taken by its box)
+  for (const mask of [false, true]) test(`what is put back leaves the layer as it was: a click with a selection, a drag or Free Transform given up with Esc${mask ? ', of its mask' : ''}`, async ({ app }) => {
+    const ways: [string, (p: { x: number; y: number }) => Promise<unknown>][] = [
+      ['a click', async () => { await app.mouse.down(); await app.mouse.up(); }],
+      ['a drag and Esc', async p => { await app.mouse.down(); await app.mouse.move(p.x + 40, p.y + 30, { steps: 3 }); await app.keyboard.press('Escape'); await app.mouse.up(); }],
+      ['Ctrl+T and Esc', async () => { await app.keyboard.press('Control+t'); await expect.poll(() => app.evaluate(() => window.__photopane.app.tool.id)).toBe('transform'); await app.keyboard.press('Escape'); }],
+    ];
+    for (const [what, go] of ways) {
+      await picture(app, true, STRIPES);
+      await app.evaluate(async mask => {
+        const pp = window.__photopane, l = pp.layers().find(l => l.name === 'Stripes')!;
+        await pp.setActiveLayer(l.id);
+        if (mask) { await pp.run('maskReveal'); pp.app.doc!.editMask = true; }
+        await pp.select({ rect: [500, 20, 200, 60] });
+        await pp.settle();
+      }, mask);
+      const was = await app.evaluate(() => window.__photopane.app.doc!.history.index);
+      await go(await lookAt(app, 600, 50, 1));
+      await app.evaluate(async () => { const pp = window.__photopane; await pp.setTool('move'); await pp.settle(); });
+      expect(await app.evaluate(() => window.__photopane.app.doc!.history.index), what).toBe(was);
+      await lookAt(app, 600, 450, 1);
+      await expect.poll(() => framed(app), what).toEqual(['Photo']);
+    }
+  });
+
+  test('a step made while a piece is held (a picture pasted before has been read) and the piece then put back: History has the layer whole', async ({ app }) => {
+    await picture(app, true, STRIPES);
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'Stripes')!.id); await pp.select({ rect: [500, 20, 200, 60] }); await pp.settle(); });
+    const p = await lookAt(app, 600, 50, 1);
+    await app.mouse.down();
+    await app.mouse.move(p.x + 40, p.y + 30, { steps: 3 });
+    await app.evaluate(() => { const a = window.__photopane.app; a.commit('h.paste', a.doc!); });
+    await app.keyboard.press('Escape');
+    await app.mouse.up();
+    const alpha = () => app.evaluate(() => { const l = window.__photopane.app.doc!.layers.find(l => l.name === 'Stripes')!; return l.content.ctx.getImageData(600 - l.x, 50 - l.y, 1, 1).data[3]; });
+    expect(await alpha()).toBe(255);
+    // a step, another, and back to the first: the layer comes from what History has of it
+    await app.evaluate(async () => { const pp = window.__photopane, l = pp.layers().find(l => l.name === 'Stripes')!; pp.app.commit('h.layerProps', pp.app.doc!); await pp.fillRect(l.id, { x: 0, y: 0, w: 1200, h: 100 }, '#33cc33'); });
+    await app.keyboard.press('Control+z');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await alpha()).toBe(255);
+  });
 });

@@ -715,6 +715,70 @@ test.describe('in the desktop app', () => {
     expect(await app.evaluate(() => [window.__photopane.layer().opacity, window.__photopane.document().dirty])).toEqual([0.4, true]);
   });
 
+  // (told of the pictures' changes alone, the Mac app quit at once with ⌘Q, and what was typed was lost)
+  test('the Mac app is told of what is typed in a field and not entered yet, a number or a layer\'s name, and quitting asks; not of a field only gone to', async ({ app, browserName }) => {
+    const mine = '/Users/me/a.png';
+    await desktop(app, 'macOS', { [mine]: await quartersFile(app, 64, 48) });
+    await handOver(app, mine);
+    const care = () => app.evaluate(() => !!(window as any).__careToQuit);
+    const dirty = () => app.evaluate(() => window.__photopane.document().dirty);
+    const opacity = app.locator('.layers-top .num-input'), size = app.locator('.optionsbar .num-input').first();
+    const type = async (text: string) => { await app.keyboard.press('ControlOrMeta+a'); await app.keyboard.type(text); await settle(app); };
+    const asked = async () => {
+      await closeWindow(app);
+      await question(app, 'a').getByRole('button', { name: 'Cancel', exact: true }).click();
+      expect(await app.evaluate(() => (window as any).__quit)).toBe(false);
+      expect(await dirty()).toBe(true);
+    };
+    const saved = () => app.evaluate(async () => { window.__photopane.app.doc!.dirty = false; window.__photopane.app.update('all'); await window.__photopane.settle(); });
+    await opacity.click();
+    await settle(app);
+    expect(await care()).toBe(false);
+    await type('30');
+    expect(await dirty()).toBe(false);
+    await expect.poll(care).toBe(true);
+    // (the number it had typed again, and the field left: nothing to take care of, nor when it is gone to again)
+    await type('100');
+    await app.keyboard.press('Enter');
+    await expect.poll(care).toBe(false);
+    await opacity.click();
+    await settle(app);
+    expect(await care()).toBe(false);
+    await type('30');
+    await expect.poll(care).toBe(true);
+    await asked();
+    expect(await app.evaluate(() => window.__photopane.layer().opacity)).toBe(0.3);
+    await saved();
+    await expect.poll(care).toBe(false);
+    await opacity.click();
+    await settle(app);
+    expect(await care()).toBe(false);
+
+    // a tool's number: nothing to save, the window closes at once
+    await size.click();
+    await type('33');
+    await expect.poll(care).toBe(true);
+    expect(await app.evaluate(() => window.__photopane.closeWindow())).toBe(true);
+    await expect.poll(care).toBe(false);
+
+    // a name
+    await app.locator('.lrow-name').evaluate(e => {
+      const r = e.getBoundingClientRect();
+      for (const detail of [1, 2]) e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.x + 5, clientY: r.y + 5, detail }));
+    });
+    await settle(app);
+    expect(await care()).toBe(false);
+    await type('Sky');
+    await expect.poll(care).toBe(true);
+    // (its row drawn anew meanwhile: in WebKit, the Mac app's own engine, the field taken out for it is not left)
+    if (browserName === 'webkit') {
+      await app.evaluate(async () => { window.__photopane.app.update('all'); await window.__photopane.settle(); });
+      expect(await care()).toBe(true);
+    }
+    await asked();
+    expect(await app.evaluate(() => window.__photopane.layer().name)).toBe('Sky');
+  });
+
   test('quitting while another document is still being written over a PSD: Save for the PSD\'s own asks for a place, and both are kept', async ({ app }) => {
     await desktop(app, 'Windows', { [ART]: b64(psdFile()) });
     await handOver(app, ART);

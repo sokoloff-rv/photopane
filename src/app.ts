@@ -223,6 +223,9 @@ export class App {
     // while a text is edited the keys are its own: what took them from it (a button, a ruler or a row that was pressed, a
     // field left since) gives them back at once, unless a field or a window has them now
     window.addEventListener('focusout', () => this.tool.keyboardBack());
+    // what is typed in a field counts for quitting till the field is left (see reportCare)
+    window.addEventListener('input', e => { this.typed.add(e.target as Element); this.reportCare(); });
+    window.addEventListener('focusout', e => { this.typed.delete(e.target as Element); this.reportCare(); });
     // back on the pointer (a press anywhere, the pointer moved over the canvas), the user has left that button, though
     // it keeps the focus: Enter and Space are the editor's again (Space pans, Enter applies a transform)
     const pointerBack = () => { this.keyFocused = null; };
@@ -251,7 +254,7 @@ export class App {
     window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy() || writes.left) { e.preventDefault(); e.returnValue = ''; } });
     // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
     onSideDialogsChange(() => {
-      reportUnsaved(this.quitNeedsCare());
+      this.reportCare();
       this.viewport.updateCursor();
       // (the canvas is held by it, or free again: so is the tool, and its hint)
       this.update('status');
@@ -293,6 +296,18 @@ export class App {
    * change of the picture: written when that window is cancelled, see beforeQuit).
    */
   quitNeedsCare(): boolean { return this.docs.some(d => d.dirty) || !!this.tool?.busy() || writes.left > 0 || sideDialogOpen(); }
+
+  /** The field something has been typed in since it was gone to. (In a weak set, as `tabbed`.) */
+  private typed = new WeakSet<Element>();
+  /**
+   * Tells the desktop app whether quitting has something to take care of (macOS quits at once with nothing): what is
+   * typed in a field and not entered yet too. The window, asked to close then, leaves the field first, and asks only if
+   * that has changed a picture.
+   */
+  private reportCare() {
+    const f = this.openField();
+    reportUnsaved(this.quitNeedsCare() || (!!f && this.typed.has(f)));
+  }
 
   private closeAsking = false;
   /**
@@ -369,7 +384,7 @@ export class App {
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
     // (each change of a picture's saved state comes with an update; told at once, not in the next frame, which a
     // window out of sight may not get)
-    reportUnsaved(this.quitNeedsCare());
+    this.reportCare();
   }
 
   /**
@@ -517,15 +532,18 @@ export class App {
     requestAnimationFrame(() => { if (doc.autoFit && this.doc === doc) this.viewport.fit(true); });
   }
 
+  /** The field outside the windows that has the keyboard and gives what is typed in it once it is left, if one has. */
+  private openField(): HTMLElement | null {
+    const f = document.activeElement as HTMLElement | null;
+    return f?.matches('.num-input, .zoom-input, .nav-pct, .layers-list .text-input') && !f.closest('.dlg') ? f : null;
+  }
+
   /**
    * Another picture is about to be shown, or this one or the app to close: a number typed in a field and not entered
    * yet, or a layer's name, is given to the one it was typed in (left by the press that shows the other, the field gave
    * the number to that one, and the name was lost).
    */
-  private leaveField() {
-    const f = document.activeElement as HTMLElement | null;
-    if (f?.matches('.num-input, .zoom-input, .nav-pct, .layers-list .text-input') && !f.closest('.dlg')) f.blur();
-  }
+  private leaveField() { this.openField()?.blur(); }
 
   setDoc(doc: Doc | null) {
     if (this.doc !== doc) this.leaveField();

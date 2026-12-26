@@ -30,6 +30,8 @@ export interface Space { w: number; h: number; sx: number; sy: number; ox: numbe
 export interface ComposeOpts {
   opacity: number; op: GlobalCompositeOperation; x: number; y: number; shape?: CanvasRenderingContext2D;
   part?: { x: number; y: number; w: number; h: number } | null;
+  /** For hooks.kept: l is the base of a clipping mask; `content`: its pixels with the layers clipped to them, and where they go. */
+  clip?: boolean; content?: { c: HTMLCanvasElement; x: number; y: number };
   /** What the layer holds was drawn otherwise than it will be once it rests (see passing): its effects are not kept. */
   passing?: boolean;
 }
@@ -37,13 +39,13 @@ export interface ComposeOpts {
 /**
  * Hooks for layer style rendering, installed by the effects module. `compose` draws layer l, held by t, with its
  * effects onto g, which holds what lies below it (shadows and glows blend with that in their own modes): t at full
- * size over the document (sp null), or in space sp. `kept`: draws group l so from what was kept of it, at full size only
- * (false: there is nothing kept that still holds, and nothing was drawn). `reach`: how far (document pixels) the effects
- * reach past the layer's pixels, or into them.
+ * size over the document (sp null), or in space sp. `kept`: draws layer l so from what was kept of it, at full size only
+ * (false: there is nothing kept that still holds, and nothing was drawn; g null: only tells whether there is). `reach`:
+ * how far (document pixels) the effects reach past the layer's pixels, or into them.
  */
 export const hooks: {
   compose: ((l: Layer, t: CanvasRenderingContext2D, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => void) | null;
-  kept: ((l: Layer, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts) => boolean) | null;
+  kept: ((l: Layer, g: CanvasRenderingContext2D | null, W: number, H: number, sp: Space | null, o: ComposeOpts) => boolean) | null;
   reach: ((fx: LayerEffects) => number) | null;
 } = { compose: null, kept: null, reach: null };
 
@@ -447,14 +449,18 @@ export function renderChildren(children: Layer[], g: CanvasRenderingContext2D, W
 const styled = (l: Layer): boolean => hasEffects(l.effects) || l.children.some(styled);
 
 /**
- * Where the clipping mask of layers `ls` is put together when only part r of the picture is composited again: on canvases
- * of that part alone, as the preview at 100 % is of the part in view (their sides whole steps, so that the next part
- * finds them in the pool); x, y: where they lie in the picture. Null: on canvases of the whole picture, for a style,
- * which is made from the whole of its layer, or a part hardly smaller.
+ * Where the clipping mask of `base` and `clips` is put together when only part r of the picture is composited again: on
+ * canvases of that part alone, as the preview at 100 % is of the part in view (their sides whole steps, so that the next
+ * part finds them in the pool); x, y: where they lie in the picture. Null: on canvases of the whole picture, for a part
+ * hardly smaller, or a style that has to be made, from the whole of its layer. (One kept that still holds is only drawn;
+ * that of a clipped group, or of a layer in a group, is not looked for; nor is that of a clipped layer found when the base
+ * has one too and they reach past the picture's edge: it is kept for the area the base takes there.)
  */
-function partSpace(r: Box, ls: Layer[], W: number, H: number): { sp: Space; x: number; y: number } | null {
+function partSpace(r: Box, base: Layer, clips: Layer[], W: number, H: number): { sp: Space; x: number; y: number } | null {
   const w = Math.ceil(r.w / ROOM_STEP) * ROOM_STEP, h = Math.ceil(r.h / ROOM_STEP) * ROOM_STEP;
-  if (w * h >= W * H || ls.some(styled)) return null;
+  const holds = (l: Layer, clip: boolean) => !l.children.some(styled) && (!hasEffects(l.effects) || ((clip || !l.isGroup)
+    && !!hooks.kept?.(l, null, W, H, grownFor(l, W, H)?.sp ?? null, { opacity: 1, op: clip ? compositeOp(l.blend) : 'source-over', x: 0, y: 0, clip })));
+  if (w * h >= W * H || !holds(base, true) || !clips.every(c => holds(c, false))) return null;
   return { sp: { w, h, sx: 1, sy: 1, ox: -r.x, oy: -r.y }, x: r.x, y: r.y };
 }
 
@@ -472,7 +478,7 @@ function partSpace(r: Box, ls: Layer[], W: number, H: number): { sp: Space; x: n
 function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W: number, H: number) {
   const fx = hasEffects(base.effects) && !!hooks.compose;
   const fill = base.isGroup ? 1 : base.fillOpacity;
-  const outer = space, part = partial, grow = fx ? grownFor(base, W, H) : part && partSpace(part, [base, ...clips], W, H);
+  const outer = space, part = partial, whole = fx ? grownFor(base, W, H) : null, near = part && partSpace(part, base, clips, W, H), grow = near ?? whole;
   if (grow) { space = grow.sp; partial = null; }
   const level = scratchLevel++;
   try {
@@ -493,8 +499,9 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     // there made opaque (the base itself while nothing has been drawn over it), within the part they reach, which then
     // takes the base's coverage once: in a blend mode a layer blends with that colour, and on a soft edge its own
     // colour does not show through what is not covered (a colour that changes nothing in its mode, black in Screen or
-    // white in Multiply, changes nothing there either)
-    const first = clips.findIndex((c, i) => areas[i] && compositeOp(c.blend) !== 'source-over');
+    // white in Multiply, changes nothing there either). (From that one on though it does not reach the part put together by
+    // itself: the others are rounded there as in the whole picture)
+    const first = clips.findIndex((c, i) => (areas[i] || near) && compositeOp(c.blend) !== 'source-over');
     let reach: Box | null = null;
     for (const a of first < 0 ? [] : areas.slice(first)) {
       if (!a) continue;
@@ -505,7 +512,7 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i], area = areas[i];
       if (!area) continue;
-      if (i === first) u = straightColour((changed ? t : shape).canvas, reach!, level);
+      if (first >= 0 && i >= first && !u) u = straightColour((changed ? t : shape).canvas, reach!, level);
       // a layer of pixels alone (no mask, style or preview drawing) is drawn straight from its canvas, the others
       // through a temporary one
       const direct = !c.isGroup && !previews.has(c.id) && !c.mask?.enabled && !(hasEffects(c.effects) && hooks.compose);
@@ -549,7 +556,9 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     }
     const tsp = space;
     space = outer; partial = part;
-    if (fx) hooks.compose!(base, t, g, W, H, tsp, { opacity: base.opacity, op: compositeOp(base.blend), x: grow?.x ?? 0, y: grow?.y ?? 0, shape, part: partial, passing: later });
+    const o: ComposeOpts = { opacity: base.opacity, op: compositeOp(base.blend), x: whole?.x ?? 0, y: whole?.y ?? 0, part: partial };
+    if (fx && near) hooks.kept!(base, g, W, H, whole?.sp ?? null, { ...o, clip: true, content: { c: t.canvas, x: near.x, y: near.y } });
+    else if (fx) hooks.compose!(base, t, g, W, H, tsp, { ...o, shape, passing: later });
     else blitPx(g, t.canvas, base.opacity, compositeOp(base.blend), grow?.x, grow?.y);
     release(t);
     release(shape);

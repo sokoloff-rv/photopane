@@ -7,7 +7,8 @@ import type { Page } from '@playwright/test';
  * gives: random pictures of clipping masks are painted on, typed in and changed in parts, and compared after each step.
  */
 
-const paintIn = (app: Page, seed: number, count: number) => app.evaluate(async ([seed, count]) => {
+/** `styles`: how many of the layers and groups have a style (of ten). */
+const paintIn = (app: Page, seed: number, count: number, styles: number) => app.evaluate(async ([seed, count, styles]) => {
   const pp = window.__photopane, app = pp.app, { Doc, Layer, newRasterLayer } = pp.internals;
   type L = InstanceType<typeof Layer>;
   let r = seed;
@@ -19,14 +20,14 @@ const paintIn = (app: Page, seed: number, count: number) => app.evaluate(async (
   const W = 400, H = 330;
   await pp.newDocument({ width: W, height: H, background: chance(0.5) ? '#ffffff' : null });
   const d = app.doc!;
-  // (some with a style: such a clipping mask is put together whole)
+  // (some with a style: such a clipping mask is put together whole when the style is to be made anew, or is a clipped group's)
   const style = (l: L) => { Object.assign(l.effects.dropShadow[0], { enabled: true, size: 12, distance: 9 }); Object.assign(l.effects.stroke[0], { enabled: true, size: 7, fill: 'gradient' }); };
   const put = (l: L, into: L, clipped = false) => {
     into.children.push(l); l.parent = into; l.clipped = clipped;
     if (chance(0.5)) l.blend = l.isGroup && !clipped ? pick(['pass-through', 'normal', 'multiply'] as const) : pick(MODES);
     if (chance(0.3)) l.opacity = 0.6;
     if (!l.isGroup && chance(0.2)) l.fillOpacity = 0.5;
-    if (chance(0.08)) style(l);
+    if (chance(styles / 10)) style(l);
     if (chance(0.3)) { const m = l.addMask(W, H, pick([0, 255] as const)); m.ctx.clearRect(int(0, 250), int(0, 180), 130, 90); m.ctx.fillStyle = 'rgba(255,255,255,.6)'; m.ctx.fillRect(int(0, 250), int(0, 180), 140, 160); }
     return l;
   };
@@ -103,15 +104,49 @@ const paintIn = (app: Page, seed: number, count: number) => app.evaluate(async (
     check();
   }
   return { worst, parts };
-}, [seed, count] as const);
+}, [seed, count, styles] as const);
 
-for (const seed of [1, 2, 3, 4, 5]) {
-  test(`painted on, typed in and changed in parts, a picture of clipping masks is what a fresh drawing of it gives (${seed})`, async ({ app }) => {
-    // (a busy machine draws in WebKit slowly)
-    test.setTimeout(120_000);
-    const { worst, parts } = await paintIn(app, seed, 8);
-    expect(parts, 'pictures compared of which only a part was drawn again').toBeGreaterThan(8);
+for (const [seed, styles] of [[1, 0.8], [2, 0.8], [3, 0.8], [4, 0.8], [5, 0.8], [6, 5], [7, 5], [8, 5]]) {
+  test(`painted on, typed in and changed in parts, a picture of clipping masks${styles > 1 ? ' with styles' : ''} is what a fresh drawing of it gives (${seed})`, async ({ app }) => {
+    // (a busy machine draws in WebKit slowly, styles above all)
+    test.setTimeout(styles > 1 ? 240_000 : 120_000);
+    const { worst, parts } = await paintIn(app, seed, styles > 1 ? 4 : 8, styles);
+    expect(parts, 'pictures compared of which only a part was drawn again').toBeGreaterThan(styles > 1 ? 4 : 8);
     // (a part drawn again by itself is rounded another way than in the whole picture)
     expect(worst.max, `${worst.what}, at ${worst.x}, ${worst.y}`).toBeLessThanOrEqual(3);
   });
 }
+
+// (the layers above one in a blend mode were drawn another way where that one does not reach: a level or two apart from the
+// whole picture, in a rectangle around the stroke)
+for (const styled of [true, false]) test(`a stroke beside a layer in a blend mode changes no level of the clipping mask around it${styled ? ', with a style' : ''}`, async ({ app }) => {
+  const apart = await app.evaluate(async styled => {
+    const pp = window.__photopane, app = pp.app, { newRasterLayer } = pp.internals, W = 640, H = 330;
+    await pp.newDocument({ width: W, height: H, background: '#ffffff' });
+    const d = app.doc!;
+    const add = (x: number, y: number, w: number, h: number, colour: string, clipped: boolean) => {
+      const l = newRasterLayer('L', w, h, x, y);
+      l.content.ctx.fillStyle = colour; l.content.ctx.fillRect(0, 0, w, h);
+      d.root.children.push(l); l.parent = d.root; l.clipped = clipped;
+      return l;
+    };
+    const base = add(20, 20, 600, 290, 'rgba(37,142,211,.83)', false);
+    if (styled) Object.assign(base.effects.stroke[0], { enabled: true, size: 5 });
+    add(30, 40, 60, 60, 'rgba(200,90,40,.7)', true).blend = 'multiply';
+    add(30, 30, 580, 270, 'rgba(91,203,57,.37)', true).opacity = 0.61;
+    const top = add(0, 0, W, H, 'transparent', false);
+    app.commit('cmd.newLayer'); app.flushPending();
+    const read = () => { const o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d')!; g.drawImage(d.composite(), 0, 0); return g.getImageData(0, 0, W, H).data; };
+    read();
+    d.setActive(top); app.setTool('brush');
+    const at = (x: number, y: number) => ({ x, y, sx: 0, sy: 0, shift: false, alt: false, ctrl: false, button: 0, pressure: 1, pen: false });
+    app.tool.down(at(480, 200)); app.tool.move(at(500, 210)); app.tool.up(at(500, 210)); app.flushPending();
+    const part = !d.compositeStale, a = read();
+    d.invalidate();
+    const b = read();
+    let worst = 0;
+    for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+    return { part, worst };
+  }, styled);
+  expect(apart).toEqual({ part: true, worst: 0 });
+});

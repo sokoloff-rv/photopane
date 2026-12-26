@@ -242,7 +242,7 @@ function fullArea(l: Layer, held: Rect, W: number, H: number, o: ComposeOpts): {
   const R = roomFor(l.isGroup ? held : { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height }, fx, held);
   if (!R) return null;
   const c = l.isGroup ? contentKey(l) : `${l.version}`;
-  return { R, key: c && `${c}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape}|${R.x},${R.y},${R.w},${R.h}|${W}x${H}|${l.mask ? l.mask.enabled : ''}` };
+  return { R, key: c && `${c}|${JSON.stringify(fx)}|${fillOf(l)}|${o.op}|${!!o.shape || !!o.clip}|${R.x},${R.y},${R.w},${R.h}|${W}x${H}|${l.mask ? l.mask.enabled : ''}` };
 }
 
 function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
@@ -255,14 +255,14 @@ function crop(c: HTMLCanvasElement, R: Rect): HTMLCanvasElement {
  * Draw layer l, held by t, with its effects onto g (see hooks.compose): t holds the whole document at full size (sp
  * null, or a full one: with what the layer has past the picture's edge), or the screen's preview in space sp (see
  * render.ts), where they are made at its scale: a shadow 40 px wide at full size is 10 px wide at 25 %, as it is seen
- * there. With t null (a group, see hooks.kept): from the result kept, else false, and nothing is drawn.
+ * there. With t null (see hooks.kept): from the result kept, else false, and nothing is drawn; g null: only that is told.
  */
-export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: CanvasRenderingContext2D, W: number, H: number, sp: Space | null, o: ComposeOpts): boolean {
+export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: CanvasRenderingContext2D | null, W: number, H: number, sp: Space | null, o: ComposeOpts): boolean {
   const fx = l.effects;
   if (!hasEffects(fx)) return true;
   const shape = o.shape ?? t;
-  const content = o.shape && t ? { c: t.canvas, x: o.x, y: o.y } : null;
-  if (sp && !sp.full) { if (shape) previewEffects(l, shape, g, W, H, sp, o, content); return !!shape; }
+  const content = o.content ?? (o.shape && t ? { c: t.canvas, x: o.x, y: o.y } : null);
+  if (sp && !sp.full) { if (shape) previewEffects(l, shape, g!, W, H, sp, o, content); return !!shape; }
   // while a preview (free transform…) replaces the layer, its pixels are elsewhere than the layer canvas
   // and change every frame: the cache is skipped, and make finds them, on a copy. (Not read from this canvas: with a
   // video card, the browser keeps one read twice in the computer's own memory from then on, and brought the whole of a
@@ -270,6 +270,7 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: 
   const live = previews.has(l.id), ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
   const held = { x: -ox, y: -oy, w: sp?.w ?? W, h: sp?.h ?? H };
   let R: Rect | null, key = '';
+  if (live && !shape) return false;
   if (live && !l.isGroup) R = roomFor({ x: -ox, y: -oy, w: shape!.canvas.width, h: shape!.canvas.height }, fx, held);
   else {
     const a = fullArea(l, held, W, H, o);
@@ -285,7 +286,7 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: 
     kept = { key, made: m.made, x: m.x - ox, y: m.y - oy, n: ++results };
     if (key) keep(cache, l, kept);
   }
-  compose(g, kept.made, { x: kept.x + ox + o.x, y: kept.y + oy + o.y, sx: 1, sy: 1 }, o.opacity, content, o.part ?? null);
+  if (g) compose(g, kept.made, { x: kept.x + ox + o.x, y: kept.y + oy + o.y, sx: 1, sy: 1 }, o.opacity, content, o.part ?? null);
   return true;
 }
 

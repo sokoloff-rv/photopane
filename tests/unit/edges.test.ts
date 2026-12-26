@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { scanBounds, pixelBounds, edgesOf, groupReveal, refineRough, hasRough, canvasBounds, pixelsChanged, AlphaReader } from '../../src/core/edges';
+import { scanBounds, pixelBounds, edgesOf, groupReveal, refineRough, hasRough, canvasBounds, pixelsChanged, shownNear, AlphaReader } from '../../src/core/edges';
 import { visibleBoxes } from '../../src/core/snapgeometry';
 import type { Rect } from '../../src/core/util';
 
@@ -400,5 +400,122 @@ describe('the box kept between changes', () => {
     expect(pixelBounds(l, d), 'a mask hiding all').toBeNull();
     m.enabled = false; l.touch();
     expect(pixelBounds(l, d)).toEqual({ x: -10, y: -10, w: 60, h: 40 });
+  });
+});
+
+// (Auto-Select takes the layer seen near the pointer: asked at every move of it)
+describe('whether something is seen near a point', () => {
+  /** A 600 × 600 picture (tiles of 256: three by three) and a layer of its size, drawn by `f` and made a step. */
+  function made(f: (d: Doc, l: Layer) => void) {
+    const d = new Doc('N', 600, 600), l = d.add(newRasterLayer('L', 600, 600));
+    f(d, l);
+    d.history.push('a');
+    return { d, l };
+  }
+  /** Every pixel of l within r of the point looked at one by one (as far as the nearest part of each pixel lies). */
+  function byHand(on: (px: number, py: number) => boolean, x: number, y: number, r: number) {
+    for (let j = Math.floor(y - r) - 1; j <= y + r; j++) for (let i = Math.floor(x - r) - 1; i <= x + r; i++) {
+      const dx = Math.max(i - x, x - i - 1, 0), dy = Math.max(j - y, y - j - 1, 0);
+      if (dx * dx + dy * dy <= r * r && on(i, j)) return true;
+    }
+    return false;
+  }
+
+  it('is by the distance to the nearest pixel, across the tiles, and reads nothing back', () => {
+    // stripes above and below: 0…40 and 560…600
+    const { d, l } = made((d, l) => { paint(d, l, { x: 0, y: 0, w: 600, h: 40 }); paint(d, l, { x: 0, y: 560, w: 600, h: 40 }); });
+    const n = reads, near = (x: number, y: number, r: number) => shownNear([l.content], x, y, r, d);
+    expect([near(300, 20, 1), near(300, 300, 100), near(300, 300, 259), near(300, 300, 260)]).toEqual([true, false, false, true]);
+    expect([near(300, 61, 20), near(300, 59, 20), near(300, 539, 20), near(300, 541, 20)]).toEqual([false, true, false, true]);
+    // from beyond the picture too, and with the whole of it within reach
+    expect([near(300, -30, 20), near(300, -10, 20), near(-900, -900, 100), near(300, 300, 5000)]).toEqual([false, true, false, true]);
+    expect(reads).toBe(n);
+  });
+
+  it('leaves out what lies past the picture\'s edges', () => {
+    const d = new Doc('P', 200, 100), l = d.add(newRasterLayer('L', 300, 100, -50, 0));
+    // (a strip just left of the picture, and one across its right edge)
+    paint(d, l, { x: -50, y: 0, w: 50, h: 100 });
+    paint(d, l, { x: 190, y: 0, w: 60, h: 100 });
+    d.history.push('a');
+    expect([5, 100, 175, 195].map(x => shownNear([l.content], x, 50, 20, d))).toEqual([false, false, true, true]);
+  });
+
+  it('is about the very pixel the point is in when the reach is less than a pixel (a high zoom)', () => {
+    const { d, l } = made((d, l) => paint(d, l, { x: 256, y: 100, w: 1, h: 1 }));
+    const near = (x: number, y: number) => shownNear([l.content], x, y, 0.3, d);
+    expect([near(256, 100), near(256.5, 100.5), near(256.99, 100.99)]).toEqual([true, true, true]);
+    expect([near(255.8, 100.5), near(257.2, 100.5), near(255.6, 100.5), near(256.5, 101.4)]).toEqual([true, true, false, false]);
+  });
+
+  it('says what looking at each pixel does, for scattered dots, at any distance', () => {
+    // (a fixed row of made-up numbers, the same every run)
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 16807) % 2147483647; return seed % n; };
+    const dots: [number, number][] = Array.from({ length: 12 }, () => [rnd(600), rnd(600)]);
+    const { d, l } = made((d, l) => { for (const [x, y] of dots) paint(d, l, { x, y, w: 1, h: 1 }); });
+    const on = (px: number, py: number) => dots.some(([x, y]) => x === px && y === py);
+    let yes = 0;
+    for (let i = 0; i < 150; i++) {
+      const x = rnd(6000) / 10, y = rnd(6000) / 10, r = [0.4, 3.3, 22, 60, 88][i % 5], want = byHand(on, x, y, r);
+      if (want) yes++;
+      expect(shownNear([l.content], x, y, r, d), `within ${r} of ${x}, ${y}`).toBe(want);
+    }
+    expect(yes, 'some near, some not').toBeGreaterThan(10);
+    expect(yes).toBeLessThan(140);
+  });
+
+  it('zoomed out, looks at one pixel in so many of a row, and still finds a line one pixel wide whichever way it runs', () => {
+    for (const deg of [0, 14, 27, 45, 63.435, 71.565, 80, 90, 108.435, 135, 161]) {
+      // a line through 150, 150 of a 300 × 300 layer, one pixel for each row or column it passes
+      const d = new Doc('Z', 300, 300), l = d.add(newRasterLayer('L', 300, 300));
+      const ux = Math.cos(deg * Math.PI / 180), uy = Math.sin(deg * Math.PI / 180), k = 1 / Math.max(Math.abs(ux), Math.abs(uy));
+      l.content.ctx.fillStyle = '#c33';
+      for (let i = -150; i < 150; i++) l.content.ctx.fillRect(Math.round(150 + i * k * ux), Math.round(150 + i * k * uy), 1, 1);
+      d.history.push('a');
+      for (const every of [2, 3, 5, 8]) for (let i = 0; i < 12; i++) {
+        // (22 pixels of the screen, and points 13 of them and a little more to one side of the line)
+        const r = 22 * every, off = 13 * every + i / 2, x = 150 - off * uy + 2 * i * ux, y = 150 + off * ux + 2 * i * uy;
+        expect(shownNear([l.content], x, y, r, d, every), `at ${deg}°, one in ${every}, from ${x}, ${y}`).toBe(true);
+        expect(shownNear([l.content], x, y, off - 2, d, every)).toBe(false);
+      }
+    }
+  });
+
+  it('counts only pixels all the surfaces show: a mask, the layer it is clipped to', () => {
+    // all painted; the mask hides 0…400 of it, and what is beyond the mask's canvas (x from 500) by its fill
+    const { d, l } = made((d, l) => {
+      paint(d, l, { x: 0, y: 0, w: 600, h: 600 });
+      const m = l.addMask(600, 600, 255);
+      m.canvas.width = 500; m.markDirty(); m.ctx.fillStyle = '#fff'; m.ctx.fillRect(400, 0, 100, 600);
+      const b = d.add(newRasterLayer('Base', 100, 100, 450, 450));
+      paint(d, b, { x: 450, y: 450, w: 100, h: 100 });
+    });
+    const m = l.mask!, base = d.layers.find(x => x.name === 'Base')!;
+    const masked = (x: number, y: number, r = 20) => shownNear([l.content, m], x, y, r, d);
+    expect([masked(300, 300), masked(385, 300), masked(450, 300), masked(560, 300)]).toEqual([false, true, true, true]);
+    m.fill = 0;
+    expect([masked(450, 300), masked(560, 300), masked(515, 300)]).toEqual([true, false, true]);
+    // clipped to Base as well (450…550 both ways): the part of it left of 500 only
+    const clipped = (x: number, y: number) => shownNear([l.content, m, base.content], x, y, 20, d);
+    expect([clipped(450, 300), clipped(470, 440), clipped(470, 500), clipped(540, 500)]).toEqual([false, true, true, false]);
+  });
+
+  it('is not known while a change is not a step yet; a layer only moved, or its properties changed, still has its pixels', () => {
+    const { d, l } = made((d, l) => paint(d, l, { x: 100, y: 100, w: 10, h: 10 }));
+    const near = (x: number, y: number) => shownNear([l.content], x, y, 5, d);
+    l.x += 300; l.opacity = 0.5; l.touch(); d.invalidate();
+    expect([near(105, 105), near(405, 105)]).toEqual([false, true]);
+    paint(d, l, { x: 500, y: 500, w: 10, h: 10 });
+    expect(near(505, 505)).toBeUndefined();
+    d.history.push('b');
+    expect([near(505, 505), near(405, 105), near(300, 300)]).toEqual([true, true, false]);
+    d.history.undo(); d.invalidate();
+    expect([near(105, 105), near(505, 505)]).toEqual([true, false]);
+    // another canvas (grown to hold more)
+    l.content.ensureCovers({ x: -10, y: -10, w: 620, h: 620 });
+    expect(near(105, 105)).toBeUndefined();
+    d.history.push('c');
+    expect(near(105, 105)).toBe(true);
   });
 });

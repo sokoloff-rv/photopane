@@ -538,3 +538,254 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
     expect(await activeName(app)).toBe(textInfo.name);
   });
 });
+
+// (a layer of stripes along two edges was framed and dragged in the empty middle too, and the photo seen there could not be taken)
+test.describe('Move tool: Auto-Select takes the layer seen near the pointer', () => {
+  /** The document point brought to the middle of the view at zoom z, and the pointer put on it. */
+  async function lookAt(app: Page, x: number, y: number, z: number) {
+    await app.evaluate(([x, y, z]) => {
+      const v = window.__photopane.app.viewport;
+      v.setZoom(z); v.centerOn({ x, y });
+      window.__photopane.app.update('view');
+    }, [x, y, z] as const);
+    await app.evaluate(() => window.__photopane.settle());
+    // (from a pixel beside it: the pointer may be there already)
+    const p = await at(app, x, y);
+    await app.mouse.move(p.x + 1, p.y);
+    return moveTo(app, x, y);
+  }
+  /** The names of the layers framed under the pointer. */
+  const framed = (app: Page) => app.evaluate(() => {
+    const pp = window.__photopane, d = pp.app.doc!;
+    return ((pp.app.tool as any).hoverLayers(d) as { name: string }[] | null)?.map(l => l.name) ?? [];
+  });
+  /** What the frame at a point names, once it shows: a press there must take that very layer (Start, a layer off to the side, is active before). */
+  async function takenAt(app: Page, x: number, y: number, z: number) {
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'Start')!.id); });
+    const p = await lookAt(app, x, y, z);
+    await expect.poll(() => framed(app)).toHaveLength(1);
+    const [name] = await framed(app);
+    await app.mouse.down();
+    await app.mouse.up();
+    expect(await activeName(app), `framed and taken at ${x}, ${y}, zoom ${z}`).toBe(name);
+    await app.mouse.move(p.x + 3, p.y + 3);
+    return name;
+  }
+
+  /**
+   * A picture of 1200 × 900, snapping off, with the Move tool: Start, a small layer in its corner, Photo over all of it
+   * (if wanted), and then what `parts` say, each a layer as large as the picture with these rectangles painted on it.
+   */
+  async function picture(app: Page, photo: boolean, parts: Record<string, number[][]> = {}) {
+    await app.evaluate(async ([photo, parts]) => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1200, height: 900, background: null });
+      pp.app.settings.snap = false;
+      await pp.addLayer({ name: 'Start', x: 0, y: 0, width: 4, height: 4, fill: '#ffffff' });
+      if (photo) await pp.addLayer({ name: 'Photo', fill: '#3366aa' });
+      for (const [name, rects] of Object.entries(parts)) {
+        const l = await pp.addLayer({ name });
+        for (const [x, y, w, h] of rects) await pp.fillRect(l.id, { x, y, w, h }, '#cc3333');
+      }
+      await pp.setTool('move');
+      await pp.settle();
+    }, [photo, parts] as const);
+  }
+  const STRIPES = { Stripes: [[0, 0, 1200, 100], [0, 800, 1200, 100]] };
+
+  for (const z of [0.25, 1, 4]) {
+    test(`a photo is taken between the stripes of the layer above it, the stripes on and near them, at ${z * 100} %`, async ({ app }) => {
+      await picture(app, true, STRIPES);
+      expect(await takenAt(app, 600, 450, z), 'the middle').toBe('Photo');
+      expect(await takenAt(app, 600, 50, z), 'on a stripe').toBe('Stripes');
+      // near is by the screen's pixels: 15 of them from the stripe, and 30
+      expect(await takenAt(app, 600, 100 + 15 / z, z)).toBe('Stripes');
+      expect(await takenAt(app, 600, 100 + 30 / z, z)).toBe('Photo');
+      expect(await takenAt(app, 600, 800 - 15 / z, z)).toBe('Stripes');
+      expect(await takenAt(app, 600, 800 - 30 / z, z)).toBe('Photo');
+    });
+  }
+
+  test('a drag moves the layer that was framed; with Auto-Select off, one with Ctrl does', async ({ app }) => {
+    await picture(app, true, STRIPES);
+    const drag = async (x: number, y: number, name: string) => {
+      const p = await lookAt(app, x, y, 1);
+      await expect.poll(() => framed(app)).toEqual([name]);
+      await app.mouse.down();
+      await app.mouse.move(p.x + 20, p.y + 10, { steps: 4 });
+      await app.mouse.up();
+      expect(await activeName(app)).toBe(name);
+    };
+    const places = async () => [await layerPos(app, 'Photo'), await layerPos(app, 'Stripes')];
+    await drag(600, 450, 'Photo');
+    expect(await places()).toEqual([[20, 10], [0, 0]]);
+    await drag(600, 110, 'Stripes');
+    expect(await places()).toEqual([[20, 10], [20, 10]]);
+
+    await app.locator('.optionsbar .check').first().click();
+    await lookAt(app, 600, 450, 1);
+    expect(await framed(app)).toEqual([]);
+    await app.keyboard.down('Control');
+    await drag(600, 450, 'Photo');
+    await drag(600, 120, 'Stripes');
+    await app.keyboard.up('Control');
+    expect(await places()).toEqual([[40, 20], [40, 20]]);
+  });
+
+  test('zoomed under a still pointer, the frame goes over to the layer that is near on the screen then', async ({ app }) => {
+    // a frame around a hole of 200 × 200, over a photo
+    await picture(app, true, { Frame: [[400, 250, 400, 100], [400, 550, 400, 100], [400, 350, 100, 200], [700, 350, 100, 200]] });
+    const p = await lookAt(app, 600, 450, 1);
+    await expect.poll(() => framed(app)).toEqual(['Photo']);
+    const zoom = async (z: number) => {
+      await app.evaluate(([z, x, y]) => {
+        const v = window.__photopane.app.viewport, r = v.el.getBoundingClientRect();
+        v.setZoom(z, x - r.left, y - r.top);
+      }, [z, p.x, p.y] as const);
+      await app.evaluate(() => window.__photopane.settle());
+    };
+    // (the hole's edges are 100 pixels of the picture away)
+    await zoom(0.125);
+    await expect.poll(() => framed(app)).toEqual(['Frame']);
+    await zoom(0.5);
+    await expect.poll(() => framed(app)).toEqual(['Photo']);
+    await zoom(0.125);
+    await expect.poll(() => framed(app)).toEqual(['Frame']);
+    await app.mouse.down();
+    await app.mouse.move(p.x + 10, p.y, { steps: 3 });
+    await app.mouse.up();
+    expect(await activeName(app)).toBe('Frame');
+    expect(await layerPos(app, 'Photo')).toEqual([0, 0]);
+  });
+
+  test('a frame with nothing under it is taken by its empty middle, one over another by what is near, at any zoom', async ({ app }) => {
+    const ring = (x: number, y: number, s: number, t: number) => [[x, y, s, t], [x, y + s - t, s, t], [x, y, t, s], [x + s - t, y, t, s]];
+    await picture(app, false, { Outer: ring(200, 50, 800, 50), Inner: ring(400, 250, 400, 50) });
+    for (const z of [0.25, 1, 4]) {
+      // (from the middle to Inner's nearest pixel it is 150, to Outer's 350: nothing near, so the topmost box)
+      expect(await takenAt(app, 600, 450, z), `the middle at ${z}`).toBe('Inner');
+      // (Outer is 100 away from here, out of Inner's box)
+      expect(await takenAt(app, 350, 450, z), `outside Inner at ${z}`).toBe('Outer');
+    }
+  });
+
+  test('type over a photo is taken by its whole box, between its letters too', async ({ app }) => {
+    await picture(app, true);
+    await app.evaluate(async () => { const pp = window.__photopane; pp.app.viewport.setZoom(1); await pp.setTool('text'); await pp.settle(); });
+    const p = await at(app, 500, 450);
+    await app.mouse.click(p.x, p.y);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type('H          I');
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    const box = await app.evaluate(async () => {
+      const pp = window.__photopane, l = pp.app.doc!.layers.find(x => x.kind === 'text')!;
+      await pp.setTool('move');
+      // the box around the letters, and how wide the gap between them is (columns with no pixel)
+      const px = pp.pixels({ layer: l.id }), cols: number[] = [];
+      let top = Infinity, bottom = 0;
+      for (let y = 0; y < px.height; y++) for (let x = 0; x < px.width; x++) if (px.data[(y * px.width + x) * 4 + 3]) { cols[x] = 1; top = Math.min(top, y); bottom = Math.max(bottom, y); }
+      const xs = Object.keys(cols).map(Number);
+      let gap = 0, from = 0;
+      for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; from = xs[i - 1]; }
+      return { name: l.name, x: from + gap / 2, y: (top + bottom) / 2, gap };
+    });
+    expect(await takenAt(app, box.x, box.y, 1)).toBe(box.name);
+    // (zoomed in so that no letter is near on the screen)
+    const z = Math.ceil(100 / box.gap) * 2;
+    expect(await takenAt(app, box.x, box.y, z)).toBe(box.name);
+    expect(await takenAt(app, box.x, box.y + 200, 1)).toBe('Photo');
+  });
+
+  test('a photo clipped to a circle is taken where the circle is near; a clipped layer painted elsewhere is not', async ({ app }) => {
+    await picture(app, true, { Bars: [[100, 750, 200, 100], [900, 750, 200, 100]] });
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!;
+      // paint clipped to Bars: over the right one, and between them, where it does not show
+      const paint = await pp.addLayer({ name: 'Paint', clipped: true });
+      await pp.fillRect(paint.id, { x: 305, y: 740, w: 795, h: 120 }, '#ffee00');
+      const c = await pp.addLayer({ name: 'Circle' }), l = d.layers.find(x => x.id === c.id)!, g = l.content.ctx;
+      g.fillStyle = '#000000'; g.beginPath(); g.arc(600, 350, 300, 0, 2 * Math.PI); g.fill();
+      l.content.markDirty(); l.touch(); pp.app.commit('cmd.fill');
+      await pp.addLayer({ name: 'Clipped', x: 250, y: 0, width: 700, height: 700, fill: '#33aa55', clipped: true });
+      await pp.settle();
+    });
+    for (const z of [0.5, 1, 4]) {
+      expect(await takenAt(app, 600, 350, z), `in the circle at ${z}`).toBe('Clipped');
+      // the corner of the circle's box: the circle's edge is 124 away
+      expect(await takenAt(app, 301, 51, z), `the corner at ${z}`).toBe('Photo');
+    }
+    // 10 pixels from the circle's edge, on a slant, and 40
+    const out = (by: number) => 600 - (300 + by) * Math.SQRT1_2, up = (by: number) => 350 - (300 + by) * Math.SQRT1_2;
+    expect(await takenAt(app, out(10), up(10), 1)).toBe('Clipped');
+    expect(await takenAt(app, out(40), up(40), 1)).toBe('Photo');
+    // the left bar's right edge: the paint beside it is hidden there, the bar is what is seen
+    expect(await takenAt(app, 310, 800, 1), 'near the left bar').toBe('Bars');
+    expect(await takenAt(app, 600, 800, 1), 'between the bars').toBe('Photo');
+    expect(await takenAt(app, 1000, 800, 1), 'on the right bar').toBe('Paint');
+  });
+
+  test('a layer is seen only where its mask shows it; one with a transparent fill and a stroke is found by its shape', async ({ app }) => {
+    await picture(app, true);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      // all of it painted, and shown at the left and the right
+      await pp.addLayer({ name: 'Masked', fill: '#dd3333' });
+      await pp.select({ rect: [200, 0, 800, 900] });
+      await pp.run('maskHideSel');
+      await pp.select(null);
+      pp.app.doc!.editMask = false;
+      await pp.addLayer({ name: 'Outlined', x: 450, y: 300, width: 300, height: 300, fill: '#ffffff', fillOpacity: 0, effects: { stroke: [{ enabled: true, size: 4 }] } });
+      await pp.settle();
+    });
+    for (const z of [0.5, 1, 4]) {
+      expect(await takenAt(app, 100, 450, z)).toBe('Masked');
+      expect(await takenAt(app, 200 + 15 / z, 450, z)).toBe('Masked');
+      expect(await takenAt(app, 200 + 30 / z, 450, z)).toBe('Photo');
+      expect(await takenAt(app, 600, 450, z)).toBe('Outlined');
+      expect(await takenAt(app, 850, 450, z)).toBe('Photo');
+    }
+    // the mask turned off: the layer is seen all over
+    await app.evaluate(async () => {
+      const pp = window.__photopane, l = pp.app.doc!.layers.find(x => x.name === 'Masked')!;
+      l.mask!.enabled = false; l.touch();
+      pp.app.commit('h.layerProps');
+      await pp.settle();
+    });
+    expect(await takenAt(app, 850, 450, 1)).toBe('Masked');
+  });
+
+  test('moving the pointer reads no pixels back, and a stroke, its Undo and a moved layer are seen at once', async ({ app }) => {
+    await picture(app, true, STRIPES);
+    await app.evaluate(() => {
+      const proto = CanvasRenderingContext2D.prototype, get = proto.getImageData;
+      (window as any).read = 0;
+      proto.getImageData = function (this: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ...o: any[]) {
+        (window as any).read += Math.abs(w * h);
+        return (get as any).call(this, x, y, w, h, ...o);
+      } as typeof get;
+    });
+    const read = () => app.evaluate(() => (window as any).read as number);
+    await lookAt(app, 600, 450, 1);
+    await expect.poll(() => framed(app)).toEqual(['Photo']);
+    const first = await read();
+    for (let i = 1; i <= 10; i++) await moveTo(app, 600 + 20 * i, 450 + 25 * i);
+    for (let i = 1; i <= 10; i++) await moveTo(app, 600 - 20 * i, 450 - 25 * i);
+    expect(await read() - first, 'pixels read by twenty moves').toBe(0);
+
+    // a dot painted on the stripes' layer in the middle: near it, the stripes; undone, the photo again
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.fillRect(pp.layers().find(l => l.name === 'Stripes')!.id, { x: 590, y: 440, w: 20, h: 20 }, '#cc3333'); });
+    await lookAt(app, 620, 450, 1);
+    await expect.poll(() => framed(app)).toEqual(['Stripes']);
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => framed(app)).toEqual(['Photo']);
+    // the stripes' layer moved with the arrow keys, 60 down: near where the upper stripe is now
+    await app.evaluate(async () => { const pp = window.__photopane; await pp.setActiveLayer(pp.layers().find(l => l.name === 'Stripes')!.id); });
+    for (let i = 0; i < 6; i++) await app.keyboard.press('Shift+ArrowDown');
+    await expect.poll(() => layerPos(app, 'Stripes')).toEqual([0, 60]);
+    await lookAt(app, 600, 170, 1);
+    await expect.poll(() => framed(app)).toEqual(['Stripes']);
+    await lookAt(app, 600, 200, 1);
+    await expect.poll(() => framed(app)).toEqual(['Photo']);
+  });
+});

@@ -187,19 +187,91 @@ function reader(s: Surface, m: MaskLike | null): AlphaReader {
 
 /** The box around the pixels of each tile History keeps (tile coordinates; null: none), found once for each. */
 const tileBoxes = new WeakMap<ImageData, Rect | null>();
+function tileBox(t: ImageData): Rect | null {
+  let r = tileBoxes.get(t);
+  if (r === undefined) { r = scanBounds(() => t.data, { x: 0, y: 0, w: t.width, h: t.height }); tileBoxes.set(t, r); }
+  return r;
+}
 
 /** The box around kept pixels (document coordinates): only the tiles that are not empty are looked at, each once. */
 function keptBounds(k: KeptTiles): Rect | null {
   const cols = Math.ceil(k.w / TILE);
   let b: Rect | null = null;
   for (let i = 0; i < k.tiles.length; i++) {
-    const t = k.tiles[i];
-    if (!t) continue;
-    let r = tileBoxes.get(t);
-    if (r === undefined) { r = scanBounds(() => t.data, { x: 0, y: 0, w: t.width, h: t.height }); tileBoxes.set(t, r); }
+    const t = k.tiles[i], r = t && tileBox(t);
     if (r) b = rectUnion(b, { x: k.x + (i % cols) * TILE + r.x, y: k.y + Math.floor(i / cols) * TILE + r.y, w: r.w, h: r.h });
   }
   return b;
+}
+
+/** A surface with its pixels as History keeps them, and how many tiles are in a row of them. */
+interface Kept { s: Surface; tiles: KeptTiles['tiles']; cols: number }
+/** The tiles of a surface with pixels within q: where each lies, and the part of q the box around its pixels covers (document coordinates). */
+function tilesIn({ s, tiles, cols }: Kept, q: Rect) {
+  const out: { t: ImageData; x: number; y: number; b: Rect }[] = [];
+  for (let ty = Math.max(0, Math.floor((q.y - s.y) / TILE)); ty < s.rows && s.y + ty * TILE < q.y + q.h; ty++) {
+    for (let tx = Math.max(0, Math.floor((q.x - s.x) / TILE)); tx < cols && s.x + tx * TILE < q.x + q.w; tx++) {
+      const t = tiles[ty * cols + tx], r = t && tileBox(t), x = s.x + tx * TILE, y = s.y + ty * TILE;
+      const b = r && rectIntersect(q, { x: x + r.x, y: y + r.y, w: r.w, h: r.h });
+      if (b) out.push({ t: t!, x, y, b });
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether anything is seen within r of point (x, y) where the surfaces `on` all show: a pixel of the picture not
+ * transparent in any of them (a layer, its mask, the layer it is clipped to). It is looked for in the pixels History
+ * keeps in memory, so it can be asked at every move of the pointer: nothing is read back from the video card, nor kept
+ * besides the boxes of the tiles. Undefined when History has not got them as they are now (a change not made a step yet).
+ * `every` (the picture zoomed out): only one pixel in so many of each row is looked at, for a large circle to take
+ * little longer. Which one shifts from row to row (by the row's square times the golden ratio, so in step with no
+ * line), and a line one pixel wide is still met whichever way it runs.
+ */
+export function shownNear(
+  on: readonly Surface[], x: number, y: number, r: number, doc: Changes & { width: number; height: number }, every = 1,
+): boolean | undefined {
+  const all: Kept[] = [];
+  for (const s of on) {
+    const k = doc.history?.kept(s);
+    // (the tiles are the surface's while none is marked as changed since, wherever it has been moved to)
+    if (!k || s.dirty === 'all' || s.dirty.size || k.w !== s.w || k.h !== s.h) return undefined;
+    all.push({ s, tiles: k.tiles, cols: s.cols });
+  }
+  const [own, ...rest] = all;
+  // within the picture, and only where the others have pixels at all (a photo its mask hides here is not looked
+  // through; beyond its canvas a mask is what its fill says)
+  const round = { x: Math.floor(x - r), y: Math.floor(y - r), w: Math.ceil(2 * r) + 1, h: Math.ceil(2 * r) + 1 };
+  let q = rectIntersect(round, { x: 0, y: 0, w: doc.width, h: doc.height });
+  for (const o of rest) {
+    if (!q) return false;
+    let b = o.s.fill ? beyond(q, o.s.bounds()) : null;
+    for (const c of tilesIn(o, q)) b = rectUnion(b, c.b);
+    q = b;
+  }
+  if (!q) return false;
+  const inRest = (px: number, py: number) => {
+    for (const { s, tiles, cols } of rest) {
+      const u = px - s.x, v = py - s.y;
+      if (u < 0 || v < 0 || u >= s.w || v >= s.h) { if (s.fill) continue; return false; }
+      const t = tiles[Math.floor(v / TILE) * cols + Math.floor(u / TILE)];
+      if (!t?.data[((v % TILE) * t.width + (u % TILE)) * 4 + 3]) return false;
+    }
+    return true;
+  };
+  for (const c of tilesIn(own, q)) {
+    for (let j = c.b.y; j < c.b.y + c.b.h; j++) {
+      // (how far the row is from the point, and how far to each side of it the circle reaches there)
+      const dy = Math.max(j - y, y - j - 1, 0);
+      if (dy > r) continue;
+      const half = Math.sqrt(r * r - dy * dy), i0 = Math.max(c.b.x, Math.floor(x - half)), i1 = Math.min(c.b.x + c.b.w - 1, Math.floor(x + half));
+      const at = Math.floor(((j * j * 0.618034) % 1) * every);
+      for (let i = i0 + ((at - i0) % every + every) % every; i <= i1; i += every) {
+        if (c.t.data[((j - c.y) * c.t.width + i - c.x) * 4 + 3] && inRest(i, j)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** The box around the pixels of s (with mask m) within region r, read from them. */

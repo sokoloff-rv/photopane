@@ -22,7 +22,7 @@ import { dragLayersToTabs, stopLayerDrag, TabDragSource } from './layerdrag';
 import { withLinked } from '../core/links';
 import { iconButton } from '../ui/controls';
 import { Rect, rectIntersect } from '../core/util';
-import { canvasBounds, edgesOf, groupReveal, pixelBounds, pixelsChanged } from '../core/edges';
+import { canvasBounds, edgesOf, groupReveal, pixelBounds, pixelsChanged, shownNear } from '../core/edges';
 
 /* ---------------- Move ---------------- */
 interface MoveOpts { autoSelect: boolean }
@@ -153,22 +153,31 @@ function inRect(r: Rect | null | undefined, x: number, y: number): boolean {
 /** What is seen of a layer's box from outside the groups it is in and the layer it is clipped to; null: nothing. */
 type Seen = (r: Rect) => Rect | null;
 
+/** What must show for layer l to: its pixels, and its mask when it is on. */
+const surfacesOf = (l: Layer): Surface[] => (l.mask?.enabled ? [l.content, l.mask] : [l.content]);
+
 /**
  * Topmost visible leaf layer whose visible bounding box covers document point (x, y), respecting masks, group masks,
  * clipping masks and opacity. Uses the same cached bounding boxes as Show Layer Edges so transparent holes or gaps
  * between text glyphs do not drop the layer under the pointer. A group's mask cuts each layer in it by itself, as it
  * does the objects things stick to (see visibleBoxes): one it hides is not taken, though it shows others around it.
+ * `near`: only a layer with something to see within so many document pixels of the point (where the layer it is clipped
+ * to shows too); a type layer, or one with a change not made a step yet, counts by its box all the same.
  */
-function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, seen: Seen): Layer | null {
+function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, seen: Seen, near: number | null): Layer | null {
+  // (zoomed out, one pixel of the picture for about one of the screen's is enough: see shownNear)
+  const every = Math.max(1, Math.floor(1 / d.zoom));
   /** Within group g: cut by its mask first, then as g itself is. */
   const within = (g: Layer, out: Seen): Seen => r => {
     const rev = groupReveal(g, r, d, 'normal', true), vis = rev === undefined ? r : rev && rectIntersect(r, rev);
     return vis && out(vis);
   };
-  const pick = (l: Layer, out: Seen): Layer | null => {
+  const pick = (l: Layer, out: Seen, base?: Layer): Layer | null => {
     if (!l.visible || l.opacity <= 0) return null;
-    if (l.isGroup) return pickIn(l.children, x, y, d, within(l, out));
+    if (l.isGroup) return pickIn(l.children, x, y, d, within(l, out), near);
     if (l.fillOpacity <= 0 && !hasEffects(l.effects)) return null;
+    // (before its box, which may have to be read from the canvas: this is asked of memory)
+    if (near !== null && l.kind !== 'text' && shownNear([...surfacesOf(l), ...(base?.kind === 'raster' ? surfacesOf(base) : [])], x, y, near, d, every) === false) return null;
     // (its own box first: the masks are read only for a layer that lies there)
     const b = pixelBounds(l, d);
     return b && inRect(b, x, y) && inRect(out(b), x, y) ? l : null;
@@ -182,7 +191,7 @@ function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, seen: 
     if (hit && i > j && (base.isGroup || base.fillOpacity > 0)) {
       const frame = edgesOf(base, d), inner = base.isGroup ? within(base, seen) : seen;
       const over: Seen = r => { const v = frame && rectIntersect(r, frame); return v && inner(v); };
-      for (let k = i; k > j; k--) { const c = pick(children[k], over); if (c) return c; }
+      for (let k = i; k > j; k--) { const c = pick(children[k], over, base); if (c) return c; }
     }
     if (hit) return hit;
     i = j;
@@ -190,9 +199,18 @@ function pickIn(children: readonly Layer[], x: number, y: number, d: Doc, seen: 
   return null;
 }
 
+/** How near the pointer something of a layer must be seen for Auto-Select to take it before those under it (screen pixels). */
+const NEAR = 22;
+
+/**
+ * The layer Auto-Select takes at document point (x, y): the topmost one seen near it (a photo seen between the stripes
+ * of a layer above it, not the stripes), or where nothing is, the topmost one whose box is there (a frame on
+ * transparency is taken by its empty middle).
+ */
 export function pickLayerAt(x: number, y: number, d: Doc = app.doc!): Layer | null {
   if (!d || x < 0 || y < 0 || x >= d.width || y >= d.height) return null;
-  return pickIn(d.root.children, x, y, d, r => r);
+  const all = d.root.children, whole: Seen = r => r;
+  return pickIn(all, x, y, d, whole, NEAR / d.zoom) ?? pickIn(all, x, y, d, whole, null);
 }
 
 /** Delay (ms) before the first hover boundary appears so sweeping across the canvas does not flicker. */

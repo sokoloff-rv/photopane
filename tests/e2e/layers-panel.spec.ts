@@ -1,4 +1,4 @@
-import { test, expect } from './helpers';
+import { test, expect, dialog, quartersFile } from './helpers';
 import type { Page } from '@playwright/test';
 
 /** A layer's row in the Layers panel, by its name. */
@@ -418,6 +418,52 @@ test.describe('one click in the Layers panel, right after something typed and no
     expect(await both()).toEqual([[1, false], [slid, false]]);
     await expect(opacity(app)).toHaveValue('');
     await expect(opacity(app)).toHaveAttribute('placeholder', '—');
+  });
+
+  // (the name went with its row as another document was shown, and with the window as it closed)
+  test('a name typed stays with its document, as one step to be saved, whatever shows another one or closes it; Esc drops it', async ({ app }) => {
+    test.setTimeout(120_000);   // (seven goes)
+    const file = await quartersFile(app, 40, 30);
+    const cancel = () => dialog(app, 'PhotoPane').getByRole('button', { name: 'Cancel', exact: true }).click();
+    const otherTab = () => app.locator('.tab').nth(1).click({ position: { x: 12, y: 12 } });
+    const ways: [string, () => Promise<unknown>][] = [
+      ['a click on another tab', otherTab],
+      ['the empty tab', () => app.locator('.tab-add').click()],
+      ['a file opened by the system', () => app.evaluate(b => window.__photopane.openFile(b, 'photo.png'), file)],
+      ['the other pane of Compare', async () => {
+        const b = (await app.locator('.viewport:not(.pane-active)').boundingBox())!;
+        await app.mouse.click(b.x + b.width - 30, b.y + b.height - 30);
+      }],
+      ['its cross', async () => { await app.locator('.tab .tab-x').first().click(); await cancel(); }],
+      ['Close in the menu of a Mac', async () => { await app.evaluate(() => { void window.__photopane.run('close'); }); await cancel(); }],
+      ['the window closing', async () => { await app.evaluate(() => { void window.__photopane.closeWindow(); }); await cancel(); }],
+    ];
+    const state = () => app.evaluate(() => window.__photopane.app.docs.slice(0, 2).map(d => ({ names: d.layers.map(l => l.name), dirty: d.dirty, step: d.history.index, last: d.history.entries.at(-1)!.label })));
+    const first = () => app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); await window.__photopane.settle(); });
+    for (const [what, go] of ways) {
+      await app.evaluate(() => window.__photopane.closeAll());
+      await build(app);
+      if (what.includes('Compare')) await app.evaluate(async () => { await window.__photopane.run('compare'); await window.__photopane.settle(); });
+      else { await build(app); await first(); }
+      await app.evaluate(() => { for (const d of window.__photopane.app.docs) d.dirty = false; });
+      const { step } = await now(app), [, other] = await state();
+      await rename(app, 'Second', 'Title');
+      await go();
+      await settle(app);
+      expect(await state(), what).toEqual([{ names: ['Background', 'Plain', 'First', 'Title'], dirty: true, step: step + 1, last: 'h.rename' }, other]);
+      await first();
+      await expect(row(app, 'Title'), what).toHaveCount(1);
+      await expect(app.locator('.lrow input')).toHaveCount(0);
+      await app.keyboard.press('Control+z');
+      await expect(row(app, 'Second'), what).toHaveCount(1);
+    }
+    await app.evaluate(() => { window.__photopane.app.doc!.dirty = false; });
+    const was = await state();
+    await rename(app, 'Second', 'Other');
+    await app.keyboard.press('Escape');
+    await otherTab();
+    await settle(app);
+    expect(await state()).toEqual(was);
   });
 
   test('on a row that is then dragged: the layer is moved in the list, which shows it, and the size typed is taken', async ({ app }) => {

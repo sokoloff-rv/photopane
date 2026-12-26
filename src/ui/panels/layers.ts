@@ -142,7 +142,7 @@ export class LayersPanel extends Panel {
       }
     } finally { this.redrawing = false; }
     if (typing && this.renaming === typing) {
-      // (its layer gone, or another picture shown: the name is left as it was)
+      // (its layer gone: nothing to name. Before another picture is shown the name is taken, see App.leaveField)
       if (!typing.input.isConnected) this.renaming = null;
       else if (document.activeElement !== typing.input) { typing.input.focus(); typing.input.setSelectionRange(sel![0], sel![1]); }
     }

@@ -518,12 +518,13 @@ export class App {
   }
 
   /**
-   * Another picture is about to be shown, or this one or the app to close: a number typed in a field and not entered yet is given to the one it was typed
-   * in (left by the press that shows the other, the field gave it to that one).
+   * Another picture is about to be shown, or this one or the app to close: a number typed in a field and not entered
+   * yet, or a layer's name, is given to the one it was typed in (left by the press that shows the other, the field gave
+   * the number to that one, and the name was lost).
    */
   private leaveField() {
     const f = document.activeElement as HTMLElement | null;
-    if (f?.matches('.num-input, .zoom-input, .nav-pct') && !f.closest('.dlg')) f.blur();
+    if (f?.matches('.num-input, .zoom-input, .nav-pct, .layers-list .text-input') && !f.closest('.dlg')) f.blur();
   }
 
   setDoc(doc: Doc | null) {

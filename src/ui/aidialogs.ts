@@ -147,16 +147,18 @@ async function guarded<T>(cloud: boolean, fn: () => Promise<T>): Promise<T | nul
 }
 
 /**
- * The result a service was paid for put into the document by `place`. Should that fail, as when memory runs out, the document
- * is as it was before, and the user is told that the operation was charged.
+ * What an engine made put into the document by `place`. Should that fail, as when memory runs out, the document is as it was
+ * before, and the user is told: of a service, that the operation was charged. Whether it is there.
  */
-function placePaid(d: Doc, s: Service, place: () => void) {
-  try { place(); } catch (e) {
+function placeResult(d: Doc, engine: UpscaleEngine, place: () => void): boolean {
+  try { place(); return true; } catch (e) {
     console.error(e);
-    sayErrors([new CloudError(NAME[s], 'paidFailed')], true);
+    const paid = isService(engine);
+    sayErrors([paid ? new CloudError(NAME[engine], 'paidFailed') : new Error(t('ai.upscaleFailed'))], paid);
     d.history.putBack();
     d.invalidate();
     app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
+    return false;
   }
 }
 
@@ -786,7 +788,7 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
       // made without it)
       if (!app.docs.includes(d)) return;
       if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 0); return; }
-      placePaid(d, engine, () => {
+      placeResult(d, engine, () => {
         if (d.colorProfile) {
           const g = ctx2d(c), data = g.getImageData(0, 0, c.width, c.height);
           convertPixels(data.data, null, d.colorProfile);
@@ -820,12 +822,13 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
     if (stop) { toast(t('ai.cancelled')); return; }
     if (!app.docs.includes(d)) return;
     if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
-    // text, masks and the selection are scaled exactly; raster layers get the AI result
-    resizeDocument(d, d.width * scale, d.height * scale, 'bicubic');
-    for (const r of results) { r.l.content.replace(r.c, Math.round(r.x * scale), Math.round(r.y * scale)); r.l.touch(); }
-    app.commit('cmd.upscale', d);
-    app.viewport.keepView(scale, scale, d);
-    toast(t('ai.done'));
+    if (placeResult(d, engine, () => {
+      // text, masks and the selection are scaled exactly; raster layers get the AI result
+      resizeDocument(d, d.width * scale, d.height * scale, 'bicubic');
+      for (const r of results) { r.l.content.replace(r.c, Math.round(r.x * scale), Math.round(r.y * scale)); r.l.touch(); }
+      app.commit('cmd.upscale', d);
+      app.viewport.keepView(scale, scale, d);
+    })) toast(t('ai.done'));
   } finally { ui.close(); }
 }
 
@@ -1756,7 +1759,7 @@ export async function outpaintAfterCrop(old: Rect, { service, prompt }: Outpaint
     if (!res || !app.docs.includes(d)) return;
     // (the crop undone, or the canvas changed again meanwhile: the area is not there any more)
     if (d.width !== w || d.height !== h || !d.history.entries.slice(0, d.history.index + 1).includes(crop)) { toast(t('ai.changedMeanwhile'), 'error', 0); return; }
-    placePaid(d, service, () => {
+    placeResult(d, service, () => {
       if (d.colorProfile || shown) {
         const g = ctx2d(res), data = g.getImageData(0, 0, w, h);
         if (d.colorProfile) convertPixels(data.data, null, d.colorProfile);

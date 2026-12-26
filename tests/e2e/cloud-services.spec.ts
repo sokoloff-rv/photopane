@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { test, expect, batchFolder, batchWritten, decode, dialog, drag, expectColor, quartersFile, unb64 } from './helpers';
+import { test, expect, batchFolder, batchWritten, clickAt, decode, dialog, drag, expectColor, quartersFile, unb64 } from './helpers';
 import { GREEN, KEYS, cancelWhileBusy, go, middle, money, others, pictureSent, requests, spent, standIn, type Cloud, type Request } from './cloudstub';
 
 /**
@@ -905,6 +905,82 @@ test.describe('paid for, and the memory runs out for the result', () => {
       await idle(app);
       expect((await now()).size).toEqual(cmd === 'Upscale (AI)' ? [800, 600] : [500, 300]);
       expect(await spent(app, 'recraft')).toEqual([2 * price, 2]);
+    });
+  }
+});
+
+test.describe('Upscale with a local model, and the memory runs out for the result (#13425)', () => {
+  // (the document is resized layer by layer, from the lowest; the selection, the guides and the size come last)
+  for (const [where, last] of [['at the first layer', null], ['at a mask, its layer resized already', 'Glass'], ['at the selection, all the layers resized', 'Top'], ['as the History step is made', 'step']] as const) {
+    test(`${where}: it is said, the document is as it was, unsaved mark and all, and another try goes through`, async ({ app }) => {
+      await app.evaluate(async () => {
+        const pp = window.__photopane;
+        pp.stubModels();
+        await pp.newDocument({ width: 200, height: 120, background: 'rgb(224,32,32)' });
+        const l = await pp.addLayer({ name: 'Glass', x: 30, y: 20, width: 90, height: 70, fill: 'rgba(0,120,255,0.5)' });
+        await pp.setLayer(l.id, { effects: { stroke: [{ enabled: true, size: 6 }] } });
+        const glass = pp.app.doc!.find(l.id)!, m = glass.addMask(200, 120, 255);
+        m.ctx.clearRect(30, 20, 40, 30); m.markDirty(); glass.touch();
+        pp.app.commit('cmd.layerMask');
+        await pp.setTool('text', { font: 'Arial', size: 30 });
+      });
+      await clickAt(app, 20, 100);
+      await expect(app.locator('.text-input-proxy')).toBeFocused();
+      await app.keyboard.insertText('Sea');
+      await app.keyboard.press('Escape');
+      await app.evaluate(async () => {
+        const pp = window.__photopane, d = pp.app.doc!, glass = d.layers.find(l => l.name === 'Glass')!;
+        await pp.addLayer({ name: 'Top', x: 150, y: 10, width: 30, height: 30, fill: '#ffffff' });
+        await pp.addLayer({ name: 'Undone', x: 0, y: 0, width: 10, height: 10, fill: '#000000' });
+        await pp.undo();
+        await pp.select({ ellipse: [40, 30, 100, 60] });
+        d.guides = { h: [15.5], v: [60, 130] };
+        d.setActive(glass);
+        d.history.amend();
+        pp.app.update('all');
+        await pp.settle();
+        // (as if just saved)
+        d.dirty = false;
+      });
+      /** All there is of the document. */
+      const now = () => app.evaluate(async () => {
+        const pp = window.__photopane, d = pp.app.doc!, v = pp.app.viewport;
+        await pp.settle();
+        const px = (c: HTMLCanvasElement) => pp.base64(new Uint8Array(c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data.buffer));
+        return {
+          size: [d.width, d.height, d.scaleX, d.scaleY, d.ppi], unsaved: d.dirty, history: pp.history(), active: [d.activeId, d.editMask, [...d.picked]], guides: d.guides, view: [d.zoom, v.toScreen(0, 0)],
+          layers: d.layers.map(l => ({ id: l.id, name: l.name, at: [l.x, l.y, l.canvas.width, l.canvas.height], px: px(l.canvas), mask: l.mask && [l.mask.x, l.mask.y, l.mask.w, l.mask.h, l.mask.enabled, px(l.mask.canvas)], effects: l.effects, text: l.text })),
+          selection: d.selection && [d.selection.bounds, px(d.selection.mask)], shown: px(d.composite()),
+        };
+      });
+      const before = await now(), win = await open(app, 'upscale', 'Upscale (AI)', 'local');
+      expect(before).toMatchObject({ unsaved: false, size: [200, 120, 1, 1, before.size[4]], guides: { h: [15.5], v: [60, 130] }, history: { canRedo: true } });
+      expect(before.layers.map(l => [l.name, !!l.mask, l.text?.text ?? ''])).toEqual([['Background', false, ''], ['Glass', true, ''], ['Sea', false, 'Sea'], ['Top', false, '']]);
+      expect(before.selection![0]).toEqual({ x: 40, y: 30, w: 100, h: 60 });
+      await app.evaluate(last => {
+        const d = window.__photopane.app.doc!, h = d.history, make = document.createElement;
+        const fail = () => { throw new RangeError('Array buffer allocation failed'); };
+        if (last === 'step') { h.push = () => { delete (h as { push?: unknown }).push; fail(); }; return; }
+        const l = d.layers.find(l => l.name === last), w = l?.canvas.width;
+        // (`scaleX` changes as the resize begins)
+        document.createElement = function (this: Document, tag: string, o?: ElementCreationOptions) {
+          if (tag === 'canvas' && d.scaleX !== 1 && (!l || l.canvas.width !== w)) { document.createElement = make; fail(); }
+          return make.call(this, tag, o);
+        } as typeof make;
+      }, last);
+      await ok(win);
+      await dialog(app, 'Model download').locator('.btn.primary').click();
+      await expect(toasts(app, 'Error: the image couldn\'t be upscaled, and the document is unchanged. There may not be enough memory')).toBeVisible();
+      await idle(app);
+      await expect(toasts(app, 'Done')).toHaveCount(0);
+      expect(await now()).toEqual(before);
+
+      await ok(await open(app, 'upscale', 'Upscale (AI)', 'local'));
+      await expect(toasts(app, 'Done')).toBeVisible();
+      await idle(app);
+      const after = await now();
+      expect(after).toMatchObject({ size: [400, 240, 2, 2, before.size[4]], unsaved: true, guides: { h: [31], v: [120, 260] } });
+      expect(after.history.steps).toEqual([...before.history.steps.slice(0, before.history.index + 1), 'cmd.upscale']);
     });
   }
 });

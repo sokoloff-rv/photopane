@@ -251,7 +251,8 @@ export class App {
     // text fields keep theirs (copy, paste)
     window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement)?.closest?.('input, textarea, [contenteditable="true"]')) e.preventDefault(); });
     // (a transform still under way is unsaved work too, and so is a file still being written)
-    window.addEventListener('beforeunload', e => { if (this.docs.some(d => d.dirty) || this.tool.busy() || writes.left) { e.preventDefault(); e.returnValue = ''; } });
+    // (a number typed and not entered, or a layer's name, is a change to save too)
+    window.addEventListener('beforeunload', e => { this.leaveField(); if (this.docs.some(d => d.dirty) || this.tool.busy() || writes.left) { e.preventDefault(); e.returnValue = ''; } });
     // (a side window opened or closed changes what quitting has to take care of: see quitNeedsCare)
     onSideDialogsChange(() => {
       this.reportCare();

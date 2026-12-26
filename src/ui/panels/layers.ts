@@ -170,7 +170,7 @@ export class LayersPanel extends Panel {
     const same = active === this.topLayer && shows === this.topShows, entered = this.topEntered;
     this.topLayer = active; this.topShows = shows; this.topEntered = false;
     if (same) { if (!keepKeys && !entered) this.top.querySelector<HTMLElement>(':focus')?.blur(); return; }
-    // (each change made here draws them anew: the control the keys were going to gets them again, or the next arrow key
+    // (a change made here draws them anew, but for a number typed, see below: the control the keys were going to gets them again, or the next arrow key
     // moved the layer. Not the list after a choice with the mouse)
     const keys = keepKeys ? keysOf(this.top) : null, listKeys = keepKeys && !!this.top.querySelector('.blend-select:focus:not([data-by-mouse])');
     this.top.innerHTML = '';

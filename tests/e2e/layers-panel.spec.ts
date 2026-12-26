@@ -422,7 +422,7 @@ test.describe('one click in the Layers panel, right after something typed and no
 
   // (the name went with its row as another document was shown, and with the window as it closed)
   test('a name typed stays with its document, as one step to be saved, whatever shows another one or closes it; Esc drops it', async ({ app }) => {
-    test.setTimeout(120_000);   // (seven goes)
+    test.setTimeout(120_000);   // (eight goes)
     const file = await quartersFile(app, 40, 30);
     const cancel = () => dialog(app, 'PhotoPane').getByRole('button', { name: 'Cancel', exact: true }).click();
     const otherTab = () => app.locator('.tab').nth(1).click({ position: { x: 12, y: 12 } });
@@ -437,6 +437,7 @@ test.describe('one click in the Layers panel, right after something typed and no
       ['its cross', async () => { await app.locator('.tab .tab-x').first().click(); await cancel(); }],
       ['Close in the menu of a Mac', async () => { await app.evaluate(() => { void window.__photopane.run('close'); }); await cancel(); }],
       ['the window closing', async () => { await app.evaluate(() => { void window.__photopane.closeWindow(); }); await cancel(); }],
+      ['the page closing', async () => { expect(await app.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(false); }],
     ];
     const state = () => app.evaluate(() => window.__photopane.app.docs.slice(0, 2).map(d => ({ names: d.layers.map(l => l.name), dirty: d.dirty, step: d.history.index, last: d.history.entries.at(-1)!.label })));
     const first = () => app.evaluate(async () => { const a = window.__photopane.app; a.setDoc(a.docs[0]); await window.__photopane.settle(); });

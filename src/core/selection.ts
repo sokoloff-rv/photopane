@@ -233,6 +233,9 @@ export class Selection {
   /** Whether it is soft anywhere, neither all nor nothing selected (told by the run lengths, which History has made of it already). */
   get soft(): boolean { return (this.outsideRle()?.rle ?? this.rle()).some((v, i) => !(i % 2) && v > 0 && v < 255); }
 
+  /** Whether all of the picture is selected, at full strength (Select → All). */
+  get whole(): boolean { const r = this.rle(); return r.length === 2 && r[0] === 255; }
+
   static fromRle(rle: Uint32Array, w: number, h: number): Selection | null {
     const a = new Uint8Array(w * h);
     let p = 0;

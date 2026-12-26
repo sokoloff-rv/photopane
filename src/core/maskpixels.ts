@@ -53,6 +53,22 @@ export function invertFill(m: Surface, greys: Uint8ClampedArray) {
   m.fill = white > 0 ? 0 : white < 0 ? 255 : m.fill ? 0 : 255;
 }
 
+/**
+ * A mask filled with a grey v (0 … 255) as a whole, with no selection or all of the picture selected: past the picture's
+ * edges and beyond its own area too, there the nearer of black and white (it is one of the two, in PSD files as well).
+ * (Left as it was there, a layer hidden by a mask filled with black showed as a thin line along its edges once it was
+ * transformed, and what of it was past the picture came in.) False, and nothing done, when only a part is selected.
+ */
+export function fillWholeMask(m: Surface, sel: Selection | null, v: number): boolean {
+  if (sel && !sel.whole) return false;
+  const g = m.ctx;
+  g.clearRect(0, 0, m.w, m.h);
+  g.fillStyle = `rgba(255,255,255,${v / 255})`; g.fillRect(0, 0, m.w, m.h);
+  m.fill = v > 127.5 ? 255 : 0;
+  m.markDirty();
+  return true;
+}
+
 /** Resample only the deviations from the mask's fill. A sample beyond the
  * stored area then contributes the correct background even along soft edges. */
 export function warpMask(m: Surface, inv: H | QuadWarp, dst: Rect, protect?: false, near?: P): HTMLCanvasElement;

@@ -47,7 +47,8 @@ export class AdjustSession {
     this.w = s.w; this.h = s.h; this.ox = s.x; this.oy = s.y;
     this.raw = readPixels(s.canvas, 0, 0, s.w, s.h);
     this.orig = target.isMask ? new ImageData(alphaToGray(this.raw.data.slice()), s.w, s.h) : this.raw;
-    if (d.selection) {
+    // (all of the picture selected: a mask is changed as with no selection, past the picture's edges too)
+    if (d.selection && !(target.isMask && d.selection.whole)) {
       const c = createCanvas(s.w, s.h);
       ctx2d(c).drawImage(d.selection.mask, -s.x, -s.y);
       const a = ctx2d(c).getImageData(0, 0, s.w, s.h).data;

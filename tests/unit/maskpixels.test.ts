@@ -7,7 +7,7 @@ import { newRasterLayer } from '../../src/core/layer';
 import { Selection } from '../../src/core/selection';
 import {
   alphaToGray, grayToAlpha, toGray, maskGrayPixels, maskValues, maskCanvas, maskPicture, maskSelection, clearMaskArea, putMaskPiece,
-  putMaskPixels, maskContentBounds, maskPieceHasDetail, transformMask, warpMask, invertFill,
+  putMaskPixels, maskContentBounds, maskPieceHasDetail, transformMask, warpMask, invertFill, fillWholeMask,
 } from '../../src/core/maskpixels';
 import { floodMask } from '../../src/core/fill';
 
@@ -225,4 +225,18 @@ it('inverted as a whole, a mask comes out beyond its own area what most of its e
   expect([beyond(255, 255, 0), beyond(0, 255, 0), beyond(255, 90, 90), beyond(0, 90, 90)]).toEqual([0, 255, 255, 255]);
   // (a white mask filled with black, a black one filled with white)
   expect([beyond(255, 0, 0), beyond(0, 255, 255)]).toEqual([255, 0]);
+});
+
+it('filled as a whole, a mask is that grey all over its own area and the nearer of black and white beyond it; filled in part, it is left alone', () => {
+  const sel = (...a: number[]) => Selection.fromAlphaArray(Uint8Array.from(a), 2, 1);
+  const filled = (fill: 0 | 255, v: number, s: Selection | null) => {
+    // (reaching past a picture of 2 × 1)
+    const m = mask(0, 0, 4, 1, fill, 90);
+    return [fillWholeMask(m, s, v), m.fill, ...row(m, 0, 4)];
+  };
+  expect(filled(255, 0, null)).toEqual([true, 0, 0, 0, 0, 0]);
+  expect(filled(0, 255, null)).toEqual([true, 255, 255, 255, 255, 255]);
+  expect(filled(255, 0, sel(255, 255))).toEqual([true, 0, 0, 0, 0, 0]);
+  expect([filled(255, 127, null)[1], filled(0, 128, null)[1]]).toEqual([0, 255]);
+  for (const part of [sel(255, 0), sel(255, 254)]) expect(filled(255, 0, part)).toEqual([false, 255, 90, 90, 90, 90]);
 });

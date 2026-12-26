@@ -96,3 +96,12 @@ it('tells a soft selection from one with hard edges all round, its part past the
   expect([...moved.alpha()]).toEqual([255, 255, 0, 0]);
   expect(moved.soft).toBe(true);
 });
+
+it('tells all of the picture selected, at full strength, from anything less', () => {
+  const of = (...a: number[]) => Selection.fromAlphaArray(Uint8Array.from(a), a.length / 2, 2)!;
+  expect([Selection.all(3, 2).whole, of(255, 255, 255, 255).whole]).toEqual([true, true]);
+  expect([of(255, 255, 255, 0).whole, of(255, 254, 255, 255).whole, of(200, 200, 200, 200).whole]).toEqual([false, false, false]);
+  // (moved by a pixel and back it is all of it again)
+  const moved = Selection.all(3, 2).translate(1, 0)!;
+  expect([moved.whole, moved.translate(-1, 0)!.whole]).toEqual([false, true]);
+});

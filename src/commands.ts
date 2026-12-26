@@ -2,12 +2,12 @@ import { App } from './app';
 import { Layer, newRasterLayer, numberedName } from './core/layer';
 import { Selection } from './core/selection';
 import { createCanvas, ctx2d, el, rectUnion, Rect } from './core/util';
-import { css } from './core/color';
+import { css, gray } from './core/color';
 import { t, tAll, keyLabels } from './i18n';
 import { openDialog, toast, promptNumber, resetDialogPositions } from './ui/dialog';
 import { resetPanelLayout } from './ui/panels/panel';
 import { transformLayer, transformDocument, cropDocument, mergeDown, mergeLayers, duplicateLayers, mergeVisible, stampVisible, flatten, copySelected, clearSelected, layerBounds, arrangeLayers, releaseLeft, Arrange } from './core/ops';
-import { maskPicture, maskSelection, clearMaskArea } from './core/maskpixels';
+import { maskPicture, maskSelection, clearMaskArea, fillWholeMask } from './core/maskpixels';
 import { pickFiles, openFiles, saveDoc, exportDialog, readClipboardImage, writeClipboard, newDocFromPaste, pastePicture, whilePlacing } from './io/files';
 import { recentFiles, clearRecent } from './io/recent';
 import { TransformTool } from './tools/transform';
@@ -151,19 +151,16 @@ export function registerCommands(app: App) {
     const color = bg ? app.bg : app.fg;
     const s = target.surface;
     s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
+    if (target.isMask && fillWholeMask(s, d.selection, gray(color))) { target.layer.touch(); done(bg ? 'cmd.fillBg' : 'cmd.fill'); return; }
     const buf = createCanvas(d.width, d.height);
     const g = ctx2d(buf);
     g.fillStyle = target.isMask ? `rgba(255,255,255,${(color.r * .299 + color.g * .587 + color.b * .114) / 255})` : css(color);
     g.fillRect(0, 0, d.width, d.height);
     if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
     const sg = s.ctx;
-    // a mask: what is taken away (the selection, or all of it) is given back in the colour's grey, added (a
-    // feathered edge keeps its grey)
-    if (target.isMask) {
-      sg.globalCompositeOperation = 'destination-out';
-      if (d.selection) sg.drawImage(d.selection.mask, -s.x, -s.y);
-      else { sg.fillStyle = '#000'; sg.fillRect(-s.x, -s.y, d.width, d.height); }
-    }
+    // a mask: what is taken away (the selection) is given back in the colour's grey, added (a feathered edge keeps its
+    // grey)
+    if (target.isMask) { sg.globalCompositeOperation = 'destination-out'; sg.drawImage(d.selection!.mask, -s.x, -s.y); }
     sg.globalCompositeOperation = target.isMask ? 'lighter' : target.layer.lockAlpha ? 'source-atop' : 'source-over';
     sg.drawImage(buf, -s.x, -s.y);
     sg.globalCompositeOperation = 'source-over';

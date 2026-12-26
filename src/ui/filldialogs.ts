@@ -1,5 +1,6 @@
 import { app } from '../app';
-import { RGB, css } from '../core/color';
+import { RGB, css, gray } from '../core/color';
+import { fillWholeMask } from '../core/maskpixels';
 import { createCanvas, ctx2d, el } from '../core/util';
 import { compositeStroke } from '../tools/paint';
 import { t } from '../i18n';
@@ -11,14 +12,14 @@ import { aiSettings, defaultFillMethod, FillMethod } from '../ai/cloud';
 type FillSource = 'fg' | 'bg' | 'color' | 'content' | 'white' | 'black' | 'gray';
 const SOURCES: FillSource[] = ['fg', 'bg', 'color', 'content', 'white', 'black', 'gray'];
 
-/** Composite a document-sized colored buffer onto the paint target. */
-function applyDocBuffer(buf: HTMLCanvasElement, opacity: number, color: RGB) {
+/** Composite a document-sized colored buffer onto the paint target. `fill`: it is the colour all over the selection. */
+function applyDocBuffer(buf: HTMLCanvasElement, opacity: number, color: RGB, fill = false) {
   const target = app.paintTarget();
   if (!target) return false;
   const d = app.doc!;
   const s = target.surface;
   s.ensureCovers({ x: 0, y: 0, w: d.width, h: d.height });
-  compositeStroke(s.ctx, buf, target, 'paint', opacity, color, -s.x, -s.y);
+  if (!(fill && opacity === 1 && target.isMask && fillWholeMask(s, d.selection, gray(color)))) compositeStroke(s.ctx, buf, target, 'paint', opacity, color, -s.x, -s.y);
   s.markDirtyDoc({ x: 0, y: 0, w: d.width, h: d.height });
   target.layer.touch();
   return true;
@@ -82,7 +83,7 @@ export function fillDialog() {
       g.fillStyle = css(color);
       g.fillRect(0, 0, d.width, d.height);
       if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
-      if (applyDocBuffer(buf, opacity / 100, color)) app.commit('cmd.fillDialog');
+      if (applyDocBuffer(buf, opacity / 100, color, true)) app.commit('cmd.fillDialog');
     },
   });
 }

@@ -184,7 +184,8 @@ export class AdjustChain {
     d.holdPreview = () => AdjustChain.current === this && !!this.shown && (!!this.fullTimer || this.fullBusy);
     this.base = readPixels(s.canvas, 0, 0, s.w, s.h).data;
     if (target.isMask) alphaToGray(this.base);
-    if (d.selection) {
+    // (all of the picture selected: a mask is changed as with no selection, past the picture's edges too)
+    if (d.selection && !(target.isMask && d.selection.whole)) {
       const c = createCanvas(s.w, s.h);
       ctx2d(c).drawImage(d.selection.mask, -s.x, -s.y);
       const a = ctx2d(c).getImageData(0, 0, s.w, s.h).data;

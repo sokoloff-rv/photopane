@@ -60,13 +60,13 @@ function clippedTo(l: Layer): Layer[] {
 /**
  * For layers about to be deleted or moved: the function returned, called after, releases each layer that was clipped to
  * one of them and is not any more, so that it is seen whole. (Left clipped, it would be cut to whatever layer is under
- * it now, one nobody chose for it.)
+ * it now, one nobody chose for it.) `into`: the group they went into: a layer right above it stays clipped, to the group.
  */
-export function releaseLeft(layers: Layer[]): () => void {
+export function releaseLeft(layers: Layer[]): (into?: Layer) => void {
   const held = layers.map(l => [l, clippedTo(l)] as const);
-  return () => {
+  return into => {
     for (const [l, was] of held) {
-      const now = clippedTo(l);
+      const now = clippedTo(l).concat(into ? clippedTo(into) : []);
       for (const c of was) if (c.clipped && !now.includes(c)) { c.clipped = false; c.touch(); }
     }
   };

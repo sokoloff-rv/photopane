@@ -310,12 +310,14 @@ export function registerCommands(app: App) {
     if (!sel.length) return;
     const top = sel[sel.length - 1];
     const g = new Layer('group', named('layers.groupName'));
-    const parent = top.parent!;
+    const parent = top.parent!, release = releaseLeft(sel);
     const idx = parent.children.indexOf(top);
     parent.children.splice(idx + 1, 0, g);
     g.parent = parent;
     for (const l of sel) { d.move(l, g, g.children.length); }
     for (const l of g.children) if (g.children[0] === l) l.clipped = false;
+    // (what was clipped to one of them and is not above the group is seen whole now)
+    release(g);
     d.setActive(g);
     app.layersPanel.clearMulti();
     done('cmd.groupLayers');

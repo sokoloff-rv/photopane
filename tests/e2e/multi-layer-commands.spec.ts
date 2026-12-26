@@ -527,6 +527,60 @@ test.describe('Create / Release Clipping Mask with several layers selected', () 
   });
 });
 
+test.describe('Group Layers and clipping masks', () => {
+  /** Bottom to top: Small (the left end), Base (the middle), P1 and P2 (all over) clipped to Base, Top (the right end). */
+  const stack = (app: Page) => app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 120, height: 40 });
+    await pp.addLayer({ name: 'Small', x: 0, width: 20, fill: 'rgb(220,40,40)' });
+    await pp.addLayer({ name: 'Base', x: 40, width: 40, fill: 'rgb(40,180,40)' });
+    await pp.addLayer({ name: 'P1', width: 120, height: 20, fill: 'rgb(40,40,220)', clipped: true });
+    await pp.addLayer({ name: 'P2', y: 20, width: 120, height: 20, fill: 'rgb(220,200,40)', clipped: true });
+    await pp.addLayer({ name: 'Top', x: 100, width: 20, fill: 'rgb(90,90,90)' });
+  });
+  const marks = (app: Page) => app.evaluate(() => window.__photopane.layers().map(l => '  '.repeat(l.depth) + l.name + (l.clipped ? '*' : '')));
+
+  test('the base grouped with a layer above the mask releases the layers left behind: they are seen whole, not cut to the layer under them; one step, Undo gives it back', async ({ app }) => {
+    await stack(app);
+    const before = await state(app), steps = (await history(app)).index;
+    await choose(app, 'Top', 'Base');
+    await app.keyboard.press('Control+g');
+    await expect.poll(() => marks(app)).toEqual(['Background', 'Small', 'P1', 'P2', 'Group 1', '  Base', '  Top']);
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect((await history(app)).steps.at(-1)).toBe('cmd.groupLayers');
+    await expect.poll(() => pixel(app, 30, 10)).toEqual([40, 40, 220, 255]);
+    expect(await pixel(app, 30, 30)).toEqual([220, 200, 40, 255]);
+    expect(await pixel(app, 60, 10)).toEqual([40, 180, 40, 255]);
+    await app.keyboard.press('Control+z');
+    await expectState(app, withActive(before, 'Base'));
+  });
+
+  test('the base grouped with the upper one of the layers clipped to it: that one stays clipped to it in the group, the one left under the group is released', async ({ app }) => {
+    await stack(app);
+    await choose(app, 'P2', 'Base');
+    await app.keyboard.press('Control+g');
+    await expect.poll(() => marks(app)).toEqual(['Background', 'Small', 'P1', 'Group 1', '  Base', '  P2*', 'Top']);
+    await expect.poll(() => pixel(app, 30, 10)).toEqual([40, 40, 220, 255]);
+    expect(await pixel(app, 30, 30)).toEqual([255, 255, 255, 255]);
+    expect(await pixel(app, 60, 30)).toEqual([220, 200, 40, 255]);
+  });
+
+  for (const [what, take, result] of [
+    ['alone', ['Base'], ['Background', 'Small', 'Group 1', '  Base', 'P1*', 'P2*', 'Top']],
+    ['with the lower one of the layers clipped to it', ['Base', 'P1'], ['Background', 'Small', 'Group 1', '  Base', '  P1*', 'P2*', 'Top']],
+    ['with all the layers clipped to it', ['Base', 'P1', 'P2'], ['Background', 'Small', 'Group 1', '  Base', '  P1*', '  P2*', 'Top']],
+  ] as const) {
+    test(`the base grouped ${what}: every layer stays clipped, those left to the group, and the picture is as it was`, async ({ app }) => {
+      await stack(app);
+      const before = await state(app);
+      await choose(app, ...take);
+      await app.keyboard.press('Control+g');
+      await expect.poll(() => marks(app)).toEqual(result);
+      expect(difference((await state(app)).picture, before.picture).max).toBe(0);
+    });
+  }
+});
+
 test.describe('Clear Layer Style and Rasterize with several layers selected', () => {
   test('Clear Layer Style clears the style of each of them that has one, as one step; it is available when one of them has one', async ({ app }) => {
     await squares(app);

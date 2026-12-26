@@ -378,6 +378,34 @@ describe('Layers deleted', () => {
   });
 });
 
+describe('Layers put into a new group', () => {
+  // (as the command does it: the group takes the place of the top one)
+  const grouped = (clipped: string[], ...names: string[]) => {
+    const { d, ls } = doc(['A', '#f00', 0, 5], ['B', '#0f0', 5, 10], ['C', '#00f', 10, 15], ['D', '#ff0', 15, 20], ['E', '#0ff', 20, 25]);
+    for (const n of clipped) ls[n].clipped = true;
+    const list = names.map(n => ls[n]), release = releaseLeft(list), g = new Layer('group', 'G'), kids = d.root.children;
+    kids.splice(kids.indexOf(list[list.length - 1]) + 1, 0, g);
+    g.parent = d.root;
+    for (const l of list) d.move(l, g, g.children.length);
+    release(g);
+    return d.layers.map(l => (l.parent === g ? '  ' : '') + l.name + (l.clipped ? ' clipped' : ''));
+  };
+  it('release those clipped to one of them that would be clipped to another layer now', () => {
+    expect(grouped(['C'], 'B', 'E')).toEqual(['A', 'C', 'D', 'G', '  B', '  E']);
+    expect(grouped(['C', 'D'], 'B', 'E')).toEqual(['A', 'C', 'D', 'G', '  B', '  E']);
+    // (at the bottom of the stack, and two bases)
+    expect(grouped(['B', 'D'], 'A', 'C', 'E')).toEqual(['B', 'D', 'G', '  A', '  C', '  E']);
+    // the base with the upper one of the two clipped to it
+    expect(grouped(['C', 'D'], 'B', 'D')).toEqual(['A', 'C', 'G', '  B', '  D clipped', 'E']);
+  });
+  it('leave those right above the group clipped, to the group now, and those that go along clipped inside it', () => {
+    expect(grouped(['C', 'D'], 'B')).toEqual(['A', 'G', '  B', 'C clipped', 'D clipped', 'E']);
+    expect(grouped(['C', 'D'], 'B', 'C')).toEqual(['A', 'G', '  B', '  C clipped', 'D clipped', 'E']);
+    expect(grouped(['C', 'D'], 'B', 'C', 'D')).toEqual(['A', 'G', '  B', '  C clipped', '  D clipped', 'E']);
+    expect(grouped(['C', 'D'], 'B', 'C', 'D', 'E')).toEqual(['A', 'G', '  B', '  C clipped', '  D clipped', '  E']);
+  });
+});
+
 describe('Crop and the guides', () => {
   it('keeps those within the new canvas, its edges too, where they were in the picture and in their colours; the others go', () => {
     const { d } = doc(['A', '#f00', 0, 40]);

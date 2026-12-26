@@ -147,15 +147,19 @@ async function guarded<T>(cloud: boolean, fn: () => Promise<T>): Promise<T | nul
 }
 
 /**
- * What an engine made put into the document by `place`. Should that fail, as when memory runs out, the document is as it was
- * before, and the user is told: of a service, that the operation was charged. Whether it is there.
+ * What an engine made put into the document by `place`, all of it or nothing. Should that fail, as when memory runs out, the
+ * document is as it was before, and the user is told: of a service, that the operation was charged. `errors`: what went wrong
+ * with other layers of the run, said too. Whether it is there.
  */
-function placeResult(d: Doc, engine: UpscaleEngine, place: () => void): boolean {
+function placeResult(d: Doc, engine: UpscaleEngine | SubjectEngine, place: () => void, errors: unknown[] = []): boolean {
+  const { picked } = d;
   try { place(); return true; } catch (e) {
     console.error(e);
     const paid = isService(engine);
-    sayErrors([paid ? new CloudError(NAME[engine], 'paidFailed') : new Error(t('ai.upscaleFailed'))], paid);
+    sayErrors([paid ? new CloudError(NAME[engine], 'paidFailed') : new Error(t('ai.placeFailed')), ...errors], paid);
     d.history.putBack();
+    // (that keeps the layers chosen now: selectLeft may have changed them)
+    d.picked = picked;
     d.invalidate();
     app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
     return false;
@@ -1028,20 +1032,23 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
     dropStale(run, x => now.same(x.layer), x => !d.find(x.layer.id));
     const left = run.left.map(x => x.layer);
     if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors, !local); return; }
-    // into each layer's own pixels, where they were taken from: nothing else changes
-    for (const { item: { layer: l, src }, res } of run.done) {
-      const g = l.content.ctx;
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
-      g.clearRect(src.x, src.y, res.width, res.height);
-      g.drawImage(res, src.x, src.y);
-      g.restore();
-      l.content.markDirty({ x: src.x, y: src.y, w: res.width, h: res.height });
-      l.touch();
-    }
-    selectLeft(d, left);
-    if (run.done.length) app.commit('cmd.enhanceQuality', d);
+    if (!placeResult(d, engine, () => {
+      // into each layer's own pixels, where they were taken from: nothing else changes
+      for (const { item: { layer: l, src }, res } of run.done) {
+        const g = l.content.ctx;
+        // (marked first: should the drawing fail, they are put back)
+        l.content.markDirty({ x: src.x, y: src.y, w: res.width, h: res.height });
+        g.save();
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+        g.clearRect(src.x, src.y, res.width, res.height);
+        g.drawImage(res, src.x, src.y);
+        g.restore();
+        l.touch();
+      }
+      selectLeft(d, left);
+      if (run.done.length) app.commit('cmd.enhanceQuality', d);
+    }, run.errors)) return;
     if (left.length) {
       ui.close();
       offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), !local, message => enhanceQualityDialog({ d, layers: left, message }));
@@ -1260,16 +1267,18 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
     dropStale(run, x => now.same(x.l), x => !d.find(x.l.id));
     const left = run.left.map(x => x.l);
     if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors, isCloud(engine)); return; }
-    for (const { item: { l, b }, res } of run.done) {
-      l.mask = null;
-      const m = l.addMask(d.width, d.height, 0);
-      m.ctx.clearRect(0, 0, m.w, m.h);
-      m.ctx.drawImage(res, l.x + b.x - m.x, l.y + b.y - m.y);
-      m.markDirty();
-      l.touch();
-    }
-    selectLeft(d, left);
-    if (run.done.length) app.commit('cmd.removeBg', d);
+    if (!placeResult(d, engine, () => {
+      for (const { item: { l, b }, res } of run.done) {
+        l.mask = null;
+        const m = l.addMask(d.width, d.height, 0);
+        m.ctx.clearRect(0, 0, m.w, m.h);
+        m.ctx.drawImage(res, l.x + b.x - m.x, l.y + b.y - m.y);
+        m.markDirty();
+        l.touch();
+      }
+      selectLeft(d, left);
+      if (run.done.length) app.commit('cmd.removeBg', d);
+    }, run.errors)) return;
     if (left.length) {
       ui.close();
       offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), isCloud(engine), message => removeBackground({ d, layers: left, message }));
@@ -1535,22 +1544,25 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
     if (!app.docs.includes(d)) return;
     dropStale(run, x => x.unit.every(now.shownSame), x => x.unit.some(l => !d.find(l.id)));
     if (!run.done.length && (!rest || !run.left.length)) { sayErrors(run.errors, isCloud(engine)); return; }
-    const full = createCanvas(d.width, d.height), fg = ctx2d(full);
-    for (const { item: { crop, b }, res } of run.done) {
-      // (selected as much as it is the subject's and as it is opaque)
-      const g = ctx2d(res);
-      g.globalCompositeOperation = 'destination-in';
-      g.drawImage(crop, 0, 0);
-      fg.drawImage(res, b.x, b.y);
-    }
-    if (within) {
-      fg.globalCompositeOperation = 'destination-in';
-      fg.drawImage(within.mask, 0, 0);
-      fg.globalCompositeOperation = 'source-over';
-    }
-    const sel = Selection.fromMask(full);
-    if (sel) applySelection(sel, rest?.found ? 'add' : 'new', 0, d);
-    else if (!run.left.length) toast(noSubject(within));
+    let sel = null as Selection | null;
+    if (run.done.length && !placeResult(d, engine, () => {
+      const full = createCanvas(d.width, d.height), fg = ctx2d(full);
+      for (const { item: { crop, b }, res } of run.done) {
+        // (selected as much as it is the subject's and as it is opaque)
+        const g = ctx2d(res);
+        g.globalCompositeOperation = 'destination-in';
+        g.drawImage(crop, 0, 0);
+        fg.drawImage(res, b.x, b.y);
+      }
+      if (within) {
+        fg.globalCompositeOperation = 'destination-in';
+        fg.drawImage(within.mask, 0, 0);
+        fg.globalCompositeOperation = 'source-over';
+      }
+      sel = Selection.fromMask(full);
+      if (sel) applySelection(sel, rest?.found ? 'add' : 'new', 0, d);
+    }, run.errors)) return;
+    if (!sel && !run.left.length) toast(noSubject(within));
     if (run.left.length) {
       ui.close();
       const what = !run.done.length ? 'ai.partDone' : sel ? 'ai.partSelected' : 'ai.partNotFound';

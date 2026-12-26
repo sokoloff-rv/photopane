@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { test, expect, batchFolder, batchWritten, clickAt, decode, dialog, drag, expectColor, quartersFile, unb64 } from './helpers';
+import { test, expect, batchFolder, batchWritten, clickAt, decode, dialog, drag, everything, expectColor, quartersFile, unb64 } from './helpers';
 import { GREEN, KEYS, cancelWhileBusy, go, middle, money, others, pictureSent, requests, spent, standIn, type Cloud, type Request } from './cloudstub';
 
 /**
@@ -942,17 +942,7 @@ test.describe('Upscale with a local model, and the memory runs out for the resul
         // (as if just saved)
         d.dirty = false;
       });
-      /** All there is of the document. */
-      const now = () => app.evaluate(async () => {
-        const pp = window.__photopane, d = pp.app.doc!, v = pp.app.viewport;
-        await pp.settle();
-        const px = (c: HTMLCanvasElement) => pp.base64(new Uint8Array(c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data.buffer));
-        return {
-          size: [d.width, d.height, d.scaleX, d.scaleY, d.ppi], unsaved: d.dirty, history: pp.history(), active: [d.activeId, d.editMask, [...d.picked]], guides: d.guides, view: [d.zoom, v.toScreen(0, 0)],
-          layers: d.layers.map(l => ({ id: l.id, name: l.name, at: [l.x, l.y, l.canvas.width, l.canvas.height], px: px(l.canvas), mask: l.mask && [l.mask.x, l.mask.y, l.mask.w, l.mask.h, l.mask.enabled, px(l.mask.canvas)], effects: l.effects, text: l.text })),
-          selection: d.selection && [d.selection.bounds, px(d.selection.mask)], shown: px(d.composite()),
-        };
-      });
+      const now = () => everything(app);
       const before = await now(), win = await open(app, 'upscale', 'Upscale (AI)', 'local');
       expect(before).toMatchObject({ unsaved: false, size: [200, 120, 1, 1, before.size[4]], guides: { h: [15.5], v: [60, 130] }, history: { canRedo: true } });
       expect(before.layers.map(l => [l.name, !!l.mask, l.text?.text ?? ''])).toEqual([['Background', false, ''], ['Glass', true, ''], ['Sea', false, 'Sea'], ['Top', false, '']]);
@@ -970,7 +960,7 @@ test.describe('Upscale with a local model, and the memory runs out for the resul
       }, last);
       await ok(win);
       await dialog(app, 'Model download').locator('.btn.primary').click();
-      await expect(toasts(app, 'Error: the image couldn\'t be upscaled, and the document is unchanged. There may not be enough memory')).toBeVisible();
+      await expect(toasts(app, 'Error: the result couldn\'t be added to the document, which is unchanged. There may not be enough memory')).toBeVisible();
       await idle(app);
       await expect(toasts(app, 'Done')).toHaveCount(0);
       expect(await now()).toEqual(before);

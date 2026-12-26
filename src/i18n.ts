@@ -938,7 +938,7 @@ const D: Record<string, [string, string]> = {
   'ai.err.modelNotAgreed': ['Модель не скачана — запустите действие ещё раз, чтобы скачать её', 'The model is not downloaded — run the action again to download it'],
   'ai.err.modelDownload': ['Не удалось загрузить модель — проверьте подключение к интернету', 'Couldn\'t download the model — check your internet connection'],
   'ai.err.modelBroken': ['Файл модели был повреждён и удалён — запустите действие ещё раз, чтобы скачать модель заново', 'The model file was damaged and has been removed — run the action once more to download it again'],
-  'ai.upscaleFailed': ['увеличить изображение не удалось, документ остался прежним. Возможно, не хватило памяти', 'the image couldn\'t be upscaled, and the document is unchanged. There may not be enough memory'],
+  'ai.placeFailed': ['добавить результат в документ не удалось, документ остался прежним. Возможно, не хватило памяти', 'the result couldn\'t be added to the document, which is unchanged. There may not be enough memory'],
   'ai.cloudFlatten': ['Все слои будут сведены в один.', 'All layers will be flattened into one.'],
   'ai.topazModel.small': ['PhotoPane выбрал модель Topaz Low Resolution: она рассчитана на небольшие изображения.', 'PhotoPane picked Topaz\'s Low Resolution model, made for small images.'],
   'ai.topazModel.sharp': ['PhotoPane выбрал модель Topaz High Fidelity: она рассчитана на резкие и большие снимки.', 'PhotoPane picked Topaz\'s High Fidelity model, made for sharp and large photos.'],

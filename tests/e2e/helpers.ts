@@ -41,6 +41,18 @@ export type Pixels = { width: number; height: number; data: ArrayLike<number> };
 export const pixels = (page: Page, layer?: number) =>
   page.evaluate(async layer => { await window.__photopane.settle(); const p = window.__photopane.pixels({ layer }); return { width: p.width, height: p.height, data: p.data }; }, layer);
 
+/** All there is of the current document, to compare with later: its size, layers with their pixels, masks, styles and texts, what is chosen and selected, guides, History, the unsaved mark and the view. */
+export const everything = (page: Page) => page.evaluate(async () => {
+  const pp = window.__photopane, d = pp.app.doc!, v = pp.app.viewport;
+  await pp.settle();
+  const px = (c: HTMLCanvasElement) => pp.base64(new Uint8Array(c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data.buffer));
+  return {
+    size: [d.width, d.height, d.scaleX, d.scaleY, d.ppi], unsaved: d.dirty, history: pp.history(), active: [d.activeId, d.editMask, [...d.picked]], guides: d.guides, view: [d.zoom, v.toScreen(0, 0)],
+    layers: d.layers.map(l => ({ id: l.id, name: l.name, at: [l.x, l.y, l.canvas.width, l.canvas.height], px: px(l.canvas), mask: l.mask && [l.mask.x, l.mask.y, l.mask.w, l.mask.h, l.mask.enabled, px(l.mask.canvas)], effects: l.effects, text: l.text })),
+    selection: d.selection && [d.selection.bounds, px(d.selection.mask)], shown: px(d.composite()),
+  };
+});
+
 /** The largest and the mean difference between two pictures of the same size, over all channels. */
 export function difference(a: Pixels, b: Pixels) {
   expect([a.width, a.height]).toEqual([b.width, b.height]);

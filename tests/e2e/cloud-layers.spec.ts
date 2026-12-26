@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, dialog, expectColor, clickAt } from './helpers';
+import { test, expect, dialog, everything, expectColor, clickAt } from './helpers';
 import { GREEN, go, money, requests, spent as spentAt, standIn, type Outcome } from './cloudstub';
 
 /**
@@ -888,5 +888,57 @@ test.describe('a cloud request fails among others (#12694)', () => {
     await expect.poll(async () => (await look(app, 'Two')).mask).toBe(true);
     await idle(app);
     expect(await sent(app)).toEqual(['Two']);
+  });
+});
+
+test.describe('the memory runs out as the results are put into the document', () => {
+  // (Select Subject has one place for all of them, the selection: it is made and then its step)
+  for (const [cmd, title, engine, where] of [
+    ['enhanceQuality', 'Enhance Quality', 'Recraft (external API)', 'at the second layer'], ['enhanceQuality', 'Enhance Quality', 'Recraft (external API)', 'at the step'], ['enhanceQuality', 'Enhance Quality', 'Real-ESRGAN', 'at the step'],
+    ['removeBg', 'Remove Background', 'Recraft (external API)', 'at the second layer'], ['removeBg', 'Remove Background', 'Recraft (external API)', 'at the step'], ['removeBg', 'Remove Background', 'IS-Net', 'at the step'],
+    ['selectSubject', 'Select Subject', 'Recraft (external API)', 'at the step'], ['selectSubject', 'Select Subject', 'IS-Net', 'at the step'],
+  ] as const) test(`${title}, ${engine}, ${where}: it is said, nothing of it is kept, the document is as it was, and another try goes through`, async ({ app }) => {
+    const paid = engine === RECRAFT.label;
+    await picture(app, 'One', 'Two', 'Three');
+    await app.evaluate(async () => {
+      const pp = window.__photopane, d = pp.app.doc!, one = d.layers.find(l => l.name === 'One')!, m = one.addMask(300, 100, 255);
+      m.ctx.clearRect(10, 20, 20, 20); m.markDirty(); one.touch();
+      await pp.select({ rect: [5, 10, 220, 70] });
+      d.guides = { h: [15], v: [60, 130] };
+      pp.app.commit('h.select');
+    });
+    // (the third layer is refused by the service, or by the model)
+    if (paid) await cloud(app, 'ok', 'ok', 'server'); else await app.evaluate(() => { window.__photopane.stubModels({ failRuns: [3] }); });
+    await pick(app, 'One', 'Two', 'Three');
+    await app.evaluate(() => { window.__photopane.app.doc!.dirty = false; });
+    const before = await everything(app);
+    expect([before.unsaved, before.active[2], before.layers.map(l => !!l.mask), !!before.selection]).toEqual([false, before.layers.slice(1).map(l => l.id), [false, true, false, false], true]);
+    const win = await open(app, cmd, title, { label: engine });
+    await app.evaluate(where => {
+      const d = window.__photopane.app.doc!, h = d.history, [one, two] = ['One', 'Two'].map(n => d.layers.find(l => l.name === n)!), mask = one.mask;
+      const fail = () => { throw new RangeError('Array buffer allocation failed'); };
+      if (where === 'at the step') { h.push = () => { delete (h as { push?: unknown }).push; fail(); }; return; }
+      // Enhance Quality draws on the layer (cleared there by then); Remove Background makes the layer a mask, that of the first is new by then
+      const p = CanvasRenderingContext2D.prototype, draw = p.drawImage, make = document.createElement, back = () => { p.drawImage = draw; document.createElement = make; };
+      p.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) { if (this.canvas === two.canvas) { back(); fail(); } (draw as (...a: unknown[]) => void).apply(this, a); } as typeof draw;
+      document.createElement = function (this: Document, tag: string, o?: ElementCreationOptions) { if (tag === 'canvas' && one.mask && one.mask !== mask) { back(); fail(); } return make.call(this, tag, o); } as typeof make;
+    }, where);
+    await ok(win);
+    if (!paid) await dialog(app, 'Model download').locator('.btn.primary').click();
+    // (the reason of the layer refused is said with it)
+    const said = toasts(app, paid ? 'Error: Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again. Recraft: the service isn\'t responding right now'
+      : 'Error: the result couldn\'t be added to the document, which is unchanged. There may not be enough memory. stand-in: the run failed');
+    await expect(said).toBeVisible();
+    await expect(said.getByRole('button', { name: 'Close', exact: true })).toHaveCount(paid ? 1 : 0);
+    await idle(app);
+    await expect(app.locator('.dlg')).toHaveCount(0);
+    await expect(toasts(app, /^Done/)).toHaveCount(0);
+    expect(await everything(app)).toEqual(before);
+
+    await ok(await open(app, cmd, title, { label: engine }));
+    await expect.poll(async () => (await steps(app)).length, { timeout: 20_000 }).toBe(before.history.steps.length + 1);
+    await idle(app);
+    expect([(await steps(app)).at(-1), await picked(app)]).toEqual([cmd === 'selectSubject' ? 'h.select' : `cmd.${cmd}`, ['One', 'Two', 'Three']]);
+    if (paid) expect(await spent(app)).toEqual([5 * (cmd === 'enhanceQuality' ? UP : BG), 5]);
   });
 });

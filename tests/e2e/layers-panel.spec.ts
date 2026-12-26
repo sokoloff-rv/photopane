@@ -606,4 +606,37 @@ test.describe('the controls at the top of the Layers panel', () => {
     expect(await opacity()).toBe(100);
     await expect(input).toHaveValue('100');
   });
+
+  // (it stayed in the first picture with no step and no mark of a change)
+  for (const by of ['its slider', 'its label'] as const) test(`dragged by ${by} while another file opens: what was set by then is a step of the picture it was set in, the new one is left as it is`, async ({ app }) => {
+    const file = await quartersFile(app, 80, 60);
+    await threeLayers(app);
+    await row(app, 'Two').click({ modifiers: ['ControlOrMeta'] });
+    await app.evaluate(async () => { await window.__photopane.settle(); window.__photopane.app.doc!.dirty = false; });
+    const field = app.locator('.layers-top .num-field');
+    const state = () => app.evaluate(async () => {
+      await window.__photopane.settle();
+      return window.__photopane.app.docs.map(d => ({ opacities: d.layers.map(l => Math.round(l.opacity * 100)), dirty: d.dirty, steps: d.history.entries.map(e => e.label), step: d.history.index }));
+    });
+    const [was] = await state();
+    if (by === 'its slider') await field.locator('.num-arrow').click();
+    const b = (await field.locator(by === 'its slider' ? 'input.range' : '.num-label').boundingBox())!, x = b.x + b.width - 7, y = b.y + b.height / 2;
+    await app.mouse.move(x, y);
+    await app.mouse.down();
+    await app.mouse.move(x - 30, y, { steps: 4 });
+    const set = (await state())[0].opacities[3];
+    expect(set).toBeLessThan(90);
+    await app.evaluate(b => window.__photopane.openFile(b, 'photo.png'), file);
+    // (let go where it is, or dragged on)
+    if (by === 'its slider') await app.mouse.move(x - 60, y, { steps: 4 });
+    await app.mouse.up();
+    const opened = { opacities: [100], dirty: false, steps: ['h.open'], step: 0 };
+    expect(await state()).toEqual([{ opacities: [100, 100, set, set], dirty: true, steps: [...was.steps, 'h.layerProps'], step: was.step + 1 }, opened]);
+    await expect(field.locator('.num-input')).toHaveValue('100');
+    await app.locator('.tab').first().click({ position: { x: 12, y: 12 } });
+    await expect(field.locator('.num-input')).toHaveValue(String(set));
+    await app.keyboard.press('Control+z');
+    await expect.poll(state).toEqual([{ ...was, dirty: true, steps: [...was.steps, 'h.layerProps'] }, opened]);
+    await expect(field.locator('.num-input')).toHaveValue('100');
+  });
 });

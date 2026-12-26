@@ -204,13 +204,20 @@ export class LayersPanel extends Panel {
     }
     /** The opacity of each before the change under way (a slider dragged), to tell whether it changed anything. */
     let was: string | null = null;
+    const opacities = () => (d ? this.chosen(d) : []).map(x => x.opacity).join();
     const opacity = numberField({
       label: t('layers.opacity'), value: Math.round((l?.opacity ?? 1) * 100), min: 0, max: 100, unit: '%', width: 28,
       onChange: (v, final) => {
+        // (another picture shown during a drag, a file that has just opened: what was set by then is a step of the
+        // picture it was set in, and the rest of the drag sets nothing)
+        if (app.doc !== d) {
+          if (was !== null && opacities() !== was && app.docs.includes(d!)) app.commit('h.layerProps', d);
+          was = null;
+          return;
+        }
         app.keepKeys = true;
         this.topShows = '';
         if (!l || !this.finishTool(l)) { app.update('layers'); return; }
-        const opacities = () => all().map(x => x.opacity).join();
         was ??= opacities();
         for (const x of all()) { x.opacity = v / 100; x.touch(); }
         app.update('canvas');

@@ -6,13 +6,14 @@ import { defaultEffect, Layer, newRasterLayer, type DropShadowFx, type StrokeFx 
 import { effectsReach, installEffects } from '../../src/core/effects';
 import { emptyPool, heldArea, previews, setPoolLimits } from '../../src/core/render';
 
-/** Reads of pixels made so far (making a layer's effects reads its pixels). */
+/** Reads of pixels made so far (making a layer's effects reads its pixels), and the canvases read. */
 let reads = 0;
+const readOf = new Set<HTMLCanvasElement>();
 beforeAll(() => {
   installFakeCanvas();
   installEffects();
   const proto = Object.getPrototypeOf(document.createElement('canvas').getContext('2d')!), get = proto.getImageData;
-  proto.getImageData = function (this: unknown, ...a: number[]) { reads++; return get.apply(this, a); };
+  proto.getImageData = function (this: unknown, ...a: number[]) { reads++; readOf.add((this as { canvas: HTMLCanvasElement }).canvas); return get.apply(this, a); };
 });
 afterEach(() => { previews.clear(); setPoolLimits(); emptyPool(); });
 
@@ -178,3 +179,30 @@ it('a brush on a large picture makes no canvas anew for the layers with a style 
   expect(made).toBe(0);
   expect(pixelOf(d.composite(), 745, 305)).toEqual([0, 255, 0, 255]);
 }, 30_000);
+
+describe('a layer with effects while it is transformed', () => {
+  // (with a video card, a canvas read twice is kept in the computer's own memory from then on: the layer, however large,
+  // was brought there to be drawn on it for every step of a corner dragged)
+  it('is looked for on a copy: the canvas it is drawn on is not read', () => {
+    const l = box(10, 10, 30, 25), d = docOf(l), drawn = new Set<HTMLCanvasElement>();
+    let x = 10;
+    previews.set(l.id, g => { drawn.add(g.canvas as HTMLCanvasElement); g.drawImage(l.canvas, x, 10); });
+    readOf.clear();
+    const sp = { w: 60, h: 40, sx: 1, sy: 1, ox: 0, oy: 0 }, line = (c: HTMLCanvasElement) => { let s = ''; for (let i = 0; i < 60; i++) { const [r, , b, a] = pixelOf(c, i, 20); s += !a ? '.' : r > 200 && b < 60 ? 'r' : b > 200 && r < 60 ? 'b' : '?'; } return s; };
+    for (x of [12, 20, -4]) {
+      const at = '.'.repeat(Math.max(0, x)) + ('rrrrr?' + 'b'.repeat(18) + '?rrrrr').slice(Math.max(0, -x));
+      d.invalidate();
+      expect(line(d.previewComposite(sp))).toBe(at.padEnd(60, '.'));
+      expect(rowOf(d)).toBe(at.padEnd(60, '.'));
+    }
+    expect(readOf.size).toBeGreaterThan(0);
+    expect([...drawn].filter(c => readOf.has(c))).toHaveLength(0);
+  });
+
+  it('shows nothing where the transform leaves nothing of it', () => {
+    const l = box(10, 10, 30, 25), d = docOf(l);
+    previews.set(l.id, () => {});
+    d.invalidate();
+    expect(rowOf(d)).toBe('.'.repeat(60));
+  });
+});

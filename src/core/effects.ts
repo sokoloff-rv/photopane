@@ -264,15 +264,14 @@ export function composeEffects(l: Layer, t: CanvasRenderingContext2D | null, g: 
   const content = o.shape && t ? { c: t.canvas, x: o.x, y: o.y } : null;
   if (sp && !sp.full) { if (shape) previewEffects(l, shape, g, W, H, sp, o, content); return !!shape; }
   // while a preview (free transform…) replaces the layer, its pixels are elsewhere than the layer canvas
-  // and change every frame: found on the canvas, and the cache skipped
+  // and change every frame: the cache is skipped, and make finds them, on a copy. (Not read from this canvas: with a
+  // video card, the browser keeps one read twice in the computer's own memory from then on, and brought the whole of a
+  // large layer there to draw it on this one, for every frame)
   const live = previews.has(l.id), ox = sp?.ox ?? 0, oy = sp?.oy ?? 0;
   const held = { x: -ox, y: -oy, w: sp?.w ?? W, h: sp?.h ?? H };
   let R: Rect | null, key = '';
-  if (live && !l.isGroup) {
-    const ab = alphaBounds(shape!.canvas);
-    if (!ab) return true;
-    R = roomFor({ x: ab.x - ox, y: ab.y - oy, w: ab.w, h: ab.h }, fx, held);
-  } else {
+  if (live && !l.isGroup) R = roomFor({ x: -ox, y: -oy, w: shape!.canvas.width, h: shape!.canvas.height }, fx, held);
+  else {
     const a = fullArea(l, held, W, H, o);
     R = a && a.R;
     if (a) key = a.key;
@@ -302,7 +301,9 @@ function make(c: HTMLCanvasElement, R: Rect, fx: LayerEffects, doc: DocArea, bou
   const ext = extent(fx);
   const T = rectIntersect({ x: b.x - ext, y: b.y - ext, w: b.w + ext * 2, h: b.h + ext * 2 }, { x: 0, y: 0, w: R.w, h: R.h })!;
   if (T.w !== R.w || T.h !== R.h) {
-    src = crop(src, T);
+    const all = src;
+    src = crop(all, T);
+    all.width = all.height = 0;   // (a canvas let go gives back its memory at once)
     R = { x: R.x + T.x, y: R.y + T.y, w: T.w, h: T.h };
   }
   const at = <T extends Rect>(r: T) => ({ ...r, x: r.x - R.x, y: r.y - R.y });
@@ -328,8 +329,7 @@ function previewEffects(l: Layer, shape: CanvasRenderingContext2D, g: CanvasRend
   // the area in the canvas's pixels: the layer's (or, for a preview, its pixels') with the effects around
   const held = { x: 0, y: 0, w: CW, h: CH };
   let base: Rect | null = held;
-  if (live && !l.isGroup) base = alphaBounds(shape.canvas);
-  else if (!l.isGroup) {
+  if (!live && !l.isGroup) {
     const x0 = Math.floor(l.x * sp.sx + sp.ox), y0 = Math.floor(l.y * sp.sy + sp.oy);
     base = { x: x0, y: y0, w: Math.ceil((l.x + l.canvas.width) * sp.sx + sp.ox) - x0, h: Math.ceil((l.y + l.canvas.height) * sp.sy + sp.oy) - y0 };
   }

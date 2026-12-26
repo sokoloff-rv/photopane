@@ -1803,3 +1803,44 @@ test.describe('Free Transform: the selection\'s outline', () => {
     }
   });
 });
+
+test.describe('Distort of a layer with a style', () => {
+  test('its shadow follows the corner dragged, and the canvas the layer is drawn on is not read back', async ({ app }) => {
+    await shapeDoc(app);
+    // a hard black shadow 20 px to the right
+    await app.evaluate(async () => {
+      const pp = window.__photopane, l = pp.layers().find(l => l.name === 'Shape')!;
+      pp.setLayer(l.id, { effects: { dropShadow: [{ enabled: true, distance: 20, size: 0, angle: 180, opacity: 1, color: { r: 0, g: 0, b: 0 } }] } });
+      await pp.settle();
+      // (the layer is drawn in tiles, each a pattern; with a video card, a canvas read is brought to the computer's own
+      // memory, and the whole of a large layer with it for each step)
+      const P = CanvasRenderingContext2D.prototype, { createPattern, getImageData } = P, drawn = new WeakSet<HTMLCanvasElement>();
+      const seen = Object.assign(window, { seen: { drawn: 0, read: 0 } }).seen;
+      P.createPattern = function (...a) { if (!drawn.has(this.canvas) && this.canvas !== pp.app.viewport.main) { drawn.add(this.canvas); seen.drawn++; } return createPattern.apply(this, a); };
+      P.getImageData = function (...a: unknown[]) { if (drawn.has(this.canvas)) seen.read++; return (getImageData as (...a: unknown[]) => ImageData).apply(this, a); };
+    });
+    await startTransform(app);
+    await modeButton(app, 'distort').click();
+    const a = await at(app, TR), b = await at(app, [290, 80]);
+    await app.mouse.move(a.x, a.y);
+    await app.mouse.down();
+    await app.mouse.move(b.x, b.y, { steps: 5 });
+    await settle(app);
+    // (just right of the box's new right side, from (290, 80) to (250, 180): the shadow, on the screen's quick preview)
+    const p = await at(app, [285, 120]);
+    const [colour, live] = await app.evaluate(([x, y]) => {
+      const v = window.__photopane.app.viewport, r = v.main.getBoundingClientRect(), s = window.__photopane.screenPixels(), k = s.width / r.width;
+      const i = (Math.round((y - r.top) * k) * s.width + Math.round((x - r.left) * k)) * 4;
+      return [Array.from(s.data.slice(i, i + 4)), s.live] as [number[], boolean];
+    }, [p.x, p.y] as const);
+    expectColor(colour, [0, 0, 0, 255], 4, 'the shadow while the corner is dragged');
+    expect(live).toBe(true);
+    const seen = await app.evaluate(() => (window as unknown as { seen: { drawn: number; read: number } }).seen);
+    expect(seen.drawn).toBeGreaterThan(0);
+    expect(seen.read).toBe(0);
+    await app.mouse.up();
+    await apply(app);
+    expectColor(await pixel(app, 285, 120), [0, 0, 0, 255], 2, 'the shadow after Enter');
+    expectColor(await pixel(app, 262, 120), BLUE, 2, 'the layer after Enter');
+  });
+});

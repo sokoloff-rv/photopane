@@ -335,6 +335,91 @@ test.describe('one click in the Layers panel, right after something typed and no
     expect(await now(app)).toMatchObject({ sizes: { Title: 48 }, step: step + 6 });
   });
 
+  // (the top shows the opacity itself: it was drawn anew for it under the press that left the field)
+  test('after the Opacity itself: one click on the lock locks, on the arrow opens the slider, which can be dragged, on the list opens it; several layers too', async ({ app }) => {
+    await build(app);
+    let { step } = await now(app);
+    const lock = app.locator('.layers-top button.toggle'), slider = app.locator('.layers-top input.range'), arrow = app.locator('.layers-top .num-arrow'), blend = app.locator('.layers-top .blend-select');
+    const undo = async () => { await app.keyboard.press('Control+z'); await settle(app); };
+    await opacity(app).fill('40');
+    await click(app, lock);
+    expect(await layer(app)).toMatchObject({ opacity: 0.4, locked: true });
+    await expect(lock).toHaveClass(/\bon\b/);
+    await expect(opacity(app)).toHaveValue('40');
+    expect((await now(app)).step).toBe(step += 2);
+
+    await opacity(app).fill('50');
+    await click(app, arrow);
+    await expect(slider).toBeVisible();
+    await expect(slider).toHaveValue('50');
+    expect((await now(app)).step).toBe(step += 1);
+    // (dragged and let go, it closes)
+    const b = (await slider.boundingBox())!;
+    await app.mouse.move(b.x + b.width * 0.6, b.y + b.height / 2);
+    await app.mouse.down();
+    await settle(app);
+    await expect(slider).toBeVisible();
+    await app.mouse.move(b.x + b.width * 0.2, b.y + b.height / 2, { steps: 4 });
+    await app.mouse.up();
+    await settle(app);
+    await expect(slider).toBeHidden();
+    expect((await now(app)).step).toBe(step += 1);
+    const slid = (await layer(app)).opacity;
+    expect(slid).toBeLessThan(0.4);
+    await expect(opacity(app)).toHaveValue(String(Math.round(slid * 100)));
+
+    await opacity(app).fill('70');
+    const list = (await blend.elementHandle())!;
+    await click(app, blend);
+    expect(await list.evaluate(e => e.isConnected && document.activeElement === e)).toBe(true);
+    await app.keyboard.press('Escape');
+    await blend.selectOption('multiply');
+    await settle(app);
+    expect(await app.evaluate(() => { const l = window.__photopane.layer(); return [l.blend, l.opacity]; })).toEqual(['multiply', 0.7]);
+    expect((await now(app)).step).toBe(step += 2);
+    await undo();
+    await expect(blend).toHaveValue('normal');
+    await expect(opacity(app)).toHaveValue('70');
+    await undo();
+    await expect(opacity(app)).toHaveValue(String(Math.round(slid * 100)));
+
+    // (dragged by its label, the panel drawn anew in the middle of it: the field in its place shows what came of it)
+    const from = (await app.locator('.layers-top .num-label').boundingBox())!;
+    await app.mouse.move(from.x + 20, from.y + 5);
+    await app.mouse.down();
+    await app.mouse.move(from.x + 40, from.y + 5, { steps: 2 });
+    await app.evaluate(() => window.__photopane.app.update('layers'));
+    await settle(app);
+    await app.mouse.move(from.x + 60, from.y + 5, { steps: 2 });
+    await app.mouse.up();
+    await settle(app);
+    expect((await layer(app)).opacity).toBeGreaterThan(slid + 0.3);
+    await expect(opacity(app)).toHaveValue(String(Math.round((await layer(app)).opacity * 100)));
+    await undo();
+
+    // two layers of different opacity («—»): what is typed goes to both, and so does the lock
+    await click(app, lock);
+    expect((await layer(app)).locked).toBe(false);
+    await row(app, 'First').locator('.lrow-name').click({ modifiers: ['ControlOrMeta'] });
+    await settle(app);
+    await expect(opacity(app)).toHaveValue('');
+    await expect(opacity(app)).toHaveAttribute('placeholder', '—');
+    await opacity(app).fill('30');
+    await click(app, lock);
+    const both = () => app.evaluate(() => window.__photopane.layers().filter(l => l.name !== 'Background' && l.name !== 'Plain').map(l => [l.opacity, l.lockAlpha]));
+    expect(await both()).toEqual([[0.3, true], [0.3, true]]);
+    await expect(lock).toHaveClass(/\bon\b/);
+    await expect(opacity(app)).toHaveValue('30');
+    await undo();
+    expect(await both()).toEqual([[0.3, false], [0.3, false]]);
+    await expect(lock).not.toHaveClass(/\bon\b/);
+    await expect(opacity(app)).toHaveValue('30');
+    await undo();
+    expect(await both()).toEqual([[1, false], [slid, false]]);
+    await expect(opacity(app)).toHaveValue('');
+    await expect(opacity(app)).toHaveAttribute('placeholder', '—');
+  });
+
   test('on a row that is then dragged: the layer is moved in the list, which shows it, and the size typed is taken', async ({ app }) => {
     await build(app);
     await size(app).fill('64');

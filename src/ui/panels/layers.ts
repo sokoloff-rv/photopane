@@ -156,13 +156,17 @@ export class LayersPanel extends Panel {
   private topShows = '';
   /** One of them has got the keyboard since they were last asked to be drawn. */
   private topEntered = false;
+  /** What they would show, drawn now (see topShows). */
+  private topNow(): string {
+    const cmd = app.commands.get('lockAlpha');
+    return JSON.stringify([app.doc?.id, this.chosen().map(x => [x.id, x.isGroup, x.blend, x.opacity]), cmd?.checked?.(), cmd?.enabled?.(), t('layers.opacity')]);
+  }
 
   private renderTop(keepKeys: boolean) {
     // (drawn anew only when they show something else. A size typed in the options, or a layer's name, is taken as its
     // field is left by a press here, and that press was lost with the control it was on, the drop-down it opened too.
     // The control gone to keeps the keyboard; one that had it before gives it up, as when it is drawn anew)
-    const { doc, commands } = app, active = doc?.active, cmd = commands.get('lockAlpha');
-    const shows = JSON.stringify([doc?.id, this.chosen().map(x => [x.id, x.isGroup, x.blend, x.opacity]), cmd?.checked?.(), cmd?.enabled?.(), t('layers.opacity')]);
+    const active = app.doc?.active, shows = this.topNow();
     const same = active === this.topLayer && shows === this.topShows, entered = this.topEntered;
     this.topLayer = active; this.topShows = shows; this.topEntered = false;
     if (same) { if (!keepKeys && !entered) this.top.querySelector<HTMLElement>(':focus')?.blur(); return; }
@@ -216,10 +220,16 @@ export class LayersPanel extends Panel {
         was = null;
       },
     });
-    if (l && ls.some(x => pct(x) !== pct(l))) {
-      const input = opacity.querySelector<HTMLInputElement>('input.num-input')!;
-      input.value = ''; input.placeholder = '—';
-    }
+    const input = opacity.querySelector<HTMLInputElement>('input.num-input')!;
+    // (a number typed, once taken as its field is left, shows there already: they are not drawn anew under the press that
+    // left it, on the lock, the list or the arrow, whose click was lost. Not taken, while a transform asks first, it goes)
+    input.addEventListener('change', () => {
+      const xs = all();
+      if (this.topShows || !xs.length || xs.some(x => pct(x) !== +input.value)) return;
+      this.topShows = this.topNow();
+      input.placeholder = '';
+    });
+    if (l && ls.some(x => pct(x) !== pct(l))) { input.value = ''; input.placeholder = '—'; }
     // (on when every layer it would lock is locked; unavailable for groups alone, which have no such lock)
     const lockCmd = app.commands.get('lockAlpha');
     const lock = el('button', { class: 'icon-btn toggle' + (lockCmd?.checked?.() ? ' on' : ''), title: t('layers.lockAlpha') }, icon('lock', 15)) as HTMLButtonElement;

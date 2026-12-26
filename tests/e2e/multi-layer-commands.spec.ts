@@ -3,7 +3,8 @@ import type { Page } from '@playwright/test';
 
 // The commands of a layer's right-click menu with several layers selected in the Layers panel: Duplicate Layer, Merge
 // Layers (Merge Down with one), Create / Release Clipping Mask, Clear Layer Style and Rasterize act on all of them, each
-// as one History step; Layer Style, one layer's, is unavailable then. Their keys do the same.
+// as one History step; Layer Style, one layer's, is unavailable then. Their keys do the same. Group Layers and Merge
+// Visible: what becomes of the clipping masks.
 // (A click or a key reaches the page a moment after it is sent: what it changes is waited for with expect.poll.)
 
 /** A layer's name in the Layers panel (a click there selects the layer, with Ctrl adds it to the selected ones). */
@@ -579,6 +580,84 @@ test.describe('Group Layers and clipping masks', () => {
       expect(difference((await state(app)).picture, before.picture).max).toBe(0);
     });
   }
+});
+
+test.describe('Merge Visible and clipping masks', () => {
+  const marks = (app: Page) => app.evaluate(() => window.__photopane.layers().map(l => l.name + (l.clipped ? '*' : '') + (l.visible ? '' : ' hidden')));
+
+  test('layers clipped to a hidden one stay with it, clipped, and are seen again with it; one step, Undo gives everything back', async ({ app }) => {
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 120, height: 40 });
+      await pp.addLayer({ name: 'Shape', x: 40, width: 40, fill: 'rgb(40,180,40)', visible: false });
+      await pp.addLayer({ name: 'P1', width: 60, fill: 'rgb(40,40,220)', clipped: true });
+      await pp.addLayer({ name: 'P2', x: 60, width: 60, fill: 'rgb(220,200,40)', clipped: true });
+      await pp.addLayer({ name: 'Top', x: 100, width: 20, fill: 'rgb(90,90,90)' });
+    });
+    const before = await state(app), steps = (await history(app)).index;
+    await app.keyboard.press('Control+Shift+e');
+    await expect.poll(() => marks(app)).toEqual(['Layer 1', 'Shape hidden', 'P1*', 'P2*']);
+    expect(await history(app)).toMatchObject({ index: steps + 1 });
+    expect((await history(app)).steps.at(-1)).toBe('cmd.mergeVisible');
+    expect(difference((await state(app)).picture, before.picture).max).toBe(0);
+    await app.evaluate(() => window.__photopane.setLayer(window.__photopane.layers().find(l => l.name === 'Shape')!.id, { visible: true }));
+    expect(await pixel(app, 50, 20)).toEqual([40, 40, 220, 255]);
+    expect(await pixel(app, 70, 20)).toEqual([220, 200, 40, 255]);
+    expect(await pixel(app, 20, 20)).toEqual([255, 255, 255, 255]);
+    await app.keyboard.press('Control+z');
+    await app.keyboard.press('Control+z');
+    await expectState(app, before);
+  });
+
+  test('random pictures of groups, clipping masks and hidden layers look the same after it, and no layer that was not seen is gone', async ({ app }) => {
+    test.setTimeout(120_000);
+    const r = await app.evaluate(async () => {
+      const pp = window.__photopane, { Layer, newRasterLayer } = pp.internals;
+      type L = InstanceType<typeof Layer>;
+      let seed = 7;
+      const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+      const int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1)), pick = <T,>(l: readonly T[]) => l[int(0, l.length - 1)], chance = (p: number) => rnd() < p;
+      const W = 60, H = 40;
+      const put = (l: L, into: L) => {
+        into.children.push(l); l.parent = into;
+        l.clipped = chance(0.5); l.visible = chance(0.65); l.opacity = pick([1, 1, 0.6]);
+        l.blend = pick(['normal', 'normal', 'multiply', 'screen', 'difference'] as const);
+        if (l.isGroup && chance(0.5)) l.blend = 'pass-through';
+        if (chance(0.15)) Object.assign(l.effects.stroke[0], { enabled: true, size: 3 });
+        if (chance(0.2)) l.addMask(W, H, 255).ctx.clearRect(int(0, 40), int(0, 20), 20, 20);
+      };
+      const fill = (into: L, depth: number, n: number) => {
+        for (; n > 0; n--) {
+          if (depth && chance(0.3)) { const g = new Layer('group', 'G'); fill(g, depth - 1, int(1, 3)); put(g, into); continue; }
+          const l = newRasterLayer('L', int(15, 60), int(15, 40), int(-10, 40), int(-10, 25)), g = l.content.ctx;
+          g.fillStyle = `rgba(${int(0, 255)},${int(0, 255)},${int(0, 255)},${pick([1, 1, 0.5])})`;
+          g.beginPath(); g.ellipse(l.canvas.width / 2, l.canvas.height / 2, l.canvas.width / 2, l.canvas.height / 2, 0, 0, 7); g.fill();
+          put(l, into);
+        }
+      };
+      const out = { worst: 0, gone: 0, kept: 0, moved: 0 };
+      for (let i = 0; i < 60; i++) {
+        await pp.newDocument({ width: W, height: H, background: chance(0.5) ? '#ffffff' : null });
+        const d = pp.app.doc!;
+        fill(d.root, 2, int(3, 8));
+        d.setActive(d.root.children[0]); d.invalidate();
+        // (not seen: hidden, or clipped to a hidden one)
+        const kids = [...d.root.children], base = (l: L) => { let k = kids.indexOf(l); while (k > 0 && kids[k].clipped) k--; return kids[k]; };
+        const unseen = kids.filter(l => !l.visible || !base(l).visible), on = unseen.filter(l => l.clipped && !base(l).visible).map(l => [l, base(l)] as const);
+        const before = pp.pixels().data;
+        await pp.run('mergeVisible');
+        const after = pp.pixels().data, now = d.root.children;
+        for (let k = 0; k < after.length; k += 4) for (let c = 0; c < 4; c++) out.worst = Math.max(out.worst, c === 3 ? Math.abs(after[k + 3] - before[k + 3]) : Math.abs(after[k + c] * after[k + 3] - before[k + c] * before[k + 3]) / 255);
+        out.kept += unseen.length;
+        out.gone += unseen.filter(l => !now.includes(l)).length;
+        for (const [l, b] of on) { let k = now.indexOf(l); while (k > 0 && now[k].clipped) k--; if (now[k] !== b) out.moved++; }
+      }
+      return out;
+    });
+    expect(r).toMatchObject({ gone: 0, moved: 0 });
+    expect(r.kept).toBeGreaterThan(100);
+    expect(r.worst).toBeLessThanOrEqual(1.5);
+  });
 });
 
 test.describe('Clear Layer Style and Rasterize with several layers selected', () => {

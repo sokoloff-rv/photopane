@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
 import { Doc } from '../../src/core/document';
 import { Layer, newRasterLayer } from '../../src/core/layer';
-import { duplicateLayers, mergeLayers, mergeDown, arrangeLayers, moveLayers, cropDocument, releaseLeft } from '../../src/core/ops';
+import { duplicateLayers, mergeLayers, mergeDown, mergeVisible, arrangeLayers, moveLayers, cropDocument, releaseLeft } from '../../src/core/ops';
 
 beforeAll(() => installFakeCanvas());
 
@@ -403,6 +403,36 @@ describe('Layers put into a new group', () => {
     expect(grouped(['C', 'D'], 'B', 'C')).toEqual(['A', 'G', '  B', '  C clipped', 'D clipped', 'E']);
     expect(grouped(['C', 'D'], 'B', 'C', 'D')).toEqual(['A', 'G', '  B', '  C clipped', '  D clipped', 'E']);
     expect(grouped(['C', 'D'], 'B', 'C', 'D', 'E')).toEqual(['A', 'G', '  B', '  C clipped', '  D clipped', '  E']);
+  });
+});
+
+describe('Merge Visible', () => {
+  /** The layers left (M: the merged one) from A to F, those clipped and those hidden as named. */
+  const left = (clipped: string, hidden: string) => {
+    const { d, ls } = doc(...[...'ABCDEF'].map((n, i) => [n, '#f00', i * 5, i * 5 + 5] as [string, string, number, number]));
+    for (const n of clipped) ls[n].clipped = true;
+    for (const n of hidden) ls[n].visible = false;
+    const m = mergeVisible(d);
+    if (m) { expect(d.active).toBe(m); expect(d.root.children.every(l => l.parent === d.root)).toBe(true); m.name = 'M'; }
+    return d.root.children.map(l => l.name + (l.clipped ? '*' : '')).join(' ');
+  };
+  it('leaves the layers clipped to a hidden one, which are not seen, where they are, clipped to it', () => {
+    expect(left('CD', 'B')).toBe('M B C* D*');
+    expect(left('CD', 'BD')).toBe('M B C* D*');
+    // the lowest ones, and the topmost
+    expect(left('BC', 'A')).toBe('A B* C* M');
+    expect(left('EF', 'D')).toBe('M D E* F*');
+    // (the bottom one is one the others are clipped to, whatever it says of itself)
+    expect(left('ABC', 'A')).toBe('A* B* C* M');
+    // nothing is seen at all
+    expect(left('BCDEF', 'A')).toBe('A B* C* D* E* F*');
+  });
+  it('a hidden layer clipped to a merged one stays clipped to the result right above it, and to no other layer', () => {
+    expect(left('CD', 'C')).toBe('M C*');
+    expect(left('CD', 'CD')).toBe('M C* D*');
+    expect(left('D', 'BD')).toBe('M B D');
+    expect(left('CEF', 'BF')).toBe('M B C* F');
+    expect(left('BD', 'ADE')).toBe('A B* M D* E');
   });
 });
 

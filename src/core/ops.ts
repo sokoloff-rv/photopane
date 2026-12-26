@@ -60,7 +60,8 @@ function clippedTo(l: Layer): Layer[] {
 /**
  * For layers about to be deleted or moved: the function returned, called after, releases each layer that was clipped to
  * one of them and is not any more, so that it is seen whole. (Left clipped, it would be cut to whatever layer is under
- * it now, one nobody chose for it.) `into`: the group they went into: a layer right above it stays clipped, to the group.
+ * it now, one nobody chose for it.) `into`: the group, or the merged layer, they went into: a layer right above it stays
+ * clipped, to it.
  */
 export function releaseLeft(layers: Layer[]): (into?: Layer) => void {
   const held = layers.map(l => [l, clippedTo(l)] as const);
@@ -346,17 +347,20 @@ export function stampVisible(d: Doc, name: string): Layer {
 }
 
 /**
- * The visible layers merged into one, in the place of the lowest of them; null when none is visible. The new layer
- * has no name yet: the caller names it after the merge, so that its number follows the layers that are left.
+ * The visible layers merged into one, in the place of the lowest of them; null when none is visible. A layer clipped to
+ * a hidden one is not seen: it stays with it, clipped. A hidden layer clipped to a merged one stays clipped to the
+ * result right above it, and is released elsewhere. The new layer has no name yet: the caller names it after the merge,
+ * so that its number follows the layers that are left.
  */
 export function mergeVisible(d: Doc): Layer | null {
-  const visible = d.root.children.filter(l => l.visible);
+  let shown = true;
+  const kids = d.root.children, visible = kids.filter((l, i) => { if (!i || !l.clipped) shown = l.visible; return shown && l.visible; });
   if (!visible.length) return null;
-  const merged = stampVisible(d, '');
-  const idx = d.root.children.indexOf(visible[0]);
-  d.root.children = d.root.children.filter(l => !l.visible);
-  d.root.children.splice(Math.min(idx, d.root.children.length), 0, merged);
+  const merged = stampVisible(d, ''), release = releaseLeft(visible);
+  kids.splice(kids.indexOf(visible[0]), 0, merged);
   merged.parent = d.root;
+  for (const l of visible) d.remove(l);
+  release(merged);
   d.setActive(merged);
   d.invalidate();
   return merged;

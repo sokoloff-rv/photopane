@@ -129,19 +129,19 @@ export function collectSpending(): { end(): Promise<string[]> } {
   };
 }
 
-/** Why nothing came of it, as a toast; a missing key opens the settings. */
-function sayErrors(errors: unknown[]) {
+/** Why nothing came of it, as a toast; a missing key opens the settings. `cloud`: from a paid service, it stays until it is closed: it may say that money was taken. */
+function sayErrors(errors: unknown[], cloud: boolean) {
   const noKey = errors.find(e => e instanceof NeedKeyError);
   if (noKey) { toast(t('ai.needKey', NAME[noKey.service]), 'error', 4000); keySettings(noKey.service); }
-  else toast(`${t('app.error')}: ${reasons(errors)}`, 'error', 6000);
+  else toast(`${t('app.error')}: ${reasons(errors)}`, 'error', cloud ? 0 : 6000);
 }
 
-/** Run a cloud call; a missing key opens the settings, errors become a toast. */
-async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
+/** Run a call of an engine; a missing key opens the settings, errors become a toast (see sayErrors). */
+async function guarded<T>(cloud: boolean, fn: () => Promise<T>): Promise<T | null> {
   try { return await fn(); }
   catch (e: any) {
     if (!(e instanceof NeedKeyError)) console.error(e);
-    sayErrors([e]);
+    sayErrors([e], cloud);
     return null;
   }
 }
@@ -153,7 +153,7 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
 function placePaid(d: Doc, s: Service, place: () => void) {
   try { place(); } catch (e) {
     console.error(e);
-    sayErrors([new CloudError(NAME[s], 'paidFailed')]);
+    sayErrors([new CloudError(NAME[s], 'paidFailed')], true);
     d.history.putBack();
     d.invalidate();
     app.update('canvas', 'layers', 'history', 'overlay', 'tabs');
@@ -223,9 +223,9 @@ function selectLeft(d: Doc, left: Layer[]) {
   app.layersPanel.setSelected(d, left);
 }
 
-/** The window for the layers left; just the message when another document has been opened over this one meanwhile. */
-function offerRest(d: Doc, message: string, open: (message: string) => void) {
-  if (app.doc === d) open(message); else toast(message, 'error', 8000);
+/** The window for the layers left; just the message when another document has been opened over this one meanwhile (`cloud`: see sayErrors). */
+function offerRest(d: Doc, message: string, cloud: boolean, open: (message: string) => void) {
+  if (app.doc === d) open(message); else toast(message, 'error', cloud ? 0 : 8000);
 }
 
 // a model the browser would not keep (a private window, no room left for the site): said once, when it happens; the
@@ -780,12 +780,12 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
       // (the current History step: a change made meanwhile adds one; the version counter also moves when the
       // picture is only redrawn)
       const step0 = d.history.entries[d.history.index];
-      const c = await guarded(() => upscaleCanvas(src, scale, engine, ui, () => stop, ac.signal));
+      const c = await guarded(true, () => upscaleCanvas(src, scale, engine, ui, () => stop, ac.signal));
       if (!c || stop) { ui.close(); if (stop) toast(t('ai.cancelled')); return; }
       // (closed, or changed meanwhile: a file placed while the request ran is not replaced by a result
       // made without it)
       if (!app.docs.includes(d)) return;
-      if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+      if (d.history.entries[d.history.index] !== step0) { toast(t('ai.changedMeanwhile'), 'error', 0); return; }
       placePaid(d, engine, () => {
         if (d.colorProfile) {
           const g = ctx2d(c), data = g.getImageData(0, 0, c.width, c.height);
@@ -811,7 +811,7 @@ async function runUpscale(d: Doc, engine: UpscaleEngine, scale: 2 | 4) {
     for (let i = 0; i < rasters.length; i++) {
       const l = rasters[i];
       ui.note(rasters.length > 1 ? `${modelName} · ${t('ai.layerOf', i + 1, rasters.length)}` : modelName);
-      const c = await guarded(() => upscaleCanvas(l.canvas, scale, engine, ui, () => stop, ac.signal));
+      const c = await guarded(false, () => upscaleCanvas(l.canvas, scale, engine, ui, () => stop, ac.signal));
       if (!c || stop) { ui.close(); if (stop) toast(t('ai.cancelled')); return; }
       results.push({ l, c, x: l.x, y: l.y });
     }
@@ -1022,7 +1022,7 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
     if (!app.docs.includes(d)) return;
     dropStale(run, x => now.same(x.layer), x => !d.find(x.layer.id));
     const left = run.left.map(x => x.layer);
-    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors); return; }
+    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors, !local); return; }
     // into each layer's own pixels, where they were taken from: nothing else changes
     for (const { item: { layer: l, src }, res } of run.done) {
       const g = l.content.ctx;
@@ -1039,7 +1039,7 @@ async function runEnhanceQuality(d: Doc, items: LayerSource[], engine: UpscaleEn
     if (run.done.length) app.commit('cmd.enhanceQuality', d);
     if (left.length) {
       ui.close();
-      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), message => enhanceQualityDialog({ d, layers: left, message }));
+      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), !local, message => enhanceQualityDialog({ d, layers: left, message }));
       return;
     }
     // (no «Done» after a cloud service: the charge is said as it is made, with what is left)
@@ -1254,7 +1254,7 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
     if (!app.docs.includes(d)) return;
     dropStale(run, x => now.same(x.l), x => !d.find(x.l.id));
     const left = run.left.map(x => x.l);
-    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors); return; }
+    if (!run.done.length && (!repeated || !left.length)) { sayErrors(run.errors, isCloud(engine)); return; }
     for (const { item: { l, b }, res } of run.done) {
       l.mask = null;
       const m = l.addMask(d.width, d.height, 0);
@@ -1267,7 +1267,7 @@ async function runRemoveBackground(d: Doc, items: BgItem[], engine: SubjectEngin
     if (run.done.length) app.commit('cmd.removeBg', d);
     if (left.length) {
       ui.close();
-      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), message => removeBackground({ d, layers: left, message }));
+      offerRest(d, partlyDone('ai.partDone', run.done.length, left.map(l => l.name), run.errors), isCloud(engine), message => removeBackground({ d, layers: left, message }));
       return;
     }
     if (!isCloud(engine)) toast(t('ai.done'));
@@ -1529,7 +1529,7 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
     if (!run) { if (ac.signal.aborted) toast(t('ai.cancelled')); return; }
     if (!app.docs.includes(d)) return;
     dropStale(run, x => x.unit.every(now.shownSame), x => x.unit.some(l => !d.find(l.id)));
-    if (!run.done.length && (!rest || !run.left.length)) { sayErrors(run.errors); return; }
+    if (!run.done.length && (!rest || !run.left.length)) { sayErrors(run.errors, isCloud(engine)); return; }
     const full = createCanvas(d.width, d.height), fg = ctx2d(full);
     for (const { item: { crop, b }, res } of run.done) {
       // (selected as much as it is the subject's and as it is opaque)
@@ -1549,7 +1549,7 @@ async function runSelectSubject(d: Doc, items: SubjectSource[], within: Selectio
     if (run.left.length) {
       ui.close();
       const what = !run.done.length ? 'ai.partDone' : sel ? 'ai.partSelected' : 'ai.partNotFound';
-      offerRest(d, partlyDone(what, run.done.length, run.left.map(x => x.unit[0].name), run.errors), message =>
+      offerRest(d, partlyDone(what, run.done.length, run.left.map(x => x.unit[0].name), run.errors), isCloud(engine), message =>
         selectSubject({ d, layers: run.left.flatMap(x => x.unit), message, within, found: !!sel || !!rest?.found }));
       return;
     }
@@ -1751,11 +1751,11 @@ export async function outpaintAfterCrop(old: Rect, { service, prompt }: Outpaint
   // (the crop's own History step)
   const crop = d.history.entries[d.history.index];
   try {
-    const res = await guarded(async () => cloudOutpaint(CLOUD[service], cloudCall(service, ac.signal), toSrgb(src, d.colorProfile), sidesOf(part, w, h), prompt));
+    const res = await guarded(true, async () => cloudOutpaint(CLOUD[service], cloudCall(service, ac.signal), toSrgb(src, d.colorProfile), sidesOf(part, w, h), prompt));
     if (ac.signal.aborted) { ui.close(); toast(t('ai.cancelled')); return; }
     if (!res || !app.docs.includes(d)) return;
     // (the crop undone, or the canvas changed again meanwhile: the area is not there any more)
-    if (d.width !== w || d.height !== h || !d.history.entries.slice(0, d.history.index + 1).includes(crop)) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    if (d.width !== w || d.height !== h || !d.history.entries.slice(0, d.history.index + 1).includes(crop)) { toast(t('ai.changedMeanwhile'), 'error', 0); return; }
     placePaid(d, service, () => {
       if (d.colorProfile || shown) {
         const g = ctx2d(res), data = g.getImageData(0, 0, w, h);
@@ -1843,8 +1843,8 @@ async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, 
     if (!res) { toast(t('ai.cancelled')); return; }
     paid = true;
     // (what has changed in the layers meanwhile does not matter: the result only adds to them)
-    if (!app.docs.includes(d)) { toast(t('ai.closedMeanwhile'), 'error', 6000); return; }
-    if (d.width !== w || d.height !== h) { toast(t('ai.changedMeanwhile'), 'error', 6000); return; }
+    if (!app.docs.includes(d)) { toast(t('ai.closedMeanwhile'), 'error', 0); return; }
+    if (d.width !== w || d.height !== h) { toast(t('ai.changedMeanwhile'), 'error', 0); return; }
     const l = new Layer('raster', t('ai.fillLayer'), box.w, box.h, box.x, box.y), g = l.content.ctx;
     g.drawImage(res, area.x - box.x, area.y - box.y);
     if (d.colorProfile) {
@@ -1860,5 +1860,5 @@ async function runGenerativeFill(d: Doc, sel: Selection, area: Rect, { service, 
   if (!failed) return;
   // (the service says itself what was charged for; what failed here, as when memory runs out, does not)
   if (!(failed instanceof CloudError || failed instanceof NeedKeyError)) failed = paid ? new CloudError(NAME[service], 'paidFailed') : new Error(t('ai.fill.failed', reasons([failed])));
-  if (app.doc === d && d.selection) generativeFill(reasons([failed]) + '.'); else sayErrors([failed]);
+  if (app.doc === d && d.selection) generativeFill(reasons([failed]) + '.'); else sayErrors([failed], true);
 }

@@ -753,7 +753,8 @@ test.describe('a cloud request fails among others (#12694)', () => {
       await expect.poll(async () => (await requests(app)).length).toBe(1);
       const other = await app.evaluate(async () => (await window.__photopane.newDocument({ width: 50, height: 50 })).id);
       await go(app);
-      await expect(toasts(app, says)).toBeVisible();
+      // (with no window to say it in, it stays until it is closed)
+      await expect(toasts(app, says).getByRole('button', { name: 'Close', exact: true })).toBeVisible();
       await idle(app);
       await expect(app.locator('.dlg')).toHaveCount(0);
       expect(await app.evaluate(() => { const d = window.__photopane.document(); return [d.id, d.selection]; })).toEqual([other, null]);

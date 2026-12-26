@@ -432,11 +432,25 @@ export function promptNumber(title: string, label: string, value: number, min: n
 
 /* ---------- toasts ---------- */
 let toastHost: HTMLElement | null = null;
+/**
+ * `ms` 0: it stays until its × is clicked, for what must not be missed by someone who has looked away; said again, it is
+ * still there once. It holds nothing up: clicks go through all of it but the ×, as through any toast, and the × leaves the
+ * keyboard to what has it (a text being typed).
+ */
 export function toast(text: string, kind: 'info' | 'error' = 'info', ms = 2600) {
   if (!toastHost) { toastHost = el('div', { class: 'toasts' }); document.body.append(toastHost); }
   const tEl = el('div', { class: 'toast ' + kind }, text);
+  const go = () => { tEl.classList.add('out'); setTimeout(() => tEl.remove(), 250); };
+  if (ms) setTimeout(go, ms);
+  else {
+    for (const e of toastHost.querySelectorAll('.stays')) if (e.textContent === text) e.remove();
+    const x = el('button', { class: 'icon-btn', title: t('cmd.close') }, icon('x', 14));
+    x.addEventListener('mousedown', e => e.preventDefault());
+    x.addEventListener('click', go);
+    tEl.classList.add('stays');
+    tEl.append(x);
+  }
   toastHost.append(tEl);
-  setTimeout(() => { tEl.classList.add('out'); setTimeout(() => tEl.remove(), 250); }, ms);
 }
 
 /* ---------------- busy overlay with progress and cancel ---------------- */

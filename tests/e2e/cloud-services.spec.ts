@@ -854,7 +854,7 @@ test.describe('the picture changed while the services worked', () => {
     await expect.poll(async () => (await requests(app)).length).toBe(2);
     await app.evaluate(() => { const pp = window.__photopane; pp.app.doc!.width = 320; pp.app.commit('cmd.canvasSize'); });
     await go(app);
-    await expect(toasts(app, 'Error: The document changed while the request was running')).toBeVisible();
+    await expect(toasts(app, 'Error: The document changed while the request was running').getByRole('button', { name: 'Close', exact: true })).toBeVisible();
     await idle(app);
     expect(await look(app)).toEqual([false, false]);
   });
@@ -895,7 +895,7 @@ test.describe('paid for, and the memory runs out for the result', () => {
         } as typeof make;
       }, where);
       await go(app);
-      await expect(toasts(app, 'Error: Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again')).toBeVisible();
+      await expect(toasts(app, 'Error: Recraft: the operation was charged, but the result couldn\'t be added to the document. If you try again, you\'ll be charged again').getByRole('button', { name: 'Close', exact: true })).toBeVisible();
       await idle(app);
       expect(await now()).toEqual(before);
       expect(await spent(app, 'recraft')).toEqual([price, 1]);
@@ -907,6 +907,98 @@ test.describe('paid for, and the memory runs out for the result', () => {
       expect(await spent(app, 'recraft')).toEqual([2 * price, 2]);
     });
   }
+});
+
+test.describe('what is said when a paid request fails, or its result is not used, stays until it is closed (#13424)', () => {
+  const FAILED = 'Error: Recraft: the service isn\'t responding right now — please try again later';
+  const CHANGED = 'The document changed while the request was running, so the result wasn\'t applied';
+
+  test('it is there after any other message has gone, holds nothing up, is there once when said again, and its × closes it', async ({ app }) => {
+    await picture(app);
+    await standIn(app, ['server', 'server']);
+    const said = toasts(app, FAILED), fail = async (n: number) => {
+      await ok(await open(app, 'upscale', 'Upscale (AI)', 'recraft'));
+      await expect.poll(async () => (await requests(app)).length).toBe(n);
+      await expect(said).toBeVisible();
+      await idle(app);
+    };
+    await fail(1);
+    await app.waitForTimeout(6500);
+    await expect(said).toBeVisible();
+    // the keys are the editor's, and a click goes through it to the picture
+    await app.keyboard.press('b');
+    expect(await app.evaluate(() => window.__photopane.tool().id)).toBe('brush');
+    const over = await middle(said);
+    expect(await app.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.toast'), over)).toBe(false);
+    // no window: the next command opens over it
+    await fail(2);
+    await expect(app.locator('.toast.error')).toHaveCount(1);
+    // the × leaves the keyboard where it is
+    const field = app.locator('.nav-pct');
+    await field.focus();
+    await said.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(said).toHaveCount(0);
+    await expect(field).toBeFocused();
+  });
+
+  test('the result of Upscale and of a crop with «Extend with AI» for a document changed meanwhile', async ({ app }) => {
+    const close = async () => {
+      await toasts(app, CHANGED).getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(toasts(app, CHANGED)).toHaveCount(0);
+      await idle(app);
+    };
+    await picture(app);
+    await standIn(app, ['wait', 'wait']);
+    await ok(await open(app, 'upscale', 'Upscale (AI)', 'recraft'));
+    await expect.poll(async () => (await requests(app)).length).toBe(1);
+    await app.evaluate(() => window.__photopane.addLayer({ name: 'Placed', x: 0, y: 0, width: 20, height: 20, fill: '#00ff00' }));
+    await go(app);
+    await close();
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.setTool('crop', { ratio: 'free', portrait: false, deletePixels: true, fill: 'ai' });
+      (pp.app.tool as unknown as { rect: unknown }).rect = { x: -100, y: 0, w: 500, h: 300 };
+      pp.app.update('overlay', 'options');
+    });
+    await app.locator('.optionsbar').getByRole('button', { name: 'Apply', exact: true }).click();
+    await ok(dialog(app, 'Extend with AI'));
+    await expect.poll(async () => (await requests(app)).length).toBe(2);
+    await app.evaluate(() => window.__photopane.undo());
+    await go(app);
+    await close();
+  });
+
+  test('in Russian, with the largest text in a narrow window: the whole of it is seen, its × named', async ({ app }) => {
+    await app.addInitScript(() => { localStorage.setItem('pp.lang', 'ru'); localStorage.setItem('pp.textSize', 'xlarge'); });
+    await app.setViewportSize({ width: 700, height: 600 });
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await picture(app);
+    await standIn(app, ['broken']);
+    await ok(await open(app, 'removeBg', 'Удалить фон', 'recraft'));
+    const said = toasts(app, 'операция оплачена, но прочитать полученное изображение не удалось. Если повторить, деньги спишутся ещё раз'), x = said.getByRole('button', { name: 'Закрыть', exact: true });
+    await expect(said).toBeVisible();
+    await idle(app);
+    const [box, cross] = [(await said.boundingBox())!, (await x.boundingBox())!];
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(700);
+    expect(box.y).toBeGreaterThan(300);
+    expect(cross.x + cross.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(await said.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await x.click();
+    await expect(said).toHaveCount(0);
+  });
+
+  test('an error of a local model goes by itself, as it did', async ({ app }) => {
+    await picture(app);
+    await app.evaluate(() => { window.__photopane.stubModels({ failRuns: [1] }); });
+    await ok(await open(app, 'upscale', 'Upscale (AI)', 'local'));
+    await dialog(app, 'Model download').locator('.btn.primary').click();
+    const said = toasts(app, 'Error: stand-in: the run failed');
+    await expect(said).toBeVisible();
+    await expect(said.getByRole('button')).toHaveCount(0);
+    await expect(said).toHaveCount(0, { timeout: 15_000 });
+  });
 });
 
 test('a Stability AI chosen before: every window opens with the local model, without an error, and its key is not asked for', async ({ app }) => {

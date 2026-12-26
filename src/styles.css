@@ -618,6 +618,9 @@ kbd { font: calc(11px + var(--text-d)) var(--font); background: var(--fill-hover
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 400; pointer-events: none; }
 .toast { background: var(--toast-bg); backdrop-filter: blur(20px); color: var(--text); padding: 7px 14px; border-radius: 8px; box-shadow: var(--shadow); transition: opacity 0.25s, transform 0.25s; overflow-wrap: anywhere; }
 .toast.error { color: var(--error-text); }
+/* one that stays until its × is clicked: under those that go by themselves, so that the × does not move as they come and go */
+.toast.stays { order: 1; display: flex; align-items: flex-start; gap: 8px; }
+.toast.stays .icon-btn { width: 20px; height: 20px; margin: calc((var(--line-d) - 2px) / 2) -7px 0 0; flex: none; pointer-events: auto; }
 /* what keeps a window's action from working, said in it (the same colour as an error toast) */
 .warn-text { color: var(--error-text); line-height: 1.4; }
 .toast.out { opacity: 0; transform: translateY(4px); }

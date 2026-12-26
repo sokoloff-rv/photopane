@@ -564,14 +564,14 @@ test('the document changed meanwhile: a layer placed there stays above the resul
   await start();
   await app.evaluate(() => { const pp = window.__photopane; pp.app.doc!.width = 920; pp.app.commit('cmd.canvasSize'); });
   await go(app);
-  await expect(toasts(app, 'The document changed while the request was running, so the result wasn\'t applied')).toBeVisible();
+  await expect(toasts(app, 'The document changed while the request was running, so the result wasn\'t applied').getByRole('button', { name: 'Close', exact: true })).toBeVisible();
   await idle(app);
   expect((await steps(app)).at(-1)).toBe('cmd.canvasSize');
 
   await start();
   await app.evaluate(() => { const a = window.__photopane.app; a.docs.splice(a.docs.indexOf(a.doc!), 1); });
   await go(app);
-  await expect(toasts(app, 'The document was closed while the request was running, so the result wasn\'t applied')).toBeVisible();
+  await expect(toasts(app, 'The document was closed while the request was running, so the result wasn\'t applied').getByRole('button', { name: 'Close', exact: true })).toBeVisible();
   await expect.poll(() => spent(app, 'recraft')).toEqual([120, 3]);
 });
 

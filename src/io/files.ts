@@ -72,23 +72,23 @@ export async function pickFiles(multiple = true): Promise<PickedFile[]> {
 
 type PlacedImage = { img: CanvasImageSource & { width: number; height: number }; name: string; x?: number; y?: number };
 
-/** The documents a picture is being read for, to be placed in them, and the layer chosen in each until it is. */
-const placing = new Map<Doc, { active: number; done: Promise<unknown> }>();
+/** The documents a picture is being read for, to be placed in them; in each, the layer chosen and how many steps were made by then. */
+const placing = new Map<Doc, { active: number; made: number; done: Promise<unknown> }>();
 /** `work`: a picture is being read, to be placed in `d` (none: a new document) as soon as it is. */
 export function whilePlacing<T>(d: Doc | null, work: Promise<T>): Promise<T> {
   if (!d) return work;
-  const p = { active: d.activeId, done: Promise.allSettled([placing.get(d)?.done, work]).then(() => { if (placing.get(d) === p) placing.delete(d); }) };
+  const p = { active: d.activeId, made: d.history.made, done: Promise.allSettled([placing.get(d)?.done, work]).then(() => { if (placing.get(d) === p) placing.delete(d); }) };
   placing.set(d, p);
   return work;
 }
 /**
- * While a picture is being read for the document shown, and nothing has been done there since with another layer chosen
- * or with the tool: `then` is called once it is in its place, with another document or a window opened by then not at
- * all. False when there is none.
+ * While a picture is being read for the document shown, and nothing has been done there since (another layer chosen, a
+ * step made, the tool at work): `then` is called once it is in its place, with another document or a window opened by
+ * then not at all. False when there is none.
  */
 export function oncePlaced(then: () => void): boolean {
   const d = app.doc, p = d && placing.get(d);
-  if (!p || p.active !== d.activeId || app.tool.busy()) return false;
+  if (!p || p.active !== d.activeId || p.made !== d.history.made || app.tool.busy()) return false;
   // (in a task of its own: what has been read is placed right after, in this one)
   void p.done.then(() => setTimeout(() => { if (app.doc === d && !dialogOpen()) then(); }));
   return true;
@@ -283,10 +283,10 @@ function placeImages(d: Doc, items: PlacedImage[], label: string) {
     d.add(l);
   }
   d.picked = new Set();
+  app.commit(label, d);
   // (another one still being read: this layer is the one chosen until it is there)
   const p = placing.get(d);
-  if (p) p.active = d.activeId;
-  app.commit(label, d);
+  if (p) { p.active = d.activeId; p.made = d.history.made; }
 }
 
 /**
@@ -396,15 +396,16 @@ export function internalCopyOf(img: CanvasImageSource & { width: number; height:
 }
 
 /**
- * The system clipboard: its picture, encoded as the browser hands it over, or what it holds instead: 'other' (text, or
- * data of another kind) or 'nothing' at all. Throws where it cannot be read (not allowed, or no such API). In Safari
- * and the WebKit apps it has to be called straight from the user's action, with nothing awaited before.
+ * The system clipboard: its picture (called, it is handed over, encoded: a large one takes a second), or what it holds
+ * instead: 'other' (text, or data of another kind) or 'nothing' at all. Throws where it cannot be read (not allowed, or
+ * no such API). In Safari and the WebKit apps it has to be called straight from the user's action, with nothing awaited
+ * before.
  */
-async function systemClipboard(): Promise<Blob | 'other' | 'nothing'> {
+async function systemClipboard(): Promise<(() => Promise<Blob>) | 'other' | 'nothing'> {
   const items = await navigator.clipboard.read();
   for (const it of items) {
     const type = it.types.find(x => x.startsWith('image/'));
-    if (type) return await it.getType(type);
+    if (type) return () => it.getType(type);
   }
   return items.some(it => it.types.length) ? 'other' : 'nothing';
 }
@@ -440,8 +441,8 @@ function ownCopyFirst(held: Held): boolean {
 
 /**
  * The picture Edit → Paste and File → New from Clipboard take: the system clipboard's, or PhotoPane's own copy (see
- * ownCopyFirst). null: none. `into`: the document it is to be placed in, while it is read (not while the browser asks
- * whether the clipboard may be read).
+ * ownCopyFirst). null: none. `into`: the document it is to be placed in, while it is handed over and read (not while the
+ * browser asks whether the clipboard may be read).
  */
 export async function readClipboardImage(into: Doc | null = null): Promise<ImageBitmap | null> {
   let held: Held = 'unread';
@@ -449,7 +450,7 @@ export async function readClipboardImage(into: Doc | null = null): Promise<Image
   if (!ownCopyPending()) {
     try {
       const got = await systemClipboard();
-      if (typeof got !== 'string') return await whilePlacing(into, decodeImage(got));
+      if (typeof got !== 'string') return await whilePlacing(into, got().then(decodeImage));
       held = got;
     } catch (e) { console.warn(e); }
   }
@@ -503,7 +504,7 @@ export async function clipboardImageSize(): Promise<Size | null | 'refused'> {
   if (ownCopyPending()) return ownCopySize();
   try {
     const got = await systemClipboard();
-    if (typeof got !== 'string') return await encodedImageSize(got);
+    if (typeof got !== 'string') return await encodedImageSize(await got());
     return pastedSize(got);
   } catch (e) {
     console.warn(e);
@@ -530,7 +531,7 @@ export async function clipboardImageSizeQuietly(): Promise<Size | null | 'ask'> 
   } catch { return 'ask'; }
   try {
     const got = await systemClipboard();
-    if (typeof got !== 'string') return await encodedImageSize(got);
+    if (typeof got !== 'string') return await encodedImageSize(await got());
     return pastedSize(got);
   } catch (e) {
     // (Chromium reads only for a page that has the focus)

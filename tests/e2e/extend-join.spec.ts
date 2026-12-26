@@ -350,6 +350,19 @@ test.describe('Content-Aware goes on from what lies under a caption, not from it
     }
   });
 
+  test('any other layer that is seen is gone on from, clipped to one below or not; a hidden one is not (as Learn says)', async ({ app }) => {
+    for (const clipped of [false, true]) {
+      await photo(app);
+      await app.evaluate(clipped => window.__photopane.addLayer({ name: 'Block', x: 260, y: 50, width: 40, height: 100, fill: '#ff00ff', clipped }), clipped);
+      await crop(app, RIGHT, 'content');
+      expect((await letters(app)).letters).toBeGreaterThan(1000);
+      await undo(app);
+      await app.evaluate(() => window.__photopane.setLayer(window.__photopane.layers().find(l => l.name === 'Block')!.id, { visible: false }));
+      await crop(app, RIGHT, 'content');
+      expect(await letters(app)).toEqual(CLEAN);
+    }
+  });
+
   test('a hidden caption changes nothing; a picture of nothing but type goes on as it is', async ({ app }) => {
     await photo(app);
     await crop(app, RIGHT, 'content');

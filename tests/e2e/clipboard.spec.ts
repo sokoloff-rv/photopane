@@ -1,4 +1,4 @@
-import { test, expect, expectColor, paste, quartersFile, holdDecoding, decoded } from './helpers';
+import { test, expect, expectColor, paste, drag, quartersFile, holdDecoding, decoded } from './helpers';
 
 /**
  * What Copy put into PhotoPane's own clipboard, as the PNG the system clipboard would hand back; `shift`: each colour
@@ -273,6 +273,11 @@ test.describe('a large picture pasted, before it is read', () => {
     navigator.clipboard.read = async () => [{ types: ['image/png'], getType: async () => png, presentationStyle: 'unspecified' } as unknown as ClipboardItem];
     window.__photopane.app.run('paste');
   }, file);
+  /** The next picture taken from the system clipboard is handed over only by `window.__handOver()`; `window.__asked`: it was asked for. */
+  const holdHandOver = (app: P) => app.evaluate(() => {
+    const w = window as any, read = navigator.clipboard.read.bind(navigator.clipboard), gate = new Promise<void>(res => { w.__handOver = res; });
+    navigator.clipboard.read = async () => (await read()).map(it => ({ types: it.types, getType: async (type: string) => { w.__asked = true; await gate; return it.getType(type); } }) as unknown as ClipboardItem);
+  });
   const settle = (app: P) => app.evaluate(async () => { await new Promise(r => setTimeout(r, 50)); await window.__photopane.settle(); });
 
   for (const [how, put] of [['Ctrl+V', paste], ['Edit → Paste', menuPaste]] as const) {
@@ -317,6 +322,67 @@ test.describe('a large picture pasted, before it is read', () => {
       await expect.poll(() => docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 70,60'], B: shapes.B });
     });
   }
+
+  test('Ctrl+T pressed while the system clipboard is still handing it over waits for it as well; not while the browser asks whether it may be read', async ({ app }) => {
+    const file = await start(app);
+    await decoded(app);
+    // (the browser asks first, until `window.__allow()`)
+    await app.evaluate(async file => {
+      const w = window as any, png = new Blob([window.__photopane.bytes(file) as BlobPart], { type: 'image/png' });
+      const leave = new Promise<void>(res => { w.__allow = res; });
+      navigator.clipboard.read = async () => { await leave; return [{ types: ['image/png'], getType: async () => png } as unknown as ClipboardItem]; };
+    }, file);
+    await holdHandOver(app);
+    await app.evaluate(() => window.__photopane.app.run('paste'));
+    await app.keyboard.press('ArrowRight');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background 0,0', 'Shape 11,10'], B: shapes.B });
+    await app.evaluate(() => (window as any).__allow());
+    await expect.poll(() => app.evaluate(() => (window as any).__asked)).toBe(true);
+    await app.keyboard.press('Control+t');
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    await app.evaluate(() => (window as any).__handOver());
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+    await app.keyboard.press('Shift+ArrowRight');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background 0,0', 'Shape 11,10', 'Layer 70,60'], B: shapes.B });
+  });
+
+  test('the layer chosen, dragged meanwhile, is what the keys are for: Ctrl+Z takes the drag back, Delete deletes that layer', async ({ app }) => {
+    const file = await start(app);
+    await paste(app, file);
+    await drag(app, [20, 20], [40, 50]);
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background 0,0', 'Shape 30,40'], B: shapes.B });
+    await app.keyboard.press('Control+z');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': shapes.A, B: shapes.B });
+    await app.keyboard.press('Delete');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background 0,0'], B: shapes.B });
+    await decoded(app);
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': ['Background 0,0', 'Layer 60,60'], B: shapes.B });
+  });
+
+  test('two pasted at once: Ctrl+T once the first is there waits for the second', async ({ app }) => {
+    const file = await start(app);
+    await decoded(app);
+    // (each picture is decoded when its turn is called)
+    await app.evaluate(() => {
+      const w = window as any, real = window.createImageBitmap.bind(window) as (...a: unknown[]) => Promise<ImageBitmap>;
+      w.__turns = [];
+      window.createImageBitmap = (async (...a: unknown[]) => { await new Promise(res => { w.__turns.push(res); }); return real(...a); }) as typeof createImageBitmap;
+    });
+    await paste(app, file);
+    await paste(app, file);
+    await app.evaluate(() => (window as any).__turns[0]());
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 60,60'], B: shapes.B });
+    await app.keyboard.press('Control+t');
+    await settle(app);
+    expect(await app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    await app.evaluate(() => (window as any).__turns[1]());
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(true);
+    await app.keyboard.press('Shift+ArrowRight');
+    await app.keyboard.press('Enter');
+    await expect.poll(() => docs(app)).toEqual({ 'A (shown)': [...shapes.A, 'Layer 60,60', 'Layer 70,60'], B: shapes.B });
+  });
 
   test('the arrows move it, Delete deletes it and Ctrl+Z takes it back, pressed at once', async ({ app }) => {
     const file = await start(app);

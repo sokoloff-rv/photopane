@@ -208,9 +208,11 @@ export function maskSelection(m: LayerMask, docW: number, docH: number): Selecti
 
 /**
  * The selected area of the mask hides the layer (Delete, Cut): its values there taken away, as far as the selection is
- * strong. A mask that shows the layer beyond its own area is first given that area there.
+ * strong. A mask that shows the layer beyond its own area is first given that area there. All of the picture selected:
+ * the whole mask hides it, as one filled with black does.
  */
 export function clearMaskArea(m: LayerMask, sel: Selection) {
+  if (fillWholeMask(m, sel, 0)) return;
   if (m.fill === 255) m.ensureCovers(sel.bounds);
   const g = m.ctx;
   g.globalCompositeOperation = 'destination-out';

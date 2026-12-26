@@ -1,4 +1,4 @@
-import { test, expect, expectColor, drag, pixel } from './helpers';
+import { test, expect, expectColor, clickAt, drag, pixel } from './helpers';
 import type { Page } from '@playwright/test';
 
 // A layer's mask is as large as the picture, and all of one value around what it holds. Under a perspective its corners
@@ -382,4 +382,194 @@ test('a group\'s plain mask is left as it was too, and hides the group again aft
   const photo = await app.evaluate(() => window.__photopane.layers().find(l => l.name === 'Photo')!.id);
   expectColor(await pixel(app, 600, 460, photo), BLUE);
   expectColor(await pixel(app, 460, 460, photo), EMPTY);
+});
+
+/* ---------- not distorted: a small layer made many times larger ---------- */
+
+/** W (and H with it) and Angle typed. */
+async function typed(app: Page, percent: number, angle: number) {
+  await app.evaluate(() => { window.__photopane.app.settings.transformKeepRatio = true; });
+  for (const [name, v] of [['W', percent], ['Angle', angle]] as const) {
+    const f = app.locator('.optionsbar .num-field', { has: app.locator('.num-label', { hasText: new RegExp(`^${name}$`) }) }).locator('input.num-input');
+    await f.fill(String(v)); await f.press('Enter');
+  }
+}
+/** The same, then Enter. */
+async function enlarge(app: Page, percent: number, angle: number) {
+  await typed(app, percent, angle);
+  await apply(app);
+}
+/** Where a point lands, made k times larger about (510, 410), the middle of the layer, and turned. */
+const about = (k: number, angle: number) => (x: number, y: number): [number, number] => {
+  const a = angle * Math.PI / 180, u = (x - 510) * k, v = (y - 410) * k;
+  return [510 + u * Math.cos(a) - v * Math.sin(a), 410 + u * Math.sin(a) + v * Math.cos(a)];
+};
+
+// (the mask is as large as the picture: whole, it came to 70,536 × 60,577 px, and Enter refused it)
+for (const mask of ['maskReveal', 'maskHide'] as const) for (const what of ['layer', 'layer painted in the whole picture\'s area', 'group']) {
+  test(`a small ${what} with ${mask === 'maskReveal' ? 'a part hidden' : 'only a part shown'} by its mask is made 50 times larger and turned; Undo gives the mask back`, async ({ app }) => {
+    const id = await open(app, { doc: [1200, 900], layer: [500, 400, 20, 20], mask, hole: [500, 400, 10, 20], group: what === 'group', zoom: 0.5 });
+    if (/painted/.test(what)) {
+      await app.keyboard.press('Escape');
+      await app.evaluate(() => { const l = window.__photopane.app.doc!.active!; l.content.ensureCovers({ x: 0, y: 0, w: 1200, h: 900 }); l.touch(); window.__photopane.app.commit('h.brush'); });
+      await app.keyboard.press('Control+t');
+    }
+    await enlarge(app, 5000, 17);
+    const to = about(50, 17), left = mask === 'maskReveal' ? EMPTY : BLUE, right = mask === 'maskReveal' ? BLUE : EMPTY;
+    for (const [x, y] of [[509, 410], [502, 412], [508, 403], [505, 416]]) expectColor(await pixel(app, ...to(x, y).map(Math.floor) as [number, number]), left, 2, `${x}, ${y}`);
+    for (const [x, y] of [[511, 410], [518, 408], [512, 417], [515, 404]]) expectColor(await pixel(app, ...to(x, y).map(Math.floor) as [number, number]), right, 2, `${x}, ${y}`);
+    // past the picture too, as far as the layer reaches, but not all of the mask
+    const shown = mask === 'maskReveal' ? 255 : 0;
+    for (const [x, y] of [[502, 402], [502, 418]]) expect(await value(app, id, ...to(x, y)), `the mask at ${x}, ${y}`).toBe(255 - shown);
+    for (const [x, y] of [[518, 402], [518, 418]]) expect(await value(app, id, ...to(x, y)), `the mask at ${x}, ${y}`).toBe(shown);
+    const [, , w, h] = await surface(app, id);
+    expect(w * h, `the mask, ${w} × ${h}`).toBeLessThan(4e6);
+    await app.keyboard.press('Control+z');
+    await app.evaluate(() => window.__photopane.settle());
+    expect(await surface(app, id)).toEqual([0, 0, 1200, 900]);
+    expectColor(await pixel(app, 505, 410), left);
+    expectColor(await pixel(app, 515, 410), right);
+  });
+}
+
+test('two linked layers, each with a mask of its own, are made 50 times larger together', async ({ app }) => {
+  await open(app, { doc: [1200, 900], layer: [500, 400, 10, 20], mask: 'maskReveal', hole: [500, 400, 10, 10], zoom: 0.5 });
+  await app.keyboard.press('Escape');
+  await app.evaluate(async () => {
+    const pp = window.__photopane, d = pp.app.doc!, first = d.active!;
+    await pp.addLayer({ name: 'Second', x: 510, y: 400, width: 10, height: 20, fill: '#2180d6' });
+    await pp.run('maskHide');
+    const l = d.active!, m = l.mask!;
+    m.ctx.fillStyle = '#fff'; m.ctx.fillRect(510, 400, 10, 10); m.markDirty(); l.touch();
+    d.editMask = false; first.link = l.link = 1;
+    pp.app.commit('h.layerProps');
+  });
+  await app.keyboard.press('Control+t');
+  await enlarge(app, 5000, 17);
+  const to = about(50, 17);
+  // the first shows its lower half, the second its upper one
+  for (const [x, y, c] of [[505, 407, EMPTY], [505, 413, BLUE], [515, 407, BLUE], [515, 413, EMPTY]] as const) expectColor(await pixel(app, ...to(x, y).map(Math.floor) as [number, number]), [...c], 2, `${x}, ${y}`);
+});
+
+test('a type layer with a part hidden by its mask is made 60 times larger, and stays type', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 1200, height: 900, background: null });
+    pp.app.fg = { r: 33, g: 128, b: 214 };
+    await pp.setTool('text', { font: 'Arial', size: 20 });
+    pp.app.viewport.setZoom(1);
+    await pp.settle();
+  });
+  await clickAt(app, 505, 415);
+  await app.keyboard.type('H');
+  await app.keyboard.press('Control+Enter');
+  const id = await app.evaluate(async () => {
+    const pp = window.__photopane, l = pp.app.doc!.active!;
+    await pp.run('maskReveal');
+    // (the left half of the picture hidden, the letter's left half with it)
+    const b = l.content, m = l.mask!, x = Math.round(b.x + b.w / 2);
+    m.ctx.clearRect(0, 0, x, 900); m.markDirty(); l.touch();
+    pp.app.doc!.editMask = false; pp.app.commit('h.layerProps');
+    await pp.setTool('move');
+    return l.id;
+  });
+  await app.keyboard.press('Control+t');
+  const [x, y] = await app.evaluate(() => { const q = window.__photopane.transform()!.quad; return [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2]; });
+  await enlarge(app, 6000, 0);
+  expect(await app.evaluate(id => window.__photopane.layer(id).kind, id)).toBe('text');
+  // the letter's bar on both sides of its middle: hidden, and shown
+  expect((await pixel(app, Math.floor(x) - 100, Math.floor(y), id))[3]).toBe(255);
+  expectColor(await pixel(app, Math.floor(x) - 100, Math.floor(y)), EMPTY);
+  expectColor(await pixel(app, Math.floor(x) + 100, Math.floor(y)), BLUE);
+});
+
+/**
+ * A picture of 1200 × 900 with a type layer: a box dragged out (or a click, with no size) at (100, 60), `text` typed in
+ * it. Its canvas is as large as all of the box with a margin around it, however little of it the letters take.
+ */
+async function type(app: Page, text: string, size: number, box?: [number, number]) {
+  await app.evaluate(async size => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 1200, height: 900, background: null });
+    pp.app.fg = { r: 33, g: 128, b: 214 };
+    await pp.setTool('text', { font: 'Arial', size });
+    pp.app.viewport.setZoom(0.75);
+    await pp.settle();
+  }, size);
+  if (box) await drag(app, [100, 60], [100 + box[0], 60 + box[1]]); else await clickAt(app, 500, 400);
+  await app.keyboard.type(text);
+  await app.keyboard.press('Control+Enter');
+  await app.evaluate(async () => { const pp = window.__photopane; await pp.setTool('move'); await pp.run('snap'); await pp.settle(); });
+}
+/** The type layer's canvas, how many of its pixels are opaque, and those of the picture shown. */
+const letters = (app: Page) => app.evaluate(async () => {
+  const pp = window.__photopane;
+  await pp.settle();
+  const l = [...pp.app.doc!.root.descendants()].find(l => l.kind === 'text')!;
+  const count = (d: ArrayLike<number>) => { let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return n; };
+  return { canvas: [l.content.w, l.content.h], shown: count(pp.pixels().data) };
+});
+
+// (type is drawn anew, not resampled: on a canvas larger than a browser holds it came out empty, without a word, though
+// its letters alone would have fitted)
+for (const [what, percent] of [['in a box', 2000], ['at a point', 10000], ['in a box in a group', 2000], ['in a box with a mask', 2000], ['in a box, linked with a layer', 2000], ['in a box, turned', 2000], ['in a box from a PSD', 2000]] as const) {
+  test(`type ${what}, made so large that a canvas cannot hold it though it holds the letters, is refused: the box stays, nothing changes`, async ({ app }) => {
+    await type(app, what === 'at a point' ? 'Hello Hello' : 'Sale', 48, what === 'at a point' ? undefined : [1000, 800]);
+    await app.evaluate(async what => {
+      const pp = window.__photopane, d = pp.app.doc!, l = d.active!;
+      if (/group/.test(what)) await pp.run('groupLayers');
+      if (/mask/.test(what)) { await pp.run('maskReveal'); l.mask!.ctx.clearRect(0, 0, 130, 900); l.mask!.markDirty(); d.editMask = false; pp.app.commit('h.layerProps'); }
+      if (/linked/.test(what)) { await pp.addLayer({ name: 'Photo', x: 200, y: 100, width: 10, height: 10, fill: '#2180d6' }); l.link = d.active!.link = 1; pp.app.commit('h.layerProps'); }
+      if (/PSD/.test(what)) {
+        await pp.openFile(pp.base64(await pp.exportBytes('psd')), 'type.psd');
+        // (other programs keep only the letters' pixels in the file: the canvas is small until the type is drawn anew)
+        const c = pp.app.doc!.active!.content, small = document.createElement('canvas');
+        small.width = 200; small.height = 100;
+        small.getContext('2d')!.drawImage(c.canvas, c.x - 90, c.y - 50);
+        c.replace(small, 90, 50); pp.app.doc!.active!.touch();
+      }
+      await pp.setTool('move');
+    }, what);
+    if (/turned/.test(what)) { await app.keyboard.press('Control+t'); await enlarge(app, 100, 20); }
+    const before = await letters(app), step = await app.evaluate(() => window.__photopane.history().index);
+    expect(before.shown).toBeGreaterThan(300);
+    await app.keyboard.press('Control+t');
+    await typed(app, percent, 0);
+    const box = await quad(app);
+    // (the letters themselves are far from the limit)
+    expect((box[2][0] - box[0][0]) * (box[2][1] - box[0][1])).toBeLessThan(120e6);
+    await app.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(() => window.__photopane.toasts().filter(t => t.error).map(t => t.text).join())).toMatch(/too large/);
+    expect(await app.evaluate(() => [window.__photopane.tool().id, window.__photopane.history().index])).toEqual(['transform', step]);
+    expect(await quad(app)).toEqual(box);
+    await app.keyboard.press('Escape');
+    expect(await letters(app)).toEqual(before);
+  });
+}
+
+for (const what of ['a layer', 'a layer from a PSD', 'a group'] as const) test(`type in a box, of ${what} with a mask, is made 20 times larger where a canvas holds all of the box: it is not empty, and stays type`, async ({ app }) => {
+  await type(app, 'Sale', 40, [300, 200]);
+  await app.evaluate(async what => {
+    const pp = window.__photopane;
+    if (what === 'a group') await pp.run('groupLayers');
+    await pp.run('maskReveal');
+    // (something hidden far from the letters: all of the mask is 24000 × 18000)
+    const l = pp.app.doc!.active!, m = l.mask!;
+    m.ctx.clearRect(900, 700, 100, 100); m.markDirty(); l.touch(); pp.app.doc!.editMask = false; pp.app.commit('h.layerProps');
+    if (/PSD/.test(what)) await pp.openFile(pp.base64(await pp.exportBytes('psd')), 'type.psd');
+    await pp.setTool('move');
+  }, what);
+  await app.keyboard.press('Control+t');
+  await enlarge(app, 2000, 0);
+  const now = await letters(app);
+  // (all of the box, with a margin of 0.6 of the size of the letters, twenty times larger)
+  expect(Math.abs(now.canvas[0] - 348 * 20) + Math.abs(now.canvas[1] - 248 * 20), String(now.canvas)).toBeLessThan(20);
+  expect(now.shown).toBeGreaterThan(50_000);
+});
+
+test('a mask that a canvas holds whole is kept whole, however far off the layer', async ({ app }) => {
+  const id = await open(app, { doc: [1200, 900], layer: [500, 400, 20, 20], mask: 'maskReveal', hole: [1100, 800, 40, 40], zoom: 0.5 });
+  await enlarge(app, 500, 0);
+  expect(await surface(app, id)).toEqual([510 - 2550, 410 - 2050, 6000, 4500]);
+  expect(await value(app, id, ...about(5, 0)(1120, 820))).toBe(0);
 });

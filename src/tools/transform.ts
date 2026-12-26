@@ -15,7 +15,7 @@ import { fillUnder, partsWhere, softParts } from '../core/softcut';
 import { hasSurface, marginBounds, quadWarp, QuadWarp, withMargins } from '../core/quadwarp';
 import { numberField, iconButton, sep } from '../ui/controls';
 import { toast, confirmDialog } from '../ui/dialog';
-import { transformText } from '../core/text';
+import { transformText, transformedTextCanvas } from '../core/text';
 import { docSizeProblem } from '../ui/docdialogs';
 import { snapScene, snapBox, snapPointIn, showHints, clearSmart, snapEnabled, tol, Scene } from '../core/snap';
 import { sideTargets, snapHints } from '../core/snapgeometry';
@@ -54,6 +54,8 @@ const DRAFT_MOST = 40_000;
 
 /** The longest side a canvas holds (Chromium); with MAX_DOC_AREA, the most a transformed layer or mask may cover. */
 const MAX_CANVAS_SIDE = 32767;
+/** Whether a canvas holds that much. */
+const fits = (r: Rect) => !docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
 
 /**
  * «Keep proportions» (the chain link between W and H, remembered): the side handles scale in proportion too, and
@@ -689,6 +691,7 @@ export class TransformTool extends Tool {
         const corners = rectQuad({ x: m.x, y: m.y, w: m.w, h: m.h }).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
         let r = quadBounds(corners);
         if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        if (!fits(r)) r = this.landing(d, it.src, it.sx, it.sy, false, it).r;
         m.replace(transformMask(m, M, r, exact), r.x, r.y);
         it.layer.touch();
       }
@@ -741,7 +744,7 @@ export class TransformTool extends Tool {
     let cover: ReturnType<typeof xform> | null = null;
     if (cut) {
       const r = this.landing(d, cut.mask, cut.x, cut.y, false).r;
-      if (!docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE })) cover = xform(cut.mask, cut.x, cut.y);
+      if (fits(r)) cover = xform(cut.mask, cut.x, cut.y);
     }
     for (const it of this.items) {
       if (it.kind === 'sel') {
@@ -785,9 +788,7 @@ export class TransformTool extends Tool {
         const ready = made.get(it.src);
         if (ready) it.surface.replace(ready.c, ready.r.x, ready.r.y);
         else {
-          const m = it.surface;
-          let r = this.landing(d, it.src, it.sx, it.sy, false, this.heldOf(it)).r;
-          if (m.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+          const m = it.surface, { r } = this.landing(d, it.src, it.sx, it.sy, false, it);
           let c: HTMLCanvasElement;
           if (affine) c = transformMask(m, M!, r, exact);
           else {
@@ -841,10 +842,12 @@ export class TransformTool extends Tool {
    * come out larger than a canvas holds. (A selection is only kept over the picture: never larger than it.)
    */
   private sizeProblem(d: Doc): string | null {
+    const M = this.affineMatrix();
     for (const it of this.items) {
       if (it.kind === 'sel') continue;
-      let r = this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask', this.heldOf(it)).r;
-      if (it.surface?.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+      // (type is not resampled but drawn anew, on a canvas for all of its box, not only its letters: one too large came out empty)
+      const text = M && it.kind === 'content' && it.layer.kind === 'text' ? it.layer.text : null;
+      let r = text ? transformedTextCanvas(text, M!) : this.landing(d, it.src, it.sx, it.sy, it.kind !== 'mask', it).r;
       // (a piece cut from a selection goes back into its layer, which grows to hold it)
       if (it.kind === 'float') { const c = it.layer.content; r = unionRect(r, { x: c.x, y: c.y, w: c.w, h: c.h }); }
       if (it.kind === 'maskFloat' && it.surface) r = unionRect(r, it.surface.bounds());
@@ -894,10 +897,8 @@ export class TransformTool extends Tool {
         continue;
       }
       if (it.kind === 'mask') {
-        const { src, sx, sy } = it, held = this.heldOf(it), d = this.doc!;
-        const mask = it.surface!;
-        let { r } = this.landing(d, src, sx, sy, false, held);
-        if (mask.fill === 255) r = unionRect(r, { x: 0, y: 0, w: d.width, h: d.height });
+        const { src, sx, sy } = it, mask = it.surface!;
+        const { r } = this.landing(this.doc!, src, sx, sy, false, it);
         const c = warpMask(mask, this.extend(fold, src, sx, sy), r, true);
         if (!c) return t('app.transformMaskLoss');
         made.set(src, { r, c });
@@ -930,15 +931,28 @@ export class TransformTool extends Tool {
    * below): their own area can land many times as large as the picture, with none of the pixels transformed there.
    * A folded box keeps everything to the two wings or the inside of the bend. A narrow but still convex
    * perspective also takes along the part of a selection or mask outside the box.
+   * Not distorted, all of the canvas is taken; only where that is more than a canvas holds, a layer's pixels and masks are
+   * cut as in perspective: a small layer made many times larger was refused for the size of its mask. `it`: the item, of
+   * a layer's mask (one that shows the layer beyond its own area takes in the picture too).
    */
-  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, held?: Rect[]): { poly: P[]; r: Rect } {
-    const whole = { x: sx, y: sy, w: src.width, h: src.height };
-    if (this.aff) {
+  private landing(d: Doc, src: { width: number; height: number }, sx: number, sy: number, boxed: boolean, it?: Item): { poly: P[]; r: Rect } {
+    const whole = { x: sx, y: sy, w: src.width, h: src.height }, mask = it?.kind === 'mask' ? it : null, held = mask ? this.heldOf(mask) : undefined;
+    const land = (trim: boolean) => {
+      const l = this.landingOf(d, whole, boxed, held, trim);
+      return mask?.surface?.fill === 255 ? { poly: l.poly, r: unionRect(l.r, { x: 0, y: 0, w: d.width, h: d.height }) } : l;
+    };
+    const all = land(false);
+    return fits(all.r) || !(boxed || mask) ? all : land(true);
+  }
+
+  /** `trim`: a box not distorted, too, takes only what lands about it (see landing). */
+  private landingOf(d: Doc, whole: Rect, boxed: boolean, held: Rect[] | undefined, trim: boolean): { poly: P[]; r: Rect } {
+    if (this.aff && !trim) {
       const M = this.matrix(), poly = rectQuad(whole).map(p => new DOMPoint(p.x, p.y).matrixTransform(M));
       return { poly, r: quadBounds(poly) };
     }
     const B = this.B, fold = quadWarp(B, this.quad);
-    if (!fold) return this.projectedLanding(d, whole, boxed, held);
+    if (!fold) return this.projectedLanding(d, whole, boxed, held, trim);
     const part = rectIntersect(whole, B);
     const poly = part ? fold.outline(part) : [];
     let r = poly.length ? quadBounds(poly) : null;
@@ -950,19 +964,21 @@ export class TransformTool extends Tool {
     return { poly, r: r ?? { x: Math.floor(this.quad[0].x), y: Math.floor(this.quad[0].y), w: 1, h: 1 } };
   }
 
-  private projectedLanding(d: Doc, whole: Rect, boxed: boolean, held?: Rect[]): { poly: P[]; r: Rect } {
-    const B = this.B, box = quadBounds(this.quad);
-    const h = this.hom(), part = boxed ? rectIntersect(whole, B) : whole;
+  private projectedLanding(d: Doc, whole: Rect, boxed: boolean, held?: Rect[], trim = false): { poly: P[]; r: Rect } {
+    // (trimmed: with a pixel around the box, over which its pixels fade out, many times larger as they are)
+    const flat = isParallelogram(this.quad, 1e-6), e = flat && trim ? 1 : 0, h = this.hom();
+    const B = { x: this.B.x - e, y: this.B.y - e, w: this.B.w + 2 * e, h: this.B.h + 2 * e };
+    const box = quadBounds(e ? rectQuad(B).map(p => applyH(h, p.x, p.y)) : this.quad);
+    const part = boxed ? rectIntersect(whole, B) : whole;
     const ref = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
     // A mask or selection can reach beyond the box. Keep at least what lands over the picture.
-    let reach = isParallelogram(this.quad, 1e-6) ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
+    let reach = flat && !trim ? null : boxed ? box : unionRect(box, { x: 0, y: 0, w: d.width, h: d.height });
     // (what a mask holds is kept where it lands, past the picture and the box too, piece by piece, so that a piece
     // beyond the line does not take the others with it, no farther off than the picture's own width and height. But only
     // while that takes no more than four times the picture and the box, and a canvas holds it: a mask with something all
     // over it, a gradient, grew to nine pictures. Of such a mask what lands past the picture and the box is given up:
     // none of the transformed pixels are there)
     if (reach && held) {
-      const fits = (r: Rect) => !docSizeProblem(r.w, r.h, { width: MAX_CANVAS_SIDE, height: MAX_CANVAS_SIDE });
       // (with some room around the box, and for the layers' shadows and glows: cut right at the edge of the pixels it
       // hides, a mask let them through there, a thin line, once transformed again, the more the smaller they were made;
       // and a hidden group's shadow showed once moved back over the picture)

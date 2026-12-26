@@ -303,6 +303,29 @@ for (const how of FILLS) for (const all of [false, true]) {
   });
 }
 
+for (const [keys, name] of [['Delete', 'Delete'], ['Control+x', 'Cut']]) test(`all of the picture selected, then ${name}: the mask hides all of the layer, past the picture too, and it stays hidden once scaled and turned; Undo gives the mask back`, async ({ app }) => {
+  await open(app);
+  const move = async (key: string) => { await app.evaluate(() => { window.__photopane.app.doc!.editMask = false; }); for (let i = 0; i < 6; i++) await app.keyboard.press(`Shift+${key}`); };
+  await move('ArrowRight');
+  await app.evaluate(() => { window.__photopane.app.doc!.editMask = true; });
+  await app.keyboard.press('Control+a');
+  await app.keyboard.press(keys);
+  await expect.poll(() => app.evaluate(() => window.__photopane.history().steps.at(-1))).toBe(name === 'Cut' ? 'cmd.cut' : 'cmd.clear');
+  await app.keyboard.press('Control+d');
+  await move('ArrowLeft');
+  expect(await seen(app), 'moved back').toBe(0);
+  expect(await scaleAndTurn(app, 60), 'while the box is changed').toBe(0);
+  expect(await seen(app), 'scaled and turned').toBe(0);
+  await app.evaluate(async () => { const pp = window.__photopane; while (!/^cmd\.(cut|clear)$/.test(pp.history().steps[pp.history().index])) await pp.run('undo'); });
+  expect(await mask(app)).toEqual({ beyond: 0, least: 0, most: 0 });
+  await app.evaluate(() => window.__photopane.run('undo'));
+  expect(await mask(app)).toEqual({ beyond: 255, least: 255, most: 255 });
+  // a part of the picture selected: the value beyond stays
+  await app.evaluate(async () => { const pp = window.__photopane; pp.app.doc!.editMask = true; await pp.select({ rect: [0, 0, 400, 299] }); });
+  await app.keyboard.press(keys);
+  await expect.poll(() => mask(app)).toEqual({ beyond: 255, least: 0, most: 255 });
+});
+
 for (const filters of [false, true]) test(`a mask inverted with all of the picture selected (${filters ? 'Filters → Invert' : 'Ctrl+I'}) is inverted as with no selection: beyond its area and past the picture too`, async ({ app }) => {
   await open(app);
   await app.evaluate(() => { window.__photopane.app.doc!.editMask = false; });

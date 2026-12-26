@@ -239,4 +239,7 @@ it('filled as a whole, a mask is that grey all over its own area and the nearer 
   expect(filled(255, 0, sel(255, 255))).toEqual([true, 0, 0, 0, 0, 0]);
   expect([filled(255, 127, null)[1], filled(0, 128, null)[1]]).toEqual([0, 255]);
   for (const part of [sel(255, 0), sel(255, 254)]) expect(filled(255, 0, part)).toEqual([false, 255, 90, 90, 90, 90]);
+  // (Delete with all of the picture selected: the same as black; with a part, that part)
+  const cleared = (s: Selection) => { const m = mask(0, 0, 4, 1, 255, 90); clearMaskArea(m, s); return [m.fill, ...row(m, 0, 4)]; };
+  expect([cleared(sel(255, 255)!), cleared(sel(255, 0)!)]).toEqual([[0, 0, 0, 0, 0], [255, 0, 90, 90, 90]]);
 });

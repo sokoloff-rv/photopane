@@ -2,6 +2,7 @@ import { Layer, TextData, CharStyle, StyleRun } from './layer';
 export type { CharStyle, StyleRun };
 import { createCanvas, ctx2d, Rect } from './util';
 import { css } from './color';
+import { quadBounds, rectQuad } from './geom';
 import { isGoogleFamily, isGoogleLoaded, ensureGoogleFont } from './gfonts';
 
 export const COMMON_FONTS = [
@@ -368,6 +369,16 @@ export function retryStandIns() {
   for (const font of [...standIn]) void ensureGoogleFont(font).then(ok => { if (ok) standIn.delete(font); });
 }
 
+/**
+ * The canvas a type layer is drawn on (`r`): all of the text's frame, a box however little of it the letters take, with
+ * a margin of `pad` for what reaches past it (`at`), as the text's matrix `m`, if it has one, takes that.
+ */
+function textCanvas(t: TextData, lay: TextLayout): { pad: number; at: Rect; m: DOMMatrix | null; r: Rect } {
+  const pad = Math.ceil(Math.max(t.size, ...getRuns(t).map(r => r.s.size)) * 0.6), f = lay.frame, m = textMatrix(t, lay);
+  const at = { x: Math.floor(f.x) - pad, y: Math.floor(f.y) - pad, w: Math.ceil(f.w) + pad * 2, h: Math.ceil(f.h) + pad * 2 };
+  return { pad, at, m, r: m ? quadBounds(rectQuad(at).map(p => new DOMPoint(p.x, p.y).matrixTransform(m))) : at };
+}
+
 export function renderTextLayer(l: Layer) {
   const t = l.text;
   if (!t) return;
@@ -382,11 +393,7 @@ export function renderTextLayer(l: Layer) {
     });
   }
   t.psdPixels = false;
-  const lay = layoutText(t);
-  const maxSize = Math.max(t.size, ...getRuns(t).map(r => r.s.size));
-  const pad = Math.ceil(maxSize * 0.6);
-  const f = lay.frame;
-  const c = createCanvas(Math.ceil(f.w) + pad * 2, Math.ceil(f.h) + pad * 2);
+  const lay = layoutText(t), f = lay.frame, { pad, at, m, r } = textCanvas(t, lay);
   const ox = f.x - Math.floor(f.x), oy = f.y - Math.floor(f.y);
   /** Draw the glyphs in the upright frame canvas coordinates (frame origin at pad + sub-pixel offset). */
   const paint = (g: CanvasRenderingContext2D) => {
@@ -411,18 +418,11 @@ export function renderTextLayer(l: Layer) {
       }
     }
   };
-  const lx = Math.floor(f.x) - pad, ly = Math.floor(f.y) - pad;
-  const m = textMatrix(t, lay);
-  if (!m) { paint(ctx2d(c)); l.content.replace(c, lx, ly); l.touch(); return; }
+  const c = createCanvas(r.w, r.h), cg = ctx2d(c);
   // transformed text: draw the glyph outlines through the text matrix (stays crisp when scaled or rotated)
-  const pts = [[lx, ly], [lx + c.width, ly], [lx + c.width, ly + c.height], [lx, ly + c.height]].map(([x, y]) => new DOMPoint(x, y).matrixTransform(m));
-  const x0 = Math.floor(Math.min(...pts.map(p => p.x))), y0 = Math.floor(Math.min(...pts.map(p => p.y)));
-  const x1 = Math.ceil(Math.max(...pts.map(p => p.x))), y1 = Math.ceil(Math.max(...pts.map(p => p.y)));
-  const out = createCanvas(Math.max(1, x1 - x0), Math.max(1, y1 - y0));
-  const og = ctx2d(out);
-  og.setTransform(new DOMMatrix().translate(-x0, -y0).multiply(m).translate(lx, ly));
-  paint(og);
-  l.content.replace(out, x0, y0);
+  if (m) cg.setTransform(new DOMMatrix().translate(-r.x, -r.y).multiply(m).translate(at.x, at.y));
+  paint(cg);
+  l.content.replace(c, r.x, r.y);
   l.touch();
 }
 
@@ -432,8 +432,19 @@ export function renderTextLayer(l: Layer) {
  * rotation, skew, mirroring and non-uniform scale stay in the text matrix.
  */
 export function transformText(l: Layer, M: DOMMatrix) {
-  const t = l.text;
-  if (!t) return;
+  if (!l.text) return;
+  transformData(l.text, M);
+  renderTextLayer(l);
+}
+
+/** The canvas transformText would draw this text on, found without drawing it. */
+export function transformedTextCanvas(t: TextData, M: DOMMatrix): Rect {
+  const to: TextData = JSON.parse(JSON.stringify(t));
+  transformData(to, M);
+  return textCanvas(to, layoutText(to)).r;
+}
+
+function transformData(t: TextData, M: DOMMatrix) {
   const P = textPivot(t);
   const L = t.tf?.m ?? [1, 0, 0, 1];
   // L' = A·L (DOMMatrix order: x' = a·x + c·y, y' = b·x + d·y)
@@ -460,5 +471,4 @@ export function transformText(l: Layer, M: DOMMatrix) {
   // place the anchor so that the pivot lands on its transformed position
   if (t.box) { t.ax = MP.x - dx; t.ay = MP.y - dy; }
   else { t.ax = MP.x; t.ay = MP.y - baselineOffset(t); }
-  renderTextLayer(l);
 }

@@ -154,7 +154,7 @@ export function registerCommands(app: App) {
     if (target.isMask && fillWholeMask(s, d.selection, gray(color))) { target.layer.touch(); done(bg ? 'cmd.fillBg' : 'cmd.fill'); return; }
     const buf = createCanvas(d.width, d.height);
     const g = ctx2d(buf);
-    g.fillStyle = target.isMask ? `rgba(255,255,255,${(color.r * .299 + color.g * .587 + color.b * .114) / 255})` : css(color);
+    g.fillStyle = target.isMask ? `rgba(255,255,255,${gray(color) / 255})` : css(color);
     g.fillRect(0, 0, d.width, d.height);
     if (d.selection) { g.globalCompositeOperation = 'destination-in'; g.drawImage(d.selection.mask, 0, 0); }
     const sg = s.ctx;

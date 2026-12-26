@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, dialog } from './helpers';
+import { test, expect, dialog, clickAt } from './helpers';
 import { standIn } from './cloudstub';
 
 /**
@@ -245,5 +245,124 @@ test.describe('Content-Aware goes on from the opaque picture, not from what is h
     await app.evaluate(() => { const pp = window.__photopane; pp.app.doc!.layers[0].opacity = 0.9; pp.app.doc!.layers[0].touch(); pp.app.commit('h.layerProps'); });
     await crop(app, WHERE[0][1], 'content');
     expect(Math.abs(await least(app) - 230)).toBeLessThanOrEqual(1);
+  });
+});
+
+test.describe('Content-Aware goes on from what lies under a caption, not from its letters (Solo #13166)', () => {
+  /** Magenta letters 40 px high from (x, y) on: no colour of the picture comes near theirs. */
+  async function caption(page: Page, x: number, y: number, text = 'WORDS') {
+    await page.evaluate(() => { const pp = window.__photopane; pp.app.fg = { r: 255, g: 0, b: 255 }; void pp.setTool('text', { size: 40 }); });
+    await clickAt(page, x, y);
+    await page.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await page.keyboard.type(text);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  }
+  /** A photo of 300 × 200 in greens, darker to the right, with a grain. */
+  const photo = (page: Page) => page.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 300, height: 200 });
+    const l = pp.app.doc!.layers[0], px = l.content.ctx.createImageData(300, 200);
+    for (let i = 0; i < 60000; i++) { const x = i % 300, y = Math.floor(i / 300), n = (x * 7 + y * 13 + (x * y) % 11) % 17; px.data.set([20 + n, 170 - x / 4 + n, 60 + y / 5 + n, 255], i * 4); }
+    l.content.ctx.putImageData(px, 0, 0);
+    l.content.markDirty({ x: 0, y: 0, w: 300, h: 200 }); l.touch(); pp.app.commit('h.layerProps');
+    await pp.settle();
+  });
+  /** How many pixels of the new layer, the lowest one, are nearer the letters' colour than the photo's; and the picture's least opaque pixel. */
+  const letters = (page: Page) => page.evaluate(() => {
+    const pp = window.__photopane, p = pp.pixels({ layer: pp.layers()[0].id }).data, all = pp.pixels().data;
+    let n = 0, least = 255;
+    for (let i = 0; i < p.length; i += 4) { if (p[i + 3] && p[i] > p[i + 1]) n++; least = Math.min(least, all[i + 3]); }
+    return { layer: pp.layers()[0].name, letters: n, least };
+  });
+  const CLEAN = { layer: 'Content-Aware Fill', letters: 0, least: 255 };
+  /** The local models stood in for by one that gives back what it is shown, the area in its mean colour; `window.__shown`: how many letters' pixels it was shown. */
+  const model = (page: Page, id: 'migan' | 'lama') => page.evaluate(id => {
+    const pp = window.__photopane, w = window as any;
+    pp.stubModels();
+    w.__shown = 0; w.__runs = 0;
+    pp.app.settings.ai = { ...pp.app.settings.ai, fillMethod: id };
+    pp.internals.ortclient.setWorkerFactory(() => {
+      const me = {
+        onmessage: null as ((e: { data: unknown }) => void) | null, onerror: null,
+        postMessage(req: { id: number; kind: string; inputs?: { type: string; dims: number[]; data: ArrayBuffer }[] }) {
+          let outputs: unknown[] | undefined;
+          if (req.inputs) {
+            const { type, dims, data } = req.inputs[0], P = 512 * 512, k = type === 'uint8' ? 1 : 255;
+            const out = (type === 'uint8' ? new Uint8Array(data) : new Float32Array(data)).map((v: number) => v * k);
+            w.__runs++;
+            for (let i = 0; i < P; i++) if (out[i] > out[P + i]) w.__shown++;
+            outputs = [{ name: 'output', type, dims, data: out.buffer }];
+          }
+          setTimeout(() => me.onmessage?.({ data: { id: req.id, ok: true, outputs } }), 0);
+        },
+        terminate() {},
+      };
+      return me as unknown as Worker;
+    });
+  }, id);
+
+  const RIGHT = { x: 0, y: 0, w: 390, h: 200 }, ROUND = { x: -50, y: -40, w: 420, h: 280 };
+  for (const method of ['patch', 'migan', 'lama'] as const) {
+    test(`near the edge, and past it: no letters in the new area, the photo and the caption as they were (${method})`, async ({ app }) => {
+      if (method !== 'patch') await model(app, method);
+      for (const [what, x] of [['near the edge', 140], ['past the edge', 210]] as const) {
+        await photo(app);
+        await caption(app, x, 110);
+        for (const rect of [RIGHT, ROUND]) {
+          await plain(app, rect);
+          if (method !== 'patch') {
+            // (the first time the model is asked about)
+            const ok = dialog(app).locator('.dlg-foot .btn.primary');
+            void ok.click({ timeout: 4000 }).catch(() => {});
+          }
+          await crop(app, rect, 'content');
+          expect(await against(app), what).toEqual(NONE);
+          expect(await letters(app), what).toEqual(CLEAN);
+          await undo(app);
+        }
+      }
+      if (method !== 'patch') expect(await app.evaluate(() => [(window as any).__shown, (window as any).__runs > 0])).toEqual([0, true]);
+    });
+  }
+
+  test('in a group with the photo, with a shadow and a picture clipped to it; resized after that, no line along the join', async ({ app }) => {
+    const whole = await opaque(app);
+    await photo(app);
+    await caption(app, 210, 110);
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.setLayer(undefined, { effects: { dropShadow: [{ enabled: true, distance: 6, size: 12 }] } });
+      await pp.addLayer({ name: 'Red', fill: '#ff0000', clipped: true });
+      const d = pp.app.doc!;
+      d.picked = new Set(d.layers.map(l => l.id));
+      await pp.run('groupLayers');
+    });
+    expect(await app.evaluate(() => window.__photopane.layers().map(l => [l.depth, l.kind, l.clipped]))).toEqual([[0, 'group', false], [1, 'raster', false], [1, 'text', false], [1, 'raster', true]]);
+    await plain(app, ROUND);
+    await crop(app, ROUND, 'content');
+    expect(await against(app)).toEqual(NONE);
+    expect(await letters(app)).toEqual(CLEAN);
+    for (const w of [300, 633]) {
+      await resize(app, w);
+      expect(await least(app), `${w} px wide`).toBeGreaterThanOrEqual(whole);
+      await undo(app);
+    }
+  });
+
+  test('a hidden caption changes nothing; a picture of nothing but type goes on as it is', async ({ app }) => {
+    await photo(app);
+    await crop(app, RIGHT, 'content');
+    const bare = await app.evaluate(() => { const pp = window.__photopane; const p = pp.pixels().data; (window as any).bare = p; return p.length; });
+    await undo(app);
+    await caption(app, 140, 110);
+    await app.evaluate(() => window.__photopane.setLayer(undefined, { visible: false }));
+    await crop(app, RIGHT, 'content');
+    expect(await app.evaluate(() => { const p = window.__photopane.pixels().data, b = (window as any).bare as Uint8ClampedArray; let n = 0; for (let i = 0; i < b.length; i++) if (p[i] !== b[i]) n++; return [p.length, n]; })).toEqual([bare, 0]);
+
+    await app.evaluate(() => window.__photopane.newDocument({ width: 200, height: 60, background: null }));
+    await caption(app, 2, 45, '\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588');
+    await crop(app, { x: 0, y: 0, w: 230, h: 60 }, 'content');
+    expect((await letters(app)).letters).toBeGreaterThan(0);
   });
 });

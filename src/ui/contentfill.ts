@@ -222,13 +222,33 @@ export async function contentAwareFillSelection(opacity: number, method: FillMet
 }
 
 /**
+ * The picture without its type layers (and what is clipped to them). Null with none seen, or nothing but them: it goes
+ * on as it is.
+ */
+function withoutType(d: Doc): Uint8ClampedArray | null {
+  const type = d.layers.filter(l => l.kind === 'text' && l.visible);
+  if (!type.length) return null;
+  try {
+    for (const l of type) l.visible = false;
+    d.invalidate();
+    const px = readRegion(d.composite(), 0, 0, d.width, d.height);
+    for (let i = 3; i < px.length; i += 4) if (px[i]) return px;
+    return null;
+  } finally {
+    for (const l of type) l.visible = true;
+    d.invalidate();
+  }
+}
+
+/**
  * Crop with «Extend: content-aware»: the area the crop added around the picture is filled from the picture, on a
  * new layer under the others (as «Extend: background color» puts its colour there). `inner` is where the old
- * picture is in the cropped document.
+ * picture is in the cropped document. A caption is no part of what goes on: the area is filled from what lies under it
+ * (pieces of its letters were repeated there), and it stays over the area where it reaches past the old edge.
  */
 export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod) {
   const W = d.width, H = d.height;
-  const img = readRegion(d.composite(), 0, 0, W, H);
+  const noType = withoutType(d), img = noType ?? readRegion(d.composite(), 0, 0, W, H);
   // half transparent pixels (a shadow or a glow that falls past the edge, a soft edge) are no picture to go on from: the
   // area came out as transparent as they are. Unless most of the picture is so (a photo at 90 % opacity). (A picture
   // resized can have 254 here and there)
@@ -276,6 +296,8 @@ export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod)
   for (let i = 0; i < W * H; i++) wanted[i] = +(wanted[i] === 1 && res.hole[i] !== 1);
   goOnOver(wanted, out, W, H);
   for (let i = 0; i < W * H; i++) if (!wanted[i]) out[i * 4 + 3] = 0;
+  // (the picture as it is seen, where the layer goes on under it)
+  const was = noType ? readRegion(d.composite(), 0, 0, W, H) : out;
   const l = new Layer('raster', t('layers.contentFill'), W, H);
   const filled = new ImageData(out as Uint8ClampedArray<ArrayBuffer>, W, H);
   l.content.ctx.putImageData(filled, 0, 0);
@@ -289,7 +311,7 @@ export async function extendWithContent(d: Doc, inner: Rect, method: FillMethod)
   for (let i = 0; i < W * H; i++) {
     if (wanted[i] !== 2) continue;
     const p = i * 4;
-    if (now[p] !== out[p] || now[p + 1] !== out[p + 1] || now[p + 2] !== out[p + 2] || now[p + 3] !== 255) { out[p + 3] = 0; shows = true; }
+    if (now[p] !== was[p] || now[p + 1] !== was[p + 1] || now[p + 2] !== was[p + 2] || now[p + 3] !== 255) { out[p + 3] = 0; shows = true; }
   }
   if (!shows) return;
   l.content.ctx.putImageData(filled, 0, 0);

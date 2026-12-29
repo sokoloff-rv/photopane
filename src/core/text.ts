@@ -262,6 +262,17 @@ export function baselineOffset(t: TextData): number {
 }
 
 /* ---------------- text transform ---------------- */
+/**
+ * How much of a text matrix ([a, b, c, d]) is the type's size: the height it gives the letters, measured across the
+ * baseline. It belongs in the type size, so that the size field says how large the letters are; the turn, the slant,
+ * mirroring and a stretch along the baseline are left to the matrix. 1 (nothing to take out) where the type of size
+ * `size` would come out smaller than a pixel: letters that small are not measured exactly.
+ */
+export function sizeInMatrix([a, b, c, d]: readonly number[], size: number): number {
+  const along = Math.hypot(a, b), s = along > 1e-9 ? Math.abs(a * d - b * c) / along : 0;
+  return s * size >= 1 && Math.abs(s - 1) > 1e-6 ? s : 1;
+}
+
 /** Pivot of the text transform in document coordinates. */
 export function textPivot(t: TextData, lay?: TextLayout): { x: number; y: number } {
   if (t.box) return { x: t.ax + (t.tf?.dx ?? 0), y: t.ay + (t.tf?.dy ?? 0) };
@@ -428,8 +439,8 @@ export function renderTextLayer(l: Layer) {
 
 /**
  * Apply a document-space affine transform to a type layer while keeping the text editable
- * (free transform / rotate / flip on type). Uniform scale is baked into the font sizes;
- * rotation, skew, mirroring and non-uniform scale stay in the text matrix.
+ * (free transform / rotate / flip on type). The scale of the letters' height is baked into the font sizes;
+ * rotation, skew, mirroring and a stretch along the baseline stay in the text matrix (see sizeInMatrix).
  */
 export function transformText(l: Layer, M: DOMMatrix) {
   if (!l.text) return;
@@ -455,10 +466,9 @@ function transformData(t: TextData, M: DOMMatrix) {
   let dx = t.tf?.dx ?? 0, dy = t.tf?.dy ?? 0;
   t.psdPixels = false;
   delete t.psdFrame;
-  // bake a uniform scale (rotation / reflection with equal axes) into the type size, as the size field shows it
-  const s = Math.sqrt(Math.abs(a * d - b * c));
-  const ortho = s > 1e-6 && Math.abs((a * a + b * b) / (s * s) - 1) < 1e-3 && Math.abs((c * c + d * d) / (s * s) - 1) < 1e-3 && Math.abs((a * c + b * d) / (s * s)) < 1e-3;
-  if (ortho && Math.abs(s - 1) > 1e-6) {
+  // the scale goes into the type size, as the size field shows it
+  const s = sizeInMatrix([a, b, c, d], Math.min(t.size, ...(t.runs ?? []).map(r => r.s.size)));
+  if (s !== 1) {
     const r2 = (v: number) => Math.round(v * 1000) / 1000;
     t.size = r2(t.size * s);
     if (t.runs) t.runs.forEach(r => { r.s.size = r2(r.s.size * s); });

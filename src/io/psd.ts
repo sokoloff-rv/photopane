@@ -10,7 +10,7 @@ import { RGB, BLACK } from '../core/color';
 import { createCanvas, ctx2d, uid } from '../core/util';
 import { linkGroups } from '../core/links';
 import type { FontNeed } from '../core/fonts';
-import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot } from '../core/text';
+import { baselineOffset, fontAvailable, getRuns, setRuns, baseStyle, textPivot, sizeInMatrix } from '../core/text';
 import { validPpi } from './resolution';
 import { rgbIcc } from '../core/colormgmt';
 import { exifFromTiff, exifToTiff } from './exif';
@@ -364,10 +364,11 @@ function textFrom(l: PsdLayer): TextData | null {
   const psRuns = tx.styleRuns || [];
   const ps = { ...(tx.paragraphStyle || {}), ...(tx.paragraphStyleRuns?.[0]?.style || {}) };
   const tr = tx.transform || [1, 0, 0, 1, l.left || 0, l.top || 0];
-  // a plain uniform scale is folded into the font size; rotation / skew / non-uniform scale is kept as a matrix
+  // the scale of the letters' height is folded into the font size; rotation, skew and a stretch are kept as a matrix
   const uniform = Math.abs(tr[1]) < 1e-4 && Math.abs(tr[2]) < 1e-4 && Math.abs(tr[0] - tr[3]) < 1e-4;
-  const scale = uniform ? (Math.abs(tr[3]) || 1) : 1;
   const baseFontSize = (tx.style?.fontSize ?? psRuns.find(r => r.style.fontSize)?.style.fontSize) ?? 12;
+  const scale = uniform ? (Math.abs(tr[3]) || 1) : sizeInMatrix(tr, Math.min(baseFontSize, ...psRuns.map(r => r.style.fontSize ?? baseFontSize)));
+  const matrix = [tr[0] / scale, tr[1] / scale, tr[2] / scale, tr[3] / scale] as [number, number, number, number];
   /** PSD character style (base style + run overrides) → our style. */
   const charStyle = (over: any): CharStyle => {
     const st = { ...(tx.style || {}), ...(over || {}) };
@@ -396,16 +397,18 @@ function textFrom(l: PsdLayer): TextData | null {
     const [bl, bt, br, bb] = tx.boxBounds;
     td.box = { w: (br - bl) * scale, h: (bb - bt) * scale };
     td.ax = tr[4] + bl * scale; td.ay = tr[5] + bt * scale;
-    if (!uniform) td.tf = { m: [tr[0], tr[1], tr[2], tr[3]], dx: -bl, dy: -bt };
+    if (!uniform) td.tf = { m: matrix, dx: -bl * scale, dy: -bt * scale };
   } else {
     // point text: the transform origin is the baseline of the first line at the alignment point
     td.ax = tr[4];
     td.ay = tr[5] - baselineOffset(td);
-    if (!uniform) td.tf = { m: [tr[0], tr[1], tr[2], tr[3]], dx: 0, dy: 0 };
+    if (!uniform) td.tf = { m: matrix, dx: 0, dy: 0 };
   }
   const bb = tx.bounds;
   if (bb) td.psdFrame = { x: tr[4] + bb.left.value * scale, y: tr[5] + bb.top.value * scale, w: (bb.right.value - bb.left.value) * scale, h: (bb.bottom.value - bb.top.value) * scale };
-  else if (l.right !== undefined) td.psdFrame = { x: l.left || 0, y: l.top || 0, w: (l.right || 0) - (l.left || 0), h: (l.bottom || 0) - (l.top || 0) };
+  // (a file without the text's own bounds, as PhotoPane writes it: the frame is worked out as while the text is edited.
+  // The rectangle of the layer's pixels is no frame: it is around the text as it lies turned and scaled already, with
+  // room to spare, and turned and scaled once more it lay beside the text)
   return td;
 }
 

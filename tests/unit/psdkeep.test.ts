@@ -534,3 +534,20 @@ describe('contours written with layer effects', () => {
     expect(psdEffects(save(open(withSatin({ name: '', curve: [] }))), 'S')?.satin?.contour).toEqual(LINEAR);
   });
 });
+
+describe('gradients written with layer effects', () => {
+  it('a gradient overlay and a gradient stroke say where their middle is, one or several of them', () => {
+    const d = open(psdFile()), fx = d.layers[1].effects;
+    const over = () => ({ ...defaultEffect('gradientOverlay'), enabled: true }), stroke = () => ({ ...defaultEffect('stroke'), enabled: true, fill: 'gradient' as const });
+    const centred = { offset: { x: 0, y: 0 }, dither: false };
+    fx.gradientOverlay = [over()]; fx.stroke = [stroke()];
+    let e = psdEffects(save(d))!;
+    expect(e.gradientOverlay).toMatchObject([centred]);
+    expect(e.stroke).toMatchObject([{ gradient: centred }]);
+    // (several of a kind are written in a block of their own)
+    fx.gradientOverlay.push(over()); fx.stroke.push(stroke());
+    e = psdEffects(save(d))!;
+    expect(e.gradientOverlay).toMatchObject([centred, centred]);
+    expect(e.stroke).toMatchObject([{ gradient: centred }, { gradient: centred }]);
+  });
+});

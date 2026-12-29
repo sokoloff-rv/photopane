@@ -115,6 +115,12 @@ function glowFillTo(g: { color: RGB; fileGradient?: KeptGradient }) {
   const k = keptGradient(g);
   return k ? { gradient: k.gradient as any, ...(k.method ? { interpolationMethod: k.method as any } : {}) } : { color: colorTo(g.color) };
 }
+/**
+ * Written with a gradient overlay and a gradient stroke, as other programs' files have it with every one of them: how
+ * far the gradient's middle is moved (not at all) and that it is not dithered.
+ */
+const CENTRED = { offset: { x: 0, y: 0 }, dither: false };
+
 /** The linear contour, written with the glows and shadows as their files have it. */
 const LINEAR = { name: 'Linear', curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
 const isLinear = (c: { curve: { x: number; y: number }[] }) => c.curve.length === 2 && c.curve.every(p => p.x === p.y) && c.curve[0].x === 0 && c.curve[1].x === 255;
@@ -271,7 +277,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
     // (its color kept with a gradient too, for when it is made a color stroke again)
     color: colorTo(s.color),
     ...(s.fill === 'gradient'
-      ? { fillType: 'gradient' as const, gradient: { ...gradientTo(s.gradient), style: s.gradient.type, angle: s.gradient.angle, scale: s.gradient.scale / 100, reverse: s.gradient.reverse, align: true } }
+      ? { fillType: 'gradient' as const, gradient: { ...gradientTo(s.gradient), style: s.gradient.type, angle: s.gradient.angle, scale: s.gradient.scale / 100, reverse: s.gradient.reverse, align: true, ...CENTRED } }
       : { fillType: 'color' as const }),
   }));
   const [sa] = toWrite([fx.satin]);
@@ -293,7 +299,7 @@ function effectsTo(fx: LayerEffects): LayerEffectsInfo | undefined {
   const go = toWrite(fx.gradientOverlay);
   if (go.length) e.gradientOverlay = go.map(g => ({
     ...shown(g), opacity: g.opacity, angle: g.angle, type: g.type, reverse: g.reverse, scale: g.scale / 100,
-    blendMode: TO_PSD[g.blend], align: true, gradient: gradientTo(g),
+    blendMode: TO_PSD[g.blend], align: true, gradient: gradientTo(g), ...CENTRED,
   }));
   if (!Object.keys(e).length) return undefined;
   // (all turned off together: the file's switch for all of a layer's effects)

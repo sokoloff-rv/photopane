@@ -91,6 +91,28 @@ export function psdEffects(bytes: Uint8Array, name?: string) {
   return (name ? layers.find(l => l.name === name) : layers[1])?.effects;
 }
 
+/**
+ * The older records of the layers' effects (lrFX) in a PSD, one for each layer that has effects: the numbers of each
+ * effect by the name it has there (dsdw, isdw: shadows; oglw, iglw: glows; bevl: the bevel, with its depth), in pixels.
+ */
+export function psdOlderEffects(bytes: Uint8Array): Record<string, { size: number; depth?: number }>[] {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), key = (o: number) => String.fromCharCode(...bytes.subarray(o, o + 4)), fixed = (o: number) => v.getInt32(o) / 65536;
+  const out: Record<string, { size: number; depth?: number }>[] = [];
+  for (let i = 0; i + 12 < bytes.length; i++) {
+    if (key(i) !== '8BIM' || key(i + 4) !== 'lrFX') continue;
+    const end = i + 12 + v.getUint32(i + 8), found: Record<string, { size: number; depth?: number }> = {};
+    // (two bytes of version, two of how many there are; then each with its length and its own version)
+    for (let o = i + 16; o + 12 < end && key(o) === '8BIM'; o += 12 + v.getUint32(o + 8)) {
+      const k = key(o + 4), d = o + 16;
+      if (k === 'bevl') found[k] = { size: fixed(d + 8), depth: fixed(d + 4) };
+      else if (k !== 'cmnS' && k !== 'sofi') found[k] = { size: fixed(d) };
+    }
+    out.push(found);
+    i = end - 1;
+  }
+  return out;
+}
+
 /** The mask of a PSD's layer of this name: where it lies and its value beyond that area (`defaultColor`), as the library reads it from the file. */
 export const psdMask = (bytes: Uint8Array, name: string) =>
   readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true }).children?.find(l => l.name === name)?.mask;

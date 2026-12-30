@@ -532,6 +532,27 @@ for (const h of infoHandlers) {
     }
   };
 }
+
+/**
+ * Beside the full record of a layer's effects a PSD has an older one (lrFX) with narrower limits: sizes up to 250 pixels,
+ * and the depth of a bevel in pixels too, from 1 to 250. The library writes the values of the full record there: a
+ * depth below 100 % came out under a pixel, a style enlarged with its picture may be larger than 250, and Photoshop said
+ * the layer could not be read. The values are kept within the limits there; the full record, which is the one read, has
+ * them as they are.
+ */
+const olderFx = infoHandlers.find(h => h.key === 'lrFX')!, writeOlderFx = olderFx.write;
+olderFx.write = (writer, target, ...rest) => {
+  const e = target.effects!, within = (px: number) => Math.min(250, px);
+  const small = <T extends { size?: { units: any; value: number } }>(f: T): T => (f.size ? { ...f, size: { ...f.size, value: within(f.size.value) } } : f);
+  const effects: LayerEffectsInfo = {
+    ...e, dropShadow: e.dropShadow?.map(small), innerShadow: e.innerShadow?.map(small),
+    outerGlow: e.outerGlow && small(e.outerGlow), innerGlow: e.innerGlow && small(e.innerGlow),
+    // (as files of other programs have it, the depth is the size times the share)
+    bevel: e.bevel && { ...small(e.bevel), strength: Math.max(1, within(Math.round((e.bevel.size?.value ?? 0) * (e.bevel.strength ?? 1)))) },
+  };
+  writeOlderFx(writer, { ...target, effects }, ...rest);
+};
+
 /** What a skipped block is noted as lost as (another one: 'unread'). */
 const SKIPPED_LOSS: Record<string, PsdLoss> = {
   SoLd: 'smartData', SoLE: 'smartData', PlLd: 'smartData', lnk2: 'smartData', FEid: 'smartData',

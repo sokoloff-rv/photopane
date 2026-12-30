@@ -6,7 +6,7 @@
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { installFakeCanvas, pixelOf } from '../helpers/fakecanvas';
-import { psdFile, psdEffects, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
+import { psdFile, psdEffects, psdOlderEffects, psdGlow, psdGuides, psdResource, guidesResource, readGuidesResource, rawPsd, GLOW_GRADIENT, GLOW_NOISE } from '../helpers/psd';
 import { exifSegment, readExifSegment, jpegOf, jfifSegment, findExif, stripThumbTiff, overlappingIfdsTiff, STRIP_CAMERA } from '../helpers/exif';
 import { psdToDoc, docToPsd } from '../../src/io/psd';
 import { extractExif, insertExif, exifFromTiff, exifToTiff } from '../../src/io/exif';
@@ -549,5 +549,35 @@ describe('gradients written with layer effects', () => {
     e = psdEffects(save(d))!;
     expect(e.gradientOverlay).toMatchObject([centred, centred]);
     expect(e.stroke).toMatchObject([{ gradient: centred }, { gradient: centred }]);
+  });
+});
+
+describe('the older record of layer effects, written beside the full one', () => {
+  const older = (set: (fx: ReturnType<typeof open>['layers'][number]['effects']) => void) => {
+    const d = open(psdFile());
+    set(d.layers[1].effects);
+    const bytes = save(d);
+    return { older: psdOlderEffects(bytes)[0], full: psdEffects(bytes)! };
+  };
+
+  // (a depth under a pixel or over 250 there made Photoshop say the layer could not be read)
+  it('has the depth of a bevel in pixels, from 1 to 250, and the full record has it as it is set', () => {
+    for (const [depth, size, want] of [[57, 5, 3], [100, 4, 4], [1, 5, 1], [57, 0, 1], [1000, 250, 250], [150, 100, 150]]) {
+      const r = older(fx => Object.assign(fx.bevel, { enabled: true, depth, size }));
+      expect(r.older, `${depth} % of ${size} px`).toEqual({ bevl: { size, depth: want } });
+      expect(r.full.bevel).toMatchObject({ strength: depth / 100, size: { value: size } });
+    }
+  });
+
+  it('has no size over 250 pixels, as a style enlarged with its picture may be; the full record keeps it', () => {
+    const r = older(fx => {
+      fx.dropShadow = [{ ...defaultEffect('dropShadow'), enabled: true, size: 600 }];
+      fx.innerShadow = [{ ...defaultEffect('innerShadow'), enabled: true, size: 251 }];
+      Object.assign(fx.outerGlow, { enabled: true, size: 400 });
+      Object.assign(fx.innerGlow, { enabled: true, size: 249 });
+      Object.assign(fx.bevel, { enabled: true, size: 700, depth: 10 });
+    });
+    expect(r.older).toEqual({ dsdw: { size: 250 }, isdw: { size: 250 }, oglw: { size: 250 }, iglw: { size: 249 }, bevl: { size: 250, depth: 70 } });
+    expect([r.full.dropShadow![0].size, r.full.innerShadow![0].size, r.full.outerGlow!.size, r.full.innerGlow!.size, r.full.bevel!.size].map(s => s!.value)).toEqual([600, 251, 400, 249, 700]);
   });
 });

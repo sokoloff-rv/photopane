@@ -92,3 +92,33 @@ test('type of a PSD PhotoPane saved stays in its place when the alignment it has
   const now = await words(app);
   now.ink.forEach((v, i) => expect(Math.abs(v - was.ink[i]), `side ${i}: ${was.ink} → ${now.ink}`).toBeLessThanOrEqual(1));
 });
+
+// (it was read as not turned, and a click on it began a new text beside it)
+test('type upside down in a PSD PhotoPane saved is found by a click on its letters', async ({ app }) => {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 700, height: 400, background: '#ffffff' });
+    await pp.setTool('text', { font: 'Arial', size: 100 });
+    pp.app.viewport.setZoom(0.8);
+    await pp.settle();
+  });
+  await clickAt(app, 60, 150);
+  await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+  await app.keyboard.type('HELLO');
+  await app.keyboard.press('Escape');
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  await app.evaluate(async () => { const pp = window.__photopane; await pp.run('rot180'); await pp.settle(); });
+  const was = await words(app);
+  expect(was.ink[0], 'turned with the picture, it is at the right').toBeGreaterThan(250);
+  for (const [fx, fy] of [[0.1, 0.5], [0.9, 0.5]]) {
+    await reopen(app);
+    const w = await words(app);
+    expect(w).toMatchObject({ layers: 2, asInFile: true, ink: was.ink });
+    const [x0, y0, x1, y1] = w.ink;
+    await clickAt(app, x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    expect(await app.evaluate(() => { const d = window.__photopane.app.doc!; return [d.layers.length, d.active?.text?.text]; }), `a click at ${fx} of its width`).toEqual([2, 'HELLO']);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  }
+});

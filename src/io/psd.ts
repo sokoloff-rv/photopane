@@ -365,7 +365,9 @@ function textFrom(l: PsdLayer): TextData | null {
   const ps = { ...(tx.paragraphStyle || {}), ...(tx.paragraphStyleRuns?.[0]?.style || {}) };
   const tr = tx.transform || [1, 0, 0, 1, l.left || 0, l.top || 0];
   // the scale of the letters' height is folded into the font size; rotation, skew and a stretch are kept as a matrix
-  const uniform = Math.abs(tr[1]) < 1e-4 && Math.abs(tr[2]) < 1e-4 && Math.abs(tr[0] - tr[3]) < 1e-4;
+  // (both scales less than nothing is type upside down)
+  // (both scales less than nothing is type upside down)
+  const uniform = tr[3] >= 0 && Math.abs(tr[1]) < 1e-4 && Math.abs(tr[2]) < 1e-4 && Math.abs(tr[0] - tr[3]) < 1e-4;
   const baseFontSize = (tx.style?.fontSize ?? psRuns.find(r => r.style.fontSize)?.style.fontSize) ?? 12;
   const scale = uniform ? (Math.abs(tr[3]) || 1) : sizeInMatrix(tr, Math.min(baseFontSize, ...psRuns.map(r => r.style.fontSize ?? baseFontSize)));
   const matrix = [tr[0] / scale, tr[1] / scale, tr[2] / scale, tr[3] / scale] as [number, number, number, number];

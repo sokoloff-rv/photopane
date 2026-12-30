@@ -144,6 +144,24 @@ describe('type in a PSD', () => {
     textQuad(again).forEach((p, i) => near([p.x, p.y], [textQuad(t)[i].x, textQuad(t)[i].y], 1));
   });
 
+  // (its two scales are the same, minus one: it was read as type not turned at all, larger or smaller, and was not found where it is)
+  it('upside down, a line or a paragraph, is read as turned, by its own size, and its frame is where its letters are', () => {
+    const h: M = [-0.5, 0, 0, -0.5], to = (x: number, y: number) => ({ x: 300 + h[0] * x, y: 100 + h[3] * y });
+    const line = psdToDoc(buf(file({ transform: [...h, 300, 100] })), 'x'), t = line.layers.find(l => l.kind === 'text')!.text!;
+    expect(t.size).toBeCloseTo(100, 6);
+    near(t.tf!.m, [-1, 0, 0, -1], 6);
+    // (the line begins at 300 and goes to the left, its letters hang down from 100)
+    const f = textQuad(t), xs = f.map(p => p.x), ys = f.map(p => p.y);
+    near([Math.max(...xs), Math.min(...xs)], [300, 300 - 5 * 100 * 0.6], 1);
+    expect((Math.min(...ys) + Math.max(...ys)) / 2).toBeGreaterThan(100);
+    const again = words(new Uint8Array(docToPsd(line))).text!;
+    near(again.tf!.m, [-1, 0, 0, -1], 4);
+    textQuad(again).forEach((p, i) => near([p.x, p.y], [f[i].x, f[i].y], 1));
+    const box = words(file({ transform: [...h, 300, 100], shapeType: 'box', boxBounds: [10, 20, 410, 220] })).text!;
+    expect([box.box!.w, box.box!.h]).toEqual([200, 100]);
+    textQuad(box).forEach((p, i) => { const w = [to(10, 20), to(410, 20), to(410, 220), to(10, 220)][i]; near([p.x, p.y], [w.x, w.y], 2); });
+  });
+
   it('a paragraph turned and squeezed keeps its box in its place', () => {
     const t = words(file({ transform: [...m, 100, 180], shapeType: 'box', boxBounds: [10, 20, 510, 220] })).text!;
     const to = (x: number, y: number) => ({ x: 100 + m[0] * x + m[2] * y, y: 180 + m[1] * x + m[3] * y });

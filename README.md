@@ -17,11 +17,11 @@
 
 ![A poster made of layers in PhotoPane: a photo of a hiker in the rain, a color layer with a mask, and editable text with layer styles](docs/screenshots/en/main.jpg)
 
-PhotoPane handles everything most people open a heavy photo editor for — fixing light and color, retouching, making clean cutouts, combining layers, and adding editable text — without the bloat. It opens layered Photoshop files, runs offline, and the installer is only about 9 MB on Windows and 18 MB on macOS. Your images stay on your computer and are never uploaded unless you explicitly run a cloud AI tool with your own API key.
+PhotoPane handles everything most people open a heavy photo editor for — fixing light and color, retouching, making clean cutouts, combining layers, and adding editable text — without the bloat. It opens layered Photoshop files, runs offline, and the installer is only about 9 MB on Windows and 20 MB on macOS. Your images stay on your computer and are never uploaded unless you explicitly run a cloud AI tool with your own API key.
 
 ## Why PhotoPane
 
-- **Lightweight and offline:** An installer of about 9 MB on Windows and 18 MB on macOS, starts fast, opens layered `.psd` files, and needs no account or subscription.
+- **Lightweight and offline:** An installer of about 9 MB on Windows and 20 MB on macOS, starts fast, opens layered `.psd` files, and needs no account or subscription.
 - **Live GPU adjustment chains:** Keep multiple adjustment and filter windows open at the same time — they stack into a live pipeline with a Before / After split and render smoothly on your graphics card.
 - **Local retouching and upscaling:** Content-Aware Fill (a classic algorithm or the MI-GAN and LaMa neural networks) and a built-in 2x/4x AI upscaler run directly on your machine with no cloud uploads required.
 - **True side-by-side Compare:** Split the workspace into two independent copies of your document, each with its own full history, synced pan/zoom, and automatic scale matching after upscaling.
@@ -72,7 +72,7 @@ Grab the latest release from the [Releases](https://github.com/sokoloff-rv/photo
 
 ## Privacy
 
-PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts come from Google's servers, and nothing is sent there until you agree: the font list is built into the app and makes no network requests. Once you agree (PhotoPane asks before the first download), picking a font, clicking Download all, or agreeing to download the fonts of a PSD you open sends Google your IP address and the name of the font. Downloaded fonts are kept on your device and work offline, and you can turn font downloads off again in Settings. Local AI models are downloaded from Hugging Face, also only after you agree; none of your images are sent there.
+PhotoPane requires no account and collects no telemetry or usage data. All your images are opened, edited, and saved locally on your computer. Google Fonts come from Google's servers, and nothing is sent there until you agree: the font list is built into the app and makes no network requests. Once you agree (PhotoPane asks before the first download), picking a font, clicking Download all, or agreeing to download the fonts of a PSD you open sends Google your IP address and the name of the font. Downloaded fonts are kept on your device and work offline, and you can turn font downloads off again in Settings. Local AI models are downloaded from Hugging Face, also only after you agree; none of your images are sent there. The desktop app asks GitHub at startup whether there is a new version; you can turn that off in Settings.
 
 Cloud AI features (Recraft, Bria, and, in the desktop app only, Topaz Labs) send images to the service you choose, using your own API key, only when you explicitly start them. Depending on the command, that's the image as you see it, the selected layers (or only the selected area), the selected area with the part of the image around it (Generative Fill) or the part inside the crop frame, together with your description, or the files you picked for batch processing; hidden layers are never sent. If other layers cover part of a selected layer, that part is sent too. Remove Background and, when nothing is selected, Enhance Quality send a visible layer whole, including what its mask hides and what lies past the edges of the canvas. The window tells you when a layer has parts like these.
 
@@ -81,7 +81,7 @@ The keys themselves are stored only on your device. A settings export leaves the
 <details>
 <summary><b>Building from source</b></summary>
 
-PhotoPane is written in plain TypeScript (no UI framework) using Canvas 2D, WebGL2 shaders, Web Workers, ONNX Runtime Web for local upscaling, and [Tauri 2](https://v2.tauri.app/) for the native desktop wrapper — which keeps the installers small: about 9 MB on Windows and 18 MB on macOS.
+PhotoPane is written in plain TypeScript (no UI framework) using Canvas 2D, WebGL2 shaders, Web Workers, ONNX Runtime Web for local upscaling, and [Tauri 2](https://v2.tauri.app/) for the native desktop wrapper — which keeps the installers small: about 9 MB on Windows and 20 MB on macOS.
 
 **Requirements:** Node.js 22+ (plus Rust 1.77+ and Tauri system dependencies for desktop builds).
 

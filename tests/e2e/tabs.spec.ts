@@ -253,6 +253,16 @@ for (const [what, use] of [
       if (move) expect(await at()).not.toEqual(was);
       else expect(await at()).toEqual(was);
     }] as [string, (app: Page) => Promise<unknown>]),
+  ['dragged with Move, given up with Esc,', async app => {
+    await app.evaluate(async () => { await window.__photopane.setTool('move'); await window.__photopane.settle(); });
+    const b = (await app.locator('.viewport').first().boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height / 2;
+    await app.mouse.move(x, y);
+    await app.mouse.down();
+    await app.mouse.move(x + 60, y + 40, { steps: 4 });
+    await app.keyboard.press('Escape');
+    await app.mouse.up();
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  }],
   // (a number typed in a window: the field was the last thing reached with the keyboard)
   ['blurred', async app => {
     await app.evaluate(() => { window.__photopane.app.run('gaussian'); });

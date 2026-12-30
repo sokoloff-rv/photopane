@@ -792,6 +792,7 @@ export class MoveTool extends Tool<MoveOpts> implements TabDragSource {
     for (const it of this.items) { it.s.x = it.x; it.s.y = it.y; }
     for (const l of this.wholeLayers()) touchAll(l);
     this.floats = []; this.fsel = null;
+    this.items = []; this.layers = [];
     this.start = null;
     (this as any)._d = null;
     // at once: a pane switch in Compare cancels the move, and the other picture becomes the current one

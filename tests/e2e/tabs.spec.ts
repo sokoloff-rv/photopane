@@ -260,7 +260,8 @@ for (const [what, use] of [
     await d.locator('input.slider-val').first().fill('4');
     await app.keyboard.press('Enter');
     await app.keyboard.press('Enter');
-    await expect(d).toHaveCount(0);
+    // (the blur of a large picture takes seconds without a video card)
+    await expect(d).toHaveCount(0, { timeout: 30_000 });
   }],
   ['given a gradient', async app => {
     await app.evaluate(() => { window.__photopane.app.setTool('gradient'); });

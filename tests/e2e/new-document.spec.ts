@@ -346,7 +346,8 @@ test.describe('New Document and the clipboard', () => {
 
   test('New from Clipboard with no picture in the clipboard says so', async ({ app }) => {
     await clipboard(app, { holds: 'text' });
-    await app.evaluate(() => window.__photopane.run('newFromClipboard'));
+    // (not waited for: on a slow machine its message, shown for three seconds, was gone by then)
+    await app.evaluate(() => { void window.__photopane.run('newFromClipboard'); });
     await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
     expect(await docCount(app)).toBe(0);
   });
@@ -395,7 +396,8 @@ test.describe('New Document and the clipboard', () => {
     await copyPart(app);
     // text copied in another program since
     await clipboard(app, { holds: 'text' });
-    await app.evaluate(() => window.__photopane.run('newFromClipboard'));
+    // (not waited for: on a slow machine its message, shown for three seconds, was gone by then)
+    await app.evaluate(() => { void window.__photopane.run('newFromClipboard'); });
     await expect.poll(() => toastText(app)).toContain('There is no image in the clipboard');
     expect(await docCount(app)).toBe(1);
 

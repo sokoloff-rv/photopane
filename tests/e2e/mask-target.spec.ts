@@ -136,7 +136,7 @@ test.describe('Delete with the mask chosen', () => {
       await app.keyboard.press('Control+z');
       await expect.poll(state, { message: `${how}, undone` }).toEqual({ layers: 1, mask: true, right: [0, 0, 0, 0] });
       expect(await wholeMask(app)).toEqual(mask);
-      expect(await target(app)).toEqual({ active: 'Background', mask: true, marked: 'mask' });
+      await expect.poll(() => target(app)).toEqual({ active: 'Background', mask: true, marked: 'mask' });
       await layerKept(app, id, before, `${how}, undone`);
       if (how !== 'Delete') continue;
       // (and Redo takes it away again)

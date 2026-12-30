@@ -499,9 +499,10 @@ function drawClipped(base: Layer, clips: Layer[], g: CanvasRenderingContext2D, W
     // there made opaque (the base itself while nothing has been drawn over it), within the part they reach, which then
     // takes the base's coverage once: in a blend mode a layer blends with that colour, and on a soft edge its own
     // colour does not show through what is not covered (a colour that changes nothing in its mode, black in Screen or
-    // white in Multiply, changes nothing there either). (From that one on though it does not reach the part put together by
-    // itself: the others are rounded there as in the whole picture)
-    const first = clips.findIndex((c, i) => (areas[i] || near) && compositeOp(c.blend) !== 'source-over');
+    // white in Multiply, changes nothing there either). For a part put together by itself it is asked of the whole
+    // picture which one that is, though it does not reach the part: the others are rounded there as in the whole picture
+    const meets = (c: Layer) => { const sp = space; space = whole?.sp ?? null; const a = pixelArea(W, H, [baseBox, reachOf(c, false)]); space = sp; return a; };
+    const first = clips.findIndex((c, i) => compositeOp(c.blend) !== 'source-over' && (near ? meets(c) : areas[i]));
     let reach: Box | null = null;
     for (const a of first < 0 ? [] : areas.slice(first)) {
       if (!a) continue;

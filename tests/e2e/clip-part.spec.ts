@@ -119,8 +119,9 @@ for (const [seed, styles] of [[1, 0.8], [2, 0.8], [3, 0.8], [4, 0.8], [5, 0.8], 
 
 // (the layers above one in a blend mode were drawn another way where that one does not reach: a level or two apart from the
 // whole picture, in a rectangle around the stroke)
-for (const styled of [true, false]) test(`a stroke beside a layer in a blend mode changes no level of the clipping mask around it${styled ? ', with a style' : ''}`, async ({ app }) => {
-  const apart = await app.evaluate(async styled => {
+// (nor may one that lies wholly beside the base, and shows nowhere, change how the others are drawn)
+for (const styled of [true, false]) for (const beside of [false, true]) test(`a stroke beside a layer in a blend mode${beside ? ' that does not meet the base' : ''} changes no level of the clipping mask around it${styled ? ', with a style' : ''}`, async ({ app }) => {
+  const apart = await app.evaluate(async ([styled, beside]) => {
     const pp = window.__photopane, app = pp.app, { newRasterLayer } = pp.internals, W = 640, H = 330;
     await pp.newDocument({ width: W, height: H, background: '#ffffff' });
     const d = app.doc!;
@@ -132,7 +133,7 @@ for (const styled of [true, false]) test(`a stroke beside a layer in a blend mod
     };
     const base = add(20, 20, 600, 290, 'rgba(37,142,211,.83)', false);
     if (styled) Object.assign(base.effects.stroke[0], { enabled: true, size: 5 });
-    add(30, 40, 60, 60, 'rgba(200,90,40,.7)', true).blend = 'multiply';
+    add(beside ? 0 : 30, 40, beside ? 12 : 60, 60, 'rgba(200,90,40,.7)', true).blend = 'multiply';
     add(30, 30, 580, 270, 'rgba(91,203,57,.37)', true).opacity = 0.61;
     const top = add(0, 0, W, H, 'transparent', false);
     app.commit('cmd.newLayer'); app.flushPending();
@@ -147,6 +148,6 @@ for (const styled of [true, false]) test(`a stroke beside a layer in a blend mod
     let worst = 0;
     for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
     return { part, worst };
-  }, styled);
+  }, [styled, beside] as const);
   expect(apart).toEqual({ part: true, worst: 0 });
 });

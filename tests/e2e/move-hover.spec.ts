@@ -462,6 +462,8 @@ test.describe('Move tool: Auto-Select default, hover layer highlight and accurat
 
     // linked, with only B selected: the one hovered brings the other along
     await app.evaluate(() => window.__photopane.run('linkLayers'));
+    // (a second click on the row so soon after the first is a double click, which renames)
+    await app.waitForTimeout(500);
     await row(app, 'B').click();
     await expect.poll(() => app.evaluate(() => window.__photopane.app.layersPanel.selected().map(l => l.name))).toEqual(['B']);
     const both = [{ x: 30, y: 30, w: 60, h: 50, hover: true }, { x: 170, y: 80, w: 70, h: 60, hover: true }];

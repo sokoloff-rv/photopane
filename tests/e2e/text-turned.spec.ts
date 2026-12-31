@@ -140,23 +140,39 @@ async function wideWord(app: Page) {
 }
 
 // (the frame was worked out by the font there is instead, narrower: a click on the letters past it began a new text)
-test('type of a PSD PhotoPane saved, whose font is not here, is found by all the letters seen', async ({ app }) => {
-  await wideWord(app);
-  await app.evaluate(() => { window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'No Such Font'; });
+for (const turned of [false, true]) test(`type of a PSD PhotoPane saved, whose font is not here, is found by all the letters seen${turned ? ', turned too' : ''}`, async ({ app }) => {
+  const make = async () => {
+    await wideWord(app);
+    if (turned) {
+      await app.evaluate(async () => { const pp = window.__photopane; await pp.run('freeTransform'); await pp.settle(); });
+      await field(app, 'Angle').fill('-10'); await field(app, 'Angle').press('Enter');
+      if (await app.evaluate(() => window.__photopane.transform()?.active)) await app.keyboard.press('Enter');
+      await expect.poll(() => app.evaluate(() => !!window.__photopane.transform()?.active)).toBe(false);
+    }
+    await app.evaluate(() => { window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'No Such Font'; });
+  };
+  await make();
   for (const fx of [0.03, 0.6, 0.97]) {
     await reopen(app);
     const later = app.getByRole('button', { name: 'Later', exact: true });
     if (await later.isVisible()) await later.click();
-    const w = await words(app), [x0, y0, x1, y1] = w.ink;
+    const w = await words(app), [x0, , x1] = w.ink;
     expect(w).toMatchObject({ layers: 2, asInFile: true });
     expect(x1 - x0, 'as wide as it was').toBeGreaterThan(600);
-    await clickAt(app, x0 + (x1 - x0) * fx, (y0 + y1) / 2);
+    // (a point on a letter there)
+    const [x, y] = await app.evaluate(at => {
+      const c = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.content, p = c.canvas.getContext('2d')!.getImageData(0, 0, c.w, c.h).data;
+      const ink: [number, number][] = [];
+      for (let x = 0; x < c.w; x++) for (let y = 0; y < c.h; y++) if (p[(y * c.w + x) * 4 + 3] > 200) ink.push([x + c.x, y + c.y]);
+      return ink.reduce((a, b) => (Math.abs(b[0] - at) < Math.abs(a[0] - at) ? b : a));
+    }, x0 + (x1 - x0) * fx);
+    await clickAt(app, x, y);
     await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
     expect(await app.evaluate(() => { const d = window.__photopane.app.doc!; return [d.layers.length, d.active?.text?.text]; }), `a click at ${fx} of its width`).toEqual([2, 'illustration']);
     await app.keyboard.press('Escape');
     await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
     // (what was edited is as the font here draws it: the file again)
-    if (fx < 0.9) { await wideWord(app); await app.evaluate(() => { window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'No Such Font'; }); }
+    if (fx < 0.9) await make();
   }
 });
 

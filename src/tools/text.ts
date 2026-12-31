@@ -61,6 +61,10 @@ const stylesOf = (l: Layer | null) => (l?.text ? JSON.stringify([getRuns(l.text)
 /** The same colour as far as the foreground colour can tell (it is kept in whole numbers). */
 const sameColor = (a: RGB, b: RGB) => Math.round(a.r) === Math.round(b.r) && Math.round(a.g) === Math.round(b.g) && Math.round(a.b) === Math.round(b.b);
 
+/** Whether layer l has any of its pixels within 4 of a document point. */
+const inkNear = (l: Layer, x: number, y: number) =>
+  l.content.ctx.getImageData(Math.floor(x - l.x) - 4, Math.floor(y - l.y) - 4, 9, 9).data.some((v, i) => i % 4 === 3 && v > 0);
+
 /**
  * Type tool. Text input goes through a hidden textarea (keyboard, IME, clipboard, selection offsets);
  * the caret and the selection are drawn on the canvas from our own layout, so they match characters of
@@ -110,8 +114,9 @@ export class TextTool extends Tool<TextOpts> {
       const p = toLocalPoint(l.text, x, y);
       const holds = (f: Rect | null) => !!f && p.x >= f.x - 4 && p.y >= f.y - 4 && p.x <= f.x + f.w + 4 && p.y <= f.y + f.h + 4;
       // (shown as the PSD has it, its letters may lie past that frame, laid out by the font there is: its own is not
-      // here, or came later. The box around the letters themselves, no more: another line may be right beside them)
-      if (holds(layoutText(l.text).frame) || (l.text.psdPixels && !l.text.tf && holds(layerBounds(l)))) return l;
+      // here, or came later. The box around the letters themselves, no more: another line may be right beside them.
+      // Around turned ones it is no box: a click right at a letter)
+      if (holds(layoutText(l.text).frame) || (l.text.psdPixels && (l.text.tf ? inkNear(l, x, y) : holds(layerBounds(l))))) return l;
     }
     return null;
   }

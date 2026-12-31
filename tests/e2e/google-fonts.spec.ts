@@ -633,6 +633,55 @@ test.describe('Google Fonts only with the user\'s consent', () => {
 
   });
 
+  // (WebKit went on measuring by the stand-in, narrower: the canvas the line was drawn on was too short, its last letters were cut off and saved so)
+  test('a line of a PSD whose font is downloaded as it is opened keeps its last letters when it is edited', async ({ app }) => {
+    // (a family of one style: with a second one added after it, WebKit looked the font up anew by itself)
+    const cors = { 'access-control-allow-origin': '*' };
+    await app.route('https://fonts.googleapis.com/**', r => r.fulfill({ status: 200, headers: cors, contentType: 'text/css; charset=utf-8', body: `@font-face {\n  font-family: 'Rubik Wet Paint';\n  font-style: normal;\n  font-weight: 400;\n  src: url(${fileOf('Rubik Wet Paint', 1)}) format('truetype');\n}\n` }));
+    await app.route('https://fonts.gstatic.com/**', r => r.fulfill({ status: 200, headers: cors, contentType: 'font/ttf', body: FONT }));
+    await app.evaluate(async () => {
+      const pp = window.__photopane;
+      await pp.newDocument({ width: 1200, height: 200, name: 'Card', background: null });
+      await pp.setTool('text', { font: 'Arial', size: 60 });
+      pp.app.viewport.setZoom(0.8);
+      await pp.settle();
+    });
+    const typing = () => app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    const left = async () => { await app.keyboard.press('Escape'); await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false); };
+    await clickAt(app, 40, 100);
+    await typing();
+    await app.keyboard.insertText('HAPPYNEWYEAR');
+    await left();
+    const file = await app.evaluate(async () => {
+      const pp = window.__photopane;
+      pp.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'Rubik Wet Paint';
+      for (const d of pp.app.docs) d.dirty = false;
+      return pp.exportBytes('psd');
+    });
+    // (opened as the first thing in the program started anew: nothing else has been measured since)
+    await app.reload();
+    await app.waitForFunction(() => !!window.__photopane);
+    await app.evaluate(b => window.__photopane.openFile(b, 'card.psd'), file);
+    await question(app).getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect.poll(() => registered(app, 'Rubik Wet Paint')).toBe(true);
+    await expect.poll(() => missing(app)).toEqual([]);
+    const ink = () => app.evaluate(() => {
+      const c = window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.content, p = c.canvas.getContext('2d')!.getImageData(0, 0, c.w, c.h).data;
+      let x0 = 1e9, x1 = -1, y = 0, n = 0;
+      for (let i = 3; i < p.length; i += 4) if (p[i] > 100) { const x = (i >> 2) % c.w; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y += Math.floor((i >> 2) / c.w); n++; }
+      return { x0: x0 + c.x, w: x1 - x0 + 1, y: y / n + c.y };
+    });
+    await app.evaluate(async () => { const pp = window.__photopane; pp.app.viewport.setZoom(0.8); await pp.setTool('text'); await pp.settle(); });
+    const was = await ink();
+    await clickAt(app, was.x0 + 10, was.y);
+    await typing();
+    await app.keyboard.press('End');
+    await app.keyboard.insertText('S');
+    await left();
+    // (thirteen boxes 60 px apart, each 54 px wide)
+    expect((await ink()).w).toBeGreaterThan(12 * 60 + 50);
+  });
+
   test('"Don\'t Allow" asked by "Download all" or by an opened PSD keeps nothing either: nothing is requested, and the next time asks again', async ({ app }) => {
     const out = outside(app);
     await families(app);

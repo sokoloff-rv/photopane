@@ -161,8 +161,8 @@ export function styleMetrics(s: CharStyle): { asc: number; desc: number } {
 }
 export function fontMetrics(t: TextData) { return styleMetrics(baseStyle(t)); }
 
-/** Forget cached metrics (after fonts were registered). */
-export function clearFontCaches() { metricsCache.clear(); }
+/** Forget cached metrics (after fonts were registered), and the canvas they are measured on: WebKit's keeps to the stand-in font it began with. */
+export function clearFontCaches() { metricsCache.clear(); measureCtx = null; }
 
 /** Is a font family installed? (compares text widths against generic fallbacks) */
 export function fontAvailable(family: string): boolean {

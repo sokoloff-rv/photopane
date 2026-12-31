@@ -338,7 +338,7 @@ test.describe('Ctrl+S: where the picture is written', () => {
   });
 
   test('Save As over the picture\'s own file waits for a Ctrl+S still being written, and ends with the newest picture', async ({ app }) => {
-    await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+    await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'picture.png'); }, await quartersFile(app, 64, 48));
     await slowFirstWrite(app, 'picture.png');
     await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
     await app.keyboard.press('Control+s');
@@ -361,7 +361,7 @@ test.describe('Ctrl+S: where the picture is written', () => {
   });
 
   test('a tab closed while its Ctrl+S is being written: Save, over its own file, writes after it, then the tab closes', async ({ app }) => {
-    await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), await quartersFile(app, 64, 48));
+    await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'picture.png'); }, await quartersFile(app, 64, 48));
     await slowFirstWrite(app, 'picture.png');
     await app.evaluate(() => window.__photopane.fillRect(undefined, { x: 0, y: 0, w: 3, h: 3 }, '#ffffff'));
     await app.keyboard.press('Control+s');
@@ -523,21 +523,13 @@ test.describe('Ctrl+S: where the picture is written', () => {
     await expect(dialog(app, 'PhotoPane').filter({ hasText: 'Save changes to the document "dropped" before closing?' })).toBeVisible();
   });
 
-  test('Save As under the picture\'s own name, or Ctrl+S, that fails leaves the file as it was: a picture with no changes stays saved', async ({ app }) => {
+  test('Ctrl+S that fails leaves the file as it was: a picture with no changes stays saved', async ({ app }) => {
     const png = await quartersFile(app, 64, 48);
     await app.evaluate(b => window.__photopane.openFile(b, 'picture.png'), png);
     await app.evaluate(() => { window.__photopane.file('picture.png')!.failWith = 'The disk is full'; });
     await app.keyboard.press('Control+s');
     await expect(app.locator('.toast.error')).toHaveText(['Error: The disk is full']);
-    await app.evaluate(() => { window.__photopane.file('picture.png')!.failWith = 'The disk is gone'; });
-    await app.keyboard.press('Control+Shift+s');
-    const save = dialog(app, 'Save As');
-    await save.getByRole('button', { name: 'PNG', exact: true }).click();
-    await save.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(app.locator('.toast.error').last()).toHaveText('Error: The disk is gone');
     expect(await writes(app, 'picture.png')).toBe(0);
-    await save.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(app.locator('.dlg')).toHaveCount(0);
     expect(await app.locator('.toast', { hasText: 'is empty now' }).count()).toBe(0);
     expect(b64((await memoryFile(app, 'picture.png'))!.bytes)).toBe(png);
     expect(await doc(app)).toMatchObject({ hasFile: true, dirty: false });

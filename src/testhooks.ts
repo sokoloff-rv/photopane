@@ -376,8 +376,8 @@ export function installTestHooks(app: App) {
     /** Files the app handed to the browser as downloads (where it has no file to write to), when `savePicker('none')`. */
     downloads: (): { name: string; bytes: Uint8Array }[] => downloads,
     /**
-     * What the system's "save as" window does: 'memory' gives a new file in memory under the suggested name (see
-     * `file()`), 'cancel' is the user closing it, 'none' is a browser without one (the app then downloads the file,
+     * What the system's "save as" window does: 'memory' gives the file of the suggested name in memory (see `file()`), one
+     * there is already, emptied and with a handle of its own, as a browser does, or a new one; 'cancel' is the user closing it, 'none' is a browser without one (the app then downloads the file,
      * which is caught in `downloads()` instead of reaching the disk).
      */
     savePicker(mode: 'memory' | 'cancel' | 'none') {
@@ -399,7 +399,10 @@ export function installTestHooks(app: App) {
       }
       w.showSaveFilePicker = async (opts: { suggestedName?: string }) => {
         if (mode === 'cancel') throw new DOMException('The user aborted a request.', 'AbortError');
-        return memoryFile(opts?.suggestedName || 'untitled').handle;
+        const name = opts?.suggestedName || 'untitled', f = memory.get(name);
+        if (!f) return memoryFile(name).handle;
+        f.bytes = new Uint8Array(0);
+        return { ...f.handle };
       };
     },
     /** The current document encoded as Export does, without any window. */

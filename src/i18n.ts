@@ -469,6 +469,7 @@ const D: Record<string, [string, string]> = {
   'fx.clear': ['Очистить', 'Clear'],
   'dlg.keepExif': ['Сохранить метаданные (дата, камера, GPS)', 'Keep metadata (date, camera, GPS)'],
   'dlg.noExif': ['в исходном файле нет метаданных', 'no metadata in the source file'],
+  'dlg.exifOverOwn': ['Если записать поверх исходного файла, его метаданные останутся.', 'If you replace the original file, it keeps its metadata.'],
   'dlg.exifKeptOwn': ['Метаданные файла (дата, камера, GPS) сохранятся', 'The file keeps its metadata (date, camera, GPS)'],
   'dlg.fmt.psd': ['PSD — со слоями', 'PSD — with layers'],
 

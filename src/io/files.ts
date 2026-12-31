@@ -595,6 +595,8 @@ export async function writeClipboard(canvas: HTMLCanvasElement) {
 /* ---------------- saving ---------------- */
 const MIME: Record<Fmt, string> = { psd: 'image/vnd.adobe.photoshop', png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf' };
 const EXT: Record<Fmt, string> = { psd: '.psd', png: '.png', jpeg: '.jpg', webp: '.webp', pdf: '.pdf' };
+/** Every extension a format's files go by, the usual one first: the system's save window offers "photo.jpeg" as it is. */
+const EXTENSIONS: Record<Fmt, string[]> = { psd: ['.psd'], png: ['.png'], jpeg: ['.jpg', '.jpeg', '.jpe', '.jfif'], webp: ['.webp'], pdf: ['.pdf'] };
 const LABEL: Record<Fmt, string> = { psd: 'PSD', png: 'PNG', jpeg: 'JPEG', webp: 'WebP', pdf: 'PDF' };
 /**
  * The quality last chosen for a format, 92 at first. (A stored value that is no whole number from 1 to 100, which the
@@ -677,17 +679,20 @@ const inTauri = () => !!(window as any).__TAURI_INTERNALS__;
 const onlyDownloads = () => !inTauri() && !(window as any).showSaveFilePicker;
 
 /**
- * Where a picture is to be written: the file given, else the one picked in the system's save window (the desktop
- * app's, by path, with no question from the webview; or the browser's); 'download' in a browser without one, null
- * once the window is cancelled. `near`: a file whose folder the window opens in (the picture's own file, when it is
- * saved as another one).
+ * Where a picture is to be written: the file picked in the system's save window (the desktop app's, by path, with no
+ * question from the webview; or the browser's), which asks before a file there already is written over; 'download' in a
+ * browser without one, null once the window is cancelled. `near`: a file whose folder the window opens in (the
+ * picture's own file).
  */
-async function saveTarget(suggested: string, fmt: Fmt, handle?: any, near?: string): Promise<any> {
-  if (handle) return handle;
+async function saveTarget(suggested: string, fmt: Fmt, near?: string): Promise<any> {
+  // (the first one is what the window adds to a name without an extension: that of the name offered, so that "photo.jpeg"
+  // does not come back as "photo.jpg" where the system shows names without them)
+  const own = suggested.slice(baseName(suggested).length).toLowerCase();
+  const extensions = [...EXTENSIONS[fmt]].sort((a, b) => +(b === own) - +(a === own));
   if (inTauri()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const defaultPath = near ? near.replace(/[^\\/]*$/, '') + suggested : suggested;
-    const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: [EXT[fmt].slice(1)] }] });
+    const picked = await save({ defaultPath, filters: [{ name: fmt.toUpperCase(), extensions: extensions.map(x => x.slice(1)) }] });
     return picked ? { tauriPath: picked, name: picked.split(/[\\/]/).pop() || suggested } : null;
   }
   const w = window as any;
@@ -695,7 +700,7 @@ async function saveTarget(suggested: string, fmt: Fmt, handle?: any, near?: stri
     try {
       return await w.showSaveFilePicker({
         suggestedName: suggested,
-        types: [{ description: fmt.toUpperCase(), accept: { [MIME[fmt]]: [EXT[fmt]] } }],
+        types: [{ description: fmt.toUpperCase(), accept: { [MIME[fmt]]: extensions } }],
       });
     } catch (e: any) { if (e?.name === 'AbortError') return null; }
   }
@@ -887,7 +892,8 @@ export function exportDialog(_setAsDocFile = false) { void fileDialog(false); }
 /**
  * Save As: the file the document is kept in (PSD with layers by default); Ctrl+S then writes there. A document kept in
  * a PSD (see keptInPsd) moves only to another PSD: a flat format is written as a file apart, and the document stays as
- * it was, with its PSD and its unsaved changes.
+ * it was, with its PSD and its unsaved changes. Where the file goes is asked every time, in the system's save window,
+ * for the picture's own name and format too: only Save (Ctrl+S) writes over a file with no question.
  * Export As: a copy to publish or send (a PDF page, JPEG, PNG or WebP), optionally at another size; the
  * document stays linked to its own file. Both: the file name, the format as buttons with a one-line hint,
  * quality where it matters and the resulting file size.
@@ -905,7 +911,7 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   let keepExif = app.settings.keepExif ?? false;
   let size = { w: d.width, h: d.height };
   // a PSD with what PhotoPane does not keep (adjustment layers, 16 bits…): what would be lost, and a copy offered
-  // (the original's own name and format still write over it)
+  // (the original is written over only if it is picked in the system's window)
   const losses = saveAs ? d.psdLosses : [];
   const baseValue = saveBaseName(d);
   const nameInput = el('input', { class: 'text-input', type: 'text', value: losses.length ? t('app.compareCopy', baseValue) : baseValue, spellcheck: 'false' }) as HTMLInputElement;
@@ -917,20 +923,18 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   const qualityRow = el('div', { class: 'form-row' });
   const exifRow = el('div', { class: 'form-row' });
   const foot = el('p', { class: 'muted sm' });
-  const targetName = () => (typedBaseName(d, nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_'), fmt) || baseValue) + EXT[fmt];
-  // the picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place,
-  // as Save does; another name or format (a PSD beside the original JPEG) is a new file, its folder offered first
-  const ownFile = (name: string) => (saveAs && isOwnFile(d, fmt, name) ? d.fileHandle : undefined);
-  // a JPEG written over its own file keeps the metadata it has, as Ctrl+S does: the box is for new files and Export
-  // (a PSD, the file the work is kept in, is always written with it: see encode)
-  const exifKept = () => keepExif || (fmt === 'jpeg' && !!ownFile(targetName()));
+  const typedName = () => (typedBaseName(d, nameInput.value.trim().replace(/[\\/:*?"<>|]+/g, '_'), fmt) || baseValue) + EXT[fmt];
+  // the picture's own name and format ("photo" in JPEG for photo.JPG): offered in the system's window as the file has it,
+  // so that the file itself can be picked there, not a photo.jpg beside it
+  const ownName = () => saveAs && isOwnFile(d, fmt, typedName());
+  const targetName = () => (ownName() ? d.fileName! : typedName());
   let seq = 0;
   const updateSize = debounce(async () => {
     const my = ++seq;
     dimsEl.textContent = `${size.w} × ${size.h} ${t('dlg.px')}`;
     if (fmt === 'psd') { sizeEl.textContent = '—'; return; }
     sizeEl.textContent = '…';
-    const b = await encode(d, fmt, quality, exifKept(), size);
+    const b = await encode(d, fmt, quality, keepExif, size);
     if (my !== seq) return;
     sizeEl.textContent = b.size > 1048576 ? (b.size / 1048576).toFixed(2) + ' MB' : Math.round(b.size / 1024) + ' KB';
   }, 200);
@@ -943,28 +947,33 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
   }
   const renderRows = () => {
     segBtns.forEach((b, i) => b.classList.toggle('on', formats[i] === fmt));
-    extEl.textContent = EXT[fmt];
     hint.textContent = t('fmt.hint.' + fmt);
     foot.textContent = !saveAs ? t('dlg.exportHint') : fmt === 'psd' || !keptInPsd(d) ? t(onlyDownloads() ? 'dlg.saveHintDownload' : 'dlg.saveHint')
       : t(savesInPlace(d) ? 'dlg.saveHintApart' : 'dlg.saveHintApartAsk', d.fileName!);
     qualityRow.innerHTML = '';
     if (fmt === 'jpeg' || fmt === 'webp' || fmt === 'pdf') qualityRow.append(el('label', {}, t('dlg.quality')), numberField({ value: quality, min: 1, max: 100, unit: '%', unitOutside: true, onChange: v => { quality = v; picked[fmt] = v; updateSize(); } }));
     qualityRow.style.display = qualityRow.childElementCount ? '' : 'none';
+    renderName();
     renderExif();
   };
-  // metadata only when the source had any (a disabled box with a note only took room); over the picture's own
-  // JPEG, and for a PSD, a note that the file keeps it instead of the box
-  let exifOwn = false;
+  // what follows the name, also when it is typed back to the picture's own, or away from it: the extension as the file
+  // will have it; and, the metadata box unticked, that the picture's own file, if it is the one picked, keeps what it has
+  const exifNote = el('div', { class: 'muted sm save-hint' }, t('dlg.exifOverOwn'));
+  const renderName = () => {
+    extEl.textContent = targetName().slice(baseName(targetName()).length);
+    exifNote.style.display = fmt === 'jpeg' && !!d.exif && !keepExif && ownName() ? '' : 'none';
+  };
+  nameInput.addEventListener('input', renderName);
+  // metadata only when the source had any (a disabled box with a note only took room). The box is there under the picture's
+  // own name too: whether the file will be its own or a new one is known only once the place is picked. For a PSD, the
+  // file the work is kept in, which is always written with it (see encode), a note instead of the box
   const renderExif = () => {
-    exifOwn = !!ownFile(targetName());
     exifRow.innerHTML = '';
-    if ((fmt === 'jpeg' || fmt === 'psd') && d.exif) exifRow.append(el('label', {}, ''), exifOwn || fmt === 'psd'
+    if ((fmt === 'jpeg' || fmt === 'psd') && d.exif) exifRow.append(el('label', {}, ''), fmt === 'psd'
       ? el('span', { class: 'muted sm' }, t('dlg.exifKeptOwn'))
-      : checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; updateSize(); }));
+      : el('div', {}, checkbox(t('dlg.keepExif'), keepExif, v => { keepExif = v; renderName(); updateSize(); }), exifNote));
     exifRow.style.display = exifRow.childElementCount ? '' : 'none';
   };
-  // (the name typed back to the picture's own, or away from it)
-  nameInput.addEventListener('input', () => { if (!!ownFile(targetName()) !== exifOwn) { renderExif(); updateSize(); } });
   // Export: another size (proportions kept), e.g. a smaller copy for a site or a messenger
   let sizeRow: HTMLElement | null = null;
   if (!saveAs) {
@@ -1007,8 +1016,8 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
       for (const [f, v] of Object.entries(picked)) rememberQuality(f as Fmt, v!);
       app.settings.keepExif = keepExif;
       app.saveSettings();
-      const name = targetName(), own = ownFile(name);
-      let withExif = exifKept();
+      const name = targetName();
+      let withExif = keepExif;
       // (as chosen when OK was pressed: the window's buttons still answer while the file waits for its turn)
       const q = quality, sz = saveAs ? undefined : size;
       let f = fmt, apart = false, misnamed = false, given = false, savedAs = name;
@@ -1016,12 +1025,12 @@ function fileDialog(saveAs: boolean, d: Doc | null = app.doc): Promise<boolean> 
       let emptied = false, others: Doc[] = [];
       try {
         // the file is picked at once, the picture read and written in its turn (see inTurn)
-        const h = await saveTarget(name, f, own, d.fileHandle?.tauriPath);
+        const h = await saveTarget(name, f, d.fileHandle?.tauriPath);
         if (!h) return false;
         savedAs = h.name || name;
         // (a document of a file emptied so is unsaved from here on, as the page may be closed before the file is written. This
         // one is saved once it is; Export, which saves nothing, leaves it be)
-        if (!own && h !== 'download' && !h.tauriPath) {
+        if (h !== 'download' && !h.tauriPath) {
           emptied = true;
           others = await tiedTo(h, app.docs, d);
           for (const o of others) o.dirty = true;

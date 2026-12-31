@@ -256,7 +256,7 @@ test('an extension typed in the name field that is the format\'s own is not doub
   expect(await doc(app)).toMatchObject({ name: 'second', fileName: 'second.psd' });
   await saveAs(app, 'JPEG', 'small.JPEG');
   await saveAs(app, 'PNG', 'small.jpg');
-  // (typed back to its own name: its own file, written in place)
+  // (typed back to its own name: its own file is offered, and written over once picked)
   await saveAs(app, 'PSD', 'second.psd');
   await waitForWrites(app, 'second.psd', 2);
   expect((await app.evaluate(() => window.__photopane.fileNames())).sort()).toEqual(['photo.psd', 'second.psd', 'small.jpg', 'small.jpg.png']);

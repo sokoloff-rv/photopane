@@ -322,6 +322,7 @@ test.describe('a crop whose new area is still being filled', () => {
       await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
       await dialog(app, 'PhotoPane').getByRole('button', { name: 'Save', exact: true }).click();
       if (name === 'picture.png') {
+        await app.evaluate(() => window.__photopane.savePicker('memory'));
         await dialog(app, 'Save As').getByRole('button', { name: 'PNG', exact: true }).click();
         await dialog(app, 'Save As').getByRole('button', { name: 'Save', exact: true }).click();
       }

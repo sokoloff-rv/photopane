@@ -522,6 +522,7 @@ test.describe('in the desktop app', () => {
     await app.evaluate(() => window.__photopane.run('close'));
     await expect(question(app, 'a')).toBeVisible();
     await app.evaluate(a => { void window.__photopane.internals.desktop.openPaths([a]); }, A);
+    await set(app, { __saveTo: A });
     await question(app, 'a').getByRole('button', { name: 'Save', exact: true }).click();
     await confirmSave(app, 'PNG');
     await expect.poll(() => reads(app)).toEqual([A, A, A]);
@@ -632,9 +633,9 @@ test.describe('in the desktop app', () => {
     await newDocument(app, 'Fresh', '#ff0000');
     await paint(app, '#ff0000');
     await app.evaluate(() => { (window as any).__quit = window.__photopane.quit(); });
+    await set(app, { __saveTo: B });
     await question(app, 'b').getByRole('button', { name: 'Save', exact: true }).click();
     await confirmSave(app, 'PNG');
-    await set(app, { __saveTo: B });
     await question(app, 'Fresh').getByRole('button', { name: 'Save', exact: true }).click();
     await confirmSave(app, 'PNG', 'b');
     await expect(question(app, 'b')).toBeVisible();
@@ -1089,7 +1090,7 @@ test.describe('in the installed web version, a file the system hands over', () =
     await settle(app);
     expect(await tabNames(app)).toEqual(['photo •']);
     await question(app, 'photo').getByRole('button', { name: answer, exact: true }).click();
-    if (answer === 'Save') await confirmSave(app, 'PNG');
+    if (answer === 'Save') { await browserWindows(app, { save: 'photo.png' }); await confirmSave(app, 'PNG'); }
     else await expect(app.locator('.toast')).toHaveText('"photo.png" is already open');
     // saved and closed, it is opened anew; not closed, it is shown
     await expect.poll(() => tabNames(app)).toEqual([answer === 'Save' ? 'photo' : 'photo •']);

@@ -60,8 +60,8 @@ export function hasLayers(d: Pick<Doc, 'layers'>): boolean {
 }
 
 /**
- * The picture's own file under its name and format (photo.JPG saved as "photo" in JPEG): written over in place, as
- * Save does; another name or format (a PSD beside the original JPEG) is a new file.
+ * Whether this is the picture's own name in its own format (photo.JPG saved as "photo" in JPEG); another name or
+ * format (a PSD beside the original JPEG) is a new file.
  */
 export function isOwnFile(d: Pick<Doc, 'fileHandle' | 'fileName'>, fmt: Fmt, name: string): boolean {
   return !!d.fileHandle && !!d.fileName && fmtOf(d.fileName) === fmt && baseName(d.fileName) === baseName(name);

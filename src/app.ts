@@ -577,9 +577,9 @@ export class App {
       if (a === 'cancel') return false;
       if (a === 'discard') return true;
       // (a document kept in a PSD is saved into it, as by Ctrl+S; any other through the save window, where the format is
-      // chosen: a PSD beside the original JPEG, say; the picture's own name and format write over its file. Where the
-      // window opens for a PSD too, one with what PhotoPane does not keep or with no file to write into, a flat file
-      // saved there leaves the document unsaved: it stays open)
+      // chosen, a PSD beside the original JPEG, say, and then the place. Where the window opens for a PSD too, one with
+      // what PhotoPane does not keep or with no file to write into, a flat file saved there leaves the document unsaved:
+      // it stays open)
       try { return (await saveDoc(!keptInPsd(doc), doc, true)) && !doc.dirty; }
       // (named: of several closed one after another, it may not be the one shown)
       catch (err: any) { console.error(err); toast(`${doc.fileName ?? doc.name}: ${err?.message || err}`, 'error', 5000); return false; }

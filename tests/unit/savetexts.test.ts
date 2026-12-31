@@ -9,6 +9,11 @@ describe('Help → Learn on saving', () => {
     expect(en).toContain('Safari and Firefox don\'t allow writing to a file, so the Save As window opens there every time');
   });
 
+  it('says that Save As asks where to save every time', () => {
+    expect(ru).toContain('«Сохранить как» каждый раз спрашивает, куда записать файл');
+    expect(en).toContain('Save As asks where to save the file every time');
+  });
+
   it('promises no write into a PSD with what PhotoPane does not keep: a copy is offered first', () => {
     expect(ru).toContain('«Сохранить» записывает в этот PSD. Если в нём есть то, что PhotoPane не сохранит, например корректирующие слои, программа сначала предложит сохранить копию');
     expect(en).toContain('Save writes to that PSD. If the PSD has something PhotoPane can\'t save, such as adjustment layers, you are first offered to save a copy');

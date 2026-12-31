@@ -77,7 +77,7 @@ test.describe('opening and saving', () => {
     expect(again).toMatchObject({ width: 48, height: 64, hasExif: true });
   });
 
-  test('Save As: a JPEG under its own name keeps the metadata whatever the box says, a new file follows the box', async ({ app }) => {
+  test('Save As: a JPEG written over its own file keeps the metadata whatever the box says, a new file follows the box', async ({ app }) => {
     const src = withSegment(unb64(await quartersFile(app, 64, 48, 'image/jpeg')), exifSegment({ orientation: 1 }));
     await app.evaluate(b => { window.__photopane.savePicker('memory'); return window.__photopane.openFile(b, 'photo.jpg'); }, b64(src));
 
@@ -93,13 +93,24 @@ test.describe('opening and saving', () => {
     expect((await app.evaluate(() => window.__photopane.document())).hasExif, 'the picture is that new file now').toBe(false);
     await app.evaluate(() => window.__photopane.closeAll());
 
-    // under its own name: no box, the file keeps what it has
+    // over its own file: what it has is kept, though the box is unticked
     await app.evaluate(b => window.__photopane.openFile(b, 'photo.jpg'), b64(src));
     await app.keyboard.press('Control+Shift+s');
     const own = dialog(app, 'Save');
     await own.locator('.seg-btn', { hasText: 'JPEG' }).click();
     await expect(own.locator('input.text-input')).toHaveValue('photo');
-    await expect(own.locator('input[type=checkbox]')).toHaveCount(0);
+    await expect(own.locator('input[type=checkbox]')).not.toBeChecked();
+    // (and the window says so, under its own name and with the box unticked only)
+    const note = own.getByText('If you replace the original file, it keeps its metadata.');
+    await expect(note).toBeVisible();
+    await own.locator('input.text-input').fill('other');
+    await expect(note).toBeHidden();
+    await own.locator('input.text-input').fill('photo');
+    await expect(note).toBeVisible();
+    await own.locator('label', { hasText: 'Keep metadata' }).click();
+    await expect(note).toBeHidden();
+    await own.locator('label', { hasText: 'Keep metadata' }).click();
+    await expect(note).toBeVisible();
     await own.locator('.btn.primary').click();
     await waitForWrites(app, 'photo.jpg');
     expect(readExifSegment(findExif((await memoryFile(app, 'photo.jpg'))!.bytes)!).make).toBe('PhotoPane Test Camera');

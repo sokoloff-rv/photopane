@@ -122,3 +122,91 @@ test('type upside down in a PSD PhotoPane saved is found by a click on its lette
     await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
   }
 });
+
+/** «illustration» of 100 px, as wide as a typewriter's letters are. */
+async function wideWord(app: Page) {
+  await app.evaluate(async () => {
+    const pp = window.__photopane;
+    await pp.newDocument({ width: 900, height: 300, background: '#ffffff' });
+    await pp.setTool('text', { font: 'Courier New', size: 100 });
+    pp.app.viewport.setZoom(0.8);
+    await pp.settle();
+  });
+  await clickAt(app, 60, 150);
+  await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+  await app.keyboard.type('illustration');
+  await app.keyboard.press('Escape');
+  await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+}
+
+// (the frame was worked out by the font there is instead, narrower: a click on the letters past it began a new text)
+test('type of a PSD PhotoPane saved, whose font is not here, is found by all the letters seen', async ({ app }) => {
+  await wideWord(app);
+  await app.evaluate(() => { window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'No Such Font'; });
+  for (const fx of [0.03, 0.6, 0.97]) {
+    await reopen(app);
+    const later = app.getByRole('button', { name: 'Later', exact: true });
+    if (await later.isVisible()) await later.click();
+    const w = await words(app), [x0, y0, x1, y1] = w.ink;
+    expect(w).toMatchObject({ layers: 2, asInFile: true });
+    expect(x1 - x0, 'as wide as it was').toBeGreaterThan(600);
+    await clickAt(app, x0 + (x1 - x0) * fx, (y0 + y1) / 2);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    expect(await app.evaluate(() => { const d = window.__photopane.app.doc!; return [d.layers.length, d.active?.text?.text]; }), `a click at ${fx} of its width`).toEqual([2, 'illustration']);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+    // (what was edited is as the font here draws it: the file again)
+    if (fx < 0.9) { await wideWord(app); await app.evaluate(() => { window.__photopane.app.doc!.layers.find(l => l.kind === 'text')!.text!.font = 'No Such Font'; }); }
+  }
+});
+
+// (it went to the left by the room the file leaves around its pixels)
+test('type not turned, of a PSD PhotoPane saved, stays in its place too when the alignment it has is chosen again', async ({ app }) => {
+  await wideWord(app);
+  await reopen(app);
+  const was = await words(app);
+  await app.locator('.optionsbar [data-tip^="Align left"], .optionsbar [aria-label^="Align left"], .optionsbar [title^="Align left"]').first().click();
+  await expect.poll(async () => (await words(app)).asInFile).toBe(false);
+  const now = await words(app);
+  now.ink.forEach((v, i) => expect(Math.abs(v - was.ink[i]), `side ${i}: ${was.ink} → ${now.ink}`).toBeLessThanOrEqual(1));
+});
+
+// (the rectangle the file gives a line has room to spare all round: taken for its frame, it covers the lines beside it)
+test('of two lines close together in a PSD PhotoPane saved, a click takes the one it is on, the smaller one under the title too', async ({ app }) => {
+  const at = async (text: string, x: number, y: number, size: number) => {
+    await app.evaluate(async size => { await window.__photopane.setTool('text', { font: 'Arial', size }); await window.__photopane.settle(); }, size);
+    await clickAt(app, x, y);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    await app.keyboard.type(text);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  };
+  await app.evaluate(async () => { const pp = window.__photopane; await pp.newDocument({ width: 700, height: 400, background: '#ffffff' }); pp.app.viewport.setZoom(0.8); await pp.settle(); });
+  await at('Small print', 60, 290, 30);
+  await at('First line', 60, 100, 80);
+  await at('Second line', 60, 230, 80);
+  // (set close by their pixels: the second line 96 px under the first, the small print right under it)
+  const place = await app.evaluate(async () => {
+    const pp = window.__photopane, d = pp.app.doc!, ls = d.layers.filter(l => l.kind === 'text'), of = (t: string) => ls.find(l => l.text!.text === t)!;
+    const move = (l: (typeof ls)[0], y: number) => { const dy = Math.round(y - l.text!.ay); l.text!.ay += dy; l.content.y += dy; l.touch(); };
+    move(of('First line'), 40); move(of('Second line'), 136); move(of('Small print'), 232);
+    pp.app.commit('h.move');
+    await pp.settle();
+    return ls.map(l => l.text!.text);
+  });
+  expect(place).toHaveLength(3);
+  for (const text of ['First line', 'Second line', 'Small print']) {
+    await reopen(app);
+    const [x, y] = await app.evaluate(text => {
+      const l = window.__photopane.app.doc!.layers.find(l => l.text?.text === text)!, c = l.content, p = c.canvas.getContext('2d')!.getImageData(0, 0, c.w, c.h).data;
+      let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) if (p[(y * c.w + x) * 4 + 3] > 100) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      return [c.x + (x0 + x1) / 2, c.y + (y0 + y1) / 2];
+    }, text);
+    await clickAt(app, x, y);
+    await app.waitForFunction(() => document.activeElement?.classList.contains('text-input-proxy'));
+    expect(await app.evaluate(() => { const d = window.__photopane.app.doc!; return [d.layers.length, d.active?.text?.text]; }), text).toEqual([4, text]);
+    await app.keyboard.press('Escape');
+    await expect.poll(() => app.evaluate(() => window.__photopane.tool().busy)).toBe(false);
+  }
+});

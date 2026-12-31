@@ -16,7 +16,7 @@ import { pointInPoly } from '../core/geom';
 import { css, RGB } from '../core/color';
 import { el, normRect, Rect, rectUnion } from '../core/util';
 import { changeReach } from '../core/effects';
-import { releaseLeft } from '../core/ops';
+import { layerBounds, releaseLeft } from '../core/ops';
 import { numberField, select, segmented, colorSwatch, sep, isUndoKey } from '../ui/controls';
 import { MAX_BRUSH_SIZE } from '../ui/sizecurve';
 import { spacer, textButton } from './transform';
@@ -107,9 +107,11 @@ export class TextTool extends Tool<TextOpts> {
     const d = app.doc!;
     for (const l of [...d.layers].reverse()) {
       if (l.kind !== 'text' || !l.text || !l.effectiveVisible) continue;
-      const f = layoutText(l.text).frame;
       const p = toLocalPoint(l.text, x, y);
-      if (p.x >= f.x - 4 && p.y >= f.y - 4 && p.x <= f.x + f.w + 4 && p.y <= f.y + f.h + 4) return l;
+      const holds = (f: Rect | null) => !!f && p.x >= f.x - 4 && p.y >= f.y - 4 && p.x <= f.x + f.w + 4 && p.y <= f.y + f.h + 4;
+      // (shown as the PSD has it, its letters may lie past that frame, laid out by the font there is: its own is not
+      // here, or came later. The box around the letters themselves, no more: another line may be right beside them)
+      if (holds(layoutText(l.text).frame) || (l.text.psdPixels && !l.text.tf && holds(layerBounds(l)))) return l;
     }
     return null;
   }

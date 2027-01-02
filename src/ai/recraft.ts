@@ -3,7 +3,7 @@
  * picture itself and what it cost. Every request asks for zero data retention: neither the picture nor the description
  * is stored there.
  */
-import { CloudError, SCENE, ask, fromBase64, jsonOf, pictureFile, type CloudCall, type CloudOp, type CloudService, type Limits, type Refusals } from './cloudservice';
+import { CloudError, SCENE, ask, fromBase64, jsonOf, maskFile, pictureFile, type CloudCall, type CloudOp, type CloudService, type Limits, type Refusals } from './cloudservice';
 
 const BASE = 'https://external.api.recraft.ai/v1';
 const PRICE: Record<CloudOp, number> = { removeBg: 10, outpaint: 40, inpaint: 40, upscale: 4 };
@@ -24,7 +24,7 @@ const auth = (key: string) => ({ Authorization: `Bearer ${key}` });
 async function make(call: CloudCall, op: CloudOp, path: string, files: Record<string, HTMLCanvasElement>, fields: Record<string, string | number> = {}): Promise<Blob> {
   const body = new FormData();
   for (const [name, c] of Object.entries(files)) {
-    const f = await pictureFile(errors.name, c, MAX_BYTES);
+    const f = await (name === 'mask' ? maskFile(c) : pictureFile(errors.name, c, MAX_BYTES));
     body.append(name, f, name + (f.type === 'image/jpeg' ? '.jpg' : '.png'));
   }
   for (const [k, v] of Object.entries({ ...fields, response_format: 'b64_json', image_format: 'png', zdr: 'true' })) body.append(k, String(v));

@@ -4,7 +4,7 @@
  *
  * The answers: an upscaler gives a green picture, a background remover keeps the left half, what is drawn anew is green
  * too; the rest of a picture extended comes back a shade lighter, as services redraw it, and that of one filled as it was sent, as
- * their documentation says of it (but 'shade').
+ * their documentation says of it (but 'shade'). Recraft refuses a mask that is not a grey picture, as it does (#13715).
  */
 import type { Locator, Page } from '@playwright/test';
 
@@ -95,6 +95,9 @@ export function standIn(page: Page, plan: Outcome[] = [], o: { desktop?: boolean
         c.masks.push(mask);
         c.requests.at(-1)!.mask = { w: mask.width, h: mask.height, box: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, gray };
       }
+      // (a PNG says in its header how deep it is and whether it has colour)
+      const head = maskFile && new Uint8Array(await maskFile.slice(0, 26).arrayBuffer());
+      if (service === 'recraft' && head && (head[24] !== 8 || head[25] !== 0)) return Response.json({ code: 'invalid_image', message: 'Mask must be a grayscale image.' }, { status: 400 });
       let what = c.plan.shift() ?? 'ok';
       if (what === 'wait') what = await new Promise<Outcome>(res => { c.go = (how = 'ok') => res(how); });
       if (what === 'offline') throw new TypeError('Failed to fetch');

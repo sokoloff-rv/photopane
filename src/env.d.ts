@@ -5,3 +5,5 @@ declare const __APP_VERSION__: string;
  * to, the run's number, the commit's short hash. null in a release, the web version and on the dev server.
  */
 declare const __BUILD__: { beta: string; number: number; sha: string } | null;
+/** (the package has no types of its own; ag-psd brings it in too) */
+declare module 'pako' { export function deflate(data: Uint8Array, options?: { level?: number }): Uint8Array<ArrayBuffer>; }

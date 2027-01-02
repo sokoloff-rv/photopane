@@ -7,7 +7,8 @@
  * header, never into an address or the console.
  */
 import { t } from '../i18n';
-import { canvasToBlob } from '../core/util';
+import { canvasToBlob, ctx2d } from '../core/util';
+import { grayPng } from '../io/graypng';
 
 export type CloudOp = 'removeBg' | 'outpaint' | 'inpaint' | 'upscale';
 
@@ -183,6 +184,14 @@ export async function pictureFile(service: string, c: HTMLCanvasElement, maxByte
     if (b.size < maxBytes) return b;
   }
   throw new CloudError(service, 'large');
+}
+
+/** A mask, black and white, as a PNG of one grey channel. (A canvas writes red, green and blue, and Recraft refuses such a mask: «must be a grayscale image».) */
+export async function maskFile(c: HTMLCanvasElement): Promise<Blob> {
+  const { width: w, height: h } = c, d = ctx2d(c).getImageData(0, 0, w, h).data, gray = new Uint8Array(w * h);
+  // (black or white and nothing near them, as Recraft asks: some browsers, Brave among them, shift what a page reads from a canvas a little)
+  for (let i = 0; i < gray.length; i++) gray[i] = d[i * 4] > 127 ? 255 : 0;
+  return new Blob([await grayPng(gray, w, h)], { type: 'image/png' });
 }
 
 export async function toBase64(b: Blob): Promise<string> {

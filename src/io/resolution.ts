@@ -146,7 +146,8 @@ function pngPpi(b: Uint8Array): number | null {
 }
 
 let crcTable: Uint32Array | null = null;
-function crc32(b: Uint8Array): number {
+/** The checksum of a PNG chunk, over its type and data. */
+export function crc32(b: Uint8Array): number {
   if (!crcTable) {
     crcTable = new Uint32Array(256);
     for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcTable[n] = c >>> 0; }
